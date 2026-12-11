@@ -7549,6 +7549,8 @@ type KnowledgeSourceSync struct {
 	CopiesWithheldAt   *string           `json:"copies_withheld_at,omitempty"`
 	CopiesDeleteAt     *string           `json:"copies_delete_at,omitempty"`
 	CopiesWithheld     Optional[int64]   `json:"copies_withheld,omitempty"`
+	VerifiedGapSeconds *int64            `json:"verified_gap_seconds,omitempty"`
+	OutsideBound       *string           `json:"outside_bound,omitempty"`
 	NextDueAt          *string           `json:"next_due_at,omitempty"`
 	DocumentsSeen      *int64            `json:"documents_seen,omitempty"`
 	Changed            *int64            `json:"changed,omitempty"`

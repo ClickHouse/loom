@@ -3463,7 +3463,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_pg_refusal_hints.py` checks N's side, and the
      mixed-version gate does not check this rule.
 
-186. **Captured provenance and the captured conflict policy** (migration 184:
+186. **Captured provenance and the captured conflict policy** (migration 185:
      `capture_origin` and `capture_sha256` on `loom.memory` and `loom.memory_versions`,
      `captured_conflict_policy` and `captured_conflict_confidence` on `loom.namespaces`;
      `capture_origin` on `me.service_accounts.create`; the op `conflicts.bulk_accept`).

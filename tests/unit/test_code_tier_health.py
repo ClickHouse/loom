@@ -238,10 +238,12 @@ class _StateRepo:
 
 
 @pytest.mark.asyncio
-async def test_record_writes_a_failure_clears_it_once_and_then_writes_nothing() -> None:
+async def test_record_writes_each_change_of_state_once() -> None:
     repo = _StateRepo()
-    assert await recorder.record(repo, "o", "ns", "clang") is None  # healthy: no write
-    assert repo.writes == []
+    first = await recorder.record(repo, "o", "ns", "clang")  # the record counts the entry
+    assert first is not None and first.state == "ok"
+    assert await recorder.record(repo, "o", "ns", "clang") is None
+    assert len(repo.writes) == 1
     await recorder.record(repo, "o", "ns", "clang", recorder.ToolOutputError(SUBMODULE_NO_TOKEN))
     await recorder.record(repo, "o", "ns", "clang", recorder.ToolOutputError(SUBMODULE_NO_TOKEN))
     stored = json.loads(repo.state["tier_health:clang"])
@@ -253,7 +255,7 @@ async def test_record_writes_a_failure_clears_it_once_and_then_writes_nothing() 
     cleared = await recorder.record(repo, "o", "ns", "clang")
     assert cleared is not None and cleared.state == "ok"
     assert await recorder.record(repo, "o", "ns", "clang") is None
-    assert len(repo.writes) == 3
+    assert len(repo.writes) == 4
 
 
 @pytest.mark.asyncio
@@ -512,7 +514,7 @@ async def test_a_checkout_the_worker_cannot_search_is_not_the_tiers_failure(
             result = await _run_tier("server.code.workers.scip_full", repo, not_due)
     finally:
         checkout.chmod(0o700)
-    assert "tier_health:clang_full" not in repo.state
+    assert tier_health.parse("clang_full", repo.state["tier_health:clang_full"]).state == "ok"
     assert result.errors == []
 
 
@@ -598,7 +600,7 @@ async def test_the_ingest_pass_writes_its_outcomes_at_its_end(
     with patch("server.code.store.index.CodeRepo", return_value=repo):
         await ingest_pass.run_pass()
     assert tier_health.parse("fetch", repo.state["tier_health:fetch"]).kind == "network"
-    assert "tier_health:ingest" not in repo.state  # ok over no record: nothing to write
+    assert tier_health.parse("ingest", repo.state["tier_health:ingest"]).state == "ok"
 
 
 def test_as_of_counts_a_compiler_tiers_lag_from_the_published_status() -> None:

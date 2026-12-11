@@ -989,12 +989,12 @@ def test_a_refused_decision_is_counted_as_blacklisted(monkeypatch, env) -> None:
     from fastapi import HTTPException
 
     ch, _, h = env
-    counted: list[tuple[str, str]] = []
-    monkeypatch.setattr(h, "count_write", lambda ns, outcome: counted.append((ns, outcome)))
+    counted: list[str] = []
+    monkeypatch.setattr(h, "count_write", counted.append)
     ch.blocked = ["do-not-store-this-phrase"]
     with pytest.raises(HTTPException):
         asyncio.run(h.handle_decision_record(record_input(reasoning="do-not-store-this-phrase")))
-    assert counted == [("n", "blacklisted")]
+    assert counted == ["blacklisted"]
 
 
 def test_decision_attribute_labels_are_counted(monkeypatch, env) -> None:
@@ -1006,7 +1006,7 @@ def test_decision_attribute_labels_are_counted(monkeypatch, env) -> None:
     monkeypatch.setattr(
         metrics,
         "record_attribute_tagged",
-        lambda *, namespace, attribute: counted.append(attribute),
+        lambda *, attribute: counted.append(attribute),
     )
     _, _, h = env
     asyncio.run(h.handle_decision_record(record_input(reasoning="she is pregnant")))
@@ -1032,7 +1032,7 @@ def test_a_failed_blacklist_read_is_counted_as_an_error(monkeypatch, env) -> Non
 
     _, calls, h = env
     counted: list[str] = []
-    monkeypatch.setattr(h, "count_write", lambda ns, outcome: counted.append(outcome))
+    monkeypatch.setattr(h, "count_write", counted.append)
 
     async def unreadable(*, org, namespace, value, policy=None):
         raise RuntimeError("ClickHouse is down")

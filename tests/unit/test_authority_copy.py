@@ -335,6 +335,73 @@ def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
         assert later == expected, saga
 
 
+@pytest.mark.parametrize("authority", ["postgres", "clickhouse"])
+@pytest.mark.asyncio
+async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Under Postgres the saga skips the copy step: no checkpoint names it and a
+    namespace saga reads no mirrors for it. Under ClickHouse it runs and the Postgres
+    step is skipped."""
+    from server.core import namespace_write_marks
+    from server.erasure.app import backends as erasure_backends
+    from server.erasure.app import saga
+    from server.erasure.store import ledger as erasure_ledger
+
+    monkeypatch.setattr(settings, "storage_authority", authority)
+    ran: list[str] = []
+    checkpoints: list[list[str]] = []
+    mirror_reads: list[Any] = []
+
+    def step(name: str) -> Any:
+        async def run(*_: Any) -> int:
+            ran.append(name)
+            return 0
+
+        return name, run
+
+    async def verify(*_: Any) -> int:
+        ran.append("verify.residue")
+        return 0
+
+    async def record(ck: Any) -> None:
+        checkpoints.append(ck["steps_completed"])
+
+    async def mirrors_of(org: str, namespace: Any, **_: Any) -> dict[str, str]:
+        mirror_reads.append(namespace)
+        return {}
+
+    async def bump(*_: Any) -> None:
+        return None
+
+    steps = tuple(step(n) for n in ("memory.refusals", "pg_memory.delete", "authority_copy.forget"))
+    monkeypatch.setattr(saga, "USER_STEPS", steps)
+    monkeypatch.setattr(saga, "NAMESPACE_STEPS", steps)
+    monkeypatch.setattr(saga, "_step_verify_residue", verify)
+    monkeypatch.setattr(erasure_backends, "all_backends", lambda: [])
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", record)
+    monkeypatch.setattr(saga_steps, "_mirrors_of", mirrors_of)
+    monkeypatch.setattr(namespace_write_marks, "bump", bump)
+
+    skipped = "authority_copy.forget" if authority == "postgres" else "pg_memory.delete"
+    expected = [n for n, _ in steps if n != skipped] + ["verify.residue"]
+    row: Any = {"request_id": "r"}
+
+    await saga._saga_user_id("o", "u", completed=set(), row=row, verify={})
+    assert ran == expected
+    assert len(checkpoints) == 3
+    assert all(skipped not in names for names in checkpoints)
+
+    ran.clear()
+    checkpoints.clear()
+    await saga._saga_namespace("o", "ns", completed=set(), row=row, verify={}, external=False)
+    assert ran == expected
+    assert len(checkpoints) == 3
+    assert all(skipped not in names for names in checkpoints)
+    # One read per step that runs: `verify.residue` enters the erased scope too.
+    assert len(mirror_reads) == 3
+
+
 def test_a_residue_in_the_copy_reopens_its_step() -> None:
     residue = {"copy:loom.memory_current": 2, "loom.memory": 0}
     assert census.steps_to_reopen(residue, "user_id") == {"authority_copy.forget"}

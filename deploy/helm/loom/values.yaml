@@ -212,6 +212,21 @@ alerts:
     enabled: false
     # Extra labels the Prometheus instance selects rules by (e.g. release: prometheus).
     labels: {}
+    # The code-index fleet rules fire only above these floors: at least
+    # codeTierMinEntries entries, and failing entries in at least
+    # min(codeTierFailingMinOrgs, the orgs running the tier) orgs.
+    codeTierMinEntries: 5
+    codeTierFailingMinOrgs: 3
+    # Shares of a tier's entries: failing (operator-side or shared causes), the rise of
+    # those over an hour, those also far behind, and of the measured entries those
+    # behind; entries with no known lag over all the tier's entries.
+    codeTierFailingRatio: 0.05
+    codeTierFailingRiseRatio: 0.02
+    codeTierFailingErrorRatio: 0.02
+    codeTierBehindRatio: 0.05
+    codeTierUnmeasuredRatio: 0.05
+    # Share of the followed code namespaces whose memory links newly trail their head.
+    codeLinksBehindRiseRatio: 0.02
 
 autoscaling:
   # Rate-limit shares resize by themselves as pods come and go.

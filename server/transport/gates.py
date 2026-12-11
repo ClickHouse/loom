@@ -65,7 +65,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
-from server.auth import org_host, tenancy
+from server.auth import agents, org_host, tenancy
 from server.code.app.common import (
     NoCodeNamespaceError,
     gate_default_refused,
@@ -640,12 +640,22 @@ def _rate_limit_org(auth: AuthInfo | None, target: Target) -> str | None:
     return _token_org(auth) or target.org
 
 
+def _trust_group(auth: AuthInfo | None) -> str:
+    """The trust domain whose share of the org's worker buckets a call draws: the trust
+    of an agent's service-account token, from the verified subject; '' for any other
+    caller, a token of every org among them."""
+    if auth is None or not auth.is_service_account or auth.org == "*":
+        return ""
+    return agents.trust_of(auth.subject or "")
+
+
 def charge_call(op_name: str, auth: AuthInfo | None, args: Any) -> CallerCharge:
     """The early charge of a call to `op_name` (`server.core.ratelimit.charge_caller`):
-    the token's org bucket and its credential's, in the class known without a read (the
-    token claim, the cached registry class, the request's hint or bench prefix), so a
-    bench sweep draws the bench bucket. A wildcard-org token draws only its credential's
-    here; its org bucket is drawn with the namespace tier, against the target org."""
+    the token's org bucket, its credential's and, for an agent's worker call, its trust
+    domain's share, in the class known without a read (the token claim, the cached
+    registry class, the request's hint or bench prefix), so a bench sweep draws the
+    bench bucket. A wildcard-org token draws only its credential's here; its org bucket
+    is drawn with the namespace tier, against the target org."""
     from server.core.ratelimit import caller_credential, caller_org, charge_caller
     from server.identity.app.traffic_class_registry import classify_cached
 
@@ -659,16 +669,23 @@ def charge_call(op_name: str, auth: AuthInfo | None, args: Any) -> CallerCharge:
     except Exception as e:  # noqa: BLE001 — FAILS OPEN: classification never refuses a call
         fail_open.note("traffic_class", op_name, e)
         cls = ""
-    return charge_caller(op_name, org=org, credential=caller_credential(auth), traffic_class=cls)
+    return charge_caller(
+        op_name,
+        org=org,
+        credential=caller_credential(auth),
+        traffic_class=cls,
+        group=_trust_group(auth),
+    )
 
 
 def rate_limit(
     op: Operation, auth: AuthInfo | None, target: Target, traffic: str
 ) -> CheckResult | None:
-    """The namespace tier's answer for this call (and the org tier's, when the early
-    charge did not draw it), or None when it does not apply or the limiter itself failed
-    (FAILS OPEN). A call that names no namespace draws only the org tier here, and only
-    for a wildcard-org token, whose early charge cannot draw it."""
+    """The namespace tier's answer for this call (and the org tier's with the calling
+    agent's trust-domain share, when the early charge did not draw them), or None when
+    it does not apply or the limiter itself failed (FAILS OPEN). A call that names no
+    namespace draws only the org tier here, and only for a wildcard-org token, whose
+    early charge cannot draw it."""
     from server.core.ratelimit import caller_org, get_limiter, org_charged
 
     org = _rate_limit_org(auth, target)
@@ -686,6 +703,7 @@ def rate_limit(
             actor=(auth.subject if auth is not None and auth.subject else None),
             traffic_class=traffic,
             org_tier=not org_charged(),
+            group=_trust_group(auth),
         )
     except Exception as e:  # noqa: BLE001 — FAILS OPEN: a limiter error admits the call
         fail_open.note("rate_limit", op.name, e)

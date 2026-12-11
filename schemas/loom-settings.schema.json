@@ -6497,11 +6497,6 @@
           "type": "integer",
           "description": "Orphaned keys one pass re-emits tombstones for (at least 1)."
         },
-        "otel_agent_labels_max_namespaces": {
-          "default": 20,
-          "type": "integer",
-          "description": "Max namespaces `loom.memory.agent_labels_24h` names per probe (top N by label total); the rest sum under `loom.namespace = \"other\"`. 0 = no cap."
-        },
         "otel_census_scope": {
           "default": "leader",
           "enum": [
@@ -6509,17 +6504,7 @@
             "process"
           ],
           "type": "string",
-          "description": "Who takes the whole-table censuses (invariants, code-plane counts, retention, agent labels, storage): \"leader\" = only the supervisor-lease holder, \"process\" = every process (costly)."
-        },
-        "otel_code_counts_cache_s": {
-          "default": 3600,
-          "type": "integer",
-          "description": "Seconds between refreshes of the per-namespace code-plane COUNT gauges (one FINAL scan each of code_files, code_chunks, code_symbols, code_edges and memory_code_links, on the lease holder). The counts move once an index run, so an hour is enough; each refresh reads every live code row. 0 = every export."
-        },
-        "otel_code_grep_replay_cache_s": {
-          "default": 3600,
-          "type": "integer",
-          "description": "Seconds between recounts of the code.grep wrong-abstain gauge (a `content` scan per namespace with abstains). 0 = gauge off."
+          "description": "Who takes the whole-table censuses (invariants, code-tier lags, agent trusts, storage): \"leader\" = only the supervisor-lease holder, \"process\" = every process (costly)."
         },
         "otel_enabled": {
           "default": true,
@@ -6583,15 +6568,22 @@
           "type": "integer",
           "description": "Metric export cadence, seconds. Spans keep their own 3 s batch delay, which bounds span loss at SIGTERM."
         },
-        "otel_retention_census_s": {
-          "default": 3600,
-          "type": "integer",
-          "description": "Seconds between retention censuses (`loom.retention.*`: per-org counts over 7- and 45-day windows; one FINAL pass over loom.memory on the lease holder). 0 = every export."
-        },
         "otel_service_name": {
           "default": "loom",
           "type": "string",
           "description": "The OTel resource `service.name` stamped on every span, log and metric."
+        },
+        "otel_trust_surge_agents": {
+          "default": 50,
+          "minimum": 1,
+          "type": "integer",
+          "description": "An active agent trust that made this many agents or more in the last `otel_trust_surge_window_s` seconds counts in loom.auth.trusts_surging."
+        },
+        "otel_trust_surge_window_s": {
+          "default": 600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds of agent provisioning loom.auth.trusts_surging looks back over."
         },
         "password_link_ttl_seconds": {
           "default": 86400,
@@ -8132,6 +8124,12 @@
           "type": "string",
           "description": "Comma-separated peer addresses or CIDRs whose X-Forwarded-For/Proto headers uvicorn applies; any other peer's are ignored. \"*\" trusts all. Required behind a load balancer: at the default every client counts as the balancer's address for the sign-in and sign-up limits."
         },
+        "usage_fold_behind_interval_seconds": {
+          "default": 10,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between usage-fold passes while the last one stopped at its time budget with rows left, instead of `usage_fold_interval_seconds`."
+        },
         "usage_fold_enabled": {
           "default": true,
           "type": "boolean",
@@ -8143,12 +8141,30 @@
           "type": "integer",
           "description": "Seconds between usage-fold passes; under the Postgres authority, how far memory.get's and memory.bulk_get's usage counters can lag the totals."
         },
+        "usage_fold_visibility_lag_seconds": {
+          "default": 120,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the usage fold keeps re-reading behind the earliest read of its last pass: a usage event a replica shows later than this after it was stamped is folded only by its memory's next event (under the Postgres authority, by the reconcile walk). 1 re-reads the boundary second alone."
+        },
         "usage_meter_flush_interval_s": {
           "default": 60.0,
           "maximum": 300,
           "minimum": 10,
           "type": "number",
           "description": "Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing record): a crash loses at most this much metering; read at each pass."
+        },
+        "usage_reconcile_interval_seconds": {
+          "default": 86400,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds from the start of one usage reconcile walk to the start of the next, under the Postgres authority."
+        },
+        "usage_reconcile_slice_rows": {
+          "default": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows of loom.memory_usage_totals' sort key one step of the usage reconcile walk reads."
         },
         "vector_codec_required": {
           "default": false,

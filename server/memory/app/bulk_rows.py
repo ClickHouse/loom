@@ -63,7 +63,7 @@ def _with_sensitivity_tag(tags: list[str], level: str) -> list[str]:
         return list(tags)
 
 
-def _with_attribute_tags(tags: Any, value: str, namespace: str) -> list[str]:
+def _with_attribute_tags(tags: Any, value: str) -> list[str]:
     """Append `attribute:<class>` labels to a batch row's tags; counts each label. Never
     raises: a label must not fail a write."""
     base = [str(t) for t in (tags or [])]
@@ -71,7 +71,7 @@ def _with_attribute_tags(tags: Any, value: str, namespace: str) -> list[str]:
         from server.memory.domain.sensitivity import attribute_tags
 
         extra = attribute_tags(value, base)
-        count_attribute_tags(namespace, extra)
+        count_attribute_tags(extra)
         return [*base, *extra]
     except Exception:  # noqa: BLE001 — tagging is optional; base tags
         return base
@@ -840,7 +840,7 @@ async def _bulk_build_rows(
         entry_entities = resolved_entity_list(entry.entities or [], entity_resolution)
         # The protected-attribute and sensitivity labels ride the row's tags, and the
         # embedding row's: the ranking reads them there.
-        base_tags = _with_attribute_tags(entry_tags, decoded_value, input.namespace)
+        base_tags = _with_attribute_tags(entry_tags, decoded_value)
         row_tags = _with_sensitivity_tag(base_tags, entry_sensitivity)
         state.entry_metas.append((entry, serialized_value, row_tags, entry_entities, expires_at))
         memory_row = {

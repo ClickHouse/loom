@@ -203,8 +203,7 @@ table, and re-issue the `MATERIALIZE` if it reads 0.
 
 ## Retention
 
-Loom keeps every row until its writer deletes it. Nothing is removed by age by default;
-the retention gauges (`loom.retention.*`) only count candidates.
+Loom keeps every row until its writer deletes it. Nothing is removed by age by default.
 
 - **Per table.** `LOOM_RETENTION_<TABLE>_DAYS=N` for `audit_log`, `agent_events`,
   `memory`, `memory_embeddings`, `conversations`, `chunks` and `documents`. The memory
