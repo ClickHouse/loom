@@ -748,7 +748,7 @@ memory write under a required regression suite). A server a release behind this 
 refuses to publish a required suite that selects documents and writes a covered
 document unchecked; upgrade every server, and the source workers, before requiring a
 suite over documents
-([rule 198](../architecture/rolling-upgrades.md#the-rules)).
+([rule 199](../architecture/rolling-upgrades.md#the-rules)).
 
 ## What others can see
 
