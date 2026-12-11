@@ -223,7 +223,10 @@ async def test_dropped_items_leave_the_disputed_suffix(monkeypatch: pytest.Monke
     detail = _detail(_other(B, body="n" * 600))
     state = await _memories(monkeypatch, [_hit(A, detail)], tokens=80)
     section = state.sections["memories"]
-    assert _items(section) == [f"- [memory:n/definition/a by=unknown] thirty days{DISPUTE_UNSHOWN}"]
+    # The one line names the read that lists every claim, then says what is not shown.
+    assert _items(section) == [
+        f"- [memory:n/definition/a by=unknown] thirty days{DISPUTE_READ}{DISPUTE_UNSHOWN}"
+    ]
     assert len(section) <= 80 * 4
     assert state.section_meta["memories"]["evidence_truncated"]
     # Definitions that both stand say nothing of what is not shown.
@@ -233,6 +236,26 @@ async def test_dropped_items_leave_the_disputed_suffix(monkeypatch: pytest.Monke
         assert _items(state.sections["memories"]) == [
             "- [memory:n/definition/a by=unknown] thirty days"
         ]
+
+
+async def test_a_section_that_owes_a_note_names_the_dispute_read_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Both definitions are hits and each dispute is incomplete: no line is printed
+    # under a definition, so the first line that owes the note names the read.
+    hits = [
+        _hit(A, _detail(_other(B), incomplete=True)),
+        _hit(B, _detail(_other(A), incomplete=True), text="ninety days"),
+    ]
+    section = (await _memories(monkeypatch, hits)).sections["memories"]
+    first, second = _items(section)
+    assert first.endswith(f" thirty days{DISPUTE_READ}{DISPUTE_UNSHOWN}")
+    assert second.endswith(f" ninety days{DISPUTE_UNSHOWN}")
+    assert section.count(DISPUTE_READ) == 1
+    # A printed other definition names the read: the note then stands alone.
+    hits = [_hit(A, _detail(_other(B), incomplete=True))]
+    served, claim = _items((await _memories(monkeypatch, hits)).sections["memories"])
+    assert served.endswith(f" thirty days{DISPUTE_UNSHOWN}") and claim.endswith(DISPUTE_READ)
 
 
 async def test_an_incomplete_dispute_owes_the_note_with_every_listed_definition_printed(
@@ -280,6 +303,27 @@ async def test_two_rows_of_one_key_print_the_dispute_of_the_row_that_is_kept(
     )
 
 
+async def test_a_row_left_out_takes_its_other_definitions_with_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The higher row of the key carries no dispute object: the lower row's other
+    # definition is not printed under it.
+    hits = [_hit(A), _hit(A, _detail(_other(B)), text="the lower row")]
+    state = await _memories(monkeypatch, hits)
+    assert _items(state.sections["memories"]) == [
+        "- [memory:n/definition/a by=unknown] thirty days"
+    ]
+    assert state.item_rows["memories"] == [("n", A)]
+    # The rows list different definitions: the printed row is followed by its own.
+    hits = [_hit(A, _detail(_other(B))), _hit(A, _detail(_other(C)), text="the lower row")]
+    section = (await _memories(monkeypatch, hits)).sections["memories"]
+    assert [line.split(" ")[1] for line in _items(section)] == [
+        "[memory:n/definition/a",
+        "[memory:n/definition/b",
+    ]
+    assert DISPUTE_UNSHOWN not in section
+
+
 def test_the_suffix_room_is_counted_when_the_definition_is_fitted() -> None:
     line = "- [memory:n/a] thirty days"
     served = EvidenceItem(
@@ -288,22 +332,24 @@ def test_the_suffix_room_is_counted_when_the_definition_is_fitted() -> None:
         score=1.0,
         others=OtherDefinitions(("memory:n/b",)),
     )
-    # The line alone fits, the line with the suffix it would owe does not.
-    short = pack_evidence([served], char_budget=len(line) + len(DISPUTE_UNSHOWN) - 1)
+    # The line alone fits; the line with the read and the suffix it would owe does not.
+    owed = DISPUTE_READ + DISPUTE_UNSHOWN
+    short = pack_evidence([served], char_budget=len(line) + len(owed) - 1)
     assert (short.rendered, short.truncated) == ("", True)
-    room = len(line) + len(DISPUTE_UNSHOWN)
+    room = len(line) + len(owed)
     fits = pack_evidence([served], char_budget=room)
-    assert fits.rendered == line + DISPUTE_UNSHOWN
+    assert fits.rendered == line + owed
     # A printed claim frees the room: the same budget holds the pair with no suffix.
     claim = EvidenceItem(citation="memory:n/b", text="x", follows="memory:n/a")
     pair = f"{line}\n- [memory:n/b] x{DISPUTE_READ}"
     packed = pack_evidence([served, claim], char_budget=room)
     assert (packed.rendered, packed.citations) == (pair, ["memory:n/a", "memory:n/b"])
     # An incomplete dispute owes the suffix with its claim printed, and counts its room.
+    # The claim's line names the read, so the suffix does not.
     partial = replace(served, others=OtherDefinitions(("memory:n/b",), incomplete=True))
     noted = f"{line}{DISPUTE_UNSHOWN}\n- [memory:n/b] x{DISPUTE_READ}"
     packed = pack_evidence([partial, claim], char_budget=len(noted) - 1)
-    assert (packed.rendered, packed.truncated) == (line + DISPUTE_UNSHOWN, True)
+    assert (packed.rendered, packed.truncated) == (line + owed, True)
     packed = pack_evidence([partial, claim], char_budget=len(noted))
     assert (packed.rendered, packed.truncated) == (noted, False)
     # Of two items under one citation the higher-scoring one is printed, with its own
@@ -312,6 +358,12 @@ def test_the_suffix_room_is_counted_when_the_definition_is_fitted() -> None:
     assert pack_evidence([served, claim, lower], char_budget=room).rendered == pair
     lower = replace(served, text="the lower row", score=0.5)
     assert pack_evidence([partial, claim, lower], char_budget=len(noted)).rendered == noted
+    # A claim is printed under the item it was given after, and under no other item
+    # of that citation: the kept item then owes the suffix for a claim it lists.
+    plain = replace(served, others=None)
+    assert pack_evidence([plain, lower, claim], char_budget=room).rendered == line
+    higher = replace(served, score=2.0)
+    assert pack_evidence([lower, claim, higher], char_budget=room).rendered == line + owed
 
 
 async def test_a_claim_that_is_also_a_hit_is_printed_once_with_the_lead(
@@ -362,9 +414,9 @@ async def test_a_lead_is_measured_as_the_section_stores_it(
     assert 80 * 4 < unescaped(whole) == tokens * 4 < len(whole)
     state = await _memories(monkeypatch, hits(pad), tokens=tokens)
     section = state.sections["memories"]
-    # The second line does not fit: it is left out whole, the first says so, and no
-    # line is cut.
-    assert _items(section) == [_items(whole)[0] + DISPUTE_UNSHOWN]
+    # The second line does not fit: it is left out whole, the first says so and names
+    # the read, and no line is cut.
+    assert _items(section) == [_items(whole)[0] + DISPUTE_READ + DISPUTE_UNSHOWN]
     assert "[truncated]" not in section and len(section) <= tokens * 4
     assert state.section_meta["memories"]["evidence_truncated"]
     # With room for the stored text both lines are printed.

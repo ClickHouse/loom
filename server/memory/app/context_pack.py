@@ -699,8 +699,7 @@ def _other_pins(
     evidence = [
         EvidenceItem(
             citation=f"memory:{namespace}/{r.memory_key}",
-            # Escaped as `put` stores it, so a line is measured at its stored length.
-            text=escape_data(_value_text(r.value)),
+            text=_value_text(r.value),
             source="fact",
             group=f"fact:{namespace}",
             temporal_anchor=(
@@ -1177,13 +1176,7 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
         )
         for h in taken
     ]
-    evidence = cut_to_fit(
-        # Escaped as `put` stores it, so the text is measured at its stored length; a
-        # `<` or `>` in a key or a writer is three characters longer in the stored label.
-        [replace(item, text=escape_data(item.text)) for item in whole],
-        [_get_call(h, input) for h in taken],
-        char_budget=budget,
-    )
+    evidence = cut_to_fit(whole, [_get_call(h, input) for h in taken], char_budget=budget)
     packed = pack_evidence(evidence, char_budget=budget)
     hit_behind = {id(item): h for item, h in zip(evidence, taken, strict=True)}
     printed = [hit_behind[id(item)] for item in packed.kept]

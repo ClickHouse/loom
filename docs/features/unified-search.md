@@ -367,12 +367,13 @@ working memory, profile, pins or a guide change.
   one that does not fit is left out and the list goes on. A definition whose state is `suspected` or `confirmed` ends
   with `(disputed: the definitions of this name may not all be shown in full)` when one of the listed definitions is
   not printed or its dispute object reads `incomplete`
-  ([what sets it](./memory/history-and-provenance.md#using-retrieved-guidance)). Another definition that is itself a
-  hit is printed once, where it ranks, and its text starts with the lead. A definition whose other definition is
-  already printed under an earlier hit starts with the lead that names it. A printed other definition is a served row:
-  the pack's receipts name its version and hash, and the `use_guidance` list holds no entry for it. Under a memory
-  search that keeps reviewed rows only, a definition whose current text no person other than its writer attested is
-  listed without its text and the object reads `incomplete`
+  ([what sets it](./memory/history-and-provenance.md#using-retrieved-guidance)). The first line that ends with the
+  note names `memory.definitions.disputes` before it when no other definition's line in the section does. Another
+  definition that is itself a hit is printed once, where it ranks, and its text starts with the lead. A definition
+  whose other definition is already printed under an earlier hit starts with the lead that names it. A printed other
+  definition is a served row: the pack's receipts name its version and hash, and the `use_guidance` list holds no
+  entry for it. Under a memory search that keeps reviewed rows only, a definition whose current text no person other
+  than its writer attested is listed without its text and the object reads `incomplete`
   ([reviewed rows only](./memory/search-and-ask.md#reviewed-rows-only)). The startup pack with no `query` runs no
   search and prints no such line; the `memory_stack`, `procedures`, `decisions` and `knowledge` sections print none
   either.

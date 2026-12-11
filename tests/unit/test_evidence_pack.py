@@ -164,6 +164,23 @@ def test_cut_to_fit_gives_every_item_a_line_inside_the_budget() -> None:
     assert pack_evidence(none, char_budget=160).rendered == ""
 
 
+def test_cut_to_fit_shares_the_budget_by_the_stored_line() -> None:
+    """Fails when a label or a text that holds `<` or `>` is shared its room as written:
+    its stored line passes its share, and the line after it is left out whole."""
+    for first in (
+        EvidenceItem("memory:ns/map<k>", "x" * 900, score=0.9, author=" by=a<b>"),
+        EvidenceItem("memory:ns/long", "<" * 900, score=0.9),
+    ):
+        second = EvidenceItem("memory:ns/other", "y" * 900, score=0.8)
+        fitted = cut_to_fit([first, second], ["", ""], char_budget=1200)
+        packed = pack_evidence(fitted, char_budget=1200)
+        assert packed.citations == [first.citation, "memory:ns/other"]
+        assert packed.truncated is False
+        stored = packed.rendered.replace("<", "&lt;").replace(">", "&gt;")
+        assert 1200 - 4 < len(stored) <= 1200
+        assert all(line.endswith(" [cut here]") for line in packed.rendered.splitlines())
+
+
 def test_cut_to_fit_measures_a_text_as_its_line_prints_it() -> None:
     """Fails when the space a text ends with is counted as cut from its line: a final
     line break prints nothing, so the line stays longer than its share and the item
