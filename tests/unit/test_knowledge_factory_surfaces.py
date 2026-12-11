@@ -28,10 +28,10 @@ def cells(line: str) -> list[str]:
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
 
 
-def surface_rows(text: str) -> list[dict[str, str]]:
-    """The rows of every table of `text` that follows the title line, by column."""
+def surface_tables(text: str) -> list[list[dict[str, str]]]:
+    """Each table of `text` that follows the title line: its rows, by column."""
     lines = text.splitlines()
-    rows: list[dict[str, str]] = []
+    tables: list[list[dict[str, str]]] = []
     for at, line in enumerate(lines):
         if line.strip() != TITLE:
             continue
@@ -42,8 +42,13 @@ def surface_rows(text: str) -> list[dict[str, str]]:
             elif following.strip() or table:
                 break
         assert cells(table[0]) == COLUMNS, table[:1]
-        rows += [dict(zip(COLUMNS, cells(row), strict=True)) for row in table[2:]]
-    return rows
+        tables.append([dict(zip(COLUMNS, cells(row), strict=True)) for row in table[2:]])
+    return tables
+
+
+def surface_rows(text: str) -> list[dict[str, str]]:
+    """The rows of every table of `text` that follows the title line, by column."""
+    return [row for table in surface_tables(text) for row in table]
 
 
 def commands(tree: dict[str, Any]) -> set[str]:
@@ -87,13 +92,18 @@ def test_every_surface_table_row_agrees_with_the_registries() -> None:
         assert f".{method}(" in row["SDK"] or row["SDK"].startswith("none"), op
 
 
-def listed_in(text: str) -> dict[str, list[str]]:
-    """Each op of the surface tables of `text`, with the fields its row names."""
+def fields_of(rows: list[dict[str, str]]) -> dict[str, list[str]]:
+    """Each op of `rows`, with the fields its row names."""
     listed: dict[str, list[str]] = {}
-    for row in surface_rows(text):
+    for row in rows:
         op, _, fields = row["Operation"].partition(" with ")
         listed[op.strip("`")] = sorted(re.findall(r"`([a-z_0-9]+)`", fields))
     return listed
+
+
+def listed_in(text: str) -> dict[str, list[str]]:
+    """Each op of the surface tables of `text`, with the fields its row names."""
+    return fields_of(surface_rows(text))
 
 
 def section(page: Path, heading: str) -> str:
@@ -114,22 +124,23 @@ def case_modules(kf: Any) -> list[str]:
 
 
 def test_the_cases_page_lists_every_op_of_a_module_with_the_fields_it_sends() -> None:
-    listed = listed_in(PAGES[1].read_text())
     kf = load_example()
     # The modules of the cases and of their opt-in stages: the page of the cases lists
     # no other module's ops.
     modules = case_modules(kf)
     assert len(modules) > 1 and kf.MCP_MODULE not in modules
-    needs: dict[str, list[str]] = {}
-    for name in modules:
-        found = load_example(name).NEEDS
-        # One row per op on the page: two modules that send an op name the same fields.
-        for op, fields in found.items():
-            assert sorted(needs.get(op, fields)) == sorted(fields), (name, op)
-        needs.update(found)
+    # One table per module, the cases first and then their opt-in stages: two modules
+    # can send different fields of one op, so each table is read against its module.
+    tables = [fields_of(rows) for rows in surface_tables(PAGES[1].read_text())]
     # `namespace` is the collection's name, which every call sends as its identity.
-    sent = {op: sorted(fields) for op, fields in needs.items()}
-    assert {op: [f for f in fields if f != "namespace"] for op, fields in listed.items()} == sent
+    listed = [
+        {op: [f for f in fields if f != "namespace"] for op, fields in table.items()}
+        for table in tables
+    ]
+    sent = [
+        {op: sorted(fields) for op, fields in load_example(name).NEEDS.items()} for name in modules
+    ]
+    assert listed == sent
 
 
 def test_the_guide_lists_every_op_of_the_mcp_stage_with_the_fields_it_sends() -> None:
