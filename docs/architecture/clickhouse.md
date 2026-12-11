@@ -404,10 +404,10 @@ sort key. Every reader of `loom.chunks` takes the test from
 
 - **Unscoped**, `LIVE_CHUNK_SQL_ALL`: the subquery reads every retired ingestion. Three
   statements use it, each of which reads many namespaces at once: the erasure census
-  (`server/erasure/store/census.py`), the orphan-graph statement of the erasure health
-  check (`server/erasure/store/health.py`) and the state probe's invariant census
-  (`server/observability/otel_probes.py`, handed the text by `server/wiring.py`), which
-  reads the chunks of one slice of orgs a pass.
+  (`server/erasure/store/census.py`), the orphan-graph statement of the erasure health check
+  (`server/erasure/store/health.py`) and the integrity census
+  (`server/observability/integrity_census.py`, handed the text by `server/wiring.py`), which
+  reads the chunks of one org's range of namespaces a step.
   `tests/unit/test_live_chunk_scope.py` fails when another module of the server uses it.
 
 ## Partitioning and TTL

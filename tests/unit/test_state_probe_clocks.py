@@ -3,7 +3,6 @@ whole-table readings ride along from a slow one."""
 
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +45,7 @@ def test_fast_probe_merges_the_cached_invariants(monkeypatch: pytest.MonkeyPatch
     out = otel_probes._probe_state()
     # The mutation level rides the census clock too.
     assert out["mutations_pending"] == 2
-    assert out["vectors_total"] == 643122 and out["usearch_adds_total"] == 1764375
+    assert out["vectors_stored_rows"] == 643122 and out["usearch_adds_total"] == 1764375
     # The vector table's patch-part count rides the fast probe.
     assert out["memory_embeddings_patch_parts"] == 5
     # The audit verifier's oldest open window rides the one statement.
@@ -55,6 +54,9 @@ def test_fast_probe_merges_the_cached_invariants(monkeypatch: pytest.MonkeyPatch
     assert "startsWith(name, 'patch')" in fast.queries[0]
     assert out["embed_pending"] == 3 and out["orphan_vectors"] == 1
     sql = fast.queries[0]
+    # Every process runs it twice a minute: it counts no table, and reads the vector
+    # table's rows from its parts' metadata.
+    assert "FROM loom.memory_embeddings" not in sql and "sumIf(rows," in sql
     # The fast statement carries none of the whole-table readings…
     for whole_table in (
         "AS embed_pending",
@@ -68,103 +70,56 @@ def test_fast_probe_merges_the_cached_invariants(monkeypatch: pytest.MonkeyPatch
     assert "position(query" not in sql
 
 
-def test_invariants_refresh_once_per_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_census_levels_refresh_once_per_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.observability import integrity_census
     from server.settings import settings
+    from server.workers import leader
 
     calls: list[int] = []
 
-    def _probe() -> dict[str, Any]:
+    def _levels() -> dict[str, Any]:
         calls.append(1)
-        return {"embed_pending": len(calls), "divergent_entities": 0, "orphan_vectors": 0}
+        return {"mutations_pending": len(calls)}
 
-    monkeypatch.setattr(otel_probes, "_probe_invariants", _probe)
+    monkeypatch.setattr(otel_probes, "_probe_levels", _levels)
+    monkeypatch.setattr(otel_probes, "_probe_client", lambda: None)
+    monkeypatch.setattr(integrity_census, "step_when_due", lambda _client: None)
     monkeypatch.setattr(settings, "otel_invariants_probe_s", 900)
-    monkeypatch.setattr(otel_probes, "_INVARIANTS_CACHE", {"at": 0.0, "value": None})
-    monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation(full={}))
+    monkeypatch.setattr(otel_probes, "_LEVELS_CACHE", {"at": 0.0, "value": None})
     # The census is read where the supervisor lease is held.
-    from server.workers import leader
-
     monkeypatch.setattr(leader, "_CURRENT", _lease(True))
     clock = {"t": 1000.0}
     monkeypatch.setattr(otel_probes.time, "monotonic", lambda: clock["t"])
 
-    assert otel_probes._probe_invariants_cached()["embed_pending"] == 1
+    assert otel_probes._probe_invariants_cached()["mutations_pending"] == 1
     clock["t"] += 100
-    assert otel_probes._probe_invariants_cached()["embed_pending"] == 1  # within the TTL: cached
+    assert otel_probes._probe_invariants_cached()["mutations_pending"] == 1  # cached
     clock["t"] += 900
-    assert otel_probes._probe_invariants_cached()["embed_pending"] == 2  # TTL lapsed: refreshed
+    assert otel_probes._probe_invariants_cached()["mutations_pending"] == 2  # TTL lapsed
     assert len(calls) == 2
 
 
-def test_a_first_rotation_runs_a_pass_at_every_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.settings import settings
-    from server.workers import leader
-
-    passes: list[int] = []
-
-    def _probe() -> dict[str, Any]:
-        passes.append(1)
-        if len(passes) == 3:  # the third pass reaches the last org
-            otel_probes._ROTATION.full = {"orphan_vectors": 0}
-        return {"mutations_pending": len(passes)}
-
-    monkeypatch.setattr(otel_probes, "_probe_invariants", _probe)
-    monkeypatch.setattr(settings, "otel_invariants_probe_s", 900)
-    monkeypatch.setattr(otel_probes, "_INVARIANTS_CACHE", {"at": 0.0, "value": None})
-    monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation())
-    monkeypatch.setattr(leader, "_CURRENT", _lease(True))
-    clock = {"t": 1000.0}
-    monkeypatch.setattr(otel_probes.time, "monotonic", lambda: clock["t"])
-
-    # No census count is exported until the first rotation is whole, so its passes run
-    # back to back, one per refresh; then one per TTL.
-    for _ in range(4):
-        otel_probes._probe_invariants_cached()
-        clock["t"] += 30
-    assert len(passes) == 3
-    clock["t"] += 900
-    otel_probes._probe_invariants_cached()
-    assert len(passes) == 4
-
-
-def test_invariants_statement_is_the_whole_table_half() -> None:
-    src = otel_probes._invariants_sql(bounded=False)
-    for key in (
-        "AS mutations_pending",
-        "AS embed_pending",
-        "AS divergent_entities",
-        "AS orphan_vectors",
-        "AS orphan_entity_vectors",
-        "AS orphan_graph_namespaces",
-        "AS live_ns_unregistered",
-        "AS live_rows_unregistered",
-        "AS dim0_with_vector",
-        "AS tombstone_status_drift",
-        "AS active_past_valid_to",
-        "AS high_with_embedding",
-    ):
-        assert key in src
-    assert "_probe_client()" in inspect.getsource(otel_probes._probe_invariants)
-    # One FINAL pass per table, each read once (no layer re-reads).
-    for table in ("memory", "memory_embeddings", "entity_vectors"):
-        assert src.count(f"FROM loom.{table} FINAL") == 1, table
-    assert "split_intersecting_parts_ranges_into_layers_final = 0" in src
+def test_the_levels_statement_reads_no_data_table() -> None:
+    sql = otel_probes._LEVELS_SQL
+    assert "AS mutations_pending" in sql and "AS graph_facts_unlinked" in sql
+    assert "FROM system.mutations" in sql and "worker = 'graph_relink'" in sql
+    assert "FROM loom.memory" not in sql
 
 
 def test_census_clocks_default_to_an_hour() -> None:
+    from server.observability import integrity_census
     from server.settings.catalog import ObservabilitySettings
 
     fields = ObservabilitySettings.model_fields
     assert fields["otel_invariants_probe_s"].default == 3600
+    assert fields["otel_invariants_step_s"].default == 30
+    assert fields["otel_invariants_namespaces_per_step"].default == 500
     # Under FINAL the length() -> size-subcolumn rewrite does not happen: the
-    # censuses name the subcolumn, or they read every vector and every value.
-    assert "embedding.size0" in otel_probes._invariants_sql(bounded=False)
-    assert "length(embedding) >" not in otel_probes._invariants_sql(bounded=False)
+    # census names the subcolumn, or it reads every vector and every value.
+    sql = integrity_census.slice_sql("")
+    assert "embedding.size0" in sql and "length(embedding) >" not in sql
+    assert "split_intersecting_parts_ranges_into_layers_final = 0" in sql
     assert fields["otel_census_scope"].default == "leader"
-    # The invariant SQL still sits after the fast statement's last level so the
-    # integrity tests' source slices keep covering both joins.
-    text = OTEL.read_text()
-    assert text.index("AS mutations_pending") < text.index("AS divergent_entities")
 
 
 # A whole-table census is read by the process that holds the
@@ -178,16 +133,18 @@ def _lease(held: bool) -> Any:
 
 
 def test_census_probes_skip_where_the_lease_is_not_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.observability import integrity_census
     from server.settings import settings
     from server.workers import leader
 
     monkeypatch.setattr(settings, "otel_census_scope", "leader")
     calls: list[str] = []
     monkeypatch.setattr(
-        otel_probes, "_probe_invariants", lambda: calls.append("inv") or {"orphan_vectors": 0}
+        otel_probes, "_probe_levels", lambda: calls.append("inv") or {"mutations_pending": 0}
     )
-    monkeypatch.setattr(otel_probes, "_INVARIANTS_CACHE", {"at": 0.0, "value": None})
-    monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation())
+    monkeypatch.setattr(otel_probes, "_probe_client", lambda: None)
+    monkeypatch.setattr(integrity_census, "step_when_due", lambda _client: None)
+    monkeypatch.setattr(otel_probes, "_LEVELS_CACHE", {"at": 0.0, "value": None})
 
     def _code() -> dict[str, Any]:
         calls.append("code")
@@ -205,17 +162,16 @@ def test_census_probes_skip_where_the_lease_is_not_held(monkeypatch: pytest.Monk
     assert calls == []
     # The lease holder reads the census.
     monkeypatch.setattr(leader, "_CURRENT", _lease(True))
-    assert otel_probes._probe_invariants_cached() == {"orphan_vectors": 0}
+    assert otel_probes._probe_invariants_cached() == {"mutations_pending": 0}
     assert wrapped() == {"symbols": []}
     assert calls == ["inv", "code"]
-    # Losing the lease drops the cached reading and the rotation in progress, so a later
-    # lease starts a fresh rotation instead of exporting the old one.
-    otel_probes._ROTATION.start = "m"
-    otel_probes._ROTATION.so_far = {"orphan_vectors": 1}
+    # Losing the lease drops the cached levels and what the process held of the walk,
+    # so a later lease reads the walk from its stored row.
+    integrity_census._HELD.text = "held"
     monkeypatch.setattr(leader, "_CURRENT", _lease(False))
     assert otel_probes._probe_invariants_cached() == {}
-    assert otel_probes._INVARIANTS_CACHE["value"] is None
-    assert otel_probes._ROTATION == otel_probes._Rotation()
+    assert otel_probes._LEVELS_CACHE["value"] is None
+    assert integrity_census._HELD == integrity_census._Held()
 
 
 def test_census_scope_process_keeps_every_process_reading(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -406,98 +362,3 @@ def test_the_audit_verify_lag_reads_the_durable_progress(monkeypatch: pytest.Mon
         metrics_gauges._audit_verify_lag_reading(_Cache({"audit_verify_open_since": since}))(None)
         == []
     )
-
-
-class _SliceClient:
-    """Answers the slice-end statement from a registry of org names and every census
-    statement with one org's worth of readings, recording the bounds of each pass.
-    `backlog` maps an org to its embed backlog; the census reports the slice's orgs."""
-
-    def __init__(self, registry: list[str], backlog: dict[str, int] | None = None) -> None:
-        self.registry = sorted(registry)
-        self.backlog = backlog if backlog is not None else {"a": 1}
-        self.passes: list[tuple[str, str | None]] = []
-
-    def query(self, sql: str, parameters: dict[str, Any]) -> _Rows:
-        if sql is otel_probes._SLICE_END_SQL:
-            after = [o for o in self.registry if o >= parameters["start"]]
-            orgs = parameters["orgs"]
-            return _Rows([(after[orgs],)] if orgs < len(after) else [])
-        self.passes.append((parameters["start"], parameters.get("end")))
-        assert ("org < {end:String}" in sql) == ("end" in parameters)
-        start, end = parameters["start"], parameters.get("end")
-        pending = {o: n for o, n in self.backlog.items() if o >= start and (end is None or o < end)}
-        # mutations_pending and graph_facts_unlinked carry the pass number.
-        n = len(self.passes)
-        return _Rows([(n, pending, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, n)])
-
-
-def test_a_census_pass_reads_one_slice_and_exports_full_rotations(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.settings import settings
-
-    client = _SliceClient(["a", "b", "c", "d", "e"], {"a": 1, "c": 1, "e": 1})
-    monkeypatch.setattr(otel_probes, "_probe_client", lambda: client)
-    monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation())
-    monkeypatch.setattr(settings, "otel_invariants_orgs_per_pass", 2)
-
-    # Each pass reads two registered orgs from its start, up to the next registered one;
-    # the levels read on every pass, the per-org counts only once a rotation is whole.
-    assert otel_probes._probe_invariants() == {"mutations_pending": 1, "graph_facts_unlinked": 1}
-    out = otel_probes._probe_invariants()
-    assert out == {"mutations_pending": 2, "graph_facts_unlinked": 2}
-    out = otel_probes._probe_invariants()
-    assert client.passes == [("", "c"), ("c", "e"), ("e", None)]
-    assert out["embed_pending"] == 3 and out["orphan_vectors"] == 6
-    assert out["mutations_pending"] == 3 and out["divergent_entities"] == 0
-    # The next rotation starts over and exports the last whole one until it ends.
-    out = otel_probes._probe_invariants()
-    assert client.passes[-1] == ("", "c")
-    assert out["orphan_vectors"] == 6 and out["mutations_pending"] == 4
-
-
-def test_the_embed_backlog_follows_each_pass(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.settings import settings
-
-    client = _SliceClient(["a", "b", "c", "d"], {"a": 5, "b": 1, "c": 2})
-    monkeypatch.setattr(otel_probes, "_probe_client", lambda: client)
-    monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation())
-    monkeypatch.setattr(settings, "otel_invariants_orgs_per_pass", 2)
-    otel_probes._probe_invariants()
-    assert otel_probes._probe_invariants()["embed_pending"] == 8
-    # Org a drains and d's backlog grows: each pass replaces the counts of its own orgs,
-    # so the total moves with the pass that read them, not a rotation later.
-    client.backlog = {"b": 1, "c": 2, "d": 4}
-    assert otel_probes._probe_invariants()["embed_pending"] == 3
-    assert otel_probes._probe_invariants()["embed_pending"] == 7
-    assert otel_probes._ROTATION.pending == {"b": 1, "c": 2, "d": 4}
-
-
-def test_a_census_pass_with_no_slice_reads_every_org(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.settings import settings
-
-    client = _SliceClient(["a", "b", "c"])
-    monkeypatch.setattr(otel_probes, "_probe_client", lambda: client)
-    monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation())
-    # 0 orgs per pass, or fewer registered orgs than a slice holds: one pass is a rotation.
-    monkeypatch.setattr(settings, "otel_invariants_orgs_per_pass", 0)
-    assert otel_probes._probe_invariants()["embed_pending"] == 1
-    monkeypatch.setattr(settings, "otel_invariants_orgs_per_pass", 5)
-    assert otel_probes._probe_invariants()["embed_pending"] == 1
-    assert client.passes == [("", None), ("", None)]
-
-
-def test_every_census_table_read_is_bounded_by_the_slice() -> None:
-    bounded = otel_probes._invariants_sql(bounded=True)
-    for table in (
-        "memory FINAL",
-        "memory_embeddings FINAL",
-        "entity_vectors FINAL",
-        "entity_edges",
-        "namespaces",
-        "chunks",
-    ):
-        read = bounded.split(f"FROM loom.{table}", 1)[1].lstrip()
-        assert read.startswith("WHERE org >= {start:String} AND org < {end:String}"), table
-    assert "org < {end:String}" not in otel_probes._invariants_sql(bounded=False)

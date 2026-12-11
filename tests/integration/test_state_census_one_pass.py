@@ -1,17 +1,16 @@
-"""The one-pass state census equals the per-invariant statements.
+"""A finished walk of the integrity census equals the per-invariant statements.
 
-`_invariants_sql()` computes every invariant from one FINAL pass over
-memory, memory_embeddings and entity_vectors. The CLIs (`integrity-repair`,
-`erasure-re-verify`, the namespace census) still run one statement per
-invariant. This test seeds copies of the nine tables with multi-version keys,
-tombstones, versions in different partitions, vectors without memories,
-memories without vectors, memories that never get a vector (episodic, profile,
-`high`), reordered and diverging entities, graph-only and chunk-only
-namespaces, then runs both shapes against the copies and asserts
-every count is equal (and non-zero, so no count passes by reading 0 on both
-sides). The probe reads one slice of orgs per pass; the sums of a full rotation
-are what it compares. Merges are stopped on the copies so the versions stay unmerged
-(best-effort: a role without the grant still compares, on merged parts).
+The census walks each org's memory keys a slice at a time and then its namespaces
+(`server/observability/integrity_census.py`). The CLIs (`integrity-repair`,
+`erasure-re-verify`, the namespace census) run one statement per invariant over every
+org. This test seeds copies of the tables with multi-version keys, tombstones, versions
+in different partitions, vectors without memories, memories without vectors, memories
+that never get a vector (episodic, profile, `high`), reordered and diverging entities,
+graph-only and chunk-only namespaces, an org with entity edges and no memory and an org
+holding only vectors, then walks the copies to the end and asserts every total equals
+its statement (and is non-zero, so no count passes by reading 0 on both sides). Merges
+are stopped on the copies so the versions stay unmerged (best-effort: a role without the
+grant still compares, on merged parts).
 """
 
 from __future__ import annotations
@@ -34,17 +33,16 @@ from server.settings import settings  # noqa: E402
 TABLES = (
     "memory",
     "memory_embeddings",
-    "entity_vectors",
     "entity_edges",
     "chunks",
     "chunk_supersessions",
     "namespaces",
+    "worker_status",
 )
 COUNTS = (
     "embed_pending",
     "divergent_entities",
     "orphan_vectors",
-    "orphan_entity_vectors",
     "orphan_graph_namespaces",
     "live_ns_unregistered",
     "live_rows_unregistered",
@@ -59,7 +57,7 @@ def _reference_sql() -> str:
     """One statement per invariant: the shared CLI statements plus the three
     memory <-> vector joins spelled inline. `{unembedded:Array(String)}` is the
     memory types that never get a vector."""
-    from server.erasure.store.health import ORPHAN_ENTITY_VECTORS_SQL, ORPHAN_GRAPH_NAMESPACES_SQL
+    from server.erasure.store.health import ORPHAN_GRAPH_NAMESPACES_SQL
     from server.identity.store.namespace_census import UNREGISTERED_LIVE_SQL
     from server.memory.store.integrity import (
         ACTIVE_PAST_VALID_TO_SQL,
@@ -95,7 +93,6 @@ def _reference_sql() -> str:
                       WHERE tombstoned_at IS NULL AND embedding_dim > 0) AS e
                 LEFT ANTI JOIN (SELECT {cols} FROM loom.memory FINAL
                                 WHERE tombstoned_at IS NULL) AS m ON {on})) AS orphan_vectors,
-            (SELECT count() FROM ({ORPHAN_ENTITY_VECTORS_SQL})) AS orphan_entity_vectors,
             (SELECT count() FROM ({ORPHAN_GRAPH_NAMESPACES_SQL})) AS orphan_graph_namespaces,
             (SELECT count() FROM ({UNREGISTERED_LIVE_SQL})) AS live_ns_unregistered,
             (SELECT ifNull(sum(live_rows), 0) FROM ({UNREGISTERED_LIVE_SQL}))
@@ -121,7 +118,6 @@ def _seed(ch: Any, prefix: str, rnd: random.Random) -> None:
     width = settings.embedding_dim  # a coded column takes this length only
     mem: list[list[Any]] = []
     emb: list[list[Any]] = []
-    ev: list[list[Any]] = []
     for org in ("o1", "o2"):
         for ns in ("ns0", "ns1", "ns2", "ns3"):
             for agent in ("a1", "a2"):
@@ -183,22 +179,12 @@ def _seed(ch: Any, prefix: str, rnd: random.Random) -> None:
                                             e,
                                         ]
                                     )
-                            if rnd.random() < 0.3:
-                                ev.append(
-                                    [
-                                        org,
-                                        ns,
-                                        agent,
-                                        user,
-                                        rnd.choice(ents),
-                                        f"k{k}",
-                                        now,
-                                        now if rnd.random() < 0.2 else None,
-                                        [0.0] * width,
-                                    ]
-                                )
-    for i in range(20):
-        ev.append(["o1", "ns1", "a9", "u9", "alpha", f"gone{i}", now, None, [0.0] * width])
+    # An org holding only vectors: its memory is gone, an orphan for each live vector.
+    for k in range(3):
+        emb.append(
+            ["o4", "ns0", "a1", "u1", "", f"k{k}", "private", "x", "m1", width, [0.5] * width]
+            + [[0.0] * width, None, now, 100, []]
+        )
     mem_cols = [
         "org", "namespace", "agent", "user_id", "session_id", "memory_key", "value", "version",
         "tombstoned_at", "created_at", "status", "valid_to", "sensitivity", "entities",
@@ -210,16 +196,11 @@ def _seed(ch: Any, prefix: str, rnd: random.Random) -> None:
         "memory_key_embedding", "tombstoned_at",
         "created_at", "version", "entities",
     ]  # fmt: skip
-    ev_cols = [
-        "org", "namespace", "agent", "user_id", "entity_text", "memory_key", "created_at",
-        "tombstoned_at", "entity_embedding",
-    ]  # fmt: skip
     # Several inserts per table: several parts, versions of one key split across them.
     for rows, table, cols in ((mem, "memory", mem_cols), (emb, "memory_embeddings", emb_cols)):
         rnd.shuffle(rows)
         for i in range(0, len(rows), 150):
             ch.insert(f"loom.{prefix}{table}", rows[i : i + 150], column_names=cols)
-    ch.insert(f"loom.{prefix}entity_vectors", ev, column_names=ev_cols)
     edges = [
         [org, ns, "alpha", "beta", 1, now]
         for org in ("o1", "o2", "o3")
@@ -276,28 +257,63 @@ def _row(ch: Any, sql: str, params: dict[str, Any] | None = None) -> dict[str, i
 
 
 class _Copies:
-    """The probe client's shape, reading the seeded copies of the census tables."""
+    """The probe client's shape, reading and writing the seeded copies of the census
+    tables, and keeping each statement it sends."""
 
     def __init__(self, ch: Any, prefix: str) -> None:
         self.ch = ch
         self.prefix = prefix
+        self.sent: list[tuple[str, dict[str, Any]]] = []
 
-    def query(self, sql: str, parameters: dict[str, Any]) -> Any:
+    def _send(self, method: str, sql: str, parameters: dict[str, Any]) -> Any:
         from server.observability.otel_probe_client import database_parameters
 
         params = {**database_parameters(), **parameters}
-        return self.ch.query(_retarget(sql, self.prefix), parameters=params)
+        sql = _retarget(sql, self.prefix)
+        self.sent.append((sql, params))
+        return getattr(self.ch, method)(sql, parameters=params)
+
+    def query(self, sql: str, parameters: dict[str, Any]) -> Any:
+        return self._send("query", sql, parameters)
+
+    def command(self, sql: str, parameters: dict[str, Any]) -> Any:
+        return self._send("command", sql, parameters)
 
 
-# One registered org per pass: the seed registers o1 and o2, so the rotation reads
-# [start, o2) and [o2, end); o3, which holds only graph rows and chunks and no registry
-# row, is read in the last slice. 0 reads every org in one pass.
-@pytest.mark.parametrize(("seed", "per_pass", "passes"), [(3, 1, 2), (17, 1, 2), (17, 0, 1)])
-def test_one_pass_census_equals_the_per_invariant_statements(
-    ch_client, monkeypatch, seed: int, per_pass: int, passes: int
+def _assert_pruned_by_org(ch: Any, sql: str, params: dict[str, Any]) -> None:
+    """Under EXPLAIN indexes = 1, every table the statement reads is pruned by its
+    primary key on the org."""
+    plan = [
+        str(r[0]) for r in ch.query(f"EXPLAIN indexes = 1 {sql}", parameters=params).result_rows
+    ]
+    keys = [i for i, line in enumerate(plan) if line.strip() == "PrimaryKey"]
+    assert keys, sql
+    for i in keys:
+        condition = next(line for line in plan[i:] if "Condition:" in line)
+        assert "(org in " in condition, (condition, sql)
+
+
+def _walk(copies: _Copies) -> dict[str, int]:
+    """Step a new walk until it ends; its totals."""
+    from server.observability import integrity_census
+
+    integrity_census.forget()
+    for _ in range(500):
+        walk = integrity_census.step(copies)
+        assert walk is not None
+        if walk.org is None and walk.last is not None:
+            return walk.last
+    raise AssertionError("the walk did not end")
+
+
+# A slice of one key, of seven, and one larger than any org; namespaces one or all a step.
+@pytest.mark.parametrize(
+    ("seed", "slice_rows", "namespaces"), [(3, 1, 1), (17, 7, 2), (17, 100_000, 500)]
+)
+def test_a_finished_census_walk_equals_the_per_invariant_statements(
+    ch_client, monkeypatch, seed: int, slice_rows: int, namespaces: int
 ) -> None:
     from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
-    from server.observability import otel_probes
 
     prefix = f"census_eq_{uuid.uuid4().hex[:8]}_"
     created: list[str] = []
@@ -305,6 +321,8 @@ def test_one_pass_census_equals_the_per_invariant_statements(
         for t in TABLES:
             ch_client.command(f"CREATE TABLE loom.{prefix}{t} AS loom.{t}")
             created.append(t)
+            if t == "worker_status":
+                continue  # the walk's own rows: one part a step
             try:
                 ch_client.command(f"SYSTEM STOP MERGES loom.{prefix}{t}")
             except Exception:  # noqa: BLE001 — no grant: compare on merged parts
@@ -316,16 +334,68 @@ def test_one_pass_census_equals_the_per_invariant_statements(
             {"unembedded": sorted(NON_SEARCHABLE_TYPES)},
         )
         copies = _Copies(ch_client, prefix)
-        monkeypatch.setattr(otel_probes, "_probe_client", lambda: copies)
-        monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation())
-        monkeypatch.setattr(settings, "otel_invariants_orgs_per_pass", per_pass)
-        # The per-org counts are exported once the rotation has read every org.
-        for _ in range(passes - 1):
-            assert not set(COUNTS) & set(otel_probes._probe_invariants())
-        got = otel_probes._probe_invariants()
-        assert otel_probes._ROTATION.start == ""
+        monkeypatch.setattr(settings, "repair_slice_rows", slice_rows)
+        monkeypatch.setattr(settings, "otel_invariants_namespaces_per_step", namespaces)
+        got = _walk(copies)
         assert {k: got[k] for k in COUNTS} == expected
         assert all(expected[k] != 0 for k in COUNTS), expected
+        # Every read of the three tables names the org, and the primary key prunes it.
+        reads = {
+            sql: params
+            for sql, params in copies.sent
+            if re.search(rf"FROM loom\.{prefix}(memory|memory_embeddings|entity_edges)\b", sql)
+        }
+        for sql, params in reads.items():
+            assert re.search(r"\borg (=|>) \{", sql), sql
+            if slice_rows == 7:
+                _assert_pruned_by_org(ch_client, sql, params)
+        if slice_rows != 7:
+            return
+        # A walk resumed from its stored row by another process ends with the same totals.
+        from server.observability import integrity_census
+
+        monkeypatch.setattr(settings, "otel_invariants_probe_s", 0)
+        integrity_census.forget()
+        walk = integrity_census.step(copies)
+        for i in range(500):
+            if walk is not None and walk.org is None:
+                break
+            if i % 3 == 0:
+                integrity_census.forget()  # a restart: the row is all it has
+            walk = integrity_census.step(copies)
+        assert walk is not None and walk.last == got
     finally:
         for t in created:
             ch_client.command(f"DROP TABLE IF EXISTS loom.{prefix}{t}")
+
+
+def test_the_fast_probe_reads_no_vector_row(ch_client, monkeypatch) -> None:
+    """loom.vectors.stored_rows comes from the parts' metadata: the fast statement reads
+    no row of loom.memory_embeddings, and counts what system.parts holds."""
+    from server.observability import otel_probes
+
+    tag = f"fast_probe_{uuid.uuid4().hex[:8]}"
+
+    class _Tagged:
+        def query(self, sql: str, **kwargs: Any) -> Any:
+            from server.observability.otel_probe_client import database_parameters
+
+            return ch_client.query(
+                sql, parameters=database_parameters(), settings={"log_comment": tag}
+            )
+
+    monkeypatch.setattr(otel_probes, "_probe_client", lambda: _Tagged())
+    monkeypatch.setattr(otel_probes, "_probe_invariants_cached", dict)
+    out = otel_probes._probe_state()
+    parts = ch_client.query(
+        "SELECT sum(rows) FROM system.parts WHERE database = 'loom' "
+        "AND table = 'memory_embeddings' AND active AND NOT startsWith(name, 'patch')"
+    ).result_rows[0][0]
+    assert out["vectors_stored_rows"] == int(parts or 0)
+    ch_client.command("SYSTEM FLUSH LOGS")
+    tables = ch_client.query(
+        "SELECT tables FROM system.query_log WHERE log_comment = {tag:String} "
+        "AND type = 'QueryFinish'",
+        parameters={"tag": tag},
+    ).result_rows
+    assert tables and not any("loom.memory_embeddings" in t for (ts,) in tables for t in ts)

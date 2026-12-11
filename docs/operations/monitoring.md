@@ -218,11 +218,10 @@ curl -s -XPOST http://localhost:7777/v1/memory.search -H "Authorization: Bearer 
 ```
 
 If the search abstains, check `loom.embed.pending` and the `providers` block of
-`/v1/health`: a row waiting for its vector is stored but not yet searchable. The gauge
-counts each org from the last census pass that read it, up to one
-[rotation](#integrity-invariants) ago, so it may not show the smoke test's row yet; the
-last `embedding_worker` pass in `/v1/admin/workers.status` shows what the embedder did
-just now.
+`/v1/health`: a row waiting for its vector is stored but not yet searchable. The gauge reads
+the backlog the last finished [census walk](#integrity-invariants) found, so it may not show
+the smoke test's row yet; the last `embedding_worker` pass in `/v1/admin/workers.status`
+shows what the embedder did just now.
 
 ## Worker status
 
@@ -267,7 +266,7 @@ deployment, since it depends on the embedder.
 | `/v1/health` HTTP status                                                                      | 503                                                                                                                                                                                                                                        | ClickHouse unreachable from this process                                                                                                                                                                                                                                                                                                                  | [troubleshooting](./troubleshooting.md#every-operation-fails-and-v1health-returns-503)                                                                                                                                                                                                                               |
 | `/v1/health` `status`                                                                         | `degraded` for 5 minutes                                                                                                                                                                                                                   | an `error` problem other than `code_tier_failing`                                                                                                                                                                                                                                                                                                         | read `problems[].fix`                                                                                                                                                                                                                                                                                                |
 | `loom.search.top_similarity` mean                                                             | below your baseline for 30 minutes                                                                                                                                                                                                         | retrieval got worse without failing (embedder change, fake fallback)                                                                                                                                                                                                                                                                                      | [troubleshooting](./troubleshooting.md#search-returns-arbitrary-results-or-extraction-writes-nothing)                                                                                                                                                                                                                |
-| `loom.embed.pending`                                                                          | above 100 for 15 minutes                                                                                                                                                                                                                   | memories not yet searchable; embedder throughput or quota                                                                                                                                                                                                                                                                                                 | provider state in `/v1/health` → `providers`; each org's count is from the last census pass that read it, up to one [rotation](#integrity-invariants) old                                                                                                                                                            |
+| `loom.embed.pending`                                                                          | above 100 for 15 minutes                                                                                                                                                                                                                   | memories not yet searchable; embedder throughput or quota                                                                                                                                                                                                                                                                                                 | provider state in `/v1/health` → `providers`; the count is the last finished [census walk](#integrity-invariants)'s                                                                                                                                                                                                  |
 | any `loom.integrity.*` but `graph_facts_unlinked`                                             | above 0                                                                                                                                                                                                                                    | a defect that already happened and will not drain ([below](#integrity-invariants))                                                                                                                                                                                                                                                                        | the repair column                                                                                                                                                                                                                                                                                                    |
 | `loom.worker.consecutive_failures`                                                            | ≥ 3                                                                                                                                                                                                                                        | a worker failing in a loop                                                                                                                                                                                                                                                                                                                                | [troubleshooting](./troubleshooting.md#a-worker-fails-every-pass)                                                                                                                                                                                                                                                    |
 | `loom.process.open_fds / loom.process.fd_limit`                                               | above 0.5                                                                                                                                                                                                                                  | a descriptor leak or too many connections                                                                                                                                                                                                                                                                                                                 | per-process series (the `service.instance.id` resource attribute)                                                                                                                                                                                                                                                    |
@@ -565,20 +564,36 @@ org whose own rate is the cause to another cell.
 
 Each of these gauges should read 0 forever, except `loom.integrity.graph_facts_unlinked`,
 which is what the last `graph_relink` pass linked and reads 0 on the pass after. The process
-holding the workers lease computes them in a rotation: every `LOOM_OTEL_INVARIANTS_PROBE_S`
-(3600 s) one pass reads the rows of the next `LOOM_OTEL_INVARIANTS_ORGS_PER_PASS` registered
-orgs (200), so at the defaults a rotation takes five hours for 1,000 orgs. Each gauge reads
-the sum of the last rotation that read every org, so an org's count can be up to two
-rotations old. `loom.embed.pending` is a backlog that drains, and it adds up each org's
-count from the last pass that read it, up to one rotation old. A process that takes the
-lease runs its first rotation a pass every 30 seconds and exports these gauges once that
-rotation is complete, except `graph_facts_unlinked`, which every pass reads.
+holding the workers lease reads them in a walk over every org, one step every
+`LOOM_OTEL_INVARIANTS_STEP_S` (30 s): a step reads one slice of `LOOM_REPAIR_SLICE_ROWS`
+memory keys (50,000) of one org, or, once the org's keys are read, a range of
+`LOOM_OTEL_INVARIANTS_NAMESPACES_PER_STEP` of its registered namespaces (500). Every
+statement fixes the org and bounds its range, so a step costs the same in a deployment of
+any size, and a walk takes about one step per slice: some 40 hours for 250 million memory
+rows. A new walk starts once `LOOM_OTEL_INVARIANTS_PROBE_S` (3600 s) has passed since the
+last one started, so a small deployment walks once an hour.
+
+Each gauge reads the greater of the last finished walk's count and the count of the walk in
+progress, so a breach shows on the step that finds it, and a repaired one leaves the gauge
+within two walks of the repair. `loom.embed.pending` is a backlog that drains, and it reads
+the last finished walk's count. `loom.integrity.census_walk_seconds` is how long the last
+walk took, which bounds how late a breach shows: within two walks, and the wait between
+them, of the write that made it. Until the first walk finishes, a gauge reads only a count
+above 0. The walk's place and counts are kept in `loom.worker_status` under
+`integrity_census` after every step (`/v1/admin/workers.status` lists it), so a restart, a
+deploy or a lease move goes on where it stopped. The census levels,
+`loom.ch.mutations_pending` and `graph_facts_unlinked`, are read whole every
+`LOOM_OTEL_INVARIANTS_PROBE_S`.
+
+No gauge counts entity vectors whose memory row is gone: no slice of the memory key holds an
+entity vector's memory. The `orphan_vector_reconcile` worker removes the entity vectors of
+every orphaned vector it repairs, and `loom erasure-re-verify --org ORG --orphan-graph` ends
+with their count over the deployment.
 
 | Metric                                                          | A non-zero value means                                                                                      | Repair                                             |
 | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
 | `loom.integrity.divergent_entities`                             | entities differ between `loom.memory` and `loom.memory_embeddings` for a memory                             | investigate the write path                         |
 | `loom.integrity.orphan_vectors`                                 | embedded vectors whose memory row is gone                                                                   | `orphan_vector_reconcile` worker                   |
-| `loom.integrity.orphan_entity_vectors`                          | entity vectors whose memory row is gone                                                                     | `orphan_vector_reconcile` worker                   |
 | `loom.integrity.orphan_graph_namespaces`                        | namespaces with entity edges but no live memory or knowledge                                                | `loom erasure-re-verify --orphan-graph --erase`    |
 | `loom.integrity.live_ns_unregistered`, `live_rows_unregistered` | live memory in namespaces with no `loom.namespaces` row                                                     | register the namespace, or `loom namespaces-adopt` |
 | `loom.integrity.dim0_with_vector`                               | rows with a vector but `embedding_dim = 0`, invisible to search                                             | `loom integrity-repair --apply`                    |

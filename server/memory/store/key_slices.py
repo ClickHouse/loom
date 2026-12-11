@@ -62,6 +62,11 @@ def slice_where(key_slice: KeySlice, params: dict[str, Any], *, alias: str = "")
     )
 
 
+def range_where(org: str, after: Key | None, upto: Key | None, params: dict[str, Any]) -> str:
+    """`slice_where` for the keys of `org` above `after` up to `upto`."""
+    return slice_where(KeySlice(org, after, upto), params)
+
+
 async def next_memory_org(
     after: str,
     *,
@@ -86,6 +91,31 @@ async def next_memory_org(
     return str(row["org"]) if row else None
 
 
+def slice_end_sql(
+    org: str,
+    after: Key | None,
+    rows: int,
+    params: dict[str, Any],
+    *,
+    namespace_filter: str | None = None,
+) -> str:
+    """The read of `slice_end`, its values added to `params`: for a caller that holds a
+    client of its own (the integrity census reads through the gauges' sync client)."""
+    params["skip"] = max(0, int(rows) - 1)
+    where = slice_where(KeySlice(org, after, None), params)
+    if namespace_filter is not None:
+        where += " AND namespace = {ns_filter:String}"
+        params["ns_filter"] = namespace_filter
+    columns = ", ".join(SLICE_COLUMNS)
+    return f"""
+        SELECT {columns}
+        FROM loom.memory
+        WHERE 1{where}
+        ORDER BY {columns}
+        LIMIT 1 OFFSET {{skip:UInt64}}
+        """
+
+
 async def slice_end(
     org: str,
     after: Key | None,
@@ -98,23 +128,21 @@ async def slice_end(
     None when the org has fewer, so the slice runs to its end. Without FINAL: a version
     not merged yet counts as a row, which only shortens the slice."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"skip": max(0, int(rows) - 1)}
-    where = slice_where(KeySlice(org, after, None), params)
-    if namespace_filter is not None:
-        where += " AND namespace = {ns_filter:String}"
-        params["ns_filter"] = namespace_filter
-    columns = ", ".join(SLICE_COLUMNS)
-    row = await ch.query_one(
-        f"""
-        SELECT {columns}
-        FROM loom.memory
-        WHERE 1{where}
-        ORDER BY {columns}
-        LIMIT 1 OFFSET {{skip:UInt64}}
-        """,
-        params=params,
-    )
+    params: dict[str, Any] = {}
+    sql = slice_end_sql(org, after, rows, params, namespace_filter=namespace_filter)
+    row = await ch.query_one(sql, params=params)
     return key_of(row) if row else None
+
+
+def agent_keys_through_sql(org: str, after: Key | None, upto: Key, params: dict[str, Any]) -> str:
+    """The read of `agent_keys_through`, its values added to `params`."""
+    params.update(agent_ns=upto[0], agent=upto[1])
+    where = slice_where(KeySlice(org, after, upto), params)
+    return f"""
+        SELECT uniqExact(user_id, session_id, memory_key) AS n
+        FROM loom.memory
+        WHERE namespace = {{agent_ns:String}} AND agent = {{agent:String}}{where}
+        """
 
 
 async def agent_keys_through(
@@ -124,17 +152,19 @@ async def agent_keys_through(
     `upto`: what a walk step that ends at `upto` adds to its count of the agent's keys
     passed. The read stays within the step's slice."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"agent_ns": upto[0], "agent": upto[1]}
-    where = slice_where(KeySlice(org, after, upto), params)
-    row = await ch.query_one(
-        f"""
-        SELECT uniqExact(user_id, session_id, memory_key) AS n
-        FROM loom.memory
-        WHERE namespace = {{agent_ns:String}} AND agent = {{agent:String}}{where}
-        """,
-        params=params,
-    )
+    params: dict[str, Any] = {}
+    row = await ch.query_one(agent_keys_through_sql(org, after, upto, params), params=params)
     return int(row["n"]) if row else 0
+
+
+# The agent's `passed`-th distinct key in key order ({skip} = passed - 1).
+AGENT_KEY_AT_SQL = """
+SELECT DISTINCT namespace, agent, user_id, session_id, memory_key
+FROM loom.memory
+WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String}
+ORDER BY user_id, session_id, memory_key
+LIMIT 1 OFFSET {skip:UInt64}
+"""
 
 
 async def agent_key_at(
@@ -145,13 +175,7 @@ async def agent_key_at(
     the agent's keys up to that one, once for each resume."""
     ch = ch or _default_client()
     row = await ch.query_one(
-        """
-        SELECT DISTINCT namespace, agent, user_id, session_id, memory_key
-        FROM loom.memory
-        WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String}
-        ORDER BY user_id, session_id, memory_key
-        LIMIT 1 OFFSET {skip:UInt64}
-        """,
+        AGENT_KEY_AT_SQL,
         params={"org": org, "ns": namespace, "agent": agent, "skip": int(passed) - 1},
     )
     return key_of(row) if row else None

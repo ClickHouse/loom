@@ -214,8 +214,8 @@ def test_the_search_legs_scope_the_subquery_by_model() -> None:
 
 
 def test_only_the_named_readers_use_the_unscoped_form() -> None:
-    """The erasure census, the erasure health statement and the state probe read every
-    namespace in one statement. Fails when another module imports the unscoped form,
+    """The erasure census, the erasure health statement and the integrity census read
+    every namespace in one statement. Fails when another module imports the unscoped form,
     reads it from the state inputs, or builds it from the private helper."""
     importers, readers, builders = set(), set(), set()
     for path in (ROOT / "server").rglob("*.py"):
@@ -233,7 +233,7 @@ def test_only_the_named_readers_use_the_unscoped_form() -> None:
         "server/erasure/store/health.py",
         "server/wiring.py",  # hands it to the state probe, which imports no domain
     }
-    assert readers == {"server/observability/otel_probes.py"}
+    assert readers == {"server/observability/integrity_census.py"}
     assert builders == {"server/knowledge/domain/live_chunks.py"}
     assert " WHERE " not in LIVE_CHUNK_SQL_ALL
 
