@@ -2755,6 +2755,89 @@ describe("a request for opinions on the Proposals tab", () => {
     expect(curatorStatus).toHaveBeenCalledTimes(3);
   });
 
+  describe("with a second page listed", () => {
+    const row = (n: number): MemoryProposal => ({ ...P, memory_id: `m${n}`, memory_key: `key_${n}` });
+    const lineAt = (key: string) =>
+      within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement).queryByTestId("proposal-opinion");
+    const idsOf = (call: number) => vi.mocked(curatorStatus).mock.calls[call][1].memoryIds;
+
+    /** Renders the panel over `first`, then appends `second` with Load more. */
+    async function twoPages(first: MemoryProposal[], second: MemoryProposal[]) {
+      listed = [...first, ...second];
+      vi.mocked(api.listProposals)
+        .mockResolvedValueOnce({ proposals: first, total: listed.length, next_cursor: "c1" })
+        .mockResolvedValueOnce({ proposals: second, total: second.length });
+      render(<ProposalsPanel />);
+      await screen.findByText(first[0].memory_key);
+      await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+      await screen.findByText(second[0].memory_key);
+    }
+
+    it("an open request is polled with one read, and the read that ends it reads every other page", async () => {
+      // Fails when a tick reads the opinions of every listed row while the request is open,
+      // or when the rows past the first read's 100 never get the opinions of a request that
+      // ended.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let state: CuratorRequest["state"] = "running";
+      vi.mocked(curatorStatus).mockImplementation(async (_scope, asked) => ({
+        opinions: {
+          items:
+            state === "done"
+              ? ["m1", "m101"]
+                  .filter((id) => asked.memoryIds?.includes(id))
+                  .map((id) => ({ ...opinion, memory_id: id }))
+              : [],
+          request: request({ state, asked: 2, answered: state === "done" ? 2 : 0 }),
+        },
+      }));
+      const first = Array.from({ length: 100 }, (_, n) => row(n + 1));
+      await twoPages(first, [row(101)]);
+      await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(2));
+      expect(stateLine()).toHaveTextContent("The model is reading 2 proposals.");
+
+      // A tick while the request runs: one read, of the first 100 rows.
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(3);
+      expect(idsOf(2)).toHaveLength(100);
+      expect(idsOf(2)?.[0]).toBe("m1");
+
+      // The read that says done is followed by one read for the rows after it.
+      state = "done";
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(5);
+      expect(idsOf(3)).toHaveLength(100);
+      expect(idsOf(4)).toEqual(["m101"]);
+      expect(stateLine()).toHaveTextContent("2 of 2 proposals got an opinion.");
+      expect(lineAt("key_1")).toHaveTextContent("Model opinion: Fits, the server says");
+      expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server says");
+      await pass(POLL_MS * 8);
+      expect(curatorStatus).toHaveBeenCalledTimes(5);
+      // 101 rows are drawn: more than the default time on a loaded machine.
+    }, 60_000);
+
+    it("the read for a page Load more added leaves the request line to the poll", async () => {
+      // Fails when a request that ended between two ticks is read as done from the appended
+      // page's read: the poll stops there, and the rows listed before it never get their
+      // opinions.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const done = request({ state: "done", asked: 2, answered: 2, calls: 2 });
+      vi.mocked(curatorStatus)
+        .mockResolvedValueOnce({ opinions: { items: [], request: request({ state: "running", asked: 2 }) } })
+        .mockResolvedValueOnce({ opinions: { items: [{ ...opinion, memory_id: "m3" }], request: done } })
+        .mockResolvedValue({ opinions: { items: [opinion, { ...opinion, memory_id: "m3" }], request: done } });
+      await twoPages([row(1), row(2)], [row(3)]);
+      await waitFor(() => expect(lineAt("key_3")).not.toBeNull());
+      expect(stateLine()).toHaveTextContent("The model is reading 2 proposals.");
+      expect(lineAt("key_1")).toBeNull();
+
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(3);
+      expect(idsOf(2)).toEqual(["m1", "m2", "m3"]);
+      expect(stateLine()).toHaveTextContent("2 of 2 proposals got an opinion.");
+      expect(lineAt("key_1")).not.toBeNull();
+    });
+  });
+
   it("a read that fails keeps the line, and Retry reads again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.mocked(curatorStatus)

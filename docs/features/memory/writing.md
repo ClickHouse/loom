@@ -1190,14 +1190,14 @@ The curator's worker serves the request at its next check. `loom curator status`
 the namespace's newest request on one line, and the **Proposals** tab shows its state
 until it ends ([a request for opinions](../../architecture/curator.md#a-request-for-opinions)):
 
-| State          | What it means                                                                                        |
-| -------------- | ---------------------------------------------------------------------------------------------------- |
-| `queued`       | The request is filed and no worker took it yet.                                                      |
-| `running`      | A worker took it and asks the model about each proposal.                                             |
-| `done`         | The worker closed it. Fewer opinions than proposals means the model work stopped early; it says why. |
-| `expired`      | No worker took it within 20 minutes, and none will. Ask again.                                       |
-| `abandoned`    | Its worker stopped or its model work failed before it finished, and it stored no opinion. Ask again. |
-| `mode_changed` | The namespace left `assist` mode before the request ran. Opinions are asked for in `assist` mode.    |
+| State          | What it means                                                                                                                           |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `queued`       | The request is filed and no worker took it yet.                                                                                         |
+| `running`      | A worker took it and asks the model about each proposal.                                                                                |
+| `done`         | The worker closed it. Fewer opinions than proposals means the model work stopped early; it says why.                                    |
+| `expired`      | No worker took it within 20 minutes, and none will. Ask again.                                                                          |
+| `abandoned`    | Its worker stopped or its model work failed before it finished, and it stored no opinion. Ask again.                                    |
+| `mode_changed` | The namespace left `assist` mode before a worker took the request or between two of its calls. Opinions are asked for in `assist` mode. |
 
 A request that expires or is abandoned twice points at the curator's worker, which an
 administrator of the deployment checks. A namespace holds one open request at a time.

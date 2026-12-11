@@ -45,7 +45,7 @@ import { ProposalChecks, requiredHold } from "./ProposalChecks";
 import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
 import { ProposalCitations, ReviewCitations, readCitations, type CitationRead } from "./ProposalCitations";
 import { OPINIONS_MAX, OPINIONS_OVER, ProposalOpinionsRequest } from "./ProposalOpinionsRequest";
-import { ProposalOpinionsState } from "./ProposalOpinionsState";
+import { counted, ProposalOpinionsState } from "./ProposalOpinionsState";
 import { ProposalSameText } from "./ProposalSameText";
 import { ProposalSourceRow } from "./ProposalSource";
 
@@ -127,9 +127,6 @@ function aloneReason(proposal: MemoryProposal, perKey: Map<string, number>): str
   if (proposal.sensitivity === "high") return SENSITIVE_ALONE;
   return (perKey.get(proposal.memory_key) ?? 0) > 1 ? SHARED_KEY : null;
 }
-
-/** "1 proposal", "37 proposals". */
-const counted = (n: number) => `${n.toLocaleString()} ${n === 1 ? "proposal" : "proposals"}`;
 
 /** Facts on trial (written with `proposed=true`) and how the runs that relied on each
  *  went: a row's key opens its review, which accepts it to serve it by default or rejects
@@ -229,7 +226,12 @@ export function ProposalsPanel() {
   // the last read failed. Counting up `opinionsRead` makes the read again.
   const [request, setRequest] = useState<{ row: CuratorRequest | null; unread: boolean }>(NO_REQUEST);
   const [opinionsRead, setOpinionsRead] = useState(0);
-  const readOpinions = (page: MemoryProposal[], signal: AbortSignal) => {
+  // Reads the opinions on `page`'s rows. The read that `leads` is the one the request line
+  // follows: no other sets it, so the line and the poll take no state from a read that
+  // left other rows without their opinions. Answers whether the rows after these wait for
+  // a later read: the request is queued or running, which stores no opinion before it
+  // ends, or the read did not answer.
+  const readOpinions = (page: MemoryProposal[], signal: AbortSignal, leads: boolean): Promise<boolean> => {
     const ids = page.map((p) => p.memory_id).slice(0, OPINION_IDS_MAX);
     // The page's rows take what this read answers; the rows of other pages keep theirs.
     const land = (read: Map<string, OpinionOnProposal>) =>
@@ -239,17 +241,20 @@ export function ProposalsPanel() {
         for (const [id, opinion] of read) next.set(id, opinion);
         return next;
       });
-    if (!readsOpinions || ids.length === 0) return;
-    curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
+    if (!readsOpinions || ids.length === 0) return Promise.resolve(true);
+    return curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
       .then((r) => {
-        if (signal.aborted) return;
+        if (signal.aborted) return true;
         land(opinionsByProposal(r));
-        setRequest({ row: r.opinions?.request ?? null, unread: false });
+        const row = r.opinions?.request ?? null;
+        if (leads) setRequest({ row, unread: false });
+        return row?.state === "queued" || row?.state === "running";
       })
       .catch(() => {
-        if (signal.aborted) return;
+        if (signal.aborted) return true;
         land(new Map());
-        setRequest((held) => ({ ...held, unread: true }));
+        if (leads) setRequest((held) => ({ ...held, unread: true }));
+        return true;
       });
   };
 
@@ -289,9 +294,10 @@ export function ProposalsPanel() {
     [identity.org, identity.namespace, reload, order],
   );
 
-  // The opinions of the first page, and of every row listed when the read is asked for
-  // again, so a request's opinions reach the rows Load more added. A first page with no
-  // row, and a role that reads none, hold no line and no request.
+  // The opinions of the first rows listed, in the one read an open request is polled
+  // with. Once that read finds no request queued or running, the rows after it are read
+  // too, so a request's opinions reach the rows Load more added. A first page with no row,
+  // and a role that reads none, hold no line and no request.
   useAbortableEffect(
     (signal) => {
       if (!readsOpinions || !firstPage?.length) {
@@ -299,8 +305,11 @@ export function ProposalsPanel() {
         return void setOpinions(new Map());
       }
       const all = rows ?? firstPage;
-      for (let at = 0; at < all.length; at += OPINION_IDS_MAX)
-        readOpinions(all.slice(at, at + OPINION_IDS_MAX), signal);
+      void readOpinions(all.slice(0, OPINION_IDS_MAX), signal, true).then((waits) => {
+        if (waits) return;
+        for (let at = OPINION_IDS_MAX; at < all.length; at += OPINION_IDS_MAX)
+          void readOpinions(all.slice(at, at + OPINION_IDS_MAX), signal, false);
+      });
     },
     [firstPage, readsOpinions, opinionsRead],
   );
@@ -340,7 +349,8 @@ export function ProposalsPanel() {
       // The queue ended: its count is the rows read.
       if (!r.next_cursor) setTotal(read);
       if (checksUnread(r.degraded)) setUnreadChecks(true);
-      readOpinions(r.proposals, ctl.signal);
+      // The request line stays with the poll's read, which names the rows before these.
+      void readOpinions(r.proposals, ctl.signal, false);
     } catch (e) {
       if (!ctl.signal.aborted) toastError("Couldn't load more proposals", e, { read: true });
     } finally {

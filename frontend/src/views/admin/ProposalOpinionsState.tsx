@@ -15,7 +15,8 @@ export const ENDED_SHOWN_MS = 60 * 60_000;
 const ASK_AGAIN = "Ask again; if it happens again, an administrator of the deployment checks the curator worker.";
 export const STATE_UNREAD = "The request's state could not be read.";
 
-const counted = (n: number) => `${n.toLocaleString()} ${n === 1 ? "proposal" : "proposals"}`;
+/** "1 proposal", "37 proposals". */
+export const counted = (n: number) => `${n.toLocaleString()} ${n === 1 ? "proposal" : "proposals"}`;
 
 /** What the tab says of a request in each state; null for a state it has no words for. */
 function lineOf(request: CuratorRequest): string | null {
@@ -36,7 +37,7 @@ function lineOf(request: CuratorRequest): string | null {
     case "abandoned":
       return `The request stopped before it finished. ${ASK_AGAIN}`;
     case "mode_changed":
-      return "The namespace left assist mode before the request ran. Opinions are asked for in assist mode.";
+      return "The namespace left assist mode before the request finished. Opinions are asked for in assist mode.";
     default:
       return null;
   }

@@ -88,7 +88,7 @@ describe("The state of a request for opinions", () => {
 
   it("mode changed says the namespace left assist mode", () => {
     expect(show(request({ state: "mode_changed" })).line().textContent).toBe(
-      "The namespace left assist mode before the request ran. Opinions are asked for in assist mode.",
+      "The namespace left assist mode before the request finished. Opinions are asked for in assist mode.",
     );
   });
 

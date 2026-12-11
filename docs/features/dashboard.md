@@ -1747,13 +1747,15 @@ filed it: when it was asked and that the curator starts at its next check, withi
 minutes; how many proposals the model is reading; how many of them got an opinion, with
 why when fewer did; that the request was not started within 20 minutes and was dropped,
 or stopped before it finished, with what to do; or that the namespace left `assist` mode
-before it ran. The line comes with the tab's read of the opinions. While the request is
-queued or running and the page is visible, the tab makes that read again every 15
-seconds, and once more when a request has been queued for 20 minutes; it reads no more
-once the request ended. The opinions appear on the rows with the read that says the
-request is done. A read that fails keeps the line, says that the state could not be read
-and offers **Retry**. A request that ended is shown for an hour after it was filed. A
-namespace with no request, an empty list and a role below admin show no line.
+before it finished. The line comes with the tab's read of the opinions on the first 100
+rows listed. While the request is queued or running and the page is visible, the tab
+makes that one read again every 15 seconds, and once more when a request has been queued
+for 20 minutes; it reads no more once the request ended. The opinions appear on the rows
+with the read that says the request is done, and on the rows listed after the first 100
+with the reads that follow it. A read that fails keeps the line, says that the state
+could not be read and offers **Retry**. A request that ended is shown for an hour after
+it was filed. A namespace with no request, an empty list and a role below admin show no
+line.
 
 The **Learnings** tab (`?tab=learnings`) shows a namespace admin each
 [answer the curator drafted](memory/writing.md#a-drafted-answer-to-a-repeated-question)

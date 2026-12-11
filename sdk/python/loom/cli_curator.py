@@ -363,6 +363,10 @@ def _refusal(e: LoomError) -> str:
     detail = e.detail
     if e.status != 409:
         return ""
+    if detail.get("gate") == "mode":
+        # The gate's title says the mode is on, which it is in `findings`; the server's
+        # message names the mode and the one opinions are asked for in.
+        return ""
     if detail.get("gate") and detail.get("title"):
         who = str(detail.get("changed_by") or "")
         return (

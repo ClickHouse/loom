@@ -489,7 +489,8 @@ sent: request curq-1799999940 is queued
 
 A request that cannot be filed says why before it ends with the server's refusal: the
 prerequisite that is not met and who can change it, or the request that is already
-queued or running in the namespace. `--json` prints the answer of
+queued or running in the namespace. For a namespace outside `assist` mode the server's
+refusal says so itself. `--json` prints the answer of
 `curator.opinions_request` ([filing a request](../architecture/curator.md#filing-a-request)).
 
 The curator's worker serves the request at its next check, within 5 minutes.

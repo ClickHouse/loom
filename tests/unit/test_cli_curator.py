@@ -1650,6 +1650,22 @@ def test_a_refusal_prints_its_reason(asker: _Asker, capsys: pytest.CaptureFixtur
     code, out, err = _opinions(capsys, "deploy-window", "--apply")
     assert (code, out) == (1, [])
     assert err.splitlines()[0] == f"a request is already running: {REQUEST_ID}"
+    # The mode gate's title says the mode is on, which it is in `findings`: the server's
+    # message names the mode, and the command adds no line to it.
+    not_assist = (
+        "the namespace's curator mode is `findings`; opinions are asked for in `assist` "
+        "mode, which a namespace admin sets"
+    )
+    asker.refusal = {
+        "code": "PRECONDITION_FAILED",
+        "message": not_assist,
+        "gate": "mode",
+        "title": "The namespace's curator mode is on",
+        "changed_by": "namespace_admin",
+    }
+    code, out, err = _opinions(capsys, "deploy-window", "--apply")
+    assert (code, out) == (1, [])
+    assert err == f"loom curator: [PRECONDITION_FAILED] {not_assist}\n"
     # A refusal that names neither prints the dispatcher's line alone.
     asker.refusal = {"code": "PRECONDITION_FAILED", "message": "refused"}
     code, _, err = _opinions(capsys, "deploy-window")
