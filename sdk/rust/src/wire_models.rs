@@ -860,6 +860,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.source.worker_capabilities",
+        true,
+        true,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.source.worker_resources",
         true,
         false,
@@ -36647,6 +36654,187 @@ impl KnowledgeSourceWorkerAssignInput {
     ) -> Result<crate::CallResult<KnowledgeSourceWorkerAssignOutput>, crate::CallFailure> {
         client
             .call("knowledge.source.worker_assign", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerCapabilitiesOutputStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "reconnect")]
+    Reconnect,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "overloaded")]
+    Overloaded,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerCapabilitiesOutputListing {
+    #[serde(rename = "supported")]
+    Supported,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerCapabilitiesOutputSearch {
+    #[serde(rename = "supported")]
+    Supported,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerCapabilitiesOutputRevisions {
+    #[serde(rename = "supported")]
+    Supported,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerCapabilitiesOutputRemovalEvidence {
+    #[serde(rename = "supported")]
+    Supported,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerCapabilitiesOutputSubscriptions {
+    #[serde(rename = "supported")]
+    Supported,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerCapabilitiesOutputListChanges {
+    #[serde(rename = "supported")]
+    Supported,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerCapabilitiesOutputCompleteEnumeration {
+    #[serde(rename = "supported")]
+    Supported,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerCapabilitiesOutputDocumentPermissions {
+    #[serde(rename = "supported")]
+    Supported,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerCapabilitiesOutput {
+    pub status: WorkerCapabilitiesOutputStatus,
+    #[serde(default = "default_worker_capabilities_output_listing")]
+    pub listing: Option<WorkerCapabilitiesOutputListing>,
+    #[serde(default = "default_worker_capabilities_output_search")]
+    pub search: Option<WorkerCapabilitiesOutputSearch>,
+    #[serde(default = "default_worker_capabilities_output_revisions")]
+    pub revisions: Option<WorkerCapabilitiesOutputRevisions>,
+    #[serde(default = "default_worker_capabilities_output_removal_evidence")]
+    pub removal_evidence: Option<WorkerCapabilitiesOutputRemovalEvidence>,
+    #[serde(default = "default_worker_capabilities_output_subscriptions")]
+    pub subscriptions: Option<WorkerCapabilitiesOutputSubscriptions>,
+    #[serde(default = "default_worker_capabilities_output_list_changes")]
+    pub list_changes: Option<WorkerCapabilitiesOutputListChanges>,
+    #[serde(default = "default_worker_capabilities_output_complete_enumeration")]
+    pub complete_enumeration: Option<WorkerCapabilitiesOutputCompleteEnumeration>,
+    #[serde(default = "default_worker_capabilities_output_document_permissions")]
+    pub document_permissions: Option<WorkerCapabilitiesOutputDocumentPermissions>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerCapabilitiesInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub worker_id: String,
+    pub profile_digest: String,
+    pub connection_id: String,
+}
+impl WorkerCapabilitiesInput {
+    pub fn new(
+        worker_id: impl Into<String>,
+        profile_digest: impl Into<String>,
+        connection_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            worker_id: worker_id.into(),
+            profile_digest: profile_digest.into(),
+            connection_id: connection_id.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<WorkerCapabilitiesOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker_capabilities", &self, options)
             .await
     }
 }
@@ -83587,6 +83775,35 @@ fn default_knowledge_source_worker_assign_output_created() -> bool {
 }
 fn default_knowledge_source_worker_assign_output_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_worker_capabilities_output_listing() -> Option<WorkerCapabilitiesOutputListing> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_capabilities_output_search() -> Option<WorkerCapabilitiesOutputSearch> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_capabilities_output_revisions() -> Option<WorkerCapabilitiesOutputRevisions> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_capabilities_output_removal_evidence(
+) -> Option<WorkerCapabilitiesOutputRemovalEvidence> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_capabilities_output_subscriptions(
+) -> Option<WorkerCapabilitiesOutputSubscriptions> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_capabilities_output_list_changes() -> Option<WorkerCapabilitiesOutputListChanges>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_capabilities_output_complete_enumeration(
+) -> Option<WorkerCapabilitiesOutputCompleteEnumeration> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_capabilities_output_document_permissions(
+) -> Option<WorkerCapabilitiesOutputDocumentPermissions> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_worker_disconnect_output_accounts() -> Integer {
     serde_json::from_str("0").expect("schema default")

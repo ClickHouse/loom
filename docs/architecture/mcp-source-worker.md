@@ -67,8 +67,9 @@ contract between the two. Running the worker is in its
 The worker contains no Loom server, database client or indexing code. It serves its
 routes on a private Unix socket behind a TLS proxy that admits only the Loom service:
 `POST /v1/live` returns the document, `POST /v1/check-access` returns its content
-digest and fetch time without the body, and `POST /v1/list` returns one page of the ids
-and titles an account sees. None of the three takes a query string or a body. When `enrollment` is on, which requires the enrollment key, `POST /v1/enroll`
+digest and fetch time without the body, `POST /v1/list` returns one page of the ids
+and titles an account sees, and `POST /v1/capabilities` returns what the server behind an
+account supports. None of the four takes a query string or a body. When `enrollment` is on, which requires the enrollment key, `POST /v1/enroll`
 returns a signed statement that a connection is provisioned; it takes exactly the body
 `{}` as `application/json` and no query string, and with `enrollment` off the worker
 does not serve it. When a profile carries an authorization block,
@@ -245,6 +246,18 @@ out without hiding the others. Returned content selects no tool, endpoint or ide
 The upstream's 403 to a listing call is a plain `denied`: the `upstream_access` reason
 is a verdict about one resource, and a listing names none.
 
+A capability read is the lightest read of the account, under the same record checks,
+credential, deadline and read slots. It sends `initialize`, and tool discovery where the
+profile maps a read tool or a search tool; it lists no resource, reads none and calls no
+tool. The worker answers eight words from what the server advertised and what the
+profile maps: `listing`, `search`, `revisions`, `subscriptions` and `list_changes` are
+`supported` or `unsupported`, `removal_evidence` and `document_permissions` are always
+`unsupported`, and `complete_enumeration` is `unknown` for a server that lists and
+`unsupported` for any other. A tool counts when its name and schemas equal the reviewed
+mapping; its description, annotations and hints are not read. The
+[boundary page](mcp-source-worker-boundary.md#what-a-server-supports) has the rule for
+each word.
+
 A profile digest covers every parsed field and default, so a worker version that adds a
 profile field or changes a profile default, like a profile edit, can change a profile's
 digest. Each record and grant names one digest, so only the records of a profile whose
@@ -265,4 +278,5 @@ metadata, registers no client and calls no address a server names. It refreshes 
 an operator provisioned and none ahead of a read. It does not index,
 store or cache what it reads, and it does not log request or document content. A
 listing is held to the same rule: no page, cursor, query, id or title is stored,
-indexed or logged, and nothing is kept in memory between two calls.
+indexed or logged, and nothing is kept in memory between two calls. Neither is a
+capability answer: each call asks the server again.

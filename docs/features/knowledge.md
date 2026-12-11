@@ -641,6 +641,37 @@ one. A caller in a declared session sends the same fields to
 `knowledge.source.worker_resources`; who may call it and what it keeps are in
 [listing and search](../architecture/mcp-source-worker-boundary.md#listing-and-search).
 
+### Seeing what a worker account's server supports
+
+Anyone who reads the collection can ask what the server behind their own account
+supports before a source is registered: whether it lists its resources, whether the
+profile searches it, and whether it reports revisions or changes. Loom asks the source
+worker, which asks the server, and stores nothing.
+
+```bash
+loom knowledge source worker-capabilities --namespace handbook \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account>
+```
+
+Each line is a key and its word:
+
+```text
+listing: supported
+search: unsupported
+revisions: unsupported
+removal_evidence: unsupported
+subscriptions: supported
+list_changes: unsupported
+complete_enumeration: unknown
+document_permissions: unsupported
+```
+
+A word is `supported`, `unsupported` or `unknown`. `complete_enumeration` is never
+`supported`: a server that lists its resources may still leave some out, so it reads
+`unknown`. A caller in a declared session sends the same fields to
+`knowledge.source.worker_capabilities`; the rule for each word is in
+[what a server supports](../architecture/mcp-source-worker-boundary.md#what-a-server-supports).
+
 ### Changing a source worker's selection
 
 The owner of a source worker's registration changes which resources it holds and keeps

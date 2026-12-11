@@ -518,6 +518,64 @@ without the `upstream_access` reason, which is a verdict about one resource. The
 [source worker](mcp-source-worker.md#reads) page has the rules for rows, titles,
 cursors and `complete`.
 
+## What a server supports
+
+[`knowledge.source.worker_capabilities`](../reference/operations/knowledge.md#knowledgesourceworker_capabilities)
+answers what the server behind the caller's own account offers under its reviewed
+profile, as eight words, before anyone registers a source there. Its input is the five
+fields that name one account: the organization, the namespace, the worker, the profile
+digest and the connection. Each word is `supported`, `unsupported` or `unknown`:
+
+| Key                    | `supported` when                                                                         |
+| ---------------------- | ---------------------------------------------------------------------------------------- |
+| `listing`              | The server advertises resources and the profile reads by `resources/read`.               |
+| `search`               | The profile maps a search tool and the server lists that tool with the reviewed schemas. |
+| `revisions`            | The profile's read mapping names a revision field.                                       |
+| `removal_evidence`     | Never: no profile reports that a resource was removed.                                   |
+| `subscriptions`        | `listing` is supported and the server advertises resource subscriptions.                 |
+| `list_changes`         | `listing` is supported and the server advertises list change notifications.              |
+| `complete_enumeration` | Never: `unknown` where `listing` is supported, `unsupported` elsewhere.                  |
+| `document_permissions` | Never: a server reports no permissions of a document.                                    |
+
+`complete_enumeration` is `unknown` for a server that lists: its pages can each read
+`complete` and still be no proof of everything the account holds. Every key is null
+unless `status` is `ok`.
+
+**Who may call.** A viewer of the collection under their own sign-in, in a session that
+declared protection, with mirrored sources on, for their own account only. The checks,
+their order and their answers are those of a [listing](#listing-and-search): `denied`
+before the deployment, the approval or the account is read, `unavailable` without the
+collection's active approval with `live` among its modes, and `denied` alike for a
+connection that is missing, inactive, on another profile or another person's. The caller
+check and both reads run again after the worker's reply.
+
+**What Loom keeps.** Nothing: no document, source, account or cache row is written, and
+no Postgres connection is held while the worker answers. Two calls ask the server twice
+and can differ. The answer is facts about a server, not text of a private source, so it
+carries no `mirrored` mark; the ledger row of the call holds its status and none of the
+eight words.
+
+**Capacity.** A capability read takes one of the four slots a listing takes, so the two
+together hold at most four calls a worker and process, and a fifth in flight is
+`overloaded`. The source worker admits it under its own read limits. The operation draws
+on the namespace's knowledge read bucket.
+
+**What the grant binds.** The grant is a listing grant with the operation
+`capabilities`, no query and no cursor. The worker answers it only on
+`POST /v1/capabilities`, which refuses a `list` or `search` grant as `denied`, as the
+listing route refuses this one.
+
+**What crosses the boundary.** Towards the upstream: `initialize`, and tool discovery
+where the profile maps a read tool or a search tool. No resource is listed or read and
+no tool is called. A tool's description, annotations or hints change no word: a tool
+counts when its name and schemas equal the reviewed mapping. A mapped read tool that is
+absent or differs fails the call as `unsupported`, as it fails a read; a search tool
+that is absent or differs makes `search` `unsupported`. Towards Loom: the status, the
+request id and the eight words. Loom accepts exactly those keys within 4,096 bytes, bound
+to the grant by its request id, and a reply that claims `removal_evidence`,
+`document_permissions` or a `supported` `complete_enumeration`, or that leaves a key
+out or adds one, is `unsupported` as a whole.
+
 ## Account enrollment
 
 An authenticated owner selects an externally provisioned connection. Loom issues a short
@@ -950,9 +1008,13 @@ their accounts and links in every namespace, and one of the owner removes the re
 
 `loom knowledge source worker-profiles`, `worker-approve`, `worker-accounts`,
 `worker-enroll`, `worker-link`, `worker-unlink`, `worker-disconnect`, `worker-resources`,
-`worker-preview` and `worker-register` call these ten operations on a running server
-with the CLI's token, as an SDK caller does ([CLI reference](../reference/cli.md)). Each
-prints the answer as JSON and exits 1 when its `status` is not `ok`. `worker-resources
+`worker-capabilities`, `worker-preview` and `worker-register` call these eleven operations
+on a running server with the CLI's token, as an SDK caller does
+([CLI reference](../reference/cli.md)). Each
+prints the answer as JSON and exits 1 when its `status` is not `ok`. `worker-capabilities
+--namespace <ns> --worker-id <id> --profile-digest <digest> --connection-id <account>`
+prints [what the server supports](#what-a-server-supports) instead, one `key: word` line
+for each of the eight keys in a fixed order; `--json` prints the answer. `worker-resources
 --namespace <ns> --worker-id <id> --profile-digest <digest> --connection-id <account>`
 lists one page of the caller's own account, or searches it with `--query <text>`, and
 prints a line a resource instead: the id, a tab and the title, each control character

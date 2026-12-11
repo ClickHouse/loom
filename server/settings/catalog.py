@@ -7307,6 +7307,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # A few reads, then up to 5 s once for the namespace's lease and one insert.
     "knowledge.source.worker_assign": 1000,
     "knowledge.source.worker_approve": 400,
+    # One worker call under the live deadline.
+    "knowledge.source.worker_capabilities": 8000,
     # One transaction of up to 32 locked revocations, then the worker loop, which ends
     # after 10 s at most and far sooner on a worker that answers.
     "knowledge.source.worker_disconnect": 5000,

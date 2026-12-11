@@ -1,8 +1,9 @@
 """Source worker setup: for a collection administrator, the operator's provisioned
 profiles and the collection's approval of one; for a collection member, the approved
 profiles with their own account on each, linking that account, and linking it to a
-team worker source, and disconnecting it; for a collection writer, listing or searching
-that account's resources, and previewing and registering a worker source on it."""
+team worker source, reading what the server behind it supports, and disconnecting it;
+for a collection writer, listing or searching that account's resources, and previewing
+and registering a worker source on it."""
 
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -411,6 +412,84 @@ class WorkerResourcesOutput(BaseModel):
         description="Whether this page is the last the server offers and holds every row of"
         " it. It describes this page only: the pages read together may still not be"
         " everything the account holds.",
+    )
+
+
+class WorkerCapabilitiesInput(BaseModel):
+    """Read what the server behind the caller's own worker account supports; nothing is
+    stored."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: _ScopeName = Field(description="Organization that owns the collection.")
+    namespace: _ScopeName = Field(description="Collection the account is linked in.")
+    worker_id: UUID = Field(description="Worker of the approved profile.")
+    profile_digest: _ProfileDigest = Field(description="Digest of the approved profile.")
+    connection_id: UUID = Field(
+        description="Opaque ID of the caller's own worker account, as the accounts list names it."
+    )
+
+
+# What a server offers Loom on one point; `unknown` is a point no server can settle.
+_Support = Literal["supported", "unsupported", "unknown"]
+
+
+class WorkerCapabilitiesOutput(BaseModel):
+    status: Literal[
+        "ok", "denied", "reconnect", "unsupported", "overloaded", "timeout", "unavailable"
+    ] = Field(
+        description=(
+            "`ok` carries the eight words, each none otherwise; `denied`: the caller is not"
+            " a member of the collection in a session that declared protection, or the"
+            " connection is not the caller's own active account on that profile;"
+            " `reconnect`: the account must be connected again; `unsupported`: the server's"
+            " replies could not be read within the worker's limits, or its mapped read tool"
+            " is missing or changed; `overloaded` and `timeout` may be retried;"
+            " `unavailable`: the deployment, the approval or the worker cannot serve it"
+            " now." + NO_DECLARATION
+        )
+    )
+    listing: _Support | None = Field(
+        default=None,
+        description="`supported` when the server advertises resources and the profile reads"
+        " them by the protocol's own call, which is when `knowledge.source.worker_resources`"
+        " lists; `unsupported` otherwise.",
+    )
+    search: _Support | None = Field(
+        default=None,
+        description="`supported` when the profile maps a search tool and the server lists"
+        " that tool with the schemas the profile was approved with; `unsupported` otherwise.",
+    )
+    revisions: _Support | None = Field(
+        default=None,
+        description="`supported` when the profile's read mapping names a revision field;"
+        " `unsupported` otherwise, and Loom then tells a change by comparing content hashes.",
+    )
+    removal_evidence: _Support | None = Field(
+        default=None,
+        description="Always `unsupported`: the protocol gives no proof that a resource is"
+        " gone, so a stored copy is retired only when the server itself denies the read.",
+    )
+    subscriptions: _Support | None = Field(
+        default=None,
+        description="`supported` when the server advertises resource subscriptions and the"
+        " profile reads resources by the protocol's own call; `unsupported` otherwise.",
+    )
+    list_changes: _Support | None = Field(
+        default=None,
+        description="`supported` when the server advertises that it announces a changed"
+        " resource list and the profile reads resources by the protocol's own call;"
+        " `unsupported` otherwise.",
+    )
+    complete_enumeration: _Support | None = Field(
+        default=None,
+        description="`unknown` when `listing` is `supported`, since nothing in a listing"
+        " promises to be everything; `unsupported` when it is not; never `supported`.",
+    )
+    document_permissions: _Support | None = Field(
+        default=None,
+        description="Always `unsupported`: Loom cannot read who may see a document on the"
+        " server, which is why a copy stays with its owner.",
     )
 
 
