@@ -16,6 +16,8 @@ _DATA_NOUN = "\n".join(
         "00000005 04 n 01 service 0 000 | work done",
         "00000006 04 n 02 web_site 0 ox 0 000 | two words, and a word too short",
         "00000007 04 n 01 Kerala 0 000 | a name that does not end in s",
+        "00000008 18 n 01 Sessions 0 000 | a surname that is also a plural",
+        "00000009 04 n 02 session 0 mar 0 000 | the singulars of two names",
         "0000000a 04 n 0b a 0 b 0 c 0 d 0 e 0 f 0 g 0 h 0 i 0 j 0 eleven 0 000 | hex count",
     ]
 )
@@ -23,8 +25,16 @@ _DATA_NOUN = "\n".join(
 
 def test_lemmas_are_read_as_written_with_a_hex_word_count() -> None:
     lemmas = noun_lemmas(_DATA_NOUN)
-    assert lemmas[:6] == ["kit", "outfit", "Mars", "United_States", "U.S.", "Paris"]
-    assert lemmas[-1] == "eleven" and len(lemmas) == 10 + 11
+    assert [lemma for lemma, _ in lemmas[:6]] == [
+        "kit",
+        "outfit",
+        "Mars",
+        "United_States",
+        "U.S.",
+        "Paris",
+    ]
+    assert lemmas[2] == ("Mars", 15)
+    assert lemmas[-1] == ("eleven", 4) and len(lemmas) == 13 + 11
 
 
 def test_proper_nouns_ending_in_s_and_one_word_common_nouns_are_kept() -> None:
@@ -32,8 +42,9 @@ def test_proper_nouns_ending_in_s_and_one_word_common_nouns_are_kept() -> None:
     body = text[text.index("[proper]") :].splitlines()
     proper = body[1 : body.index("[common]")]
     common = body[body.index("[common]") + 1 :]
+    # "Mars", a place, stays beside its singular "mar"; "Sessions", a surname, does not.
     assert proper == ["mars", "paris", "u.s", "united states"]
-    assert common == ["eleven", "kit", "outfit", "service"]
+    assert common == ["eleven", "kit", "mar", "outfit", "service", "session"]
 
 
 def test_the_license_is_carried_as_comment_lines() -> None:

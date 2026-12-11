@@ -13,7 +13,10 @@ The file holds the WordNet license, then two sections, each sorted, every name i
 spelling of `graph_quality.entity_spelling` (lower case, folded, no leading article):
 
     [proper]  names WordNet writes with a capital (`Mars`, `United_States`) that end in "s".
-              The singular step never cuts one of them, nor a name that ends in one.
+              The singular step never cuts one of them, nor a name that ends in one. A
+              name that is also the plural of a common noun stays only as a place or a
+              natural object (`Wales`, `Mars`); `Sessions`, a surname, and `Numbers`, a
+              book, are left out, so `user sessions` and `phone numbers` are plurals.
     [common]  common nouns of one segment (`kit`, `service`). The singular step cuts a
               plural ending only when what is left is one of them.
 
@@ -33,14 +36,19 @@ if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
 from scripts.codegen.common import GeneratedFile  # noqa: E402
-from server.memory.domain.graph_quality import LEXICON_FILE, entity_spelling  # noqa: E402
+from server.memory.domain.graph_quality import (  # noqa: E402
+    _SEGMENT_ENDS,
+    LEXICON_FILE,
+    _settle,
+    entity_spelling,
+)
 
 COMMAND = "python scripts/codegen/entity_lexicon.py WordNet-3.0.tar.gz"
 ARCHIVE_SHA256 = "640db279c949a88f61f851dd54ebbb22d003f8b90b85267042ef85a3781d3a52"
 DATA_NOUN = "WordNet-3.0/dict/data.noun"
 LICENSE = "WordNet-3.0/LICENSE"
-# Where a segment of a canonical name ends (graph_quality._SEGMENT_ENDS).
-SEGMENT_ENDS = " ./_-:"
+# WordNet's lexicographer files of places and natural objects (noun.location, noun.object).
+PLACE_FILES = frozenset({15, 17})
 # The shortest word the singular step can leave ("tie" of "ties").
 MIN_SINGULAR_CHARS = 3
 
@@ -55,17 +63,18 @@ HEADER = f"""\
 """
 
 
-def noun_lemmas(data_noun: str) -> list[str]:
-    """Every lemma of `data.noun`, as written (`United_States`, `kit`), in file order.
+def noun_lemmas(data_noun: str) -> list[tuple[str, int]]:
+    """Every lemma of `data.noun`, as written (`United_States`, `kit`), with the number of
+    its synset's lexicographer file, in file order.
     Lines that start with a blank are the license header; a synset line is
     `offset lex_filenum ss_type w_cnt word lex_id [word lex_id ...] ...`, `w_cnt` in hex."""
-    out: list[str] = []
+    out: list[tuple[str, int]] = []
     for line in data_noun.splitlines():
         if not line or line.startswith(" "):
             continue
         fields = line.split(" ")
         count = int(fields[3], 16)
-        out.extend(fields[4 : 4 + 2 * count : 2])
+        out.extend((lemma, int(fields[1])) for lemma in fields[4 : 4 + 2 * count : 2])
     return out
 
 
@@ -77,17 +86,28 @@ def license_comment(license_text: str) -> str:
 
 def lexicon_text(data_noun: str, license_text: str) -> str:
     """The lexicon file for the WordNet noun database `data_noun`."""
-    proper: set[str] = set()
+    proper: dict[str, set[int]] = {}
     common: set[str] = set()
-    for lemma in noun_lemmas(data_noun):
+    for lemma, lex_file in noun_lemmas(data_noun):
         name = entity_spelling(lemma.replace("_", " "))
         if lemma[:1].isupper():
             if name.endswith("s"):
-                proper.add(name)
-        elif len(name) >= MIN_SINGULAR_CHARS and not any(c in name for c in SEGMENT_ENDS):
+                proper.setdefault(name, set()).add(lex_file)
+        elif len(name) >= MIN_SINGULAR_CHARS and not any(c in name for c in _SEGMENT_ENDS):
             common.add(name)
-    body = ["[proper]", *sorted(proper), "[common]", *sorted(common)]
+    names = sorted(
+        name
+        for name, files in proper.items()
+        if files & PLACE_FILES or not _plural_of_a_common_noun(name, common)
+    )
+    body = ["[proper]", *names, "[common]", *sorted(common)]
     return HEADER + license_comment(license_text) + "\n".join(body) + "\n"
+
+
+def _plural_of_a_common_noun(name: str, common: set[str]) -> bool:
+    """Whether the spelling rule reads `name` as the plural of one of `common`."""
+    singular = _settle(name, lexicon=False)
+    return singular != name and singular in common
 
 
 def read_archive(path: Path) -> tuple[str, str]:

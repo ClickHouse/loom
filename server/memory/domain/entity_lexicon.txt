@@ -112,7 +112,6 @@ actinomeris
 actinomycetales
 actitis
 actitis hypoleucos
-acts
 acts of the apostles
 adams
 addax nasomaculatus
@@ -193,9 +192,7 @@ agrobacterium tumefaciens
 agropyron repens
 agrostis
 agrostis palustris
-aides
 aidoneus
-aids
 ailurus
 ailurus fulgens
 air corps
@@ -247,7 +244,6 @@ alleghenies
 allegheny mountains
 allhallows
 alliaria officinalis
-allies
 alligator mississipiensis
 alligator sinensis
 alnus
@@ -320,7 +316,6 @@ ananas comosus
 ananias
 anaphalis
 anarhichas
-anas
 anas discors
 anas platyrhynchos
 anas rubripes
@@ -485,7 +480,6 @@ ards
 arenaria interpres
 arenaria peploides
 areopagus
-ares
 argos
 argus
 argusianus
@@ -544,7 +538,6 @@ asclepias
 asclepias albicans
 asclepias purpurascens
 asclepius
-ascomycetes
 asian seabass
 asio otus
 ask jeeves
@@ -686,14 +679,12 @@ balkan wars
 balkans
 bambusa vulgaris
 band of partisans
-banks
 baptisia australis
 baptists
 barbados
 barbarea vulgaris
 bartholomeu dias
 bartholomew roberts
-basidiomycetes
 basiliscus
 bassariscus
 bassariscus astutus
@@ -852,7 +843,6 @@ brassica rapa perviridis
 brazos
 brenner pass
 brevoortia tyrannis
-bridges
 bris
 briss
 british honduras
@@ -861,7 +851,6 @@ british house of lords
 british isles
 british virgin islands
 british west indies
-brits
 broca gyrus
 brodiaea elegans
 bromus
@@ -870,7 +859,6 @@ bromus inermis
 bromus japonicus
 bromus secalinus
 bronte sisters
-brooks
 brosmius
 brown swiss
 bruchus
@@ -911,7 +899,6 @@ bureau of the census
 burgess
 burhinus
 burhinus oedicnemus
-burns
 burroughs
 buteo jamaicensis
 buteo lagopus
@@ -938,7 +925,6 @@ calidris canutus
 calidris melanotos
 california yellow bells
 calla palustris
-callas
 callicebus
 callinectes
 callinectes sapidus
@@ -1021,7 +1007,6 @@ cantharellus cinnabarinus
 cantharellus clavatus
 cantharellus floccosus
 canticle of canticles
-canticles
 cape hatteras
 cape verde islands
 capparis
@@ -1225,7 +1210,6 @@ chamaecyparis thyoides
 chamaecytisus
 chamaecytisus palmensis
 chamaemelum nobilis
-chambers
 champs elysees
 chaos
 charadriiformes
@@ -1420,7 +1404,6 @@ coccyzus erythropthalmus
 cochlearia officinalis
 cochlearius
 cochlearius cochlearius
-cocos
 cocus
 cocytus
 codariocalyx motorius
@@ -1453,7 +1436,6 @@ commelinales
 commiphora meccanensis
 commission on human rights
 commission on narcotic drugs
-commons
 commonwealth of independent states
 commonwealth of nations
 commonwealth of the bahamas
@@ -1721,7 +1703,6 @@ dbms
 dds
 de vries
 dead sea scrolls
-debs
 decapterus
 decapterus macarellus
 decapterus punctatus
@@ -1817,7 +1798,6 @@ diplotaxis erucoides
 diplotaxis muralis
 dipodomys
 dipogon lignosus
-dippers
 dipsacus
 dipsacus sativus
 dipsacus sylvestris
@@ -1826,7 +1806,6 @@ dipsosaurus dorsalis
 dipus
 dirca palustris
 dis
-discomycetes
 distinguished flying cross
 distinguished service cross
 dixiecrats
@@ -1898,7 +1877,6 @@ dukas
 dulles
 dumas
 dumetella carolinensis
-dunkers
 duns scotus
 durio zibethinus
 durres
@@ -2215,7 +2193,6 @@ ficus
 ficus bengalensis
 ficus carica sylvestris
 ficus sycomorus
-fields
 fiji islands
 fijis
 filicales
@@ -2335,7 +2312,6 @@ gardenia jasminoides
 garrulus
 gartner bacillus
 garullus garullus
-gasteromycetes
 gasterophilus
 gasterophilus intestinalis
 gasterosteus
@@ -2344,9 +2320,7 @@ gasterosteus pungitius
 gastroboletus
 gastroboletus scabrosus
 gastroboletus turbinatus
-gastromycetes
 gastrophryne carolinensis
-gates
 gaultheria procumbens
 gauss
 gavialis
@@ -2434,7 +2408,6 @@ gopherus polypemus
 gordius
 gorgas
 gorgonocephalus
-gospels
 gouverneur morris
 governador valadares
 goya y lucientes
@@ -2496,7 +2469,6 @@ gymnopilus validipes
 gymnopilus ventricosus
 gypaetus
 gypaetus barbatus
-gyps
 gyps fulvus
 gyromitra gigas
 h. g. wells
@@ -2534,7 +2506,6 @@ hamas
 hamelia patens
 hampton roads
 hank williams
-hanks
 hans adolf krebs
 haplopappus
 haplopappus acaulis
@@ -2855,7 +2826,6 @@ irenaeus
 iris pseudacorus
 iris xiphioides
 irish moss
-ironsides
 iroquois
 irs
 irvingia gabonensis
@@ -2921,7 +2891,6 @@ japanese iris
 japanese islands
 japanese lawn grass
 jasper johns
-jaspers
 jatropha curcus
 jatropha stimulosus
 jatropha urens
@@ -2984,7 +2953,6 @@ john rowlands
 john scopes
 john thomas scopes
 john wilkes
-johns
 johns hopkins
 johnson grass
 joint chiefs
@@ -3004,7 +2972,6 @@ joyce carol oates
 juan carlos
 judas
 judas maccabaeus
-judges
 juglandales
 juglans
 julio iglesias
@@ -3108,7 +3075,6 @@ lallans
 lalthyrus tingitanus
 lama pacos
 lambis
-lamentations
 laminariales
 lammas
 lamna nasus
@@ -3166,7 +3132,6 @@ lautaro popular rebel forces
 lavandula officinalis
 lavandula stoechas
 law of moses
-laws
 lawson cypress
 lazarus
 league of iroquois
@@ -3295,13 +3260,11 @@ lobotes pacificus
 lobotes surinamensis
 loch ness
 lofortyx californicus
-logos
 loiseleuria procumbens
 lonas
 lonchocarpus
 lonicera canadensis
 lonicera sempervirens
-loos
 lophius
 lophius americanus
 lophodytes
@@ -3440,7 +3403,6 @@ mammuthus primigenius
 mandevilla boliviensis
 mandrillus
 mandrillus leucophaeus
-manes
 manihot dulcis
 manila grass
 manis
@@ -3467,13 +3429,11 @@ marianas
 marie charlotte carmichael stopes
 marie stopes
 marine corps
-marines
 maritime provinces
 maritimes
 mark hopkins
 markoff process
 markov process
-marks
 marmota flaviventris
 marquesas islands
 marquis
@@ -3481,7 +3441,6 @@ marruecos
 mars
 marseilles
 marshall islands
-marshals
 martes
 martes martes
 martinmas
@@ -3497,7 +3456,6 @@ master in public affairs
 master of arts
 master of fine arts
 master of laws
-masters
 masticophis
 masticophis bilineatus
 masticophis lateralis
@@ -3520,7 +3478,6 @@ maurois
 mausoleum at halicarnasus
 maxwell equations
 mayas
-mays
 mccullers
 mcguffey eclectic readers
 meconopsis
@@ -3529,7 +3486,6 @@ medgar wiley evers
 medicago echinus
 medicaid funds
 mediterranean cypress
-medlars
 megalobatrachus
 megalobatrachus maximus
 megapodius
@@ -3625,7 +3581,6 @@ mikania scandens
 mildred ella didrikson zaharias
 miles davis
 millais
-mills
 miltiades
 milvus
 milvus migrans
@@ -3745,7 +3700,6 @@ myxobacterales
 myxobacteriales
 myxocephalus
 myxocephalus aenaeus
-myxomycetes
 nabalus
 nabalus serpentarius
 nablus
@@ -3857,7 +3811,6 @@ notropis cornutus
 noyes
 ntis
 nucifraga caryocatactes
-numbers
 numenius
 numenius borealis
 numida meleagris
@@ -3985,7 +3938,6 @@ oryzomys palustris
 oryzopsis
 oryzopsis hymenoides
 os
-oscines
 osiris
 osmanthus
 osmanthus americanus
@@ -4081,7 +4033,6 @@ parathelypteris
 parathelypteris novae-boracensis
 parietales
 paris
-parks
 parmenides
 parnassia palustris
 parnassus
@@ -4090,7 +4041,6 @@ parochetus communis
 parophrys
 parophrys vitulus
 parrotiopsis
-parsons
 parthenium hysterophorus
 parthenocissus
 parus
@@ -4490,7 +4440,6 @@ president of the united states
 priacanthus
 priacanthus arenatus
 priapus
-primates
 primula sinensis
 primula veris
 primula vulgaris
@@ -4517,7 +4466,6 @@ procrustes
 procyon cancrivorus
 progne subis
 prometheus
-prophets
 prosopis
 prosopis pubescens
 protea cynaroides
@@ -4526,7 +4474,6 @@ protector of boundaries
 proteles
 proteus
 proteus anguinus
-proverbs
 provos
 prumnopitys
 prumnopitys elegans
@@ -4541,7 +4488,6 @@ prunus laurocerasus
 prunus padus
 prussian asparagus
 ps
-psalms
 psaltriparus
 psenes
 psephurus
@@ -4638,7 +4584,6 @@ python variegatus
 pythoness
 pyxis
 qassam brigades
-quakers
 quebecois
 queens
 quercus
@@ -4655,7 +4600,6 @@ quercus variabilis
 quintus septimius florens tertullianus
 quiscalus
 rabelais
-raffles
 raja batis
 raja laevis
 rajiformes
@@ -4807,7 +4751,6 @@ rogers
 rolaids
 roland de lassus
 roman times
-romans
 romulus
 rosa chinensis
 rosa parks
@@ -5039,7 +4982,6 @@ scomberesox saurus
 scomberomorus
 scomberomorus maculatus
 scomberomorus regalis
-scopes
 scophthalmus
 scophthalmus aquosus
 scophthalmus rhombus
@@ -5081,7 +5023,6 @@ selenicereus grandiflorus
 seles
 seleucus
 selkirk mountains
-sellers
 semnopithecus entellus
 senecio aureus
 senecio cruentus
@@ -5104,14 +5045,12 @@ serranus
 serranus subligarius
 serrasalmus
 serratia marcescens
-sessions
 setaria viridis
 sete quedas
 seth thomas
 seychelles
 seychelles islands
 seychellois
-shakers
 shavous
 sherlock holmes
 shetland islands
@@ -5127,7 +5066,6 @@ sigmodon hispidus
 silene acaulis
 silene vulgaris
 silenus
-sills
 siluriformes
 silurus
 silurus glanis
@@ -5180,12 +5118,10 @@ sitta canadensis
 sitta carolinensis
 sivapithecus
 six nations
-skivvies
 sloanea jamaicensis
 sls
 smiledon californicus
 smitty stevens
-smuts
 society islands
 society of friends
 society of jesus
@@ -5223,7 +5159,6 @@ sos
 sothis
 south sea islands
 southern cross
-soviets
 spanish iris
 spanish moss
 spanish needles
@@ -5294,7 +5229,6 @@ stapelias asterias
 stars and bars
 stars and stripes
 station of the cross
-stations
 stations of the cross
 steatornis
 steatornis caripensis
@@ -5388,7 +5322,6 @@ syringa vulgaris
 syrrhaptes
 syrrhaptes paradoxus
 systeme international d unites
-tabernacles
 tacca leontopetaloides
 tachyglossus
 tachypleus
@@ -5529,7 +5462,6 @@ tiberius claudius drusus nero germanicus
 tiberius claudius nero caesar augustus
 tiffany glass
 tiflis
-tigers
 tigris
 tiliomycetes
 tillandsia usneoides
@@ -5622,7 +5554,6 @@ triops
 triticum dicoccum dicoccoides
 triturus
 triturus vulgaris
-troglodytes
 troglodytes troglodytes
 trogoniformes
 trollius
@@ -5638,7 +5569,6 @@ tuileries
 tuileries gardens
 tulipa suaveolens
 tulostomatales
-tums
 tunga penetrans
 tungus
 tunis
@@ -5829,12 +5759,9 @@ walther richard rudolf hess
 war between the states
 war of the roses
 wars of the roses
-waters
 wats
-watts
 wbs
 welles
-wells
 welwitschia mirabilis
 wesleyan methodists
 west indies
@@ -5878,7 +5805,6 @@ williams
 willie mays
 willis
 windaus
-windows
 windward islands
 windward isles
 winter olympic games
@@ -5889,7 +5815,6 @@ women army corps
 woodsia ilvensis
 world council of churches
 world series
-writings
 wyethia amplexicaulis
 wyethia helianthoides
 wynnea sparassoides
