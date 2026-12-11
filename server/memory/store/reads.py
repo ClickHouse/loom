@@ -28,6 +28,7 @@ from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.temporal_sql import served_status_sql, served_statuses
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.store import pg_memory
+from server.memory.store.relocate import fetch_located
 from server.memory.store.rows import (
     LIVE_HEADS_IDS_MAX,
     Identity,
@@ -1075,6 +1076,10 @@ async def get_many_by_keys(
     rows out of the locate, so under an open axis the newest other row of
     the key answers instead. `max_value_chars` bounds the aggregate stored body
     length before hydration; exceeding it raises TimeoutError for optional reads.
+
+    A key written again while the read runs is returned at the version the read last
+    located (`fetch_located`), and a deleted one is left out; a key written again
+    before every fetch raises BackendUnavailableError.
     """
     if not memory_keys:
         return []
@@ -1162,10 +1167,10 @@ async def get_many_by_keys(
     """
     # `strong`: the heads feed a write, so locate them with
     # sequential consistency first, as `_point_lookup` does for one key.
+    locate_sql = body
     if strong and read_your_writes_enabled():
-        rows = await ch.query_all(f"{body}\n            {_SEQUENTIAL}", params=params)
-    else:
-        rows = await ch.query_all(body, params=params)
+        locate_sql = f"{body}\n            {_SEQUENTIAL}"
+    rows = await ch.query_all(locate_sql, params=params)
     # A bulk read that follows bulk writes (the OKF exporter, set_from_messages
     # → bulk_get) can miss SOME keys on a lagging replica. Same rule as
     # _point_lookup: when fewer distinct keys came back than were asked for,
@@ -1184,16 +1189,22 @@ async def get_many_by_keys(
     # the builder carries forward), never bulk_get's subset: a missing column
     # is zeroed or refused. Same pairs, no FINAL.
     fetch_sql = _BULK_FETCH_WHOLE_SQL + f"\n        {_SEQUENTIAL}" if strong else _BULK_FETCH_SQL
-    fetched = await ch.query_all(
-        fetch_sql,
-        params={
-            "org": identity.org,
-            "ns": identity.namespace,
-            "pairs": [(str(r["memory_id"]), int(r["version"])) for r in rows],
-        },
-    )
-    order = {(str(r["memory_id"]), int(r["version"])): i for i, r in enumerate(rows)}
-    fetched.sort(key=lambda r: order.get((str(r["memory_id"]), int(r["version"])), len(order)))
+
+    async def fetch(heads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        pairs = [(str(r["memory_id"]), int(r["version"])) for r in heads]
+        return await ch.query_all(
+            fetch_sql, params={"org": identity.org, "ns": identity.namespace, "pairs": pairs}
+        )
+
+    async def relocate(keys: list[str]) -> list[dict[str, Any]]:
+        # The locate itself, for the keys the fetch left out: every axis, the scope and
+        # the sensitivity rule read as they did the first time.
+        return await ch.query_all(locate_sql, params=params | {"keys": keys})
+
+    # A key written again between the two statements is fetched at its newer head.
+    fetched = await fetch_located(rows, fetch=fetch, relocate=relocate)
+    order = {r["memory_key"]: i for i, r in enumerate(rows)}
+    fetched.sort(key=lambda r: order.get(r["memory_key"], len(order)))
     return _hydrate_bulk(fetched, max_value_chars)
 
 
