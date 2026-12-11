@@ -383,25 +383,31 @@ document with its whole text.
 
 ### The table
 
-| Column        | Type                                           | Holds                                                                             |
-| ------------- | ---------------------------------------------- | --------------------------------------------------------------------------------- |
-| `id`          | `String`, 1 to 2,048 bytes                     | The document's address within the table, or within its container.                 |
-| `title`       | `String`                                       | The title. An empty one is replaced by the id.                                    |
-| `body`        | `String`                                       | The whole text, plain or Markdown as `body_format` says.                          |
-| `link`        | `String`                                       | An `https` link to the document, or `''`. Any other link is left out.             |
-| `updated_at`  | `DateTime` or `DateTime64`, to the millisecond | When the row was last written. The reader lists by it.                            |
-| `date`        | a time; optional                               | The document's own date. Without it, `updated_at`.                                |
-| `revision`    | `String`; optional                             | What names the row's content, such as a hash of `body`. Without it, `updated_at`. |
-| `tags`        | `Array(String)`; optional                      | The document's tags.                                                              |
-| `deleted`     | a number; optional                             | Not 0 for a row whose document is gone.                                           |
-| `private`     | a number; optional                             | Not 0 for a row only a restricted audience may read.                              |
-| `fresh_until` | a time; optional                               | After the newest of these has passed, the rows are stale.                         |
-| `container`   | `String`; optional                             | What splits the table into the items of its sources, such as a repository.        |
+| Column        | Type                                           | Holds                                                                                                                                                                          |
+| ------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`          | `String`, 1 to 2,048 bytes                     | The document's address within the table, or within its container. A row whose id is empty or longer is not listed and gets no copy.                                            |
+| `title`       | `String`                                       | The title. An empty one is replaced by the id.                                                                                                                                 |
+| `body`        | `String`                                       | The whole text, plain or Markdown as `body_format` says.                                                                                                                       |
+| `link`        | `String`                                       | An `https` link to the document, or `''`. Any other link, and one with a user name, a space or a backslash, is left out.                                                       |
+| `updated_at`  | `DateTime` or `DateTime64`, to the millisecond | When the row was last written. The reader lists by it.                                                                                                                         |
+| `date`        | a time; optional                               | The document's own date. Without it, `updated_at`.                                                                                                                             |
+| `revision`    | `String`; optional                             | What names everything the copy holds, such as a hash of the title, body, link, date and tags: a row whose revision did not change is not read again. Without it, `updated_at`. |
+| `tags`        | `Array(String)`; optional                      | The document's tags.                                                                                                                                                           |
+| `deleted`     | a number; optional                             | Not 0 for a row whose document is gone.                                                                                                                                        |
+| `private`     | a number; optional                             | Not 0 for a row only a restricted audience may read; a `NULL` reads as private.                                                                                                |
+| `fresh_until` | a time; optional                               | After the newest of these has passed, the rows are stale.                                                                                                                      |
+| `container`   | `String`; optional                             | What splits the table into the items of its sources, such as a repository.                                                                                                     |
 
 The left column is the profile's name for the column; the table names it as it likes.
 Every write of a row must move `updated_at` forward, or the edit is listed in the past
 and missed until the next full listing. On a `ReplacingMergeTree`, map `updated_at` to
 the version column and set `final`.
+
+Each listing statement orders the item's rows by `(updated_at, id)`, and each read
+finds one row by its id. A large table needs a sort key or a projection that serves
+both, such as `ORDER BY (container, updated_at, id)` with a projection ordered by
+`(container, id)`. Without one every statement scans the item's rows, and a statement
+that runs past 30 seconds ends the turn with `upstream_unavailable`.
 
 Create a ClickHouse user for the reader that can only read, with `SELECT` on the one
 table or view:
@@ -531,27 +537,27 @@ does not hold.
 - **Values are parameters.** An id, an item and a cursor are sent as query parameters
   that the ClickHouse server parses by their declared type. None is written into a
   statement.
-- **Bounded statements.** Each statement runs 30 seconds at most and answers 64 MiB at
-  most, with overflow mode `throw`. A body over 4,000,000 bytes is not read into the
-  worker.
+- **Bounded statements.** Each statement that reads the table runs 30 seconds at most
+  and answers 64 MiB at most, with overflow mode `throw`. A body over 4,000,000 bytes
+  is not read into the worker.
 - **The password stays in its file.** It is read at each turn, so replacing the file
   rotates it without a restart, and it is sent in a header, never in a URL.
 
 ### What ends a table turn and what is counted
 
-| At the table's ClickHouse                                                                                                                                  | Result                                                                                                       |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| The source's namespace or item is not in the profile                                                                                                       | The turn ends `blocked` with `tool_not_allowed`, before any request. Assign it on a profile that names them. |
-| A session whose `readonly` setting is not 2                                                                                                                | The turn ends `blocked` with `tool_not_allowed`. Set `readonly = 2` on the user, then run `sync_now`.        |
-| A password file that cannot be read                                                                                                                        | The turn ends `needs_reconnect`.                                                                             |
-| 429, or 503 with `Retry-After`                                                                                                                             | The turn ends `failed` with `rate_limited`.                                                                  |
-| A connection that fails, a private address the profile does not allow, any other status that is not 200, an answer that was cut or that an exception ended | The turn ends `failed` with `upstream_unavailable`.                                                          |
-| A stale table                                                                                                                                              | The turn ends `failed` with `upstream_unavailable`, and no copy is retired.                                  |
-| A wrong password, a missing grant, a column that does not exist                                                                                            | ClickHouse answers an exception: the turn ends `failed` with `upstream_unavailable`.                         |
-| An `updated_at` column finer than a millisecond whose page does not advance                                                                                | The turn ends `failed` with `protocol`.                                                                      |
-| A row whose body is over 4,000,000 bytes                                                                                                                   | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                            |
-| A row whose body is `NULL`                                                                                                                                 | The row is counted in `sync.unconverted`, and the turn goes on.                                              |
-| A row whose title, link, date or revision is `NULL`                                                                                                        | The row is imported without that value.                                                                      |
+| At the table's ClickHouse                                                                                                                                  | Result                                                                                                        |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| The source's namespace or item is not in the profile                                                                                                       | The turn ends `blocked` with `tool_not_allowed`, before any request. Assign it on a profile that names them.  |
+| A session whose `readonly` setting is not 2                                                                                                                | The turn ends `blocked` with `tool_not_allowed`. Set `readonly = 2` on the user, then run `sync_now`.         |
+| A password file that cannot be read                                                                                                                        | The turn ends `needs_reconnect`.                                                                              |
+| 429, or 503 with `Retry-After`                                                                                                                             | The turn ends `failed` with `rate_limited`.                                                                   |
+| A connection that fails, a private address the profile does not allow, any other status that is not 200, an answer that was cut or that an exception ended | The turn ends `failed` with `upstream_unavailable`.                                                           |
+| A stale table                                                                                                                                              | The turn ends `failed` with `upstream_unavailable`, and no copy is retired.                                   |
+| A wrong password, a missing grant, a column that does not exist                                                                                            | ClickHouse answers an exception: the turn ends `failed` with `upstream_unavailable`.                          |
+| An `updated_at` column finer than a millisecond                                                                                                            | The turn ends `failed` with `protocol` at the first row that sorts before the cursor, and no copy is retired. |
+| A row whose body is over 4,000,000 bytes                                                                                                                   | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                             |
+| A row whose body is `NULL`                                                                                                                                 | The row is counted in `sync.unconverted`, and the turn goes on.                                               |
+| A row whose title, link, date or revision is `NULL`                                                                                                        | The row is imported without that value.                                                                       |
 
 A turn that failed retires no copy and is retried from the committed checkpoint.
 

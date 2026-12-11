@@ -969,10 +969,11 @@ assigning a source. The worker claims only a source whose digest it holds. What
 a reader reaches comes from its profile alone: a claim names no address, root
 or credential. Two keys are the same for every reader:
 
-- `origin`: the upstream's `https://host[:port]`.
+- `origin`: the upstream's `https://host[:port]`, or `http://address[:port]` where
+  the address is a loopback literal.
 - `credential_file`: an absolute path to a file that holds a bearer credential,
-  under the rules of the token file. It needs `origin`. The worker reads it
-  before each request and sends it only to `origin`, following no redirect.
+  under the rules of the token file. It needs an `https` `origin`. The worker reads
+  it before each request and sends it only to `origin`, following no redirect.
 
 A `profiles_dir` that cannot be listed, a file that is not a profile, more than
 64 profiles or 16 reader names, and a profile its reader does not admit stop the

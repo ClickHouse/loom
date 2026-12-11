@@ -25,6 +25,8 @@ mapping and no tool channel.
 - `source_worker/loom_source_worker/readers/sitemap.py` (`SitemapSite`,
   `SitemapReader`): lists a site's sitemap and fetches its pages, and
   `readers/html_text.py` (`to_markdown`): a page's title and text.
+- `source_worker/loom_source_worker/readers/table.py` (`TableSource`, `TableReader`):
+  lists and fetches the rows of a table over ClickHouse's HTTP interface.
 - `source_worker/loom_source_worker/sync_types.py`: `SourceReader`, `ToolCaller`, the
   values they exchange and `ReaderError` with its codes.
 - `source_worker/loom_source_worker/sync.py` (`run_turn`, `SyncLimits`, `TurnReport`):
@@ -338,14 +340,16 @@ profile's database, table and column names, each of which matches
 column named as one of a statement's aliases still reads as the column. Every value is
 a query parameter that the ClickHouse server parses by its declared type
 (`{id:String}`), sent escaped beside the statement and never written into it. Each
-request sets `max_execution_time`, `max_result_rows` and `max_result_bytes` with the
-overflow modes `throw`, and asks for `FORMAT JSON`, whose answer parses only when it
-was written to its end and whose `rows` must equal the rows it holds.
+request that reads the table sets `max_execution_time`, `max_result_rows` and
+`max_result_bytes` with the overflow modes `throw`. Every request asks for
+`FORMAT JSON`, whose answer parses only when it was written to its end and whose
+`rows` must equal the rows it holds.
 
 **Session.** A turn's first statement reads the session's `readonly` setting. 2 is the
 only value that goes on: 0 is a user that can write, and 1 is a user that cannot set
-the limits above. The password is read from the profile's file before that statement
-and sent in the `X-ClickHouse-Key` header.
+the limits above. That statement sets none of them, so a session at 1 answers it and
+is refused with `tool_not_allowed`. The password is read from the profile's file
+before that statement and sent in the `X-ClickHouse-Key` header.
 
 **Listing.** With a `fresh_until` column, `list_since` first asks whether the newest
 value among the item's rows has passed by the server's clock, and raises
@@ -358,12 +362,13 @@ WHERE (<updated_at>, <id>) > ({at:DateTime64(3)}, {id:String}) [AND <container> 
 ORDER BY <updated_at>, <id> LIMIT {page_rows:UInt32}
 ```
 
-The cursor is the pair, so rows that share one time are each listed once. Its time is
-sent as seconds since 1970 with a fraction, which reads the same in every time zone. A
-row marked deleted, or marked private under a profile without `allow_private`, is in
-the page's `gone` list and not among its items, so the engine never fetches it and
-retires the copy it holds. An item's revision is the `revision` column, and the row's
-time when the profile maps none.
+The statement also keeps only rows whose id is 1 to 2,048 bytes. The cursor is the
+pair, so rows that share one time are each listed once. Its time is sent as seconds
+since 1970 with a fraction, which reads the same in every time zone. A row marked
+deleted, or marked private under a profile without `allow_private`, is in the page's
+`gone` list and not among its items, so the engine never fetches it and retires the
+copy it holds. A private mark that is `NULL` reads as private. An item's revision is
+the `revision` column, and the row's time when the profile maps none.
 
 The checkpoint is a time, an id and two flags: whether the listing has pages left, and
 whether it began at the table's start. The id is held in base64, so the checkpoint of
@@ -374,9 +379,10 @@ unless its checkpoint is an unfinished listing that began there, which it goes o
 with. Any other call goes on with an unfinished listing, or starts 60 seconds before
 the time of a finished one. The last page is `complete` only when one call read the
 listing from the table's start to a page shorter than `page_rows`. One call lists 1,000
-pages at most and leaves `more` true on its last page when rows are left. A page that
-does not move the cursor, as a time column finer than a millisecond can cause, raises
-`protocol`.
+pages at most and leaves `more` true on its last page when rows are left. A row that
+sorts before the cursor, as a time column finer than a millisecond causes, raises
+`protocol`: the cursor holds milliseconds, so no later page would name that row. A
+full page that does not move the cursor raises `protocol` too.
 
 **Fetch.** One statement by the row's id, with the container predicate repeated, which
 reads the deleted and private marks again: no row, a row that is marked, and a row

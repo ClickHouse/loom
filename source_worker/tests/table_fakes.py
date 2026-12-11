@@ -105,7 +105,7 @@ class Row:
     revision: str | None = ""
     tags: list[Any] = field(default_factory=list)
     deleted: int = 0
-    private: int = 0
+    private: int | None = 0
     container: str = ""
 
 

@@ -12,9 +12,9 @@ the rules below hold for every statement; no claim, setting or variable relaxes 
   address is this machine's.
 - The session is read-only: a turn starts by reading the session's `readonly` setting,
   and any value but 2 ends it.
-- Every statement is a `SELECT` built from the profile's names alone, with a time
-  limit and bounds on its result that throw. A value is a parameter the ClickHouse
-  server parses, never a part of the statement.
+- Every statement after that one is a `SELECT` built from the profile's names alone,
+  with a time limit and bounds on its result that throw. A value is a parameter the
+  ClickHouse server parses, never a part of the statement.
 - The password is read from its file at each turn and sent in a header.
 
 A row marked deleted, or marked private while the profile does not allow private rows,
@@ -33,6 +33,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import Field, StringConstraints, model_validator
@@ -99,7 +100,8 @@ class _Columns(Strict):
     revision: _Name | None = None
     # An array of strings.
     tags: _Name | None = None
-    # Not 0 for a row that is gone, and for a row only a restricted audience may read.
+    # Not 0 for a row that is gone, and for a row only a restricted audience may read;
+    # a NULL `private` reads as private.
     deleted: _Name | None = None
     private: _Name | None = None
     # A time: once the newest one has passed, the table is stale.
@@ -267,8 +269,14 @@ class _Session:
         ):
             raise ReaderError("upstream_unavailable")
         pinned = self._url.copy_with(host=str(address))
+        # Sent without a statement's limits: a session at 1 may set none, and it has
+        # to answer this to be refused for what it is.
         found = await self._send(
-            pinned, "SELECT toString(getSetting('readonly')) AS readonly FORMAT JSON", {}, 1
+            pinned,
+            "SELECT toString(getSetting('readonly')) AS readonly FORMAT JSON",
+            {},
+            1,
+            bounded=False,
         )
         # 0 is a user that can write; 1 is one that cannot set a statement's limits.
         if [row.get("readonly") for row in found] != ["2"]:
@@ -276,14 +284,23 @@ class _Session:
         return pinned
 
     async def _send(
-        self, pinned: httpx.URL, statement: str, values: dict[str, str], most: int
+        self,
+        pinned: httpx.URL,
+        statement: str,
+        values: dict[str, str],
+        most: int,
+        *,
+        bounded: bool = True,
     ) -> list[dict[str, Any]]:
-        query = {
+        limits = {
             "max_execution_time": str(STATEMENT_SECONDS),
             "timeout_overflow_mode": "throw",
             "max_result_rows": str(most),
             "max_result_bytes": str(MAX_RESULT_BYTES),
             "result_overflow_mode": "throw",
+        }
+        query = {
+            **(limits if bounded else {}),
             **{f"param_{name}": value.translate(_ESCAPES) for name, value in values.items()},
         }
         request = httpx.Request(
@@ -417,12 +434,16 @@ def _key(row: dict[str, Any]) -> str | None:
 
 
 def _link(link: str) -> str:
-    """The link when a copy may store it: https, with a host and no user name."""
-    try:
-        url = httpx.URL(link)
-    except httpx.InvalidURL:
+    """The link when a copy may store it, by the put's rule: https, with a host and no
+    user name, and no backslash, space or control character."""
+    if "\\" in link or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in link):
         return ""
-    return link if url.scheme == "https" and url.host and not url.userinfo else ""
+    try:
+        parsed = urlsplit(link)
+        kept = parsed.scheme == "https" and parsed.hostname and parsed.username is None
+    except ValueError:
+        return ""
+    return link if kept else ""
 
 
 def kept_tags(values: object) -> tuple[tuple[str, ...], int]:
@@ -469,9 +490,10 @@ class TableReader:
 
     def _hidden(self, row: dict[str, Any]) -> bool:
         """Whether the row is gone for this source: marked deleted, or marked private
-        while the profile does not allow private rows."""
+        while the profile does not allow private rows. A mapped private mark that is
+        NULL names no audience, so it reads as private."""
         return bool(row.get("deleted")) or (
-            bool(row.get("private")) and not self._config.allow_private
+            row.get("private", 0) != 0 and not self._config.allow_private
         )
 
     async def _refuse_stale(self, deadline: float) -> None:
@@ -529,10 +551,12 @@ class TableReader:
                     # The statement answers a time and an id for every row: without
                     # them the cursor cannot pass the row.
                     raise ReaderError("upstream_unavailable")
-                if (listed_at, listed_id) <= (at, key):
-                    # Named already: a second row of one key, or a time column finer
-                    # than the millisecond the cursor holds.
-                    continue
+                if (listed_at, listed_id) == (at, key):
+                    continue  # a second row of one key
+                if (listed_at, listed_id) < (at, key):
+                    # The table's order is not the cursor's, as with a time column
+                    # finer than a millisecond: no listing would name this row.
+                    raise ReaderError("protocol")
                 at, key = listed_at, listed_id
                 if self._hidden(row):
                     gone.append(listed_id)

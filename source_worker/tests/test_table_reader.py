@@ -175,8 +175,10 @@ async def test_a_binding_outside_the_profiles_namespaces_or_items_is_refused_bef
 @pytest.mark.parametrize("readonly", ["0", "1", ""])
 async def test_a_session_that_is_not_readonly_2_is_refused(password: Path, readonly: str) -> None:
     """Fails when a turn lists or reads through a session whose user can write or
-    cannot set a statement's limits, when a statement is sent without its time limit
-    and result bounds, or when the setting is read more than once a turn."""
+    cannot set a statement's limits, when the statement that reads the setting
+    carries a limit, which a session at 1 refuses before it answers, when a statement
+    after it is sent without its time limit and result bounds, or when the setting is
+    read more than once a turn."""
     table = Table(_rows(3))
     table.readonly = readonly
     reader = table.reader(profile(password))
@@ -190,7 +192,9 @@ async def test_a_session_that_is_not_readonly_2_is_refused(password: Path, reado
     await _pages(reader)
     await reader.fetch("row-1", deadline=_soon())
     assert table.kinds() == ["readonly", "listing", "listing", "body"]
-    for request, most in zip(table.requests, ("1", "2", "2", "1"), strict=True):
+    asked, *bounded = table.requests
+    assert not {*_LIMITS, "max_result_rows"} & set(asked.url.params)
+    for request, most in zip(bounded, ("2", "2", "1"), strict=True):
         settings = {name: request.url.params[name] for name in _LIMITS}
         assert (settings, request.url.params["max_result_rows"]) == (_LIMITS, most)
 
@@ -307,11 +311,12 @@ async def test_the_password_is_read_each_turn_and_sent_in_a_header_only(password
 async def test_a_private_row_is_listed_as_gone_unless_the_profile_allows_it(
     password: Path,
 ) -> None:
-    """Fails when a row marked private is listed, read or uploaded under a profile
-    that does not allow private rows, when it is counted as a failure, or when a
-    profile that allows them does not upload it."""
-    rows = _rows(3)
+    """Fails when a row marked private, or one whose mark is NULL, is listed, read or
+    uploaded under a profile that does not allow private rows, when it is counted as
+    a failure, or when a profile that allows them does not upload it."""
+    rows = _rows(4)
     rows[1].private = 1
+    rows[3].private = None
     table, loom = Table(rows), _Held()
     report = await _turn(loom, table, profile(password, "private"))
     assert (report.listing, report.error) == ("complete", "")
@@ -323,17 +328,19 @@ async def test_a_private_row_is_listed_as_gone_unless_the_profile_allows_it(
     assert sorted(loom.copies) == ["row-1", "row-3"]
     assert [values["id"] for values in table.of("body")] == ["row-1", "row-3"]
     (page,) = await _pages(table.reader(profile(password, "private")))
-    assert page.gone == ["row-2"]
+    assert page.gone == ["row-2", "row-4"]
     # A read by key refuses the row too: a private row is no document.
     reader = table.reader(profile(password, "private"))
-    assert await _refused(reader.fetch("row-2", deadline=_soon())) == "protocol"
+    for hidden in ("row-2", "row-4"):
+        assert await _refused(reader.fetch(hidden, deadline=_soon())) == "protocol"
 
     table, loom = Table(rows), _Held()
     report = await _turn(loom, table, profile(password, "private", allow_private=True))
-    assert (report.counts["listed"], report.counts["uploaded"]) == (3, 3)
+    assert (report.counts["listed"], report.counts["uploaded"]) == (4, 4)
     # A profile that maps no `private` column reads no mark, and lists every row.
     table = Table(rows)
-    assert _ids(await _pages(table.reader(profile(password)))) == ["row-1", "row-2", "row-3"]
+    listed = _ids(await _pages(table.reader(profile(password))))
+    assert listed == ["row-1", "row-2", "row-3", "row-4"]
 
 
 async def _retired_after(password: Path, mark: str) -> None:
@@ -589,8 +596,9 @@ async def test_the_listing_starts_60_seconds_before_the_checkpoint_and_skips_unc
 
 async def test_the_cursor_passes_rows_with_equal_update_times_once(password: Path) -> None:
     """Fails when rows that share one update time are listed twice or skipped at a
-    page's edge, when the cursor is the time alone, or when a page that does not
-    move the cursor is asked for again without end."""
+    page's edge, when the cursor is the time alone, when a page that does not move
+    the cursor is asked for again without end, or when a row that sorts before the
+    cursor is passed over as if it had been named and its copy is retired."""
     rows = [Row(f"row-{n}", START_MS, body=f"Row {n}.") for n in (3, 1, 5, 2, 4)]
     table = Table(rows)
     pages = await _pages(table.reader(profile(password, page_rows=2)))
@@ -623,6 +631,22 @@ async def test_the_cursor_passes_rows_with_equal_update_times_once(password: Pat
     table.instead[("listing", 1)] = httpx.Response(200, json={"data": again, "rows": 2})
     pages = await _pages(table.reader(profile(password, page_rows=2)))
     assert _ids(pages) == ["row-1", "row-2", "row-3", "row-4", "row-5"]
+    # A page of the cursor's own row does not move the cursor.
+    stalled = [{"id": "row-2", "at": str(START_MS)}] * 2
+    table = Table(rows)
+    table.instead[("listing", 2)] = httpx.Response(200, json={"data": stalled, "rows": 2})
+    assert await _refused(_pages(table.reader(profile(password, page_rows=2)))) == "protocol"
+
+    # A table whose order is not the cursor's, as one whose time column is finer than a
+    # millisecond: `a` was written after `b` within one millisecond. No listing names
+    # `a`, so the turn ends at it and no copy is retired.
+    unordered = [{"id": "b", "at": str(START_MS)}, {"id": "a", "at": str(START_MS)}]
+    table, loom = Table([Row("a", START_MS), Row("b", START_MS)]), _Held()
+    loom.copies = {"a": "r", "b": "r"}
+    table.instead[("listing", 1)] = httpx.Response(200, json={"data": unordered, "rows": 2})
+    report = await _turn(loom, table, profile(password))
+    assert (report.error, report.listing) == ("protocol", "partial")
+    assert (report.retired, loom.retired, sorted(loom.copies)) == (0, [], ["a", "b"])
 
 
 async def test_an_oversized_or_reserved_tag_is_left_out(
@@ -705,24 +729,38 @@ async def test_a_row_over_the_upload_bound_is_counted_and_the_turn_goes_on(
     password: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a body over the bound of a copy is read into the worker, ends the
-    turn or is counted as a failure, or when a link a copy may not store fails the
-    row's upload."""
+    turn or is counted as a failure, or when a link a copy may not store (plain
+    text, a space, a backslash, a control character or a user name, even an empty
+    one) fails the row's upload."""
     monkeypatch.setattr(table_reader, "MAX_TEXT_BYTES", 30)
-    rows = _rows(3)
+    refused = [
+        "https://example.com/a b",
+        "https://@example.com/a",
+        "https://example.com/a\\b",
+        "https://example.com/a\x7fb",
+        "https://user@example.com/a",
+        "https://[example.com/a",
+    ]
+    rows = _rows(3 + len(refused))
     rows[1].body = "A body that is longer than the bound of thirty bytes."
     rows[2].link, rows[2].date = "http://plain.example.com/3", START_MS + 86_400_000
+    for row, link in zip(rows[3:], refused, strict=True):
+        row.link = link
     table, loom = Table(rows), _Held()
     report = await _turn(loom, table, profile(password, "date"))
     assert (report.error, report.listing) == ("", "complete")
     assert (report.counts["too_large"], report.counts["uploaded"], report.counts["failed"]) == (
         1,
-        2,
+        2 + len(refused),
         0,
     )
     assert {values["text_bytes"] for values in table.of("body")} == {"30"}
-    last = loom.sent("put")[-1]
+    puts = {put["document_id"]: put for put in loom.sent("put")}
+    assert [puts[row.id]["source_link"] for row in rows[2:]] == [""] * (1 + len(refused))
     # The document's date is the mapped `date` column, not the row's write time.
-    assert (last["source_link"], last["modified_at"]) == ("", "2026-01-06T00:00:00+00:00")
+    assert puts["row-3"]["modified_at"] == "2026-01-06T00:00:00+00:00"
+    # A link the put stores is uploaded as the row has it.
+    assert table_reader._link("https://example.com/a?b=c#d") == "https://example.com/a?b=c#d"
 
 
 async def test_a_private_address_is_refused_unless_the_profile_allows_it(password: Path) -> None:
