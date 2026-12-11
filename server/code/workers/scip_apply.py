@@ -106,7 +106,8 @@ async def _run(result: CodeScipApplyResult) -> None:
     held: set[tuple[str, str, str]] = set()
     for batch in batches:
         org, ns = str(batch["org"]), str(batch["namespace"])
-        watermark = (org, ns, watermark_key_for(str(batch.get("producer") or "")))
+        producer = str(batch.get("producer") or "")
+        watermark = (org, ns, watermark_key_for(producer))
         if not org_registry.takes_work(org, refused) or watermark in held:
             continue  # its org is not active on this cell, or it is behind a held batch
         batch_id = str(batch["batch_id"])
@@ -127,7 +128,6 @@ async def _run(result: CodeScipApplyResult) -> None:
                 raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
             if delta.delta_version not in DELTA_VERSIONS:
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
-            producer = str(batch.get("producer") or "")
             tier = tier_for(producer)
             stats = await apply_delta(repo, org, ns, delta, tier=tier)
             if not await _publish(repo, batch, delta, tier=tier):
@@ -155,7 +155,7 @@ async def _run(result: CodeScipApplyResult) -> None:
                     # `code.scip_status` returns it: the kind, or Loom's words about the
                     # uploader's batch (`VALIDATION_FAILED: ...`); the text is logged above.
                     error=caller_text(e)[:500],
-                    producer=str(batch.get("producer") or ""),
+                    producer=producer,
                     created_at=batch.get("created_at"),
                 )
             except Exception as mark_err:  # noqa: BLE001 — the batch stays pending; the rest apply
@@ -168,7 +168,8 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
     Go-rows fence (`go_rows_fence`), marks those whose row the first read could not see,
     and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in: a Go
     row the fast tier inserts after that is stamped after it (`insert_rows`). False, the
-    batch left pending, when it cannot take the fence."""
+    batch left pending, when it cannot take the fence: each pass applies its delta again
+    until one takes it."""
     from server.code.store.index.base import go_rows_fence
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
