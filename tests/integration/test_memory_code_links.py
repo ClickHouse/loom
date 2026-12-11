@@ -147,6 +147,9 @@ async def env(ch_client, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     # the writes below land at once; no in-flight write to wait for
     monkeypatch.setattr(settings, "memory_code_links_settle_seconds", 0)
+    # a lessons read is not cut by its wall-clock bound: these tests assert which
+    # lessons are served, and tests/unit/test_code_result_lessons.py covers the bound
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 30.0)
     set_registry_repos(entries, frozenset())
 
     async def _no_refresh() -> None:
@@ -533,9 +536,6 @@ async def test_grep_keeps_visible_lessons_ahead_of_ineligible_links(
 
     monkeypatch.setattr(settings, "code_intel_enabled", True)
     monkeypatch.setattr(settings, "code_result_lessons_paths", 2)
-    # The order of the files is under test, not the wall-clock bound of the lessons
-    # read: a read cut by it keeps the first two files, the hidden one among them.
-    monkeypatch.setattr(settings, "code_enrich_timeout_s", 30.0)
     prior, first, last = ("src/a.py", "src/b.py", "src/c.py")
     sources = {
         prior: "def file_helper():\n    return 'payload_marker'\n",
