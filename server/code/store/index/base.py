@@ -120,12 +120,11 @@ class CodeRepoBase:
             try:
                 uncertain = await stack.enter_async_context(go_rows_fence(sorted(go), ch=self._ch))
             except (FenceUnavailableError, LeaseUnavailable) as e:
-                raise GoRowsHeld(
-                    f"the Go-rows fence of {sorted(go)} is held: {caller_text(e)}"
-                ) from e
+                names = ", ".join(f"{org}/{ns}" for org, ns in sorted(go))
+                raise GoRowsHeld(f"the Go-rows fence of {names} is held: {caller_text(e)}") from e
             now = _now()
             rows = [{**r, "created_at": now} if _is_live_go(r) else r for r in rows]
-            # no deadline of its own: the fence's bounds the send
+            # no deadline of its own: the fence bounds the send
             with rmt_carry.claim_writes(math.inf) as unanswered:
                 try:
                     await self._ch.insert("loom.code_files", rows)

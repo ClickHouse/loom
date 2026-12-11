@@ -1640,8 +1640,9 @@ held module keeps owed is not retried, so once its dependency can be fetched, th
 it left marked stay so until each changes again or a full run of the tier applies it.
 The next pass runs in full once the watermark is gone:
 `DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_go'`.
-Deleting the marks instead would let the module's old edges read as current. A Go
-producer that uploads (`run_go_monorepo_delta.sh` in upload mode, under
+Deleting the marks instead would let the module's old edges read as current.
+
+A Go producer that uploads (`run_go_monorepo_delta.sh` in upload mode, under
 `entry-lock --tier go`) sends a batch per module it builds, and each batch moves
 `scip_commit_go`. Before it moves, `code_scip_apply` marks stale, at the batch's commit,
 each Go file that holds compiler rows and is not in the batch, if the fast tier wrote
@@ -1655,20 +1656,20 @@ reads them again, when every Go row inserted before it took the fence has landed
 no longer land, and writes the watermark before it gives the fence up, holding to two
 seconds before the second it took the fence in. So a row the batch's reads miss reads
 newer than the watermark. This holds while the hosts' clocks agree within a second. A
-batch that cannot take the fence
-within 30 seconds stays pending, with the namespace's later Go batches, and the next
-pass applies them again (`batches_held` in the pass's outcome). An insert the server did
-not answer leaves the fence to expire (`lease_writes: fences left to expire` in the
-log): for that lifetime the namespace's Go batches wait, and the fast tier holds the
-entry for the pass, as it does for a held model call, with its watermark unmoved and no
-tier failure (`loom code backfill` stops at the batch, its cursor kept). A file an
-earlier batch of the upload applied, whose row the fast tier wrote again since (it
-indexed the upload's commit after that batch, or healed the file), is marked as well and
-reads stale until its module's next batch. So is a changed file that its module's batch
-leaves out, such as one a build constraint now excludes, which keeps its compiler rows:
-it reads stale until a delta applies it or the file is deleted. The mark ends when a
-delta applies the file, so a module whose dependency cannot be fetched keeps those files
-marked until an upload builds it.
+batch that cannot take the fence within 30 seconds stays pending, with the namespace's
+later Go batches, and the next pass applies them again (`batches_held` in the pass's
+outcome). An insert the server did not answer leaves the fence to expire
+(`lease_writes: fences left to expire` in the log): for that lifetime the namespace's Go
+batches wait, and the fast tier holds the entry for the pass, as it does for a held
+model call, with its watermark unmoved and no tier failure (`loom code backfill` stops
+at the batch, its cursor kept). A file an earlier batch of the upload applied, whose row
+the fast tier wrote again since (it indexed the upload's commit after that batch, or
+healed the file), is marked as well and reads stale until its module's next batch. So
+is a changed file that its module's batch leaves out, such as one a build constraint now
+excludes, which keeps its compiler rows: it reads stale until a delta applies it or the
+file is deleted. The mark ends when a delta applies the file, so a module whose
+dependency cannot be fetched keeps those files marked until an upload builds it.
+
 Every pass writes the record its own modules give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in
 that pass's output; else a held run makes it `file_refused`, whose fix names the cap to

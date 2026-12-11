@@ -174,7 +174,6 @@ def test_the_ingest_pass_holds_an_entry_whose_go_rows_fence_is_held(
 ) -> None:
     """A commit whose round meets a held fence ends the entry's pass with no error and its
     watermark unmoved, and a leg (the heal, the bootstrap) leaves the tier unjudged."""
-    import asyncio
     import contextlib
     from types import SimpleNamespace
 
@@ -265,9 +264,7 @@ async def test_a_round_that_raises_after_a_held_write_raises_its_own_error() -> 
 
 
 @pytest.mark.asyncio
-async def test_a_cli_backfill_batch_a_held_write_ended_is_held(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_cli_backfill_batch_a_held_write_ended_is_held() -> None:
     """The command stops at the batch, its cursor kept, as for a held model call."""
     from server.cli import code_backfill
 

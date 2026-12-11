@@ -25,7 +25,7 @@ HELD = [
 held = pytest.mark.parametrize("error", HELD, ids=lambda e: type(e).__name__)
 held_or_fenced = pytest.mark.parametrize(
     "error",
-    [*HELD, GoRowsHeld("the Go-rows fence of [('acme', 'code-a')] is held")],
+    [*HELD, GoRowsHeld("the Go-rows fence of acme/code-a is held")],
     ids=lambda e: type(e).__name__,
 )
 
