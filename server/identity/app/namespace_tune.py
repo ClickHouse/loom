@@ -72,17 +72,19 @@ from server.memory.app.search import pg_validation
 
 log = logging.getLogger(__name__)
 
-# A tag or key prefix the drafts may name: a plain identifier, nothing a reader could
-# take for an instruction. The store reads filter by this pattern in SQL; the drafts
-# check it again with `fullmatch`, a second guard that does not rest on the SQL regex
-# engine's reading of it. A `<prefix>:` tag names where a row came from (`source:`,
-# `speaker:`, `agent:`), not what it is about, so it is never a topic.
+# A tag, key prefix or relation verb the drafts may name or send to the model: a plain
+# identifier, nothing a reader could take for an instruction. The store reads filter by
+# this pattern in SQL; the drafts check it again with `fullmatch`, a second guard that
+# does not rest on the SQL regex engine's reading of it. A `<prefix>:` tag names where a
+# row came from (`source:`, `speaker:`, `agent:`), not what it is about, so it is never
+# a topic.
 PLAIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 # Agents named as affected, most rows first; `affected_agents_total` counts them all.
 MAX_AFFECTED_AGENTS = 20  # not a setting: bounds one response
 # Key prefixes and tags a drafted guide lists, each.
 MAX_GUIDE_ENTRIES = 12  # not a setting: the draft's length, which a person edits anyway
-# Plain-named tags and key prefixes on at least `min_rows` rows, each, read to draft from.
+# Plain-named tags, key prefixes and relation verbs on at least `min_rows` rows, each, read
+# to draft from.
 MAX_CANDIDATES = 500  # not a setting: bounds one read; a namespace with more has no layout
 
 # The extraction rule each writer-side audit finding asks for. Only these findings draft

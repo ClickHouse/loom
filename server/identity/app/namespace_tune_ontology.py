@@ -303,7 +303,8 @@ async def _type_drafts(
         return []
     profiles: dict[str, list[str]] = {}
     # A relation the model may echo into a definition is one a verb draft could store.
-    for p in await store.relation_profiles(i.org, i.namespace, entities):
+    plain = PLAIN_NAME.pattern
+    for p in await store.relation_profiles(i.org, i.namespace, entities, name_pattern=plain):
         if PLAIN_NAME.fullmatch(str(p["relation"])):
             profiles.setdefault(str(p["entity"]), []).append(f"{p['relation']}:{p['role']}")
     data = {
@@ -339,9 +340,10 @@ async def _type_drafts(
 
 
 def _words(text: str) -> str:
-    """`text` folded as entity names are (`fold_case`), without combining marks or format
-    characters, as its letters and digits, one space between runs: `Billing-API`,
-    `billing api`, `ＢＩＬＬＩＮＧ api` and `Bïlling API` are all `billing api`."""
+    """`text` folded as entity names are (`fold_case`), without the combining marks
+    decomposition separates (`ï`, not `ø`) or format characters, as its letters and digits,
+    one space between runs: `Billing-API`, `billing api`, `ＢＩＬＬＩＮＧ api` and
+    `Bïlling API` are all `billing api`."""
     bare = "".join(
         c
         for c in unicodedata.normalize("NFKD", fold_case(text))
@@ -365,9 +367,10 @@ def _types_from_reply(
 ) -> list[TuneProposal]:
     """The model's types the server keeps: a plain lower-case name that no entry holds and
     that holds no sampled entity, with at least `min_rows` members from the sample, the
-    first `MAX_MEMBERS` of them listed. A definition that is not ASCII, or that names a
-    sampled entity whole or as cut, is left for the admin to write: outside ASCII a word
-    boundary can hide (a prefix joined to a name, a vowel mark, a soft hyphen)."""
+    first `MAX_MEMBERS` of them listed. A definition that is not printable ASCII, or that
+    names a sampled entity whole or as cut, is left for the admin to write: outside ASCII a
+    word boundary can hide (a prefix joined to a name, a vowel mark, a soft hyphen), and a
+    control character is invisible on the dashboard."""
     i = run.inp
     sample = set(entities)
     spelled = {_words(e) for e in entities if e != SELF_SUBJECT}
@@ -388,7 +391,7 @@ def _types_from_reply(
         # Checked uncut and cut: the cut can end on a sampled name the full text only holds.
         cut = " ".join(t.definition.split())[:DESCRIPTION_CHARS]
         leaks = _names_one(t.definition, spelled) or _names_one(cut, spelled)
-        definition = cut if t.definition.isascii() and not leaks else ""
+        definition = cut if t.definition.isascii() and cut.isprintable() and not leaks else ""
         members = grouped[:MAX_MEMBERS]
         named = ", ".join(f"`{m}`" for m in members)
         if len(grouped) > len(members):

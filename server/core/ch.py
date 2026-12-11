@@ -33,6 +33,8 @@ from server.core import diagnostics, request_work
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     QUANTIZED_SETTING,
+    TIMEOUT_EXCEEDED_CODE,
+    TOO_MANY_BYTES_CODE,
     TOO_MANY_ROWS_CODE,
     UNKNOWN_DATABASE_CODE,
     UNKNOWN_TABLE_CODE,
@@ -352,8 +354,8 @@ def reader_user_error() -> str:
     return _reader_user_error
 
 
-# Caps a caller-shaped read hit: TOO_MANY_ROWS, TOO_MANY_BYTES, TIMEOUT_EXCEEDED.
-_CALLER_CAP_CODES = (TOO_MANY_ROWS_CODE, 307, 159)
+# Caps a caller-shaped read hit.
+_CALLER_CAP_CODES = (TOO_MANY_ROWS_CODE, TOO_MANY_BYTES_CODE, TIMEOUT_EXCEEDED_CODE)
 _MEMORY_LIMIT_EXCEEDED = 241
 
 

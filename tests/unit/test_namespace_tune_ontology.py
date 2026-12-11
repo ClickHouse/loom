@@ -4,8 +4,8 @@ A relation verb the namespace's rows state on enough memories and facts, that no
 names at any status, drafts an accept and a reject, both namespace.register_ontology.
 Entity types are drafted only on request, for an admin, under the spend cap and the model
 timeout; of the model's reply the server keeps a plain lower-case name no entry holds and
-that holds no sampled entity, with enough members from the sample, and a definition that
-names no sampled entity.
+that holds no sampled entity, with enough members from the sample, and a definition in
+printable ASCII that names no sampled entity.
 Verbs are compared and drafted as triples store them. The three reads run on
 clickhouse-local against the real tables.
 """
@@ -88,8 +88,13 @@ class World:
             self.typed_with = list(types)
             return self.sample
 
-        async def profiles(org: str, ns: str, entities: Any) -> Any:
-            return [{"entity": "alice", "relation": "own", "role": "subject", "n": 3}]
+        async def profiles(org: str, ns: str, entities: Any, *, name_pattern: str) -> Any:
+            assert name_pattern == tune.PLAIN_NAME.pattern
+            # A relation that is not a plain name, should the SQL filter let one through.
+            return [
+                {"entity": "alice", "relation": "own", "role": "subject", "n": 3},
+                {"entity": "alice", "relation": "gehört_zu", "role": "subject", "n": 2},
+            ]
 
         async def over_cap(org: str, ns: str) -> bool:
             if self.over_cap is None:
@@ -391,6 +396,7 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
     # Identifier names are typed by their shape, never sent; the accepted type's rows are
     # left out of the sample; every registered name is listed so it is not proposed.
     assert "src/app.py" not in [e["name"] for e in call["data"]["entities"]]
+    # Only a plain relation name reaches the model.
     assert {"name": "alice", "relations": ["own:subject"]} in call["data"]["entities"]
     assert world.typed_with == ["service"]
     assert call["data"]["registered"] == ["billing service", "owner", "service"]
@@ -422,6 +428,23 @@ async def test_no_sampled_entity_reaches_a_name_or_a_definition(world: World) ->
         ("unit", ""),
         ("group", "y" * onto.DESCRIPTION_CHARS),
         ("squad", ""),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_definition_with_a_control_character_is_left_for_the_admin(world: World) -> None:
+    people = ["alice", "bob", "carol", "dave", "erin"]
+    world.reply = {
+        "types": [
+            # ASCII, but invisible on the dashboard where a person reads it before Accept.
+            {"name": "crew", "definition": "Runs\x07 jobs.", "members": people},
+            {"name": "unit", "definition": "Runs jobs.", "members": people},
+        ]
+    }
+    drafts, _, _ = await _drafts(draft_entity_types=True)
+    assert [(d.proposed, d.apply.args["description"]) for d in drafts] == [
+        ("crew", ""),
+        ("unit", "Runs jobs."),
     ]
 
 
@@ -635,6 +658,8 @@ async def test_a_profile_is_an_entitys_three_most_used_stated_relations() -> Non
     rows += [_triple(1, "alice", "own", "svc1")]  # an unmerged copy of a link
     rows += [_triple(n, "alice", "own", f"svc{n}") for n in range(1, 4)]
     rows += [_triple(n, "alice", "use", f"tool{n}") for n in range(4, 6)]
+    # Not a plain name: filtered before the limit, so it takes none of the three places.
+    rows += [_triple(n, "alice", "gehört_zu", f"team{n}") for n in range(1, 10)]
     rows += [
         _triple(6, "alice", "know", "bob"),
         _triple(7, "bob", "report_to", "alice"),
@@ -642,7 +667,9 @@ async def test_a_profile_is_an_entitys_three_most_used_stated_relations() -> Non
         _triple(9, "alice", "admire", "y", inferred=True),
     ]
     ch = LocalCH("SET enable_quantized_codec = 1", ddl("memory"), ddl("entity_triple_rows"), *rows)
-    found = await onto.store.relation_profiles("o", "ns", ["alice", "bob"], ch=ch)
+    found = await onto.store.relation_profiles(
+        "o", "ns", ["alice", "bob"], name_pattern=tune.PLAIN_NAME.pattern, ch=ch
+    )
     assert [(r["entity"], r["relation"], r["role"], int(r["n"])) for r in found] == [
         ("alice", "own", "subject", 3),
         ("alice", "use", "subject", 2),
@@ -675,7 +702,7 @@ async def test_each_graph_read_stops_at_its_row_cap(
             "o", "ns", scope=WHOLE_NAMESPACE, min_rows=1, name_pattern=".*", per=1, limit=5, ch=ch
         ),
         lambda: onto.store.untyped_entities("o", "ns", ["service"], limit=5, ch=ch),
-        lambda: onto.store.relation_profiles("o", "ns", ["db"], ch=ch),
+        lambda: onto.store.relation_profiles("o", "ns", ["db"], name_pattern=".*", ch=ch),
     )
     assert all([await read() for read in reads])
     monkeypatch.setattr(onto.store, "_CAPPED", {**onto.store._CAPPED, "max_rows_to_read": 5})

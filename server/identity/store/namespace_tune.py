@@ -379,11 +379,17 @@ async def untyped_entities(
 
 
 async def relation_profiles(
-    org: str, namespace: str, entities: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    entities: Sequence[str],
+    *,
+    name_pattern: str,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """(entity, relation, role, n): the three relations each of `entities` takes part in
-    most often in the triples the rows the facts reads count state, `role` being `subject`
-    or `object`. A triple counts once however many unmerged copies of its link there are."""
+    """(entity, relation, role, n): the three relations matching `name_pattern` each of
+    `entities` takes part in most often in the triples the rows the facts reads count
+    state, `role` being `subject` or `object`. The filter runs before the limit. A triple
+    counts once however many unmerged copies of its link there are."""
     return await (ch or _default_client()).query_all(
         f"""
         SELECT side.1 AS entity, relation, side.2 AS role, uniqExact(memory_id, side.3) AS n
@@ -393,11 +399,12 @@ async def relation_profiles(
             FROM loom.entity_triple_rows
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
               AND (subject IN {{ents:Array(String)}} OR object IN {{ents:Array(String)}})
+              AND match(relation, {{pattern:String}})
               AND {_held_value(_STATING)})
         WHERE entity IN {{ents:Array(String)}}
         GROUP BY entity, relation, role
         ORDER BY entity, n DESC, relation, role LIMIT 3 BY entity
         """,
-        params={"org": org, "ns": namespace, "ents": list(entities)},
+        params={"org": org, "ns": namespace, "ents": list(entities), "pattern": name_pattern},
         settings=_CAPPED,
     )
