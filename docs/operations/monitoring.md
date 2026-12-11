@@ -571,8 +571,9 @@ org whose own rate is the cause to another cell.
 
 Each of these gauges should read 0 forever, except `loom.integrity.graph_facts_unlinked`,
 which is what the last `graph_relink` pass linked and keyed and reads 0 on the pass after.
-The links a pass left without a key (their memory is gone or stored under another user)
-are a line of the worker's log and no count of the gauge. The process
+The links a pass left without a key (their memory is gone or stored under another user,
+or a `high` memory does not name the pair) are a line of the worker's log and no count of
+the gauge. The process
 holding the workers lease reads them in a walk over every org, one step every
 `LOOM_OTEL_INVARIANTS_STEP_S` (30 s): a step reads one slice of `LOOM_REPAIR_SLICE_ROWS`
 memory keys (50,000) of one org, and the namespace counts of the namespaces whose last key

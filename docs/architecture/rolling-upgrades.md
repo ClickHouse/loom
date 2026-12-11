@@ -3745,13 +3745,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      eighth, which N reads as the start of a sweep that has keyed nothing, so N sweeps
      every namespace for its keys once it holds the worker lease. A namespace reads by
      rule 195 once such a sweep has gone past it; until then N follows every open pair
-     there, as N-1 does. N reads the furthest of the worker's eight newest status rows,
-     so a row a cancelled pass wrote late moves no namespace back. A link N-1 writes
-     again while both builds serve is stored without a key beside the keyed copy: the
-     pair is followed while a stored copy carries the key, and from the merge that
-     keeps the copy without one until the worker's next sweep keys it. After a rollback
-     N-1 names no key column in a read or an insert: the columns stay, the links keep
-     their keys, and N-1 follows every open pair.
+     there, also where rule 195 applied before the upgrade. An N-1 whose own sweep had
+     passed the namespace keeps testing support by its own reads, so the two builds can
+     answer one walk differently until N's sweep passes it. N reads the furthest of the
+     worker's eight newest status rows, so a row a cancelled pass wrote late moves no
+     namespace back. A link N-1 writes again while both builds serve is stored without a
+     key beside the keyed copy: the link supports its pair while a stored copy carries
+     the key, and supports nothing from the merge that keeps the copy without one until
+     the worker's next sweep keys it. A sweep begins `LOOM_GRAPH_RELINK_INTERVAL_S`
+     seconds (default 3600) after the one before it ended; set it to 60 while both
+     builds serve. After a rollback N-1 names no key column in a read or an insert: the
+     columns stay, the links keep their keys, and N-1 opens its gate from the first
+     seven elements of the cursor and tests support by its own reads.
      `tests/integration/test_graph_link_projection.py` checks that the key is read
      through the projection from a part written before the migration, with the key and
      without it, also after a merge and after a delete;
