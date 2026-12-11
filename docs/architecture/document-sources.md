@@ -153,13 +153,13 @@ fail and the stamp moves.
   every file: an incremental listing names only the files changed since the stamp and
   would never reach it. A release is not stored, so a turn cut before the file leaves
   the record and the next turn releases it again. A turn that reaches a released file
-  drops its record, written or not: one whose address another writer holds, one past
-  the source's or the org's bound and one whose waiting passes are spent are settled
-  as any listed file, so a file the turn cannot write does not make every later turn a
-  full listing. Only a file held again, one waiting on a failed fetch or conversion,
-  or one whose format's extractor cannot be read, which fails the turn, keeps its
-  record. A read that fails releases nothing. A forced full sync does not release a
-  held file.
+  drops its record, written or not: one listed with no address, one whose address
+  another writer holds, one past the source's or the org's bound and one whose waiting
+  passes are spent are settled as any listed file, so a file the turn cannot write
+  does not make every later turn a full listing. Only a file held again, one waiting
+  on a failed fetch or conversion, or one whose format's extractor cannot be read,
+  which fails the turn, keeps its record. A read that fails releases nothing. A forced
+  full sync does not release a held file.
 - **An upstream change** drops the record: the file is fetched and written as any
   changed file, and held again under its new hash if the suite still holds it.
 - **The bound.** The record holds 500 files. A held file past it is counted
@@ -167,7 +167,9 @@ fail and the stamp moves.
   A full and complete turn drops the records of files it did not see.
 - **The status.** `sync.checks_held` lists the first 20 by address with their hashes,
   and `sync.checks_held_total` counts every one. A token narrowed below the namespace
-  reads no state and no counts. A mirrored source serves neither field.
+  reads no state and no counts. A mirrored source serves neither field and holds no
+  file: its documents live in its mirror, a namespace no token reaches, so no suite
+  covers them.
 
 Every kind of source holds the refusal the same way: the shared-folder store, the
 project tracker, the page store and recordings through `hold_for_checks`, and a source

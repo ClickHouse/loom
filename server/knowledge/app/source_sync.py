@@ -1385,6 +1385,7 @@ async def sync_item(
     turn.checks_seen.add(file_id)
     if not uri.startswith("https://"):
         turn.unconverted_for("no_address")
+        _forget_held(turn, file_id)  # nothing is written under no address
         return True
     if (
         not refetch

@@ -4068,3 +4068,21 @@ def test_a_released_file_no_extractor_serves_drops_its_record(
     assert "checks_held" not in detail and _uri("pdf1", "file") not in world.docs
     asyncio.run(source_sync.run_sync())
     assert "modifiedTime >" in _listings(world)[-1]
+
+
+def test_a_released_file_listed_with_no_address_drops_its_record(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A released file the listing names with no usable address is counted
+    `no_address` and nothing can be written for it: its record goes, so the turn after
+    is incremental and not one more full listing."""
+    suite = _three_with_the_second_held(world, monkeypatch)
+    suite["state"][_uri("doc2")] = "satisfied"
+    world.files[1] = _file("doc2", DOCS, "2026-01-02T00:00:00.000Z", webViewLink="")
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime >" not in _listings(world)[-1]
+    detail = _detail(world)
+    assert detail["unconverted_reasons"] == {"no_address": 1}
+    assert "checks_held" not in detail and _uri("doc2") not in world.docs
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime >" in _listings(world)[-1]
