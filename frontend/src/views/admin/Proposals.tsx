@@ -227,6 +227,9 @@ export function ProposalsPanel() {
   // makes the reads again.
   const [request, setRequest] = useState<{ row: CuratorRequest | null; failure: unknown }>(NO_REQUEST);
   const [opinionsRead, setOpinionsRead] = useState(0);
+  // The opinion reads that failed so far: a pass takes the failure off the line only when
+  // none failed while it was out, the read after Load more included.
+  const failedReads = useRef(0);
   // Reads the opinions on `page`'s rows. The read that `leads` is the one whose request the
   // line shows: no other sets it, so the poll does not stop on a read that named other
   // rows. A read that fails, whichever it was, keeps what its rows held and puts its
@@ -234,9 +237,6 @@ export function ProposalsPanel() {
   // Answers what the read found of the request: "open" while it is queued or running,
   // which stores no opinion before it ends, "ended" otherwise, and null when the read did
   // not answer.
-  // The opinion reads that failed so far: a pass takes the failure off the line only when
-  // none failed while it was out, the read after Load more included.
-  const failedReads = useRef(0);
   const readOpinions = (
     page: MemoryProposal[],
     signal: AbortSignal,
@@ -310,8 +310,9 @@ export function ProposalsPanel() {
   // with. Once that read finds no request queued or running, the rows after it are read
   // too, so a request's opinions reach the rows Load more added. After a read that failed
   // they are read under an open request as well: Retry and the next tick read every row
-  // listed, and the failure comes off the line once all of those reads answered. A first
-  // page with no row, and a role that reads none, hold no line and no request.
+  // listed, and the failure comes off the line once all of those reads answered and no
+  // other read failed meanwhile. A first page with no row, and a role that reads none,
+  // hold no line and no request.
   useAbortableEffect(
     (signal) => {
       if (!readsOpinions || !firstPage?.length) {
