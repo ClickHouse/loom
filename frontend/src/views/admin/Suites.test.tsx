@@ -1523,6 +1523,38 @@ describe("Suites", () => {
     await waitFor(() => expect(suiteAddress()).toBe("policies"));
   });
 
+  // Fails if a new suite whose document lists a server a release behind ignored is
+  // reported as created with them: its page then opens with no document and no reason.
+  it("New suite says so when the server did not take the document selection", async () => {
+    const user = userEvent.setup();
+    page();
+    await table();
+    await user.click(screen.getByRole("button", { name: "New suite" }));
+    const dialog = await screen.findByRole("dialog", { name: "New suite" });
+    await fill(user, within(dialog).getByLabelText("Name"), "policies");
+    await user.type(within(dialog).getByRole("textbox", { name: "Add a key prefix" }), "policy/{Enter}");
+    await user.type(within(dialog).getByRole("textbox", { name: "Add a document address" }), `${POLICY}{Enter}`);
+    await fill(user, within(dialog).getByLabelText("Case id"), "refund-policy");
+    await fill(user, within(dialog).getByLabelText("Prompt"), "What does the refund policy say?");
+    await fill(user, within(dialog).getByLabelText("Expected behaviour or rubric"), "Thirty days.");
+    // A server a release behind created the suite with the key prefix alone and named the
+    // two lists it holds no field for.
+    vi.mocked(publishSuite).mockResolvedValueOnce({
+      written: true,
+      conflict: false,
+      revision: 1,
+      ignored_args: ["source_uris", "source_uri_prefixes"],
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Create suite" }));
+    expect(
+      await screen.findByText(
+        "policies created at revision 1 without its documents: this server runs a release that does not hold a document selection. Add them on the suite's page once the server is upgraded.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("policies created at revision 1")).toBeNull();
+    await waitFor(() => expect(suiteAddress()).toBe("policies"));
+  });
+
   // Fails if the publish dialog leaves a document change out of what it is about to send.
   it("the change summary names the addresses", async () => {
     vi.mocked(getSuite).mockResolvedValue(SELECTING);

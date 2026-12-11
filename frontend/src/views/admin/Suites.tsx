@@ -12,6 +12,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { Table } from "@clickhouse/click-ui/Table";
 import {
+  documentsIgnored,
   getSuite,
   listSuites,
   publishSuite,
@@ -25,7 +26,7 @@ import { NameBadge } from "../../components/AgentBadge";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { TableSkeleton } from "../../components/Skeleton";
-import { toast, toastError } from "../../components/Toast";
+import { errorToastMs, toast, toastError } from "../../components/Toast";
 import { Alert, ExternalLink, ListTime, Loading, PageHeader, SectionHeading, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
@@ -76,9 +77,6 @@ const coversNothing = (s: Covered) =>
     (s.source_uris?.length ?? 0) +
     (s.source_uri_prefixes?.length ?? 0) ===
   0;
-
-/** The request fields that state a suite's document selection. */
-const DOCUMENT_ARGS = ["source_uris", "source_uri_prefixes"];
 
 /** "2 Expected answer · 1 Must not state", from the server's counts by kind. */
 function casesByKind(counts: Record<string, number>): string {
@@ -187,7 +185,7 @@ function SuiteList() {
       if (answer === null || answer.conflict) setChanged(row.suite);
       // A server a release behind names the empty document lists it did not take: the
       // selection stays in force on a server that holds one.
-      else if ((answer.ignored_args ?? []).some((arg) => DOCUMENT_ARGS.includes(arg))) setKept(row.suite);
+      else if (documentsIgnored(answer)) setKept(row.suite);
       else toast(`${row.suite} retired`);
       setReload((n) => n + 1);
     } catch (e) {
@@ -233,8 +231,14 @@ function SuiteList() {
       {creating && (
         <NewSuiteDialog
           onClose={() => setCreating(false)}
-          onCreated={(suite, revision) => {
-            toast(`${suite} created at revision ${fmtInt(revision)}`);
+          onCreated={(suite, revision, ignored) => {
+            const made = `${suite} created at revision ${fmtInt(revision)}`;
+            if (ignored) {
+              // The suite's page opens without the documents typed here: the line says
+              // why, and stays long enough to be read.
+              const line = `${made} without its documents: this server runs a release that does not hold a document selection. Add them on the suite's page once the server is upgraded.`;
+              toast(line, "info", { durationMs: errorToastMs(line) });
+            } else toast(made);
             open(suite);
           }}
         />
@@ -492,7 +496,7 @@ function SuitePage({ name }: { name: string }) {
         // A server a release behind ignores the requirement and answers without one.
         setUntaken(next.required !== undefined && answer.required !== next.required ? next.required : null);
         // A server a release behind names the document lists it did not take.
-        const dropped = (answer.ignored_args ?? []).some((arg) => DOCUMENT_ARGS.includes(arg));
+        const dropped = documentsIgnored(answer);
         setIgnored(dropped);
         // What was sent is the suite now, with the requirement the answer holds and without
         // a document selection the server ignored; the read after it brings who wrote it

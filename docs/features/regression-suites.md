@@ -269,7 +269,8 @@ covers, its cases by kind and its revision, and marks a suite that covers nothin
 
 **New suite** creates a suite from a name, at least one memory key, key prefix, document
 address or address prefix, and a first case. The name cannot be changed afterwards. A name the namespace already uses is
-refused in the dialog.
+refused in the dialog. When a server a release behind created the suite and ignored its
+document lists, the notice says that the suite was created without its documents.
 
 A suite's own page shows its keys, its prefixes, its document addresses, its address
 prefixes and its cases, and edits them: add or remove a key, a prefix or an address,

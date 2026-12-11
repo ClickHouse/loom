@@ -118,6 +118,14 @@ export interface SuitePublished {
   ignored_args?: string[];
 }
 
+/** The request fields that state a suite's document selection. */
+const DOCUMENT_ARGS = ["source_uris", "source_uri_prefixes"];
+
+/** Whether the server that took a publish named a document list as ignored: it wrote the
+ *  revision without the selection the request stated. */
+export const documentsIgnored = (answer: SuitePublished): boolean =>
+  (answer.ignored_args ?? []).some((arg) => DOCUMENT_ARGS.includes(arg));
+
 /** What one revision holds: the whole of what a publish sends for a suite. */
 export interface SuiteDocument {
   memory_keys: string[];

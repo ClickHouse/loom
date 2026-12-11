@@ -3,7 +3,7 @@
 import { useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { publishSuite, type SuiteCase } from "../../api/suites";
+import { documentsIgnored, publishSuite, type SuiteCase } from "../../api/suites";
 import { Alert, fieldError } from "../../components/ui";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { errorLine } from "../../lib/errorWords";
@@ -25,8 +25,9 @@ export function NewSuiteDialog({
   onCreated,
 }: {
   onClose: () => void;
-  /** The suite exists: its name and the revision the server answered. */
-  onCreated: (suite: string, revision: number) => void;
+  /** The suite exists: its name, the revision the server answered, and whether the server
+   *  named a document list the dialog sent as ignored. */
+  onCreated: (suite: string, revision: number, documentsIgnored: boolean) => void;
 }) {
   const identity = useIdentity();
   const id = useId();
@@ -82,7 +83,7 @@ export function NewSuiteDialog({
       if (answer.conflict) setRefusal(`A suite named ${suite} already exists in this namespace. Choose another name.`);
       else {
         created.current = true;
-        onCreated(suite, answer.revision);
+        onCreated(suite, answer.revision, documentsIgnored(answer));
       }
     } catch (e) {
       setRefusal(isOpAbsent(e) ? NOT_SERVED : `Couldn't create the suite: ${errorLine(e)}`);

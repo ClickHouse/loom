@@ -1944,7 +1944,9 @@ requires its checks says **Required** beside its name. The drawer lists the page
 least one memory key, key prefix, document address or address prefix, and the first
 case. A suite of documents only is created with no key. It publishes the suite's first
 revision and opens the suite's page. When the namespace already holds a suite of that
-name the dialog stays open and says so.
+name the dialog stays open and says so. When a server a release behind created the suite
+and ignored its document lists, the notice says that the suite was created without its
+documents, which are added on its page once the server is upgraded.
 
 A row opens the suite's own page. Its address (`?suite=<name>`) reopens the page after a
 reload, from a copied link and with Back; a namespace switch returns to the list. The
