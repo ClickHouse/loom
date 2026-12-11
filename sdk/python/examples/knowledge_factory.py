@@ -10,7 +10,8 @@ other numbers.
     python knowledge_factory.py cleanup --result kf-result.json --accept-org-cache-loss
 
 `run --case NAME` runs another case than this loop: `run --help` lists each case with
-its stages, and docs/guides/knowledge-factory-cases.md describes them.
+its stages, and docs/guides/knowledge-factory-cases.md describes them. `run --transport
+mcp` also repeats the fresh run over MCP, by operation name, with the reporter's token.
 
 The reporter, the curator, the reviewer and the grader are scripted and no call is
 answered by a model: a pass shows that Loom keeps its contract, not that an agent reasons
@@ -212,6 +213,14 @@ STAGES = (
     "run_2",
     "evidence",
 )
+# The transports `run --transport` takes. Every case runs over HTTP; with `mcp` the
+# default loop also runs the stage of the file beside the entry that holds the MCP
+# client, after `evidence`: the fresh run repeated over MCP.
+HTTP, MCP = "http", "mcp"
+TRANSPORTS = (HTTP, MCP)
+MCP_MODULE, MCP_STAGE = "knowledge_factory_mcp.py", "mcp_run"
+# The stage whose calls with the reporter's token the result's `reach` lists for HTTP.
+REACH_STAGE = "run_2"
 
 
 @dataclass(frozen=True)
@@ -243,6 +252,14 @@ CASES: dict[str, Case] = {
 }
 LOOP = f"--case {DEFAULT_CASE}"
 TWO_SOURCE = "--case two-source"
+OVER_MCP = f"--transport {MCP}"
+
+
+def stages_of(case: str, transport: str) -> tuple[str, ...]:
+    """The stages of a run of `case` in run order: the case's own, and for the default
+    loop over MCP the repeat of the fresh run after them."""
+    stages = CASES[case].stages
+    return (*stages, MCP_STAGE) if (case, transport) == (DEFAULT_CASE, MCP) else stages
 
 
 def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict[str, Any]:
@@ -257,7 +274,8 @@ def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict
 # gains a flag in the change that adds its calls and checks. Only entries of the
 # default loop gate. The investigation is a recorded correction that its stopped host
 # opens again, so `curation_pass` and `interrupted_pass_retry` are the loop's; the
-# loop sends no source edit before the accept and no second accept.
+# loop sends no source edit before the accept and no second accept. `mcp_path` names
+# a flag of the default loop that is no case's.
 COVERAGE: dict[str, dict[str, Any]] = {
     "run_1": _entry("stage", LOOP),
     "report": _entry("stage", LOOP),
@@ -274,7 +292,7 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "stale_source_refusal": _entry("criterion", needs="source_edit_before_accept"),
     "duplicate_publication_guard": _entry("criterion", needs="second_accept"),
     "real_agent_run": _entry("criterion", gates=False, needs="agent_runner"),
-    "mcp_path": _entry("criterion", gates=False, needs="mcp_client"),
+    "mcp_path": _entry("criterion", OVER_MCP, gates=False),
     "two_source_report": _entry("criterion", TWO_SOURCE, gates=False),
     "skills": _entry("extension", gates=False, needs="skill_stage"),
     "stewardship": _entry("extension", gates=False, needs="stewardship_stage"),
@@ -286,18 +304,34 @@ COVERAGE: dict[str, dict[str, Any]] = {
 }
 
 
-def coverage(case: str, stages: list[str]) -> dict[str, dict[str, Any]]:
-    """The result's `coverage` for a run of `case` with the opt-in `stages`: an entry
-    reads exercised when the selection includes its flag, and otherwise carries
-    `needs`, its flag or the word for what is not built."""
+def coverage(case: str, stages: list[str], transport: str = HTTP) -> dict[str, dict[str, Any]]:
+    """The result's `coverage` for a run of `case` with the opt-in `stages` over
+    `transport`: an entry reads exercised when the selection includes its flag, and
+    otherwise carries `needs`, its flag or the word for what is not built. A flag that
+    is no case's is a flag of the default loop: in a run of another case it selects
+    nothing, and its entry needs the loop."""
     selection = {f"--case {case}", *(f"--stage {name}" for name in stages)}
+    if case == DEFAULT_CASE:
+        selection.add(f"--transport {transport}")
     out: dict[str, dict[str, Any]] = {}
     for name, entry in COVERAGE.items():
-        exercised = entry.get("by") in selection
+        by = entry.get("by", "")
+        exercised = by in selection
         out[name] = {"kind": entry["kind"], "exercised": exercised}
         out[name]["gates_qualified"] = entry["gates_qualified"]
         if not exercised:
-            out[name]["needs"] = entry.get("by") or entry["needs"]
+            of_the_loop = by and not by.startswith("--case ") and case != DEFAULT_CASE
+            out[name]["needs"] = LOOP if of_the_loop else by or entry["needs"]
+    return out
+
+
+def merged(*needs: dict[str, list[str]]) -> dict[str, list[str]]:
+    """The ops of several lists of needs, each with every field one of them names."""
+    out: dict[str, list[str]] = {}
+    for found in needs:
+        for op, fields in found.items():
+            held = out.setdefault(op, [])
+            held += [name for name in fields if name not in held]
     return out
 
 
@@ -386,8 +420,10 @@ class Held:
     doc_id: Any = None
     # Setup, then publication: the version of the shared copy the last promotion wrote.
     copy: str = ""
-    # Report: its id, and what the reviewer hands the curator: the target and the id.
+    # Report: its id, the request it was filed with, and what the reviewer hands the
+    # curator: the target and the id.
     report_id: str = ""
+    filing: dict[str, Any] = field(default_factory=dict)
     handoff: dict[str, Any] = field(default_factory=dict)
     # Investigation: the definition's list entry before the correction, the revision of
     # the document the curator read, the correction's inputs and the row its plan revises.
@@ -605,6 +641,7 @@ def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
         "status": "running",
         "qualified": False if args.case == DEFAULT_CASE else None,
         "case": args.case,
+        "transport": args.transport,
         "stages_selected": [],
         "run": {
             "id": run_id,
@@ -615,11 +652,15 @@ def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
             "reporter_namespace": args.reporter_namespace,
             "subjects": {},
         },
-        "stages": [{"stage": name, "status": "not_run"} for name in CASES[args.case].stages],
+        "stages": [
+            {"stage": name, "status": "not_run"} for name in stages_of(args.case, args.transport)
+        ],
         "runs": {},
+        # What the reporter's token reached on each transport, written where a call is sent.
+        "reach": {"role": REPORTER},
         "links": [],
         "observations": {},
-        "coverage": coverage(args.case, []),
+        "coverage": coverage(args.case, [], args.transport),
         "checks": [],
         "ids": {},
         "cleanup": "not_run",
@@ -723,11 +764,18 @@ async def collections(
 
 class Factory:
     """One run: the three clients, the result document and what a later stage needs
-    from an earlier one. A case's module takes what it needs from the run it is given:
-    it imports neither the entry nor another module."""
+    from an earlier one. A module beside the entry takes what it needs from the run it
+    is given, the loop's reporter, its reads of a served revision and its keys among
+    them: it imports neither the entry nor another module, and holds no second copy."""
 
     Stop = Stop
     Answer = Answer
+    weekly_report = staticmethod(weekly_report)
+    governed_definition = staticmethod(governed_definition)
+    served_revision = staticmethod(served_revision)
+    revision = staticmethod(revision)
+    DEFINITION_KEY, PROCEDURE_KEY, PERSONAL_KEY = DEFINITION_KEY, PROCEDURE_KEY, PERSONAL_KEY
+    QUESTION, GOAL, AGENTS = QUESTION, GOAL, AGENTS
 
     def __init__(
         self,
@@ -735,6 +783,7 @@ class Factory:
         fixture: dict[str, Any],
         misses: list[dict[str, str]],
         module: ModuleType | None = None,
+        mcp: ModuleType | None = None,
     ) -> None:
         self.args = args
         self.fixture = fixture
@@ -742,6 +791,15 @@ class Factory:
         # The module of a case whose stages are not the entry's, and what the run probes.
         self.module = module
         self.needs = NEEDS if module is None else {**SHARED_NEEDS, **module.NEEDS}
+        # The module that holds the MCP client, with `--transport mcp`. `mcp_session`
+        # opens a session of a role for a stage and is None over HTTP: a stage of
+        # another module that has an MCP half uses it and imports nothing. The MCP
+        # module's ops are probed only in a run that runs its stage.
+        self.mcp = mcp
+        self.mcp_session = self.open_session if mcp is not None else None
+        self.sessions = 0
+        if mcp is not None and MCP_STAGE in stages_of(args.case, args.transport):
+            self.needs = merged(self.needs, mcp.NEEDS)
         self.run_id = secrets.token_hex(4)
         self.result = new_result(args, self.run_id)
         self.team, self.own = args.team_namespace, args.reporter_namespace
@@ -793,7 +851,30 @@ class Factory:
         else:
             answer = Answer(got.data, got.status, request_id=got.request_id)
         self.entry().setdefault("request_ids", []).append(answer.request_id)
+        if role == REPORTER and self.stage == REACH_STAGE:
+            self.reached(HTTP, op, answer)
         return answer
+
+    def reached(self, transport: str, op: str, answer: Answer, tool: str = "") -> None:
+        """Record in the result's `reach` how one call with the reporter's token ended
+        on `transport`, through `tool` over MCP. An operation is listed once, in the
+        order of its first call, and reads answered while every call of it ended as an
+        answer: otherwise it keeps the code of the first call that did not."""
+        held = self.result["reach"].setdefault(transport, {"stage": self.stage, "operations": []})
+        entry = next((found for found in held["operations"] if found["op"] == op), None)
+        if entry is None:
+            entry = {"op": op, **({"tool": tool} if tool else {}), "answered": True}
+            held["operations"].append(entry)
+        if answer.status != 200 and entry["answered"]:
+            entry.update(answered=False, code=answer.code)
+
+    async def open_session(self, role: str, stage: str) -> Any:
+        """A new MCP session of `role` for `stage`, with a client of its own. Its id is
+        the run's, numbered by the sessions the run has opened, so no two share one."""
+        assert self.mcp is not None
+        self.sessions += 1
+        session_id = f"kf-{self.run_id}-{stage}-{self.sessions}"
+        return await self.mcp.open_session(self, role, session_id)
 
     def accepted(self, answer: Answer, what: str) -> dict[str, Any]:
         """The body of an answer that must be a success."""
@@ -1416,6 +1497,7 @@ class Factory:
             "problem": PROBLEM,
             "evidence": cited,
         }
+        self.held.filing = filing
         filed = await self.call(REPORTER, "knowledge.reports.submit", **filing)
         named = {"report_id": str(filed.get("report_id") or "")}
         opened = (filed.get("state"), filed.get("version")) == ("open", 1)
@@ -1985,7 +2067,7 @@ class Factory:
     async def run(self) -> None:
         """Run the stages in order; a stage that fails stops the run."""
         try:
-            for name in CASES[self.args.case].stages:
+            for name in stages_of(self.args.case, self.args.transport):
                 entry = self.entry(name)
                 self.stage = name
                 await self.run_stage(name, entry)
@@ -2002,12 +2084,14 @@ class Factory:
 
     async def run_stage(self, name: str, entry: dict[str, Any]) -> None:
         """Run the entry's own stage for `preflight` and for every stage of the default
-        case, and otherwise the coroutine of that name in the case's module."""
+        case, and otherwise the coroutine of that name in the case's module, or in the
+        MCP module for its stage."""
+        holder = self.mcp if name == MCP_STAGE else self.module
         try:
-            if self.module is None or name == STAGES[0]:
+            if holder is None or name == STAGES[0]:
                 await getattr(self, name)()
             else:
-                await getattr(self.module, name)(self)
+                await getattr(holder, name)(self)
         except Stop as stop:
             entry.update(status=stop.status, detail=stop.detail)
             if stop.request_id:
@@ -2051,7 +2135,9 @@ async def run(args: argparse.Namespace) -> int:
         if refused:
             say(f"{Path(__file__).name} run: error: {refused}")
             return 2
-    factory = Factory(args, fixture, misses, module)
+    # The MCP client is loaded once, before preflight, and only for a run over MCP.
+    mcp = sibling(MCP_MODULE) if args.transport == MCP else None
+    factory = Factory(args, fixture, misses, module, mcp)
     result = factory.result
     try:
         await factory.run()
@@ -2427,6 +2513,11 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
         for flag, text in case.flags:
             note = f"with --case {name}: {text}"
             runner.add_argument(flag, default="", metavar="NAME", help=note)
+    # No environment variable either, and no `choices`: argparse would print the word.
+    over = (
+        f"{HTTP} unless given; {MCP} also repeats the fresh run of --case {DEFAULT_CASE} over MCP"
+    )
+    runner.add_argument("--transport", default=HTTP, help=over)
     runner.add_argument("--org", default=os.environ.get("LOOM_ORG", ""), help="a disposable org")
     for name in ("team", "reporter"):
         variable = f"LOOM_{name.upper()}_NAMESPACE"
@@ -2449,6 +2540,8 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     if args.command == "run" and args.case not in CASES:
         # The names are the registry's: the word typed may be a token.
         parser.error("argument --case: not a case; valid: " + ", ".join(CASES))
+    if args.command == "run" and args.transport not in TRANSPORTS:
+        parser.error("argument --transport: not a transport; valid: " + ", ".join(TRANSPORTS))
     for name, case in CASES.items() if args.command == "run" else ():
         for flag, _ in case.flags:
             if getattr(args, flag_name(flag)) and args.case != name:

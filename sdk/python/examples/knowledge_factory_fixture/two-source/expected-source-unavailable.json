@@ -4,6 +4,7 @@
     "status": "passed",
     "qualified": null,
     "case": "two-source",
+    "transport": "http",
     "stages_selected": [],
     "run": {
       "id": "<id>",
@@ -141,6 +142,7 @@
         "run_id": "<run_id>"
       }
     },
+    "reach": { "role": "reporter" },
     "links": [],
     "observations": {},
     "coverage": {
@@ -238,7 +240,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "mcp_client"
+        "needs": "--case correction"
       },
       "two_source_report": {
         "kind": "criterion",
@@ -556,6 +558,7 @@
     "status": "passed",
     "qualified": null,
     "case": "two-source",
+    "transport": "http",
     "stages_selected": [],
     "run": {
       "id": "<id>",
@@ -693,6 +696,7 @@
         "run_id": "<run_id>"
       }
     },
+    "reach": { "role": "reporter" },
     "links": [],
     "observations": {},
     "coverage": {
@@ -790,7 +794,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "mcp_client"
+        "needs": "--case correction"
       },
       "two_source_report": {
         "kind": "criterion",
