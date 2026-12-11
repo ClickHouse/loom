@@ -22,6 +22,13 @@ MAX_ROWS_READ = 2_000_000
 # `loom.memory` granules in each part that holds the namespace's rows, however many rows
 # type it.
 VOTE_SAMPLE = 256
+# The entity types the namespace accepts when the statement runs. `entity_type` follows
+# `entity` in the sort key, so a type no longer accepted has its rows skipped by key: they
+# are not read, count toward no cap and take no place in an entity's sample.
+ACCEPTED_SQL = (
+    "SELECT name FROM loom.namespace_ontology FINAL WHERE org = {org:String} "
+    "AND namespace = {ns:String} AND kind = 'entity_type' AND status = 'accepted'"
+)
 
 
 async def insert_rows(ch: Any, rows: Sequence[dict[str, Any]]) -> None:
@@ -30,21 +37,21 @@ async def insert_rows(ch: Any, rows: Sequence[dict[str, Any]]) -> None:
 
 
 async def entity_types(
-    ch: Any, *, org: str, namespace: str, entities: Collection[str], accepted: Collection[str]
+    ch: Any, *, org: str, namespace: str, entities: Collection[str]
 ) -> dict[str, str]:
-    """The type of each of `entities` that has one: of the `accepted` types, the one the
-    most distinct rows gave it, the first by name on a tie; of an entity typed in more than
-    `VOTE_SAMPLE` rows, the one most of `VOTE_SAMPLE` of them gave it, chosen by
-    `cityHash64(memory_id)` among every row that ever typed it. A row counts while it holds
-    the value that gave the type (`TYPE_HOLDER_SQL`): a delete, a revision, a retirement,
-    an expiry or a 'high' relabel stops its vote, and a restore of that value brings it
-    back; the end of the row's validity window does not. A revised row is one row, all its
-    versions' type rows one place. The type rows are read by key range from 128-row
-    granules, and each voting row by its identity, `loom.memory`'s sort key: three reads of
-    each entity's key range and one `loom.memory` granule per voting row in each part that
-    holds the namespace's rows. A type row of a type no longer accepted is read and
-    skipped. Raises past `MAX_ROWS_READ`."""
-    if not entities or not accepted:
+    """The type of each of `entities` that has one: of the types the namespace accepts
+    (`ACCEPTED_SQL`), the one the most distinct rows gave it, the first by name on a tie; of
+    an entity typed in more than `VOTE_SAMPLE` rows, the one most of `VOTE_SAMPLE` of them
+    gave it, chosen by `cityHash64(memory_id)` among every row that ever gave it an
+    accepted type. A row counts while it holds the value that gave the type
+    (`TYPE_HOLDER_SQL`): a delete, a revision, a retirement, an expiry or a 'high' relabel
+    stops its vote, and a restore of that value brings it back; the end of the row's
+    validity window does not. A revised row is one row, all its versions' type rows one
+    place. The type rows are read by key range from 128-row granules, and each voting row
+    by its identity, `loom.memory`'s sort key: three reads of each entity's key range and
+    one `loom.memory` granule per voting row in each part that holds the namespace's rows.
+    Raises past `MAX_ROWS_READ`."""
+    if not entities:
         return {}
     best: dict[str, tuple[int, str]] = {}
     for part in chunks(sorted(set(entities))):
@@ -56,12 +63,14 @@ async def entity_types(
                 FROM loom.entity_type_rows
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND entity IN {{entities:Array(String)}}
+                  AND entity_type IN ({ACCEPTED_SQL})
                 ORDER BY entity, cityHash64(memory_id)
                 LIMIT {VOTE_SAMPLE} BY entity)
             SELECT entity, entity_type, uniqExact(memory_id) AS rows
             FROM loom.entity_type_rows
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND entity IN {{entities:Array(String)}}
+              AND entity_type IN ({ACCEPTED_SQL})
               AND (entity, memory_id) IN (SELECT entity, memory_id FROM voting)
               AND (memory_id, content_sha256) IN (
                 SELECT memory_id, content_sha256 FROM loom.memory FINAL
@@ -82,8 +91,6 @@ async def entity_types(
         )
         for r in rows:
             entity, entity_type, n = str(r["entity"]), str(r["entity_type"]), int(r["rows"])
-            if entity_type not in accepted:
-                continue
             held = best.get(entity)
             if held is None or n > held[0] or (n == held[0] and entity_type < held[1]):
                 best[entity] = (n, entity_type)

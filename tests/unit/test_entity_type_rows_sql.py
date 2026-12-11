@@ -46,6 +46,15 @@ def _row(
     }
 
 
+def _accept(*names: str, status: str = "accepted", at: str = "now()") -> str:
+    """`loom.namespace_ontology` entries of `names` as entity types of namespace (o, n)."""
+    values = ", ".join(f"('o', 'n', 'entity_type', '{n}', '{status}', {at})" for n in names)
+    return (
+        "INSERT INTO loom.namespace_ontology (org, namespace, kind, name, status, updated_at) "
+        f"VALUES {values}"
+    )
+
+
 def _memory(memory_id: str, sha: str, version: int = 1, **state: str) -> str:
     """A `loom.memory` row; `state` sets columns by name to SQL values."""
     cols = {"version": str(version), "memory_id": f"'{memory_id}'", "content_sha256": f"'{sha}'"}
@@ -76,6 +85,26 @@ async def test_the_writer_stores_every_column_of_each_named_entity(tmp_path: Pat
 
 
 @pytest.mark.asyncio
+async def test_two_mentions_of_one_entity_store_one_type_for_the_row(tmp_path: Path) -> None:
+    ch = KeptCH(tmp_path, ddl("entity_type_rows"))
+    bulk = MemoryBulkSetInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="u",
+        entries=[
+            _BulkSetEntry(memory_key="k", value="PG is PostgreSQL.", entities=["pg", "postgresql"])
+        ],
+    )
+    results = [_BulkSetResult(memory_key="k", version=1, memory_id=A)]
+    types = {"k": {"postgresql": "service", "pg": "database"}}
+    await write_entity_types(bulk, results, types, ch=ch, entity_map={"pg": "postgresql"})
+    sha = value_sha256(bulk.entries[0])
+    # One row votes once: the first mention by name gives the type.
+    assert await ch.query_all(COLUMNS) == [_row("postgresql", "database", A, sha=sha, key="k")]
+
+
+@pytest.mark.asyncio
 async def test_a_type_counts_while_its_row_holds_the_value_its_window_ended_or_not(
     tmp_path: Path,
 ) -> None:
@@ -84,6 +113,8 @@ async def test_a_type_counts_while_its_row_holds_the_value_its_window_ended_or_n
         "SET enable_quantized_codec = 1",
         ddl("memory"),
         ddl("entity_type_rows"),
+        ddl("namespace_ontology"),
+        _accept("person", "team", "service"),
         _memory(A, SHA[A]),
         _memory(B, SHA[B]),
         _memory(C, SHA[C], tombstoned_at="now()"),  # deleted
@@ -108,26 +139,25 @@ async def test_a_type_counts_while_its_row_holds_the_value_its_window_ended_or_n
             _row("ledger", "team", J, org="other"),  # would type `ledger` in org `o`
         ],
     )
-    every = ["person", "team", "service"]
     entities = ["maria", "billing api", "atlas", "ledger", "nobody"]
 
-    async def types(accepted: list[str]) -> dict[str, str]:
-        return await entity_type_rows.entity_types(
-            ch, org="o", namespace="n", entities=entities, accepted=accepted
-        )
+    async def types() -> dict[str, str]:
+        return await entity_type_rows.entity_types(ch, org="o", namespace="n", entities=entities)
 
     # One vote each for `person` and `team`: the deleted, revised, retired, 'high' and
     # expired rows do not count, the replay counts once, and the first by name wins the
     # tie. A row whose validity window has ended still types its entity.
-    assert await types(every) == {
+    assert await types() == {
         "maria": "person",
         "billing api": "service",
         "ledger": "service",
     }
-    assert await types(["team"]) == {"maria": "team"}
+    # A retired type is not served, and the other org's `team` row does not type `ledger`.
+    await ch.execute(_accept("person", "service", status="retired", at="now() + 1"))
+    assert await types() == {"maria": "team"}
     # Restoring the value that typed `atlas` brings its vote back.
     await ch.execute(_memory(D, SHA[D], version=2))
-    assert await types(["team"]) == {"maria": "team", "atlas": "team"}
+    assert await types() == {"maria": "team", "atlas": "team"}
 
 
 @pytest.mark.asyncio
@@ -140,6 +170,8 @@ async def test_an_entity_typed_in_more_rows_than_the_sample_is_voted_on_the_samp
         "SET enable_quantized_codec = 1",
         ddl("memory"),
         ddl("entity_type_rows"),
+        ddl("namespace_ontology"),
+        _accept("person", "team"),
         *(_memory(m, SHA[m]) for m in ids),
     )
     await ch.insert(
@@ -152,7 +184,7 @@ async def test_an_entity_typed_in_more_rows_than_the_sample_is_voted_on_the_samp
 
     async def types() -> dict[str, str]:
         return await entity_type_rows.entity_types(
-            ch, org="o", namespace="n", entities=["maria", "atlas"], accepted=["person", "team"]
+            ch, org="o", namespace="n", entities=["maria", "atlas"]
         )
 
     assert await types() == {"maria": "person", "atlas": "team"}
@@ -172,6 +204,8 @@ async def test_a_revised_rows_older_types_take_no_place_in_the_sample(
         "SET enable_quantized_codec = 1",
         ddl("memory"),
         ddl("entity_type_rows"),
+        ddl("namespace_ontology"),
+        _accept("person", "team"),
         *(_memory(m, SHA[m]) for m in ids),
     )
     await ch.insert(
@@ -185,9 +219,7 @@ async def test_a_revised_rows_older_types_take_no_place_in_the_sample(
     )
 
     async def types() -> dict[str, str]:
-        return await entity_type_rows.entity_types(
-            ch, org="o", namespace="n", entities=["maria"], accepted=["person", "team"]
-        )
+        return await entity_type_rows.entity_types(ch, org="o", namespace="n", entities=["maria"])
 
     assert await types() == {"maria": "person"}
     # The three rows are D, B and H, each once: `team` two votes to one. Taking type rows
@@ -207,6 +239,8 @@ async def test_past_its_row_cap_the_type_read_fails_and_the_page_has_no_types(
         "SET enable_quantized_codec = 1",
         ddl("memory"),
         ddl("entity_type_rows"),
+        ddl("namespace_ontology"),
+        _accept("person"),
         *(_memory(m, SHA[m]) for m in (A, B, C)),
     )
     await ch.insert("loom.entity_type_rows", [_row("maria", "person", m) for m in (A, B, C)])
@@ -226,6 +260,35 @@ async def test_past_its_row_cap_the_type_read_fails_and_the_page_has_no_types(
 
 
 @pytest.mark.asyncio
+async def test_a_type_no_longer_accepted_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`entity_type` follows `entity` in the sort key, so the accepted types' subquery skips
+    a retired type's granules: its rows count toward no cap."""
+    retired = [f"00000000-0000-0000-0001-{n:012x}" for n in range(1000)]
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("entity_type_rows"),
+        ddl("namespace_ontology"),
+        _accept("person"),
+        _accept("service", status="retired"),
+        _memory(A, SHA[A]),
+    )
+    await ch.insert(
+        "loom.entity_type_rows",
+        [_row("maria", "person", A), *(_row("maria", "service", m, sha=SHA[A]) for m in retired)],
+    )
+    # Read three times, the 1,001 type rows alone would pass the cap; the accepted one's
+    # 128-row granule does not.
+    monkeypatch.setattr(entity_type_rows, "MAX_ROWS_READ", 1000)
+    assert await entity_type_rows.entity_types(ch, org="o", namespace="n", entities=["maria"]) == {
+        "maria": "person"
+    }
+
+
+@pytest.mark.asyncio
 async def test_the_type_read_finds_each_memory_row_by_its_sort_key(tmp_path: Path) -> None:
     """The check reads `loom.memory` by all six columns of its sort key; a tuple missing
     one would fall back to reading the namespace."""
@@ -234,6 +297,7 @@ async def test_the_type_read_finds_each_memory_row_by_its_sort_key(tmp_path: Pat
         "SET enable_quantized_codec = 1",
         ddl("memory"),
         ddl("entity_type_rows"),
+        ddl("namespace_ontology"),
         _memory(A, SHA[A]),
     )
     await ch.insert("loom.entity_type_rows", [_row("maria", "person", A)])
@@ -244,9 +308,7 @@ async def test_the_type_read_finds_each_memory_row_by_its_sort_key(tmp_path: Pat
             sent.append((sql, params))
             return []
 
-    await entity_type_rows.entity_types(
-        Spy(), org="o", namespace="n", entities=["maria"], accepted=["person"]
-    )
+    await entity_type_rows.entity_types(Spy(), org="o", namespace="n", entities=["maria"])
     ((sql, params),) = sent
     # EXPLAIN does not expand an IN subquery's plan: explain the `loom.memory` one itself,
     # under the statement's `WITH`.

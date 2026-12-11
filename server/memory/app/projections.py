@@ -309,7 +309,8 @@ async def write_entity_types(
 ) -> None:
     """The `entity_type_rows` of the entries `types` names (memory key -> {entity: an
     accepted type}): one per entity the entry's row names, as resolved there, with the
-    value the row holds and the row's identity, which the type read checks it by."""
+    value the row holds and the row's identity, which the type read checks it by. Mentions
+    that resolve to one entity give it the type of the first by name: one row, one vote."""
     from server.memory.app.entity_resolution import apply_entity_resolution
 
     rows: list[dict[str, Any]] = []
@@ -318,8 +319,10 @@ async def write_entity_types(
         if not given or not result.memory_id:
             continue
         named = set(resolved_entity_list(list(entry.entities or []), entity_map))
+        typed: dict[str, str] = {}
         for entity, entity_type in sorted(given.items()):
-            resolved = apply_entity_resolution(entity, entity_map)
+            typed.setdefault(apply_entity_resolution(entity, entity_map), entity_type)
+        for resolved, entity_type in typed.items():
             if resolved in named:
                 rows.append(
                     {

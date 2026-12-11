@@ -382,11 +382,10 @@ async def _types_of(ch: Any, input: Any, entities: Collection[str], *, op: str) 
         return {}
     try:
         ontology = await load_ontology(input.org, input.namespace)
-        accepted = [e.name for e in ontology if e.kind == "entity_type"]
-        if not accepted:
+        if not any(e.kind == "entity_type" for e in ontology):
             return {}
         return await entity_type_rows.entity_types(
-            ch, org=input.org, namespace=input.namespace, entities=entities, accepted=accepted
+            ch, org=input.org, namespace=input.namespace, entities=entities
         )
     except Exception as e:  # noqa: BLE001 — a type labels a fact; the read answers without it
         degradations.partial(op, "entity_types_unread", e)
