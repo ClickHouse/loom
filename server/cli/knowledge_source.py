@@ -1,18 +1,20 @@
-"""`loom knowledge source list|add|update|sync-now|assign|remove|worker-*`: a namespace's
-document sources over a running server's `knowledge.source.*` ops, as the token's
+"""`loom knowledge source list|add|update|sync-now|assign|exclude|remove|worker-*`: a
+namespace's document sources over a running server's `knowledge.source.*` ops, as the token's
 principal. Items are given as pasted links (`--link`) or as JSON objects (`--item-json`);
 a credential is read from a file, never from the command line. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
 prints when its turn starts. `assign` names the worker subject that syncs a source and
-takes no credential. `remove` retires a source of any kind and sends nothing unless the
-name is typed again. A pause, a resume, a refresh and a removal of a worker source say
-what becomes of its stored copies (`_copies_sentence`). The `worker-*` commands call the
-source worker setup ops: a selection is given as `--resource` flags or a JSON file, and
-`worker-preview --save` writes the answer `worker-register --preview-file` reads. `live`
-reads one resource of a worker source and stores nothing. Those ops answer only a call
-that declares session protection (`server.cli._client.declares`). `search` names up to
-three connected sources in one `knowledge.search` and prints each source's hits and
-outcome, never the stored passages."""
+takes no credential. `exclude` keeps documents out of a source by their addresses, and
+with `--remove` lets them back in. `remove` retires a source of any kind and sends
+nothing unless the name is typed again. A pause, a resume, a refresh and a removal of a
+worker source say what becomes of its stored copies (`_copies_sentence`). The `worker-*`
+commands call the source worker setup ops: a selection is given as `--resource` flags or
+a JSON file, and `worker-preview --save` writes the answer `worker-register
+--preview-file` reads. `live` reads one resource of a worker source and stores nothing.
+Those ops answer only a call that declares session protection
+(`server.cli._client.declares`). `search` names up to three connected sources in one
+`knowledge.search` and prints each source's hits and outcome, never the stored
+passages."""
 
 from __future__ import annotations
 
@@ -150,10 +152,35 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         help="Also retire the documents a namespace source wrote; they stay by default",
     )
     p_remove.set_defaults(func=_cmd_remove)
+    _register_exclude(ssub)
     _register_worker_setup(ssub)
     _register_worker_links(ssub)
     _register_live(ssub)
     _register_search(ssub)
+
+
+def _register_exclude(ssub: Any) -> None:
+    text = (
+        "Keep documents of this source out of search: each copy is retired, and the turns of "
+        "a source assigned to a worker subject store the document no more. --id is a "
+        "document's address, its source_uri as knowledge.source.inspect and a search hit "
+        "show it. With --remove the documents return at the next full turn "
+        "(knowledge.source.exclude)."
+    )
+    p_exclude = ssub.add_parser("exclude", help=text, description=text)
+    _common(p_exclude)
+    p_exclude.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_exclude.add_argument(
+        "--id",
+        action="append",
+        required=True,
+        metavar="ADDRESS",
+        help="A document's address; repeat for more, 100 at most",
+    )
+    p_exclude.add_argument(
+        "--remove", action="store_true", help="Let the named documents back into the source"
+    )
+    p_exclude.set_defaults(func=_cmd_exclude)
 
 
 def _register_update(ssub: Any) -> None:
@@ -702,6 +729,13 @@ def _cmd_remove(args: argparse.Namespace) -> int:
     # carries `documents_pending` and, for a worker source, `copies`.
     body = {"name": args.name, "confirm": args.confirm, "delete_documents": args.delete_documents}
     return _call(args, "knowledge.source.remove", body, show=_show_removed)
+
+
+def _cmd_exclude(args: argparse.Namespace) -> int:
+    # The answer printed carries `excluded`, the list's size, and `retired`, the
+    # addresses of the copies the call retired.
+    body = {"name": args.name, "remove" if args.remove else "add": args.id}
+    return _call(args, "knowledge.source.exclude", body)
 
 
 def _show_removed(out: dict[str, Any]) -> None:

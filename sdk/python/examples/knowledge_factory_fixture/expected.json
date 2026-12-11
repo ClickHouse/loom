@@ -433,6 +433,12 @@
         "gates_qualified": false,
         "needs": "mcp_client"
       },
+      "two_source_report": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case two-source"
+      },
       "skills": {
         "kind": "extension",
         "exercised": false,
@@ -461,7 +467,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "two_source_case"
+        "needs": "--case two-source"
       },
       "disputes": {
         "kind": "extension",

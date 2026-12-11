@@ -272,6 +272,23 @@ def test_a_disabled_claude_code_plugin_gets_no_line(home: Path) -> None:
     assert _checks(home) == {}
 
 
+def test_a_project_that_enables_the_plugin_gets_the_line(home: Path) -> None:
+    _install(home, ".claude", "1.3.0")
+    (home / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"loom@loom": False}})
+    )
+    project = home / "repo"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"loom@loom": True}})
+    )
+    base = {"HOME": str(home), "PATH": "/nowhere", "LOOM_NODE_SYSTEM_DIRS": ""}
+    names = {name for name, _, _ in dc.node_checks(home, base, project)}
+    assert "client:claude-code:node" in names
+    elsewhere = dc.node_checks(home, base, home / "other")
+    assert not any(name == "client:claude-code:node" for name, _, _ in elsewhere)
+
+
 def test_the_installed_version_is_checked_not_the_newest_cached(home: Path) -> None:
     record = home / ".claude" / "plugins" / "installed_plugins.json"
     installed = _install(home, ".claude", "1.2.7")

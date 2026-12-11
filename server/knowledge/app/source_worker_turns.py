@@ -19,6 +19,12 @@ as the source's copy at the source's own address (`assigned_uri`), and a commit'
 `SYNC_WORKER_ACTOR`, set here from the proved turn, and its metadata names the calling
 subject.
 
+The source's exclusion list (`source_exclusions`) is read by two of them. `put` answers
+`unchanged` for a listed document and stores nothing: a worker that does not know the
+list takes that answer as any other. `claim` retires the copies the source still holds
+of listed documents before it starts a turn. A list that cannot be read starts no turn
+and ends the one an upload belongs to.
+
 Every op requires the assignment: the caller is a service account calling as itself whose
 subject is the row's `worker_subject`. Anyone else is answered as for a source that does
 not exist: `none` by claim, CLAIM_LOST by the others. The others name their namespace,
@@ -79,10 +85,11 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerStoredOutput,
     KnowledgeSourceWorkerTurn,
 )
-from server.knowledge.app import copy_freshness, source_retirements, writes
+from server.knowledge.app import copy_freshness, source_exclusions, source_retirements, writes
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.domain import convert
+from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
@@ -348,7 +355,7 @@ async def handle_knowledge_source_worker_claim(
         # Another replica of the caller may have ended the source's turn between the
         # read above and the lease: the state read under the lease decides whether a
         # turn starts, and is the one the answer is built from.
-        started = await _under_lease(found, claim, claimable)
+        started = await _under_lease(found, claim, claimable, waiting)
         if started is not None:
             return _claimed(started[0], claim, now, started[1])
         # No longer due, and nobody was told this claim: a request cancelled here still
@@ -366,12 +373,17 @@ async def handle_knowledge_source_worker_claim(
 
 
 async def _under_lease(
-    found: _Due, claim: str, claimable: Callable[[_Offer], bool]
+    found: _Due,
+    claim: str,
+    claimable: Callable[[_Offer], bool],
+    waiting: list[KnowledgeSourceWorkerAttention],
 ) -> tuple[_Due, int] | None:
     """What the turn `claim` just took the lease of starts from: `found` with the sync
-    state read under that lease, and how many copies the source holds; None when that
-    state is not `claimable`. Nobody was told the claim yet, so a read that fails or is
-    cancelled gives the lease back, to the end, before it raises."""
+    state read under that lease, and how many copies the source holds once those of
+    excluded documents are retired; None when that state is not `claimable`, and for a
+    source whose exclusion list cannot be read, which joins `waiting`. Nobody was told
+    the claim yet, so a read that fails or is cancelled gives the lease back, to the
+    end, before it raises."""
     src = found.src
     try:
         stored = await source_ops._read_state(src)
@@ -379,6 +391,21 @@ async def _under_lease(
             state=schedule.turn_state(domain.json_object(stored.get("detail", "")))
         )
         if not claimable(fresh.offer()):
+            return None
+        try:
+            # Before the count: a copy of an excluded document, written through a
+            # replica that does not read the list or by an upload that passed its check
+            # before the document was listed, takes none of the turn's room.
+            await source_exclusions.retire_held(src)
+        except exclusions.ExclusionsUnreadable:
+            waiting.append(
+                KnowledgeSourceWorkerAttention(
+                    namespace=src.namespace,
+                    name=src.name,
+                    status=schedule.BLOCKED,
+                    reason=exclusions.UNREADABLE,
+                )
+            )
             return None
         with sequential_reads():  # a replica behind the last turn's uploads
             return fresh, await store.count_assigned_copies(src.org, src.namespace, src.source_id)
@@ -751,6 +778,18 @@ async def handle_knowledge_source_worker_stored(
     return answer
 
 
+async def _excluded(turn: Turn, uri: str) -> bool:
+    """Whether the source's exclusion list keeps the document at `uri` out. A list that
+    cannot be read ends the turn (CLAIM_LOST, its lease given back): it is never read
+    as empty, and the source starts no turn until the list is written again."""
+    src = turn.src
+    try:
+        return await source_exclusions.refuses(src, uri)
+    except exclusions.ExclusionsUnreadable:
+        await _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder)
+        raise _lost() from None
+
+
 def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str, str]:
     """The stored link, the stored source date ('' for none) and the stored title of an
     upload, or invalid input. No message echoes a field."""
@@ -796,6 +835,9 @@ async def handle_knowledge_source_worker_put(
         raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
     link, modified_at, title = _checked_upload(input)
     uri = assigned_uri(src.source_id, input.document_id)
+    if await _excluded(turn, uri):
+        # No status of its own: a worker that does not know one fails its turn on it.
+        return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
     with sequential_reads():  # a replica behind a person's write would say free
         held = await store.document_at(src.org, src.namespace, uri)
         if held is not None and held["actor"] != SYNC_WORKER_ACTOR:
