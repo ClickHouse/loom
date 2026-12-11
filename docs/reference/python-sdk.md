@@ -80,7 +80,8 @@ with a real LLM provider configured.
 ```python
 Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_s=None,
       pacing=True, coalesce_sets=True, ratelimit_max_wait_s=None, auto_run=None,
-      retry=None, consumer="", mentor_brief=None, profile=None, session_protection=None)
+      retry=None, consumer="", mentor_brief=None, profile=None, session_protection=None,
+      declare_session_protection=False)
 ```
 
 | Argument                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -117,9 +118,32 @@ A marked response durably protects every known family before returning. A failed
 withholds the response. `with family.automatic():` classifies an application's callback;
 the final request hook checks protection after authentication and on every replay.
 Explicit actions outside automatic callbacks remain available after protection and still
-observe responses. This option does not declare protocol capability. The serving build,
-other consumers, launchers and framework callbacks require their separate qualification
-before mirrored reads are enabled.
+observe responses. The serving build, other consumers, launchers and framework callbacks
+require their separate qualification before mirrored reads are enabled.
+
+`declare_session_protection=True` sends `X-Loom-Session-Protection: v1` with every
+request of the client: operation calls, raw requests, uploads and streams. The
+declaration is the promise that text of a private source reaches nothing the client
+sends later on its own, and the capsule is what keeps it: the option without
+`session_protection` raises a `LoomError` of category `input` when the client is built
+(`Transport: declare_session_protection needs a session_protection capsule`). A capsule
+without the option sends no declaration. A declared client observes, marks and
+suppresses as any client with a capsule does. `Transport`, `Agent`, `Datapack` and
+`SyncAgent` take the option.
+
+A deployment with mirrored sources on answers a client that sends no declaration with
+409 `SESSION_PROTECTION_REQUIRED` (`PreconditionFailed`) on a session-content operation
+such as `memory.set`, and with `status: "denied"` on `knowledge.source.live` and the
+`knowledge.source.worker_*` operations.
+
+The SDK's `loom` commands that call the server (`loom call`, `loom token`,
+`loom skill` and the rest) declare when standard output is a terminal and the command
+does not run as a workload agent (`LOOM_CLIENT_ID` with a workload token). The command
+holds its capsule in a private temporary directory and removes it when it ends. A host
+that sets `LOOM_SESSION_PROTECTION` decides instead: `v1` declares, with output piped
+too, and any other non-empty value does not. A machine that cannot keep a capsule sends
+no declaration. A command that did not declare and is refused for it says so on standard
+error.
 
 `Session.resume()` and `history()` are automatic reads. The first marked recall can
 return after durable observation; a marked pack skips the optional history request.

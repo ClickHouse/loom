@@ -14,7 +14,8 @@
     "consumer",
     "mentor_brief",
     "profile",
-    "session_protection"
+    "session_protection",
+    "declare_session_protection"
   ],
   "Agent.methods": {
     "call": [
@@ -101,7 +102,8 @@
     "consumer",
     "mentor_brief",
     "profile",
-    "session_protection"
+    "session_protection",
+    "declare_session_protection"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -119,7 +121,8 @@
     "consumer",
     "mentor_brief",
     "profile",
-    "session_protection"
+    "session_protection",
+    "declare_session_protection"
   ],
   "clients": {
     "account": {

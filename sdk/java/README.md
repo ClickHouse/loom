@@ -6,6 +6,10 @@ A minimal client for Loom's memory ops (`memory.set`, `memory.get`, `memory.sear
 SDK ([#53](https://github.com/ClickHouse/loom/issues/53)); the Python and TypeScript SDKs
 cover every op.
 
+The client holds no knowledge operation and sends no session protection declaration. A
+deployment with mirrored sources on refuses its session-content calls (`memory.set`,
+`memory.search` and `conversation.append`) with 409 `SESSION_PROTECTION_REQUIRED`.
+
 Two chat memory modules build on it, each its own Maven project so the client keeps no
 framework dependency:
 
