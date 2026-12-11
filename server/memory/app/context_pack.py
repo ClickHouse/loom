@@ -21,7 +21,6 @@ from typing import TYPE_CHECKING, Any, cast
 from server.core import request_work
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
-from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL as _WM_SENTINEL
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
@@ -81,7 +80,7 @@ from server.memory.domain.evidence_pack import (
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
-from server.memory.domain.trust import row_content_sha256
+from server.memory.domain.trust import content_sha256_of, row_content_sha256
 from server.memory.domain.use_guidance import UseGuidance
 from server.observability import degradations
 
@@ -1035,7 +1034,7 @@ async def _pack_decisions_from_hits(
             # The record is read by key, so bind its statement to the guided revision.
             statement = memory_value(rec, proposed=rec.get("stage") == "proposed")
             digest = getattr(h, "_guidance_content_sha256", "")
-            matches = served_content_sha256(statement) == digest if digest else statement == excerpt
+            matches = content_sha256_of(statement) == digest if digest else statement == excerpt
             if ns != input.namespace or not matches:
                 rec = {}
         scenario = str(rec.get("scenario") or "").strip() or excerpt

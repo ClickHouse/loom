@@ -12,7 +12,7 @@ from uuid import UUID
 
 from server.core import pg, usage_counters
 from server.core.datetimes import naive_utc_now
-from server.core.hashing import hash_text, served_content_sha256
+from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tag_sql import TagFilter, tag_where
 from server.identity.domain.read_scope import (
@@ -21,6 +21,7 @@ from server.identity.domain.read_scope import (
     scope_and,
     scope_where,
 )
+from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.identity_columns import IdentityColumn
@@ -2075,7 +2076,7 @@ async def _served_hashes(
         # memory.get serves the authority's head, whose value keeps a null field; every
         # revision here is its head's version (`_served`).
         return {
-            _revision_key(r): served_content_sha256(
+            _revision_key(r): _trust.content_sha256_of(
                 parse_memory_value(heads[_row_key(r)].get("value"))
             )
             for r in revisions
@@ -2094,4 +2095,7 @@ async def _served_hashes(
         params={"org": org, "ns": namespace, "keys": keys, "cap": len(keys), "max": max_bytes},
     )
     # Decoded as memory.get decodes it: a string value is stored raw, not as JSON.
-    return {_revision_key(r): served_content_sha256(parse_memory_value(r["value"])) for r in rows}
+    return {
+        _revision_key(r): _trust.content_sha256_of(parse_memory_value(r["value"]))
+        for r in rows
+    }

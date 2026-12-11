@@ -41,7 +41,6 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.hashing import served_content_sha256
 from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
 from server.knowledge.api.models_corrections import (
     Correction,
@@ -72,7 +71,7 @@ from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
 from server.memory.app.provenance import acting_actor, deciding_actor
 from server.memory.domain.sensitivity import reads_high
-from server.memory.domain.trust import subject_of
+from server.memory.domain.trust import content_sha256_of, subject_of
 
 LIST_OP = "knowledge.corrections.list"
 
@@ -788,7 +787,7 @@ async def redact_item(
         if row is None or held_item is None or held_item["value"] is None:
             return
         graph_only = held_item["action"] == plan_rules.PROCEDURE
-        if not graph_only and served_content_sha256(held_item["value"]) != redacted_sha256:
+        if not graph_only and content_sha256_of(held_item["value"]) != redacted_sha256:
             return
         stages = [{**stage, "reason": ""} for stage in json.loads(row["stages"])]
         changed = {

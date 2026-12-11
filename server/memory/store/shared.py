@@ -18,12 +18,13 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch_writes import mirrored_insert_settings
-from server.core.hashing import served_row_value, sha256_value
+from server.core.hashing import served_row_value
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.search_types import SHARED_AGENT
+from server.memory.domain.trust import content_sha256_of
 from server.memory.store.sql import _SEQUENTIAL, read_your_writes_enabled
 
 # Every persisted column of loom.shared, in DDL order. `ch.insert` takes its
@@ -141,10 +142,10 @@ async def shared_embedding_source(
         heads = await memory_rows_by_identity_keys(
             keys, include_tombstoned=True, sequential=True, ch=ch
         )
-    digest = sha256_value(served_row_value(shared))
+    digest = content_sha256_of(served_row_value(shared))
     for key in keys:
         source = heads.get(key)
-        if source is None or sha256_value(source.value) != digest:
+        if source is None or content_sha256_of(source.value) != digest:
             continue
         if (
             source.status not in SERVED_STATUSES
@@ -164,8 +165,7 @@ async def repair_shared_embeddings(
     rows: list[dict[str, Any]], *, ch: _CHClient
 ) -> list[dict[str, Any]]:
     """Repair a shared mirror only while its full promoted source still qualifies."""
-    from server.core.hashing import sha256_value
-    from server.memory.domain.trust import verification_state
+    from server.memory.domain.trust import content_sha256_of, verification_state
     from server.memory.store.refusals import source_publication
 
     written = []
@@ -174,7 +174,7 @@ async def repair_shared_embeddings(
         if proof is None:
             continue
         shared, source, users = proof
-        digest = sha256_value(source.value)
+        digest = content_sha256_of(source.value)
         async with source_publication(ch, source, row["memory_key"], refusal_users=users) as mark:
             current = await fetch_shared(
                 row["org"], row["namespace"], row["memory_key"], strong=True, ch=ch
@@ -221,7 +221,7 @@ async def guidance_heads(
     return {
         (str(r["namespace"]), str(r["memory_key"])): {
             **{k: v for k, v in r.items() if k != "value"},
-            "content_sha256": sha256_value(served_row_value(r)),
+            "content_sha256": content_sha256_of(served_row_value(r)),
         }
         for r in rows
     }

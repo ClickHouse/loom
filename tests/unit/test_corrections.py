@@ -867,11 +867,17 @@ def _conflict(call: Any) -> dict[str, Any]:
 def test_a_stage_is_the_next_version_with_the_server_s_cost_source(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # now_ms() truncates to the millisecond, so a fast run can stamp both versions in
+    # the same millisecond and the changed-columns assertion below then reads the same
+    # `updated_at`; drive the clock so staging always lands a later millisecond.
+    clock = [datetime(2026, 1, 1, 12, 0, 0, 123000)]
+    monkeypatch.setattr(corrections_app, "naive_utc_now", lambda: clock[0])
     _as(monkeypatch, "alice")
     cid = _open(inputs=[RUN], limits={"max_usd": 5}).correction.correction_id
     first = dict(store.rows[cid])
     asked = _erasure(monkeypatch, False)
     store.missing.add(MEMORY)
+    clock[0] += timedelta(milliseconds=1)
     out = _stage(
         cid,
         "read:1",

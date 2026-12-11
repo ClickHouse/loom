@@ -265,9 +265,15 @@ def test_only_the_newest_row_of_a_key_in_a_batch_is_checked() -> None:
     assert len(refused.value.held) == 1
 
 
-def test_the_hash_is_the_served_one_for_a_value_with_a_null_field() -> None:
+def test_the_hash_is_the_served_one_for_a_value_with_a_null_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when the check asks about the stored `content_sha256` column: result sets
-    are recorded under the hash of the value a reader is served."""
+    are recorded under the hash of the value a reader is served (complete-mode serving:
+    the full object, null members included)."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", "complete")
     value = {"window": "weekdays", "until": None}
     head = _row(value=_OLD)
     new = _next(head, value=value, content_sha256="f" * 64)

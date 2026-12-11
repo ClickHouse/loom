@@ -11,10 +11,10 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
-from server.core.hashing import served_content_sha256
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.proposal_review import pending_review
 from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.domain.trust import content_sha256_of
 from server.memory.store import shared as shared_repo
 
 if TYPE_CHECKING:
@@ -35,7 +35,7 @@ async def refusal(org: str, namespace: str, head: ReadableRow, memory_key: str) 
     if source not in copy["promoted_from"]:
         return ""
     # By text: both hashes are the one `memory.get` serves for a decoded value.
-    if served_content_sha256(json.loads(copy["value"])) != head.content_sha256:
+    if content_sha256_of(json.loads(copy["value"])) != head.content_sha256:
         return "awaits_promotion"
     return ""
 

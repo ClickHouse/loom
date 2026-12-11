@@ -12,10 +12,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from server.core.hashing import served_content_sha256
 from server.memory.domain.definitions import definition_names, fold_name, written_names
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.sensitivity import HIGH, MEDIUM, max_sensitivity
+from server.memory.domain.trust import content_sha256_of
 
 LapseReason = Literal[
     "not_namespace_wide",
@@ -82,7 +82,7 @@ def source_lapse(
         valid_to=source.valid_to,
         now=now,
     )
-    if reason is None and source.served_sha256 != served_content_sha256(shared.value):
+    if reason is None and source.served_sha256 != content_sha256_of(shared.value):
         return "changed"
     return reason
 

@@ -30,7 +30,6 @@ from datetime import datetime
 from itertools import combinations
 from typing import Any, Literal
 
-from server.core.hashing import served_content_sha256
 from server.memory.domain.definition_check import liveness_lapse
 from server.memory.domain.definitions import (
     DEFINITION_KEY_PREFIX,
@@ -40,6 +39,7 @@ from server.memory.domain.definitions import (
 )
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.sensitivity import HIGH
+from server.memory.domain.trust import content_sha256_of
 
 # The keys of `applies_to` that are read, in the order a claim serves them.
 SCOPE_KEYS = ("team", "product")
@@ -164,7 +164,7 @@ def claim_of(
         return None
     term, *aliases = written_names(value)
     body = value.get("body")
-    sha256 = served_content_sha256(value)
+    sha256 = content_sha256_of(value)
     declared = _declared_scope(value.get("applies_to"))
     return Claim(
         memory_key=memory_key,

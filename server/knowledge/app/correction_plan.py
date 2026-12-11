@@ -28,7 +28,6 @@ from fastapi import HTTPException
 
 from server.core.background import gather_or_cancel
 from server.core.errors import LoomServerError, PreconditionFailedError, ValidationError
-from server.core.hashing import served_content_sha256
 from server.knowledge.api.models_citations import MAX_CITATIONS, Citation
 from server.knowledge.api.models_corrections import CorrectionPlanItem
 from server.knowledge.app import citation_passage, report_refs
@@ -52,6 +51,7 @@ from server.memory.domain.procedure_graph import (
 )
 from server.memory.domain.proposal_review import pending_review
 from server.memory.domain.sensitivity import HIGH, detector_text, reads_high
+from server.memory.domain.trust import content_sha256_of, row_content_hash
 from server.observability.budget_shape import note_budget_shape
 
 # The shape of a `close` that submits a plan and of every answer that serves one
@@ -293,7 +293,7 @@ async def _target(row: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[dict
     found = await live_row_by_id(org, namespace, target["memory_id"])
     if found is None:
         raise _gone(name, "target_not_found", "no memory row you can read has this id")
-    sha = served_content_sha256(found.value)
+    sha = row_content_hash(found)
     if (int(found.version or 0), sha) != (int(target["version"]), target["content_sha256"]):
         raise _gone(name, "target_changed", "the row is at another version; read it again")
     if pending_review(found):
@@ -304,7 +304,7 @@ async def _target(row: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[dict
         rules.check_type(name, stored)
     except CorrectionRefused as e:
         raise _refused(e) from e
-    if served_content_sha256(item["value"]) == sha:
+    if content_sha256_of(item["value"]) == sha:
         raise ValidationError(
             f"item {name!r}: the value is what the row holds", reason="no_change", item=name
         )

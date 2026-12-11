@@ -44,6 +44,12 @@ from server.memory.store import refusals as refusal_store
 from server.memory.store.rows import MemoryRow, _hydrate
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, SERVED_VALUE
 
+# The version projection serves the same columns from loom.memory_versions, whose
+# rows carry no loom.memory table: the FINAL projection's served-value expression
+# and text column qualify loom.memory.value, so the qualifier is versioned with the
+# FROM clause (a plain value alias cannot be qualified across the two tables).
+_VERSION_SERVED_VALUE = SERVED_VALUE.replace("loom.memory.", "loom.memory_versions.")
+
 # not a setting: the most versions of one key the rule walks; a key with more is reported
 # as cut when the walk runs off them
 VERSIONS_PER_KEY = 256
@@ -60,8 +66,10 @@ _KEY_COLS = "agent, user_id, session_id, memory_key"
 # Where a statement takes the caller's read scope.
 _SCOPE = "/*scope*/"
 
-_VERSION_PROJECTION = _MEMORY_FINAL_PROJECTION.replace(
-    "FROM loom.memory FINAL", "FROM loom.memory_versions FINAL"
+_VERSION_PROJECTION = (
+    _MEMORY_FINAL_PROJECTION.replace(
+        "FROM loom.memory FINAL", "FROM loom.memory_versions FINAL"
+    ).replace("loom.memory.", "loom.memory_versions.")
 )
 
 # The versions at or below the record bound, newest first: a primary-key range per key.
@@ -82,7 +90,7 @@ _VERSIONS_SQL = (
 # The same versions with the three value columns empty: the rule, the fence and the
 # item fields read no text, so a walk of many keys leaves every version's text unread.
 _TEXT_COLUMNS = _VERSION_PROJECTION[
-    _VERSION_PROJECTION.index(SERVED_VALUE) : _VERSION_PROJECTION.index("confidence,")
+    _VERSION_PROJECTION.index(_VERSION_SERVED_VALUE) : _VERSION_PROJECTION.index("confidence,")
 ]
 _VERSIONS_NO_TEXT_SQL = _VERSIONS_SQL.replace(
     _TEXT_COLUMNS, "'' AS value, '' AS value_text, '' AS value_json,\n            "
@@ -96,7 +104,7 @@ _NAMED = (
 )
 _VERSIONS_NAMED_TEXT_SQL = _VERSIONS_SQL.replace(
     _TEXT_COLUMNS,
-    f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
+    f"""if({_NAMED}, {_VERSION_SERVED_VALUE}, '') AS value,
             if({_NAMED}, value, '') AS value_text,
             if({_NAMED}, toString(value_json), '') AS value_json,
             """,

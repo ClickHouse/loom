@@ -18,9 +18,11 @@ SERVED_VALUE = (
     "if(length(toString(value_json)) > 2, toString(value_json), loom.memory.value))"
 )
 
-# The file projection also names its display column `value`; read the stored bytes
-# here so the classifier sees the complete persisted object.
-_PROCEDURE_BODY = "loom.memory.value"
+# The file projection also names its display column `value`; the served-value
+# expression reads the stored bytes through its qualified reference and keeps the
+# value_json fallback, so the classifier sees the complete persisted object of an
+# import whose object lives beside a scalar value.
+_PROCEDURE_BODY = SERVED_VALUE
 
 
 # Preserve short scalar values for the classifier without transferring arbitrary JSON.
