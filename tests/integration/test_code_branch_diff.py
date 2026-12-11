@@ -925,3 +925,79 @@ async def test_chunk_rows_of_a_commit_the_head_does_not_name_make_the_pair_unsta
     assert out.base.git_head == commits["main"] and not out.heads_stable
     await repo.set_state(ORG, ns["main"], "git_head", nxt)
     assert (await handle_code_branch_diff(ask)).heads_stable
+
+
+async def test_a_body_edit_under_a_model_mapped_to_its_own_table_is_listed(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """The active model's chunks live in the table `LOOM_CODE_VECTOR_TABLES` maps it to. A
+    body-only edit (same signature, same span) is told apart by the chunk fingerprints, so the
+    fingerprint read, the capture the fence digests and the count of rows after the head all
+    read that table: the edit is listed as a body change, the capture holds the mapped rows,
+    and a chunk row of a commit the head does not name makes the pair unstable."""
+    import json
+    import uuid
+
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import _chunk_model, handle_code_branch_diff
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.rows import build_row, version_now
+    from server.core.ch import get_client
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    await get_client().connect()
+    model = _chunk_model()
+    table = f"loom.code_chunks_bd_{os.urandom(3).hex()}"
+    await get_client().execute(f"CREATE TABLE {table} AS loom.code_chunks")
+    monkeypatch.setattr(
+        settings, "code_vector_tables", json.dumps({model: {"table": table, "dim": 0}})
+    )
+    code_tables.reset()
+    try:
+        root = tmp_path / "mapped"
+        root.mkdir()
+        _git(root, "init", "-q", "-b", "main")
+        _git(root, "config", "user.email", "it@example.com")
+        _git(root, "config", "user.name", "it")
+        commits = {"main": _commit(root, {"src/lib.py": _LIB})}
+        _git(root, "checkout", "-q", "-b", "feature")
+        commits["feature"] = _commit(
+            root, {"src/lib.py": _LIB.replace("return 1\n", "return 11\n", 1)}
+        )
+        ns = await _index_branches(monkeypatch, root, "mapped", commits)
+        _all_readable(monkeypatch)
+        ask = CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+        out = await handle_code_branch_diff(ask)
+        assert [(_name(d.qualified_name), d.change, d.reasons) for d in out.definitions] == [
+            ("keep", "changed", ["body"])
+        ]
+        assert out.heads_stable
+
+        repo = CodeRepo()
+        digests, _commits = await repo.definition_capture(
+            ORG, ns["main"], ["src/lib.py"], model, "treesitter"
+        )
+        assert not digests["src/lib.py"].startswith("-:")
+        nxt = "e" * 40
+        assert not await repo.rows_after_head(ORG, ns["main"], commits["main"], "", model)
+        await repo.insert_rows(
+            "code_chunks",
+            [
+                build_row(
+                    "code_chunks",
+                    org=ORG,
+                    namespace=ns["main"],
+                    embedding_model=model,
+                    path="src/lib.py",
+                    chunk_id=str(uuid.uuid4()),
+                    indexed_commit=nxt,
+                    version=version_now(),
+                )
+            ],
+        )
+        assert await repo.rows_after_head(ORG, ns["main"], commits["main"], "", model)
+        assert not (await handle_code_branch_diff(ask)).heads_stable
+    finally:
+        await get_client().execute(f"DROP TABLE IF EXISTS {table}")
+        code_tables.reset()

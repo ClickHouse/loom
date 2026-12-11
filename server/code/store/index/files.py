@@ -12,6 +12,15 @@ from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched, _gather_batched, _hex
 
 
+def _chunk_table(embedding_model: str) -> str:
+    """The table holding `embedding_model`'s chunk rows: `loom.code_chunks`, or the table
+    `LOOM_CODE_VECTOR_TABLES` maps the label to. Every read of a model's chunk rows that
+    the branch diff's fence makes takes it from here."""
+    from server.core.vectors.code_tables import code_vector_table
+
+    return code_vector_table(embedding_model)
+
+
 class FilesMixin(CodeRepoBase):
     """Files and chunks: live rows, path sets, spans, texts."""
 
@@ -471,6 +480,7 @@ class FilesMixin(CodeRepoBase):
         symbol_id), so the prefix does not narrow it: the count scans the namespace's
         tree-sitter rows (three columns), once per call and side, and not measured at
         scale."""
+        table = _chunk_table(embedding_model)
         published = await self._ch.query_one(
             """
             SELECT max(version) AS v
@@ -481,24 +491,24 @@ class FilesMixin(CodeRepoBase):
             {"org": org, "ns": ns, "head": head},
         )
         row = await self._ch.query_one(
-            """
+            f"""
             SELECT
               (SELECT count() FROM loom.code_files
-               WHERE org = {org:String} AND namespace = {ns:String}
-                 AND startsWith(path, {prefix:String})
-                 AND version > {v:UInt64}
-                 AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL))
+               WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                 AND startsWith(path, {{prefix:String}})
+                 AND version > {{v:UInt64}}
+                 AND (indexed_commit != {{head:String}} OR tombstoned_at IS NOT NULL))
               + (SELECT count() FROM loom.code_symbols
-                 WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
-                   AND startsWith(path, {prefix:String})
-                   AND version > {v:UInt64}
-                   AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL))
-              + (SELECT count() FROM loom.code_chunks
-                 WHERE org = {org:String} AND namespace = {ns:String}
-                   AND embedding_model = {model:String}
-                   AND startsWith(path, {prefix:String})
-                   AND version > {v:UInt64}
-                   AND (indexed_commit != {head:String} OR tombstoned_at IS NOT NULL)) AS n
+                 WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tier = 'treesitter'
+                   AND startsWith(path, {{prefix:String}})
+                   AND version > {{v:UInt64}}
+                   AND (indexed_commit != {{head:String}} OR tombstoned_at IS NOT NULL))
+              + (SELECT count() FROM {table}
+                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                   AND embedding_model = {{model:String}}
+                   AND startsWith(path, {{prefix:String}})
+                   AND version > {{v:UInt64}}
+                   AND (indexed_commit != {{head:String}} OR tombstoned_at IS NOT NULL)) AS n
             """,
             {
                 "org": org,
@@ -520,9 +530,7 @@ class FilesMixin(CodeRepoBase):
         chunks too: a settled file can have chunks without a definition tag. Requiring a
         tombstone distinguishes a retired cohort from a model this path never populated.
         """
-        from server.core.vectors.code_tables import code_vector_table
-
-        table = code_vector_table(embedding_model)
+        table = _chunk_table(embedding_model)
         for batch in _batched(sorted(set(paths)), 500):
             row = await self._ch.query_one(
                 f"""
@@ -561,9 +569,10 @@ class FilesMixin(CodeRepoBase):
         one declaration leaves its siblings' hashes alone. A definition no chunk owns is absent.
         One read per 500 paths, a range of the (org, namespace, embedding_model, path) key."""
         out: dict[tuple[str, str], str] = {}
+        table = _chunk_table(embedding_model)
         for batch in _batched(sorted(set(paths)), 500):
             rows = await self._ch.query_all(
-                """
+                f"""
                 SELECT path, sid, lower(hex(SHA256(arrayStringConcat(
                     arrayMap(x -> x.2, arraySort(groupUniqArray((start_line, h)))), ','
                 )))) AS fp
@@ -571,10 +580,10 @@ class FilesMixin(CodeRepoBase):
                     SELECT path,
                            arrayJoin(if(kind = 'other', symbol_ids, [symbol_ids[1]])) AS sid,
                            start_line, toString(content_hash) AS h
-                    FROM loom.code_chunks FINAL
-                    WHERE org = {org:String} AND namespace = {ns:String}
-                      AND embedding_model = {model:String}
-                      AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
+                    FROM {table} FINAL
+                    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                      AND embedding_model = {{model:String}}
+                      AND path IN {{paths:Array(String)}} AND tombstoned_at IS NULL
                       AND content_hash != '' AND notEmpty(symbol_ids)
                 )
                 GROUP BY path, sid
@@ -604,19 +613,20 @@ class FilesMixin(CodeRepoBase):
         commits: set[str] = set()
         if not paths:
             return digests, ()
+        table = _chunk_table(embedding_model)
         for batch in _batched(sorted(set(paths)), 500):
             chunk_rows = await self._ch.query_all(
-                """
+                f"""
                 SELECT path,
                        toString(count()) AS n,
                        lower(hex(SHA256(arrayStringConcat(arraySort(groupUniqArray(
                            concat(toString(chunk_id), ':', lower(hex(content_hash)))
                        )), ',')))) AS d,
                        groupUniqArray(toString(indexed_commit)) AS commits
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND embedding_model = {model:String}
-                  AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
+                FROM {table} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
+                  AND path IN {{paths:Array(String)}} AND tombstoned_at IS NULL
                   AND content_hash != '' AND notEmpty(symbol_ids)
                 GROUP BY path
                 """,
