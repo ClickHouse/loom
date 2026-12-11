@@ -530,7 +530,7 @@ def test_call_tool_stamps_writes_only_and_binds_the_ledger_run() -> None:
     admitted_at = call.index("await _admission_refusal(call)")
     begin_at = call.index("await _bind_session_run(op, defaults, mcp_session_id, run_caller)")
     held_at = call.index("input_obj = await _input_with_readable_run(call)")
-    handler_at = call.index("result = await op.handler(input_obj)")
+    handler_at = call.index("result = await _handle(op, input_obj)")
     # Stamped before validation; a call whose token names no org takes its org's slot once
     # authorized and before admission; begun only once the call is admitted; a stamp its
     # handler reads is settled after the begin and before the handler.
