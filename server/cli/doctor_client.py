@@ -928,6 +928,7 @@ def _settings_object(path: Path, key: str) -> dict[str, Any]:
 _CLAUDE_MANAGED_DIRS = {
     "darwin": Path("/Library/Application Support/ClaudeCode"),
     "linux": Path("/etc/claude-code"),
+    "win32": Path("C:/Program Files/ClaudeCode"),
 }
 
 
@@ -974,7 +975,8 @@ def _claude_settings_files(home: Path, project: Path | None) -> list[tuple[Path,
                 files.append((path, str(path)))
     managed = _CLAUDE_MANAGED_DIRS.get(sys.platform)
     if managed is not None:
-        drop_ins = sorted((managed / "managed-settings.d").glob("*.json"))
+        found = (managed / "managed-settings.d").glob("*.json")
+        drop_ins = sorted(p for p in found if not p.name.startswith("."))
         for path in [managed / "managed-settings.json", *drop_ins]:
             files.append((path, str(path)))
     return files

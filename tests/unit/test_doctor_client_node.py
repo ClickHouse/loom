@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     launcher's fixed directories are switched off in `_checks`."""
     monkeypatch.setattr(dc, "GUI_PATH", str(tmp_path / "gui-path"))
     monkeypatch.setattr(dc, "DARWIN", True)
+    monkeypatch.setitem(dc._CLAUDE_MANAGED_DIRS, sys.platform, tmp_path / "managed")
     _settings(tmp_path, {})
     return tmp_path
 
