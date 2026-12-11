@@ -1809,8 +1809,9 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   grant, finished IdP round trip and session's current refresh token. A value changes
   only by a strict-mode compare-and-set: an `INSERT` for a new key, otherwise an
   `ALTER … UPDATE` conditioned on the value the writer read. Keys carry their
-  credential's expiry, and a sweep every five minutes drops the expired ones with one
-  `ALTER … DELETE`; all are Keeper key operations, not MergeTree mutations.
+  credential's expiry, and a sweep every five minutes deletes the expired ones 500 keys
+  to a strict `ALTER … DELETE`, so a key changed meanwhile delays only its own batch; all
+  are Keeper key operations, not MergeTree mutations.
 - **Grant change and account claims** are leases (`server.core.leases`): keys of
   `loom._migration_lock`. A grant change holds the grant's claim from its read to its
   write, so a concurrent change of the same grant waits for it. Its reads are sequentially
