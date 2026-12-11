@@ -327,3 +327,40 @@ async def test_a_lost_lock_is_reported_and_leaves_ctrl_c_alone(monkeypatch, caps
         await task
     assert handlers == []
     assert "lock was lost" in capsys.readouterr().err
+
+
+def test_a_discard_cut_short_after_the_files_says_never_to_retry(
+    fence, monkeypatch, capsys
+) -> None:
+    from server.insights.app import provider_discard
+
+    _, _, rows = fence
+    rows.append(_failed("rebuild"))
+
+    async def lapsed(config_id, lock):
+        raise provider_lock.ConfigurationLockUnavailable("provider_configuration_lock_lost")
+
+    monkeypatch.setattr(provider_discard, "discard_held", lapsed)
+    assert _ch.run_fenced_migrations(Mock(return_value=0), wait_s=7, discard_failed=True) == 1
+    assert "c1 is still pending" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_a_lock_lost_after_ctrl_c_is_still_reported(monkeypatch, capsys) -> None:
+    import signal
+
+    monkeypatch.setattr(signal, "signal", lambda sig, h: None)
+    lost = [False]
+    done = threading.Event()
+    run = asyncio.ensure_future(asyncio.to_thread(lambda: done.wait(5) and 0))
+    task = asyncio.ensure_future(_ch._to_the_end(run, lost=lambda: lost[0]))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.sleep(0.01)
+    lost[0] = True
+    task.cancel()
+    await asyncio.sleep(0.01)
+    done.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert "lock was lost" in capsys.readouterr().err

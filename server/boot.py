@@ -19,6 +19,7 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.core.cell_probe import Listener
+    from server.core.leases import Lease
 
 # What a process that skipped the boot step is serving without — the pending migration files
 # named at boot, carried by /v1/health.
@@ -470,16 +471,22 @@ async def _fenced_boot_migrations(
         # In particular, never turn an advisory/fail-open ledger probe into
         # permission to invoke a migration runner that could apply changes.
         return 0
-    from server.insights.app.provider_barrier import enroll_before_migrations
+    from server.insights.app.provider_barrier import enroll_before_migrations, retire_at_shutdown
 
     # Enrolled, a reconfiguration activated after the check waits for this process;
-    # the migrations then run under the migrate lease alone. Enrolled only after the
-    # check passed: a refused boot leaves no participant row behind to block the drain
-    # its refusal asks for. A boot waits for the lock as long as for that lease: one
-    # web worker failing to start stops the whole server (uvicorn).
-    async with migrations_fence(ch, wait_s=settings.boot_migrate_lease_wait_s) as fenced:
-        if fenced:
-            await enroll_before_migrations(ch)
+    # the migrations then run under the migrate lease alone. Enrolled before the lock: a
+    # boot killed while it holds the lock leaves a participant its takeover can prove
+    # stopped. A refused boot retires that participant, which would otherwise block the
+    # drain its refusal asks for. A boot waits for the lock as long as for that lease:
+    # one web worker failing to start stops the whole server (uvicorn).
+    enrolled = await enroll_before_migrations(ch)
+    try:
+        async with migrations_fence(ch, wait_s=settings.boot_migrate_lease_wait_s):
+            pass
+    except Exception:
+        if enrolled:
+            await retire_at_shutdown(ch)
+        raise
     return run_boot_migrations_if_enabled(migrate, enabled=True, pending=pending)
 
 
@@ -500,7 +507,7 @@ _BEFORE_PUBLICATION = ("drain", "snapshot", "rebuild", "verify")
 class Fenced:
     """The held lock, and the failed change the caller discards once its files ran."""
 
-    lock: Any
+    lock: Lease
     discard: dict[str, Any] | None = None
 
 

@@ -34,7 +34,12 @@ def setup(monkeypatch):
     monkeypatch.setattr(
         provider_barrier,
         "enroll_before_migrations",
-        AsyncMock(side_effect=lambda _ch: events.append("enrolled")),
+        AsyncMock(side_effect=lambda _ch: events.append("enrolled") or True),
+    )
+    monkeypatch.setattr(
+        provider_barrier,
+        "retire_at_shutdown",
+        AsyncMock(side_effect=lambda _ch: events.append("retired") or True),
     )
     client.events = events
     rows = AsyncMock(return_value=[])
@@ -52,7 +57,7 @@ def setup(monkeypatch):
 @pytest.mark.asyncio
 async def test_migrations_run_under_the_migrate_lease_alone_after_enrolling(setup):
     """A replica killed mid-migration must not leave the provider lock held. It enrolls
-    under the lock, after the check, so no reconfiguration starts between the two."""
+    before the lock, so a boot killed while holding it leaves a provably stopped holder."""
     client, migrate, pending, _, execute, owned = setup
 
     def run(*args, **kwargs):
@@ -63,7 +68,7 @@ async def test_migrations_run_under_the_migrate_lease_alone_after_enrolling(setu
     assert (
         await boot.run_fenced_boot_migrations(client, migrate, enabled=True, pending=pending) == 7
     )
-    assert client.events == ["lock", "enrolled"]
+    assert client.events == ["enrolled", "lock"]
 
 
 @pytest.mark.asyncio
@@ -75,8 +80,8 @@ async def test_pending_rebuild_never_runs_boot_ddl(setup, missing):
     if missing:
         with pytest.raises(RuntimeError, match="A model change is pending"):
             await boot.run_fenced_boot_migrations(client, migrate, enabled=True, pending=pending)
-        # A refused boot leaves no participant row to block the drain it asks for.
-        assert client.events == ["lock"]
+        # A refused boot retires its participant, which would block the drain it asks for.
+        assert client.events == ["enrolled", "lock", "retired"]
     else:
         assert (
             await boot.run_fenced_boot_migrations(client, migrate, enabled=True, pending=pending)

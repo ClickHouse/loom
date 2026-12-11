@@ -3428,10 +3428,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      (`POST /v1/admin/models/discard`) is not found on an N-1 replica: discard from an N
      replica. A failed transition still holds N's boot fence and `loom migrate`: discard
      it on a build that has Discard, or retry it to the end on N-1, before the upgrade.
-     One that failed before publication may instead be passed by N's `loom migrate
---discard-failed-model-change`, which applies N's files and then discards it under
-     one provider configuration lock, so N's code writes the row on N's schema and no
-     retry runs between the two.
+     One that failed before publication may instead be passed by N's
+     `loom migrate --discard-failed-model-change`, which applies N's files and then
+     discards it under one provider configuration lock, so N's code writes the row on
+     N's schema and no retry runs between the two.
      `tests/unit/test_provider_runtime.py` and `tests/unit/test_provider_discard.py`
      check N's side, and the mixed-version gate does not check this rule.
 

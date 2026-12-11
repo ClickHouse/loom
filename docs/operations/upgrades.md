@@ -20,9 +20,10 @@ The journal, numbering, runner directives and the rules for writing a migration 
 - **Provider rebuilds.** No file applies while a model change is pending. A boot or
   `loom migrate` with files pending takes the provider configuration lock (one Keeper
   key) and refuses while a change is pending, a failed one included, naming the build
-  to settle it on. A boot holds the lock for that check only and enrolls as a provider
-  participant under it; the files then apply under the migration lock alone, and a
-  reconfiguration started meanwhile waits until the booting process acknowledges it.
+  to settle it on. A boot enrolls as a provider participant first and holds the lock for
+  that check only, retiring its participant when refused; the files then apply under
+  the migration lock alone, and a reconfiguration started meanwhile waits until the
+  booting process acknowledges it.
   `loom migrate` is not a participant: it holds the lock until its files end, so no
   change starts or advances beside them. Ctrl-C waits for the files to end, and further
   interrupts are ignored until they do.

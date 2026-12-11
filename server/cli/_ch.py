@@ -26,11 +26,12 @@ import sys
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from server.cli._proc import run_interruptible
 
 if TYPE_CHECKING:
+    from server.boot import Fenced
     from server.core.ch import CHClient, ExternalCHClient
 
 
@@ -483,10 +484,9 @@ def run_fenced_migrations(
                 ch, wait_s=wait_s, discard_failed=discard_failed
             ) as fenced:
                 run = asyncio.ensure_future(asyncio.to_thread(apply))
-                rc = await _to_the_end(run, lost=lambda: fenced is not None and fenced.lock.lost)
-                if fenced is not None and fenced.discard is not None:
-                    await _discard_after(fenced, rc)
-                return rc
+                if fenced is None or fenced.discard is None:
+                    return await _to_the_end(run, lost=lambda: False)
+                return await _then_discard(run, fenced)
         finally:
             await ch.disconnect()
 
@@ -509,30 +509,35 @@ def run_fenced_migrations(
             file=sys.stderr,
         )
     except HTTPException as e:
-        print(
-            f"  ✗ the failed model change was not discarded: {e.detail}. Discard it in "
-            "Admin > Models; never retry it, its copies predate the files",
-            file=sys.stderr,
-        )
+        print(f"  ✗ the failed model change was not discarded: {e.detail}", file=sys.stderr)
     except RuntimeError as e:
         print(f"  ✗ {e}", file=sys.stderr)
     return 1
 
 
-async def _discard_after(fenced: Any, rc: int) -> None:
-    """Discard the failed change the fence let through, once every file applied."""
+async def _then_discard(run: asyncio.Future[int], fenced: Fenced) -> int:
+    """`run` (the files), then Discard's body for the failed change the fence let
+    through, under the same lock. However that ends short of the discard, the change
+    is still pending and its copies predate the files: say so."""
     from server.insights.app.provider_discard import discard_held
 
+    assert fenced.discard is not None
     config_id = str(fenced.discard["config_id"])
-    if rc != 0:
-        print(
-            f"  ! the failed model change {config_id} is still pending: discard it in "
-            "Admin > Models once the files apply, never retry it",
-            file=sys.stderr,
-        )
-        return
-    await discard_held(config_id, fenced.lock)
-    print(f"  ✓ discarded the failed model change {config_id}")
+    discarded = False
+    try:
+        rc = await _to_the_end(run, lost=lambda: fenced.lock.lost)
+        if rc == 0:
+            await discard_held(config_id, fenced.lock)
+            discarded = True
+            print(f"  ✓ discarded the failed model change {config_id}")
+        return rc
+    finally:
+        if not discarded:
+            print(
+                f"  ! the failed model change {config_id} is still pending: discard it in "
+                "Admin > Models, never retry it (its copies predate the files)",
+                file=sys.stderr,
+            )
 
 
 async def _to_the_end(run: asyncio.Future[int], *, lost: Callable[[], bool]) -> int:
@@ -540,22 +545,23 @@ async def _to_the_end(run: asyncio.Future[int], *, lost: Callable[[], bool]) -> 
     After a first Ctrl-C, Ctrl-C is ignored: a second would stop the loop, and with it
     the lock's renewal, while a file still runs. A lost lock cancels too: then the
     files run on unfenced, and the operator hears so at once."""
-    cancelled = False
+    cancelled = told_lost = False
     while not run.done():
         try:
             await asyncio.shield(run)
         except asyncio.CancelledError:
-            if not cancelled:
-                if lost():
+            if lost():
+                if not told_lost:
                     print(
                         "  ! the provider configuration lock was lost; the running "
                         "migration files continue without it",
                         file=sys.stderr,
                     )
-                else:
-                    with suppress(ValueError):  # not the main thread: no handler to replace
-                        signal.signal(signal.SIGINT, signal.SIG_IGN)
-                    print("  … waiting for the running migration files to end", file=sys.stderr)
+                told_lost = True
+            elif not cancelled:
+                with suppress(ValueError):  # not the main thread: no handler to replace
+                    signal.signal(signal.SIGINT, signal.SIG_IGN)
+                print("  … waiting for the running migration files to end", file=sys.stderr)
             cancelled = True
     if cancelled:
         raise asyncio.CancelledError

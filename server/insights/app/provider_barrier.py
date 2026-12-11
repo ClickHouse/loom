@@ -185,17 +185,20 @@ async def register_process() -> None:
     retirement.get_gate().enrolled = True
 
 
-async def enroll_before_migrations(ch: Any) -> None:
+async def enroll_before_migrations(ch: Any) -> bool:
     """A reconfiguration activated while this process migrates then waits for it.
     Skipped on a database whose migrations stopped before the heartbeat columns:
-    the heartbeat could not land, and the boot enrolls after migrating anyway."""
+    the heartbeat could not land, and the boot enrolls after migrating anyway.
+    Whether it enrolled."""
     row = await ch.query_one(
         "SELECT count() AS n FROM system.columns "
         "WHERE database = currentDatabase() AND table = '_provider_participants' "
         "AND name = 'host_proof'"
     )
-    if row is not None and row.get("n") == 1:
-        await register_process()
+    if row is None or row.get("n") != 1:
+        return False
+    await register_process()
+    return True
 
 
 async def _server_side_settled(*, ch: Any = None) -> bool:
