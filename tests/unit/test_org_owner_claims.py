@@ -121,7 +121,7 @@ class _Directory:
             assert body["owner_claim_version"] == row["owner_claim_version"] + 1
             row["owner_claim_sha256"] = bytes.fromhex(body["owner_claim_sha256"])
             row["owner_claim_version"] = body["owner_claim_version"]
-            row["owner_claim_expires_at"] = self.now + timedelta(hours=1)
+            row["owner_claim_expires_at"] = self.now + timedelta(seconds=body["owner_claim_ttl_s"])
             row["claimed_at"] = None
         if "display_name" in body:
             row["display_name"] = body["display_name"]
@@ -326,9 +326,9 @@ async def test_a_created_or_reissued_claim_lives_org_owner_claim_ttl_hours(
     monkeypatch.setattr(settings, "org_owner_claim_ttl_hours", 5)
     row, _ = await org_claims.create("acme", "Acme", "admin", "admin")
     assert row["owner_claim_expires_at"] == (directory.now + timedelta(hours=5)).isoformat()
-    await org_claims.reissue("acme", row["version"], "admin")
-    ttls = [b["owner_claim_ttl_s"] for b in directory.bodies if "owner_claim_ttl_s" in b]
-    assert ttls == [5 * 3600] * 2
+    monkeypatch.setattr(settings, "org_owner_claim_ttl_hours", 7)
+    row, _ = await org_claims.reissue("acme", row["version"], "admin")
+    assert row["owner_claim_expires_at"] == (directory.now + timedelta(hours=7)).isoformat()
 
 
 async def test_an_update_makes_exactly_one_change(directory: _Directory) -> None:
