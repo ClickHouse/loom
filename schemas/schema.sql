@@ -5025,7 +5025,8 @@ CREATE TABLE IF NOT EXISTS loom.stewardship_events
     `result` Enum8('' = 0, 'confirmed' = 1, 'correction_requested' = 2, 'needs_evidence' = 3),
     `sha256` String DEFAULT '',
     `target_version` UInt64 DEFAULT 0,
-    `actor` String
+    `actor` String,
+    `target_revision` Int64 DEFAULT -1
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, target_kind, target_key, agent, at)

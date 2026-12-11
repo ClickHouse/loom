@@ -751,10 +751,16 @@ can be switched off.
 
 A namespace's `review_policy` (`loom.namespaces.review_policy`: `''` is off, `independent`
 is on, and any other stored value reads as on) refuses new shared memory from a writer
-who is not a person. It is enforced in one place, the admission every memory commit
-passes (`server/memory/domain/admission.py::admit`, called by `checked_write` under
-ClickHouse and by `commit_versions` under the Postgres memory authority), so a write
-operation added later is covered without being listed.
+who is not a person. It is enforced in the admission every memory commit passes
+(`server/memory/domain/admission.py::admit`, called by `checked_write` under ClickHouse
+and by `commit_versions` under the Postgres memory authority) and, for an op the
+admission does not hold, before that op's first write
+(`server/memory/app/review_routes.py::refuse_non_person`): a promotion to the shared
+tier and a guide save write no memory row, the settlement of a conflict keeps the text
+its rows serve, and a rollback, a restore into a namespace that exists and a
+consolidation would be refused after part of their work. Every op that is not read-only
+is named in `review_policy.ROUTES` or `review_policy.NO_SHARED_CONTENT`, and
+`tests/unit/test_review_policy_routes.py` fails for one that is not.
 
 - **The writer** is the request's (`provenance.writer_actor`): the token's actor, else
   the actor of the running job. Only an actor that begins `human:` is a person; a
@@ -789,7 +795,9 @@ operation added later is covered without being listed.
   with 503 `OVERLOADED`, in a namespace with the rule on or off.
 - **The cost** is one point read of `loom.namespaces` on its key `(org, namespace)` for
   every namespace-wide write by a writer who is not a person, in every namespace. A
-  person's write sends the statements it sent before.
+  person's write sends the statements it sent before. An op refused before its write adds
+  one such read for each call by a writer who is not a person, and `conflicts.bulk_accept`
+  one for each pair that names a shared row.
 - **The restore permit.** `loom instance import` restores rows that were served in the
   instance they came from, and writes them inside `review_policy.restoring()`; nothing
   else enters it.

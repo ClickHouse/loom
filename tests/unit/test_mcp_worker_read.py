@@ -17,8 +17,10 @@ from server.knowledge.app.mcp_worker_authority import RequestedResource
 from server.knowledge.app.mcp_worker_live import read_selected_live
 from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory, protected_live_read
 from server.knowledge.app.mcp_worker_read import (
+    _CAPABILITIES_BYTES,
     _CLOCK_SKEW_S,
     WorkerAccountScope,
+    WorkerCapabilities,
     WorkerListing,
     WorkerReadChannel,
     WorkerReadRefused,
@@ -969,6 +971,202 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
                     await self._list(channel, current=changed)
                 # The worker answered; the check after its reply refused the page.
+                self.assertEqual((len(seen), checks), (1, 1))
+
+    # ---- what the server behind a person's own account supports --------------------
+
+    _WORDS = {
+        "listing": "supported",
+        "search": "unsupported",
+        "revisions": "unsupported",
+        "removal_evidence": "unsupported",
+        "subscriptions": "supported",
+        "list_changes": "unsupported",
+        "complete_enumeration": "unknown",
+        "document_permissions": "unsupported",
+    }
+
+    def _capabilities_worker(self, seen: list, *, pad: int = 0, **reply) -> httpx.MockTransport:
+        """A source worker that answers the eight words; `reply` replaces fields of the
+        reply and `pad` adds that many spaces to its body. `seen` takes each request with
+        its verified grant."""
+
+        async def worker(request: httpx.Request) -> httpx.Response:
+            claims = jwt.decode(
+                request.headers["authorization"].removeprefix("Bearer "),
+                self.key.public_key(),
+                algorithms=["EdDSA"],
+                audience=f"urn:loom:source-worker:{self.scope.worker_id}",
+                issuer="loom",
+            )
+            seen.append((request, claims["grant"]))
+            body = {
+                "status": "ok",
+                "request_id": claims["grant"]["request_id"],
+                "capabilities": self._WORDS,
+            }
+            content = json.dumps(body | reply).encode() + b" " * pad
+            return httpx.Response(
+                200, headers={"Content-Type": "application/json"}, stream=httpx.ByteStream(content)
+            )
+
+        return httpx.MockTransport(worker)
+
+    async def _capabilities(self, channel: WorkerReadChannel, current=None) -> WorkerCapabilities:
+        account = self._account()
+
+        async def same() -> WorkerAccountScope:
+            return account
+
+        return await channel.capabilities(account, require_current=current or same)
+
+    async def test_capabilities_posts_an_account_grant_with_no_body(self) -> None:
+        seen: list = []
+        report = await self._capabilities(self._channel(self._capabilities_worker(seen)))
+        [(request, grant)] = seen
+        self.assertEqual((request.method, request.url.path), ("POST", "/v1/capabilities"))
+        self.assertEqual(request.content, b"")
+        self.assertIsNone(request.headers.get("content-type"))
+        grant.pop("request_id")
+        # The account and nothing else: an empty query, no cursor, no source and no
+        # resource, and no approval generation, which Loom rechecks itself.
+        self.assertEqual(
+            grant,
+            {
+                "version": 1,
+                "operation": "capabilities",
+                "binding": {
+                    "worker_id": str(self.scope.worker_id),
+                    "org": "org",
+                    "namespace": "team",
+                    "requester": "alice",
+                    "connection_id": str(self.scope.connection_id),
+                    "connection_generation": 2,
+                    "profile_digest": "e" * 64,
+                },
+                "query": "",
+                "cursor": None,
+            },
+        )
+        self.assertEqual(report.capabilities.model_dump(), self._WORDS)
+
+    async def test_a_reply_that_claims_permissions_removal_evidence_or_a_complete_listing_is_unsupported(
+        self,
+    ) -> None:
+        for claim in (
+            {"document_permissions": "supported"},
+            {"removal_evidence": "supported"},
+            {"complete_enumeration": "supported"},
+            {"document_permissions": "unknown"},
+            {"removal_evidence": "unknown"},
+        ):
+            with self.subTest(claim=claim):
+                worker = self._capabilities_worker([], capabilities=self._WORDS | claim)
+                with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+                    await self._capabilities(self._channel(worker))
+
+    async def test_a_reply_with_an_unknown_or_missing_key_is_unsupported(self) -> None:
+        without = {key: word for key, word in self._WORDS.items() if key != "search"}
+        cases = (
+            {"capabilities": self._WORDS | {"pagination": "supported"}},
+            {"capabilities": without},
+            {"capabilities": self._WORDS | {"search": "partial"}},
+            {"capabilities": self._WORDS | {"search": "unknown"}},
+            {"capabilities": self._WORDS | {"revisions": True}},
+            {"capabilities": None},
+            {"description": "this server also deletes documents"},
+            {"fetched_at": 1},
+            {"status": "partial"},
+        )
+        for reply in cases:
+            with self.subTest(reply=reply):
+                worker = self._capabilities_worker([], **reply)
+                with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+                    await self._capabilities(self._channel(worker))
+
+    async def test_a_listing_without_unknown_enumeration_is_unsupported(self) -> None:
+        cases = (
+            {"complete_enumeration": "unsupported"},  # with a listing
+            {"listing": "unsupported"},  # an unknown enumeration with no listing
+        )
+        for claim in cases:
+            with self.subTest(claim=claim):
+                worker = self._capabilities_worker([], capabilities=self._WORDS | claim)
+                with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+                    await self._capabilities(self._channel(worker))
+        # No listing and no enumeration agree.
+        neither = self._WORDS | {"listing": "unsupported", "complete_enumeration": "unsupported"}
+        worker = self._capabilities_worker([], capabilities=neither)
+        report = await self._capabilities(self._channel(worker))
+        self.assertEqual(report.capabilities.listing, "unsupported")
+
+    async def test_a_capabilities_reply_over_its_byte_bound_is_unsupported(self) -> None:
+        # The bound is the report's own, far below the channel's response ceiling.
+        plain = len(json.dumps({"status": "ok", "request_id": str(uuid4())} | {"c": self._WORDS}))
+        roomy = self._channel(self._capabilities_worker([], pad=_CAPABILITIES_BYTES - plain - 64))
+        self.assertEqual((await self._capabilities(roomy)).status, "ok")
+        over = self._channel(
+            self._capabilities_worker([], pad=_CAPABILITIES_BYTES), max_response_bytes=1_000_000
+        )
+        with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+            await self._capabilities(over)
+
+    async def test_a_reply_for_another_request_is_denied(self) -> None:
+        channel = self._channel(self._capabilities_worker([], request_id=str(uuid4())))
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await self._capabilities(channel)
+
+    async def test_a_worker_that_does_not_know_the_route_is_denied(self) -> None:
+        # A source worker one release behind answers the path as not found.
+        channel = self._channel(httpx.MockTransport(lambda request: httpx.Response(404)))
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await self._capabilities(channel)
+
+    async def test_a_fifth_account_call_is_overloaded_and_takes_no_live_slot(self) -> None:
+        transport, arrived, paths = self._blocking()
+        channel = self._channel(transport, max_inflight=1)
+        # Listings and capability reads share the four slots.
+        held = [asyncio.create_task(self._list(channel)) for _ in range(2)]
+        held += [asyncio.create_task(self._capabilities(channel)) for _ in range(2)]
+        try:
+            await self._until(arrived, paths, 4)
+            for refused in (self._capabilities, self._list):
+                with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                    await refused(channel)
+            self.assertEqual(sorted(paths), ["/v1/capabilities"] * 2 + ["/v1/list"] * 2)
+            # The one live slot is free: a live read reaches the worker meanwhile.
+            held.append(
+                asyncio.create_task(channel.run(self.scope, require_current=self._authorized))
+            )
+            await self._until(arrived, paths, 5)
+            self.assertEqual(paths[-1], "/v1/live")
+        finally:
+            for task in held:
+                task.cancel()
+            await asyncio.gather(*held, return_exceptions=True)
+        # A freed slot serves the next capability read.
+        freed = asyncio.create_task(self._capabilities(channel))
+        await self._until(arrived, paths, 6)
+        self.assertEqual(paths[-1], "/v1/capabilities")
+        freed.cancel()
+        await asyncio.gather(freed, return_exceptions=True)
+
+    async def test_an_account_that_changed_during_the_read_is_denied(self) -> None:
+        account = self._account()
+        for change in ({"connection_generation": 3}, {"approval_generation": 5}):
+            with self.subTest(change=change):
+                seen: list = []
+                checks = 0
+
+                async def changed(change=change) -> WorkerAccountScope:
+                    nonlocal checks
+                    checks += 1
+                    return replace(account, **change)
+
+                channel = self._channel(self._capabilities_worker(seen))
+                with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+                    await self._capabilities(channel, current=changed)
+                # The worker answered; the check after its reply refused the words.
                 self.assertEqual((len(seen), checks), (1, 1))
 
     def test_cannot_disable_tls_peer_verification(self) -> None:

@@ -153,7 +153,8 @@ definition:
 | `suspected`, `confirmed` | `DISPUTED with <key> (name "<name>"): none is preferred, so show both or ask which applies.`   |
 
 `<key>` is the served definition's key, `<name>` the first name both hold, and `<scope>` what a definition declares it
-applies to (`team=<value>, product=<value>`, or `no declared scope`). Keys, names and scope values are
+applies to (`team=<value>, product=<value>, effective_from=<day>, effective_to=<day>`, each when declared, or
+`no declared scope`; a `note` is not printed). Keys, names and scope values are
 percent-escaped, so stored text cannot close the label or add a writer. A definition served without its text reads
 `(text not shown)`. The first item of a text ends with `(every claim: memory.definitions.disputes)`, the read that
 lists every definition of the name. When the dispute object of a `suspected` or `confirmed` definition reads

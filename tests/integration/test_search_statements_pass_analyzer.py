@@ -1086,12 +1086,18 @@ async def test_budget_violation_reader_and_graph_reader_statements_pass_the_anal
 
     from server.memory.api.models_facts import FactsTraverseInput
     from server.memory.app import facts as facts_handlers
+    from server.memory.app import graph_support
+
+    async def before_the_sweep(org: str, namespace: str) -> bool:
+        # The stub holds no status row of the relink worker: no sweep has gone past.
+        return False
 
     stub = StubCH()
     import pytest as _pytest
 
     mp = _pytest.MonkeyPatch()
     mp.setattr(facts_handlers, "get_client", lambda: stub)
+    mp.setattr(graph_support, "applies", before_the_sweep)
     try:
         await facts_handlers.handle_facts_traverse(
             FactsTraverseInput(org="clickhouse", namespace=ns, seed_entity="user")
@@ -1108,6 +1114,7 @@ async def test_budget_violation_reader_and_graph_reader_statements_pass_the_anal
     stub = StubCH()
     mp = _pytest.MonkeyPatch()
     mp.setattr(facts_handlers, "get_client", lambda: stub)
+    mp.setattr(graph_support, "applies", before_the_sweep)
     try:
         await facts_handlers.handle_facts_path(
             FactsPathInput(org="clickhouse", namespace=ns, entity_a="user", entity_b="clickhouse")

@@ -2038,6 +2038,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker_assign", body, **options),
         )
 
+    async def source_worker_capabilities(
+        self, body: _ops.KnowledgeSourceWorkerCapabilitiesBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerCapabilitiesOutput:
+        """`knowledge.source.worker_capabilities`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerCapabilitiesOutput",
+            await self._agent.call("knowledge.source.worker_capabilities", body, **options),
+        )
+
     async def source_worker_disconnect(
         self, body: _ops.KnowledgeSourceWorkerDisconnectBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerDisconnectOutput:

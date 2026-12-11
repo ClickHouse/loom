@@ -94,7 +94,7 @@ function show() {
   );
 }
 
-const unavailable = () => screen.findByTestId("assistant-unavailable", {}, { timeout: 3000 });
+const unavailable = () => screen.findByTestId("assistant-unavailable");
 
 async function askIt(question: string) {
   const user = userEvent.setup();
@@ -2531,7 +2531,7 @@ describe("the starters", () => {
 // A deployment with no assistant URL (`__LOOM_ASSISTANT` false): the panel is a list of
 // Loom's own reads. Nothing asks a model, and nothing new is saved.
 describe("with the chat off", () => {
-  const starter = (label: RegExp) => screen.findByRole("button", { name: label }, { timeout: 3000 });
+  const starter = (label: RegExp) => screen.findByRole("button", { name: label });
   beforeEach(() => {
     window.__LOOM_ASSISTANT = false;
     useDock.setState({ reason: { kind: "not_configured" }, reasonShort: "chat not set up" });

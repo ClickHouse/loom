@@ -4,15 +4,19 @@ rows, memory.update with `user_id` / `session_id` "-" (or `agent: "*"`) resolves
 the key across the namespace, a startup context.pack reads every user's rows, and
 run.begin mints an id of its own. A named value still narrows, except a context.pack's
 session: it names the session that reads, and narrows the pack's memories only under
-`read_scope: own_session`."""
+`read_scope: own_session`. An empty `user_id` addresses "-", not a row stored under
+the empty string."""
 
 from __future__ import annotations
 
 import sys
 import uuid
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,8 +26,35 @@ sys.path.insert(0, str(ROOT))
 
 from tests.integration._eventually import eventually  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
+from tests.integration.past_time_scenarios._harness import insert_version  # noqa: E402
 
 ORG = unique_org("id-sentinel")
+# What an operator runs to list the rows stored under an empty user or session, narrowed
+# to one namespace.
+_LIVE_UNDER_EMPTY = (
+    "SELECT memory_key FROM loom.memory FINAL WHERE tombstoned_at IS NULL"
+    " AND (user_id = '' OR session_id = '') AND org = {org:String}"
+    " AND namespace = {ns:String} ORDER BY memory_key"
+)
+_EMPTY = {"user_id": "", "session_id": ""}
+_PROCEDURE = {
+    "name": "Roll back a deploy",
+    "situation": "A deploy went wrong and must be rolled back.",
+    "steps": ["Find the last good release.", "Deploy it."],
+}
+
+
+async def _post(c: httpx.AsyncClient, op: str, /, **body: Any) -> dict[str, Any]:
+    """The op's answer to `body` as written: `Agent.call` stamps "-" where a call names
+    no user or session, so an empty one is posted without it."""
+    r = await c.post(f"/v1/{op}", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _client(base_url: str, token: str) -> httpx.AsyncClient:
+    headers = {"Authorization": f"Bearer {token}"}
+    return httpx.AsyncClient(base_url=base_url, headers=headers, timeout=30)
 
 
 @pytest.mark.asyncio
@@ -111,6 +142,148 @@ async def test_update_with_the_identity_sentinels_resolves_the_key_across_identi
     # and kept its author.
     assert own["memory_id"] == other["memory_id"] == got["memory_id"]
     assert got["agent"] == "w" and got["version"] == other["new_version"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_stored_under_an_empty_user_is_not_the_one_an_empty_user_addresses(
+    control_plane_url: str, mint_test_token, ch_client: Any
+) -> None:
+    """`memory.set` stores no empty `user_id` or `session_id`, so the two rows are inserted
+    straight into the store. A get, a list and a delete that send `user_id: ""` address
+    "-": each answers as for a missing row and the row stays live, where the op
+    addressed by id reads it. Under an empty session alone a get still reads the row:
+    it looks the key up under any session of the same user."""
+    ns = f"es-{uuid.uuid4().hex[:6]}"
+    who = {"org": ORG, "namespace": ns, "agent": "w"}
+    fact, hour = "Deploys go out on Tuesday.", "Deploys start at nine."
+    row_id = str(uuid.uuid4())
+    at = datetime.now(UTC) - timedelta(minutes=5)
+    insert_version(ch_client, who, "deploy:day", fact, at, user_id="", memory_id=row_id)
+    insert_version(ch_client, who, "deploy:hour", hour, at, session_id="")
+    async with _client(control_plane_url, mint_test_token(org=ORG)) as c:
+        op = partial(_post, c)
+        got = await op("memory.get", **who, memory_key="deploy:day", user_id="")
+        listed = await op("memory.list", **who, user_id="")
+        deleted = await op("memory.delete", **who, memory_key="deploy:day", user_id="")
+        by_id = await op("memory.get_by_id", org=ORG, memory_id=row_id)
+        by_session = await op("memory.get", **who, memory_key="deploy:hour", session_id="")
+
+    assert got["found"] is False, got
+    assert listed["entries"] == [], listed
+    assert (deleted["tombstoned"], deleted["found"]) == (False, False), deleted
+    live = ch_client.query(_LIVE_UNDER_EMPTY, parameters={"org": ORG, "ns": ns}).result_rows
+    assert [key for (key,) in live] == ["deploy:day", "deploy:hour"]
+    assert (by_id["found"], by_id["value"], by_id["user_id"]) == (True, fact, ""), by_id
+    assert (by_session["found"], by_session["value"]) == (True, hour), by_session
+    assert by_session["session_id"] == "", by_session
+
+
+@pytest.mark.asyncio
+async def test_a_delete_and_an_unpin_reach_a_row_stored_under_an_empty_session(
+    control_plane_url: str, mint_test_token, ch_client: Any
+) -> None:
+    """Under an empty session alone a delete and an unpin still reach the row: each looks
+    the key up under any agent and session of the same user. The unpinned row stays under
+    the empty session, and the deleted one leaves the operator's list."""
+    ns = f"ed-{uuid.uuid4().hex[:6]}"
+    who = {"org": ORG, "namespace": ns, "agent": "w"}
+    fact, hour = "Deploys go out on Tuesday.", "Deploys start at nine."
+    pinned_id = str(uuid.uuid4())
+    at = datetime.now(UTC) - timedelta(minutes=5)
+    insert_version(ch_client, who, "deploy:day", fact, at, session_id="")
+    insert_version(
+        ch_client, who, "deploy:hour", hour, at, session_id="", pinned=1, memory_id=pinned_id
+    )
+    # An unpin takes an admin.
+    async with _client(control_plane_url, mint_test_token(org=ORG, roles=["admin"])) as c:
+        op = partial(_post, c)
+        unpinned = await op("memory.unpin", **who, memory_key="deploy:hour", session_id="")
+        deleted = await op("memory.delete", **who, memory_key="deploy:day", session_id="")
+        gone = await op("memory.get", **who, memory_key="deploy:day", session_id="")
+        after = await op("memory.get_by_id", org=ORG, memory_id=pinned_id)
+
+    assert (unpinned["unpinned"], unpinned["memory_id"]) == (True, pinned_id), unpinned
+    assert (deleted["tombstoned"], deleted["found"]) == (True, True), deleted
+    assert gone["found"] is False, gone
+    live = ch_client.query(_LIVE_UNDER_EMPTY, parameters={"org": ORG, "ns": ns}).result_rows
+    assert [key for (key,) in live] == ["deploy:hour"]
+    assert (after["found"], after["value"], after["pinned"]) == (True, hour, False), after
+    assert (after["session_id"], after["version"]) == ("", unpinned["version"]), after
+
+
+@pytest.mark.asyncio
+async def test_a_procedure_added_with_an_empty_user_is_listed_with_one(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """`procedure.add` stores its row under "-" for an empty user and session, and a list
+    that sends the same reads the row there: it serves the stored name and situation."""
+    ns = f"pl-{uuid.uuid4().hex[:6]}"
+    who = {"org": ORG, "namespace": ns, "agent": "w"}
+    async with _client(control_plane_url, mint_test_token(org=ORG)) as c:
+        added = await _post(c, "procedure.add", **who, **_EMPTY, **_PROCEDURE)
+        stored = await _post(c, "memory.get_by_id", org=ORG, memory_id=added["memory_id"])
+        listed = await _post(c, "procedure.list", **who, **_EMPTY)
+
+    assert (stored["found"], stored["user_id"], stored["session_id"]) == (True, "-", "-"), stored
+    assert [(p["memory_key"], p["name"], p["situation"]) for p in listed["procedures"]] == [
+        (added["memory_key"], _PROCEDURE["name"], _PROCEDURE["situation"])
+    ], listed
+
+
+@pytest.mark.asyncio
+async def test_a_procedure_added_with_an_empty_user_is_matched_with_one(
+    control_plane_url: str, mint_test_token, require_real_embedder
+) -> None:
+    """A match that sends an empty user and session reads the body of the procedure it
+    found under "-", where `procedure.add` stored it, and serves it."""
+    ns = f"pm-{uuid.uuid4().hex[:6]}"
+    who = {"org": ORG, "namespace": ns, "agent": "w"}
+    async with _client(control_plane_url, mint_test_token(org=ORG)) as c:
+        added = await _post(c, "procedure.add", **who, **_EMPTY, **_PROCEDURE)
+
+        async def matched() -> list[dict[str, Any]]:
+            situation = "The deploy broke production and has to be rolled back."
+            out = await _post(c, "procedure.match", **who, **_EMPTY, situation=situation)
+            return out["matches"]
+
+        # The embedding lands a moment after the write, so the match is polled.
+        matches = await eventually(matched, description="the match finds the procedure")
+
+    assert [(m["memory_key"], m["name"]) for m in matches] == [
+        (added["memory_key"], _PROCEDURE["name"])
+    ], matches
+
+
+@pytest.mark.asyncio
+async def test_an_observation_recorded_with_an_empty_user_is_read_with_one(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """`observe.record` stores its row under "-" for an empty user and session, where a
+    `memory.get` that sends the same reads it."""
+    ns = f"ob-{uuid.uuid4().hex[:6]}"
+    who = {"org": ORG, "namespace": ns, "agent": "w"}
+    call = {"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_output": "ok"}
+    async with _client(control_plane_url, mint_test_token(org=ORG)) as c:
+        recorded = await _post(c, "observe.record", **who, **_EMPTY, **call)
+        got = await _post(c, "memory.get", **who, **_EMPTY, memory_key=recorded["memory_key"])
+
+    assert recorded["memory_key"] == f"obs:-:{recorded['content_sha256'][:8]}", recorded
+    assert (got["found"], got["user_id"], got["session_id"]) == (True, "-", "-"), got
+    assert (got["agent"], got["memory_type"], got["source_trace"]) == (
+        "w",
+        "episodic",
+        "observe.record",
+    ), got
+    assert (got["content_sha256"], got["tags"]) == (
+        recorded["content_sha256"],
+        recorded["tags"],
+    ), got
+    assert got["value"] == {
+        "file_paths": [],
+        "kind": "command_run",
+        "narrative": '[command_run] tool=Bash\ninput: {"command":"ls"}\noutput: ok',
+        "tool_name": "Bash",
+    }, got
 
 
 @pytest.mark.asyncio

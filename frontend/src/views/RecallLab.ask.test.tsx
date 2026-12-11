@@ -36,7 +36,7 @@ const hit = (key: string, rank_score: number): SearchHit => ({
 
 async function score(text = "deploy") {
   fireEvent.change(screen.getByLabelText("Recall query"), { target: { value: text } });
-  return screen.findByRole("table", { name: "Recall scores" }, { timeout: 3000 });
+  return screen.findByRole("table", { name: "Recall scores" });
 }
 
 describe("Ask about this on a Recall lab result", () => {
@@ -89,7 +89,7 @@ describe("Ask about this on a Recall lab result", () => {
     const ask = within(second).getByRole("button", { name: "Ask AI about this result" });
     expect(ask).toHaveTextContent("Ask");
     await userEvent.setup().click(ask);
-    await waitFor(() => expect(screen.getByLabelText("Question")).toHaveFocus(), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByLabelText("Question")).toHaveFocus());
     expect(useStore.getState().inspectedMemoryKey).toBeNull();
     expect(useDock.getState().item).toMatchObject({
       view: "recall",

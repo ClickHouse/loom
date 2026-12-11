@@ -186,6 +186,39 @@ async def test_inside_the_window_a_walk_reads_sequentially_and_is_not_remembered
 
 
 @pytest.mark.asyncio
+async def test_inside_the_window_a_path_reads_sequentially_over_pairs_and_typed(
+    monkeypatch: pytest.MonkeyPatch, server: _Server
+) -> None:
+    # Fails when a path inside the replication window after its namespace's last graph
+    # write reads a replica that may not hold the write, or when only a path over pairs
+    # reads with sequential consistency there.
+    from server.memory.api.models_facts import FactsPathInput, FactsPathOutput
+
+    monkeypatch.setattr(settings, "ch_read_your_writes_window_s", 20.0)
+    monkeypatch.setattr(settings, "ch_read_your_writes", True)
+    sequential: list[bool] = []
+
+    async def search(inp: FactsPathInput, a: str, b: str) -> FactsPathOutput:
+        sequential.append(ch_mod.sequential_reads_active())
+        return FactsPathOutput(
+            entity_a=a, entity_b=b, found=False, path=[], edges=[], hops=0, truncated=False
+        )
+
+    monkeypatch.setattr(facts_handler, "_path_search", search)
+    over_pairs = FactsPathInput(org="o", namespace="n", entity_a="alice", entity_b="bob")
+    typed = over_pairs.model_copy(update={"labeled": True})
+    server.another_process_writes()
+    await facts_handler.handle_facts_path(over_pairs)
+    await facts_handler.handle_facts_path(typed)
+    assert sequential == [True, True]
+
+    server.written = server.now() - timedelta(seconds=60)  # outside the window
+    await facts_handler.handle_facts_path(over_pairs)
+    await facts_handler.handle_facts_path(typed)
+    assert sequential[2:] == [False, False]
+
+
+@pytest.mark.asyncio
 async def test_a_walk_waits_for_its_namespaces_projection_in_this_process(
     monkeypatch: pytest.MonkeyPatch, server: _Server
 ) -> None:
@@ -414,6 +447,40 @@ async def test_unreadable_marks_walk_uncached_and_never_fail(
     assert state["walks"] == 2 and facts_handler._memo.cache == {}
 
 
+@pytest.mark.asyncio
+@pytest.mark.relink_cursor
+async def test_an_unread_relink_cursor_fails_the_walk_and_the_path_and_remembers_nothing(
+    monkeypatch: pytest.MonkeyPatch, server: _Server
+) -> None:
+    # Fails when a cursor read that failed answers as before the relink sweep: a swept
+    # namespace would follow every open pair, deleted rows' pairs included, and the
+    # walk would be remembered.
+    from server.memory.api.models_facts import FactsPathInput
+    from server.memory.app import graph_support
+    from server.workers import status_store
+
+    reads: list[str] = []
+
+    async def unread(worker: str, **_: Any) -> str:
+        reads.append(worker)
+        raise ConnectionError("cursor unread")
+
+    class _NoStatement:
+        async def query_all(self, *_: Any, **__: Any) -> list[Any]:
+            raise AssertionError("the graph was read")
+
+    monkeypatch.setattr(status_store, "read_resume_cursor", unread)
+    monkeypatch.setattr(facts_handler, "get_client", _NoStatement)
+    path = FactsPathInput(org="o", namespace="n", entity_a="alice", entity_b="bob")
+    for _ in range(2):  # the second call reads the cursor again
+        with pytest.raises(ConnectionError, match="cursor unread"):
+            await facts_handler.handle_facts_traverse(_walk())
+        with pytest.raises(ConnectionError, match="cursor unread"):
+            await facts_handler.handle_facts_path(path)
+    assert len(reads) == 4 and facts_handler._memo.cache == {}
+    assert not graph_support._seen.passed("o", "n")
+
+
 # ---- recording the writes ------------------------------------------------------------
 
 
@@ -473,7 +540,7 @@ async def test_settle_is_bounded() -> None:
         task.cancel()
 
 
-def test_graph_table_inserts_mark_the_namespace_and_memory_tables_do_not() -> None:
+def test_namespaces_of_rows_reads_graph_tables_only() -> None:
     rows = [{"org": "o", "namespace": "n", "src": "a", "dst": "b"}]
     assert gwm.namespaces_of_rows("loom.entity_edges", rows) == {("o", "n")}
     assert gwm.namespaces_of_rows("loom.entity_triples", rows) == {("o", "n")}
@@ -553,3 +620,160 @@ def test_a_path_waits_for_the_projections_in_flight_like_a_walk(monkeypatch) -> 
     with pytest.raises(RuntimeError, match="stop at the walk"):
         asyncio.run(facts.handle_facts_path(path))
     assert calls == ["wait o/n", "walk"]
+
+
+_LIVE_ROW: dict[str, Any] = {
+    "org": "o",
+    "namespace": "n",
+    "status": "active",
+    "tombstoned_at": None,
+    "expires_at": None,
+    "valid_to": None,
+}
+
+
+@pytest.mark.asyncio
+async def test_a_memory_insert_records_a_graph_write_only_for_a_row_that_holds_no_edge(
+    server: _Server,
+) -> None:
+    # Fails when every memory write retires its namespace's remembered walks, or when a
+    # row that stopped holding its pairs leaves them in place.
+    soon, gone = (datetime.now(UTC).replace(tzinfo=None) + timedelta(days=d) for d in (1, -1))
+    for holder in (_LIVE_ROW, {**_LIVE_ROW, "status": "duplicate", "expires_at": soon}):
+        gwm.observe_insert("loom.memory", [holder])
+        await gwm.drain(timeout_s=2.0)
+    assert server.log == []
+
+    retired = (
+        {"tombstoned_at": gone},
+        {"status": "superseded"},
+        {"status": "rejected"},
+        {"status": "proposed"},
+        {"expires_at": gone},
+        {"valid_to": gone},
+    )
+    for change in retired:
+        gwm.observe_insert("loom.memory", [_LIVE_ROW, {**_LIVE_ROW, **change}])
+        await gwm.drain(timeout_s=2.0)
+    assert server.log == ["write"] * len(retired)
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_changes_what_live_rows_hold_records_one_graph_write_a_namespace(
+    server: _Server,
+) -> None:
+    # Fails when a revision, a restore or a rollback (rows that are live after the
+    # write, which the insert observer passes over) leaves the remembered walks.
+    gwm.note_rows([_LIVE_ROW, _LIVE_ROW, {**_LIVE_ROW, "namespace": "m"}])
+    assert gwm._unrecorded == {("o", "n"), ("o", "m")}
+    await gwm.drain(timeout_s=2.0)
+    assert server.log == ["write"]
+    gwm.note_rows([{"org": "", "namespace": "n"}, {"org": "o"}])  # no scope, no write
+    assert gwm._unrecorded == set()
+
+
+@pytest.mark.asyncio
+async def test_a_revision_records_a_graph_write_for_another_value_or_a_row_that_held_no_edge(
+    server: _Server,
+) -> None:
+    # Fails when a live row written with the value it had over an expired, ended or
+    # retired version leaves the walks remembered while it held no edge, or when a
+    # restatement of a live row's value retires them.
+    from types import SimpleNamespace
+
+    gone = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)
+    live = {"status": "active", "tombstoned_at": None, "expires_at": None, "valid_to": None}
+    gwm.note_revision(SimpleNamespace(**live, content_sha256="a"), _LIVE_ROW, "a")
+    assert gwm._unrecorded == set()
+
+    cases = (
+        ({}, "b"),
+        ({"expires_at": gone}, "a"),
+        ({"valid_to": gone}, "a"),
+        ({"status": "superseded"}, "a"),
+        ({"status": "rejected"}, "a"),
+    )
+    for change, sha in cases:
+        previous = SimpleNamespace(**{**live, **change}, content_sha256="a")
+        gwm.note_revision(previous, _LIVE_ROW, sha)
+        await gwm.drain(timeout_s=2.0)
+    assert server.log == ["write"] * len(cases)
+
+
+@pytest.mark.asyncio
+async def test_a_touch_records_a_graph_write_only_over_a_head_that_held_no_edge(
+    monkeypatch: pytest.MonkeyPatch, server: _Server
+) -> None:
+    # Fails when a touch that makes an expired row live again leaves the walks
+    # remembered while the row held no pair (the new row holds its pairs, so the insert
+    # observer passes over it, and a touch writes no edge), when a touch of a live row
+    # retires them, or when the write is recorded only by a call that returns.
+    import server.memory.store as memory_repo
+    from server.memory.api.models_crud import MemoryTouchInput
+    from server.memory.app import handlers
+    from server.memory.store.rows import identity_key
+    from tests.unit.test_memory_touch_expiry import _CH, _row
+
+    gone = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)
+    heads = {
+        "live": _row("live", entities=["alice", "cara"], content_sha256="b" * 64),
+        "lapsed": _row(
+            "lapsed", entities=["alice", "bob"], content_sha256="a" * 64, expires_at=gone
+        ),
+    }
+    ch = _CH()
+    ch.heads = {identity_key(head): head for head in heads.values()}
+
+    async def head_of(ident: Any, key: str, **_: Any) -> Any:
+        return heads.get(key)
+
+    async def heads_of(ident: Any, keys: list[str], **_: Any) -> list[Any]:
+        return [heads[key] for key in keys if key in heads]
+
+    async def no_vector(items: list[Any], **_: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(handlers, "get_client", lambda: ch)
+    monkeypatch.setattr("server.memory.store.get_by_key", head_of)
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", heads_of)
+    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_keys", no_vector)
+
+    async def touched(*keys: str) -> set[tuple[str, str]]:
+        """The namespaces a touch of `keys` left a graph write for."""
+        head = heads[keys[0]]
+        target = {"memory_key": keys[0]} if len(keys) == 1 else {"memory_keys": list(keys)}
+        try:
+            out = await handlers.handle_memory_touch(
+                MemoryTouchInput(
+                    org=head.org,
+                    namespace=head.namespace,
+                    agent=head.agent,
+                    ttl_seconds=3600,
+                    **target,
+                )
+            )
+            assert out.touched
+        finally:
+            assert [row["memory_key"] for row in ch.inserts[-1][1]] == list(keys)
+            noted = set(gwm._unrecorded)
+            await gwm.drain(timeout_s=2.0)
+        return noted
+
+    assert await touched("live") == set() and server.log == []
+    assert await touched("lapsed") == {("test", "personal")} and server.log == ["write"]
+    # Many keys of one namespace: one write.
+    assert await touched("live", "lapsed") == {("test", "personal")}
+    assert server.log == ["write", "write"]
+
+    # A touch that raises once its rows are in (a holder cleanup that is cancelled, a
+    # publication that fails) has recorded the write.
+    insert = memory_repo.insert_versions_over_heads
+
+    async def raises_once_its_rows_are_in(rows: Any, read: Any, **kw: Any) -> int:
+        await insert(rows, read, **kw)
+        raise ConnectionError("publication failed")
+
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", raises_once_its_rows_are_in)
+    with pytest.raises(ConnectionError, match="publication failed"):
+        await touched("lapsed")
+    assert server.log == ["write", "write", "write"]

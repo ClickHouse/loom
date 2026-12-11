@@ -1184,6 +1184,10 @@
               "body",
               "options"
             ],
+            "source_worker_capabilities": [
+              "body",
+              "options"
+            ],
             "source_worker_claim": [
               "body",
               "options"

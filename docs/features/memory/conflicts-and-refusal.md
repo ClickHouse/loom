@@ -162,6 +162,19 @@ exception holds while the owner grant is live. It reaches no namespace the agent
 lent or granted, no restricted namespace and no other admin operation
 ([bots and CI](../../operations/sso.md#bots-and-ci)).
 
+Where the namespace requires independent review
+([the review rule](./writing.md#the-review-rule)), a person settles a conflict between
+shared rows. A service account's or a pipeline's `conflicts.resolve` answers 403
+`AUTH_INSUFFICIENT` with `reason: "review_required"` for every decision, `confirm` and
+a decision over two definitions included, when the row or a peer it settles has no
+`user_id` and no `session_id`; no row, exception or dispute changes.
+`conflicts.bulk_accept` answers such a pair `failed` with the same message. When the rule
+cannot be read, `conflicts.resolve` answers 503 `OVERLOADED`, and `conflicts.bulk_accept`
+answers the pair `failed` with a reason that says so, writes nothing for it and settles the
+other pairs of the call. Send the pair again in a new call: one repeated with the same
+`Idempotency-Key` and body replays the stored answer. A conflict between one user's own
+rows is settled as before.
+
 `conflicts.resolve(memory_id, decision)`:
 
 | Decision   | Effect                                                                                                                                                                    |
@@ -210,7 +223,9 @@ or it refuses by name: 422 `VALIDATION_FAILED` when the two are not live definit
 the whole namespace that share a name and differ, or when no `reason` is given, and 409
 `PRECONDITION_FAILED` when a hash is not the definition's current one. A pair allowed
 while settling a conflict whose keys both start with `definition/` holds no hash and
-allows no definition dispute.
+allows no definition dispute. Declaring a period or a reason in a definition's
+`applies_to` edits the definition, so the decision ends and is taken again on the new
+text.
 
 ### A confirmed disagreement
 
@@ -226,8 +241,9 @@ from the token itself) and refuses on the same terms, in this order:
 - `resolved: false` when the token holds no `admin` role on the namespace, or either id
   names no live memory of it;
 - 422 when either row is no live definition of the whole namespace, when the two share
-  no name or say the same, when both declare one `applies_to` key with different values
-  (two alternatives are not a disagreement), and when no `reason` is given;
+  no name or say the same, when their `applies_to` tells them apart (different teams
+  or products, or periods that share no day: two alternatives are not a disagreement),
+  and when no `reason` is given;
 - 409 `PRECONDITION_FAILED` with `current_sha256` and `peer_current_sha256` when a hash
   is not the definition's current one;
 - 503 `OVERLOADED` with `retry_after_s: 30` while a live replica predates the record

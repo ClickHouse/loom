@@ -4,21 +4,26 @@ decision, each under its kind, most served key first.
 One statement per call. It reads `loom.memory` under FINAL without the value column,
 tags each row with the kinds whose predicate it meets, joins the key's served reads over
 the window (`served.BY_KEY_SQL`) and keeps `lim` rows of each kind after the order, with
-the kind's whole count beside every row.
+the kind's whole count beside every row. The rows of the changed-evidence kind are
+those the caller names by id.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
+from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.trust import STALE_SQL
+from server.memory.domain.worklist import EVIDENCE_CHANGED
 from server.memory.store.served import BY_KEY_SQL
 
 # Kind → the predicate over a live `loom.memory` row that puts it in the kind. The names
-# and their order are those of the `row` kinds of `server.memory.domain.worklist.KINDS`.
+# and their order are those of the `row` kinds of `server.memory.domain.worklist.KINDS`,
+# without `EVIDENCE_CHANGED`: its predicate names the ids a call gives (`_statement`).
 # The conflict and proposal predicates are the Review queue badge's
 # (`conflicts.count_review`). A proposed row is never a stale verification; a conflicted
 # one can be, and is then a row of each kind.
@@ -54,12 +59,19 @@ _RANKED_SQL = """
 """
 
 
-def _statement(scope_sql: str) -> str:
-    kinds = ", ".join(f"if({predicate}, '{kind}', '')" for kind, predicate in KIND_SQL.items())
+def _statement(scope_sql: str, evidence: Sequence[str] = ()) -> str:
+    """The ranking statement. `evidence` names the bound lists of ids that make the
+    changed-evidence kind; with none the statement leaves the kind out."""
+    predicates = dict(KIND_SQL)
+    if evidence:
+        predicates[EVIDENCE_CHANGED] = " OR ".join(
+            f"memory_id IN {{{name}:Array(UUID)}}" for name in evidence
+        )
+    kinds = ", ".join(f"if({predicate}, '{kind}', '')" for kind, predicate in predicates.items())
     return (
         _RANKED_SQL.replace("{kinds}", kinds)
         # Each predicate in its own parentheses: one may hold an OR of its own.
-        .replace("{waiting}", " OR ".join(f"({predicate})" for predicate in KIND_SQL.values()))
+        .replace("{waiting}", " OR ".join(f"({predicate})" for predicate in predicates.values()))
         .replace("{served}", BY_KEY_SQL)
         .replace("{scope}", scope_sql)
     )
@@ -72,6 +84,7 @@ async def ranked(
     limit: int,
     *,
     scope: ReadFilters,
+    evidence_ids: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """At most `limit` waiting rows of each kind, ordered by the key's served reads on
@@ -79,9 +92,15 @@ async def ranked(
     carries its kind's whole count (`total`), its attestation (`verified_by`,
     `verified_at`) and the columns `lifecycle.served_rows` reads: the identity tuple,
     `version` and `redacted_at`. `scope` bounds both reads of
-    `loom.memory`: the waiting rows and the copies whose served reads are summed."""
+    `loom.memory`: the waiting rows and the copies whose served reads are summed.
+    `evidence_ids` are the rows of the changed-evidence kind; with none, the kind has no
+    row. They are bound in lists that each fit one form field."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "since": since, "lim": int(limit)}
+    evidence = []
+    for n, ids in enumerate(chunks(list(evidence_ids or ()))):
+        evidence.append(f"evidence_ids_{n}")
+        params[evidence[-1]] = ids
     rows = await (ch or _default_client()).query_all(
-        _statement(scope_and(scope, params)), params=params
+        _statement(scope_and(scope, params), evidence), params=params
     )
     return [{**r, "org": org, "namespace": namespace} for r in rows]

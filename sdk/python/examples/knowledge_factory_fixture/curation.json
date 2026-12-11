@@ -1,5 +1,6 @@
 {
   "supporting_sentence": "The column `active_users` is retired and `active_accounts` replaces it.",
+  "source_addition": "The source is refreshed after each reporting week closes.",
   "candidate": {
     "term": "active account",
     "aliases": ["active accounts"],

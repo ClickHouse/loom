@@ -1,0 +1,23 @@
+import { describe, expect, it } from "vitest";
+import { workerStatusWords } from "./workerStatusWords";
+
+describe("workerStatusWords", () => {
+  // Fails when a status loses its sentence, or when an unknown word is dropped or
+  // worded as a known one.
+  it("each status has its words and an unknown one is shown as sent", () => {
+    expect(workerStatusWords("ok")).toBe("Synced");
+    expect(workerStatusWords("")).toBe("Not synced yet");
+    expect(workerStatusWords("denied")).toBe("Access was denied at the source");
+    expect(workerStatusWords("reconnect")).toBe("Needs reconnecting: disconnect, then connect your account again.");
+    expect(workerStatusWords("owner_unavailable")).toBe("The owner's account is unavailable");
+    expect(workerStatusWords("unavailable")).toBe("The source worker is unavailable");
+    expect(workerStatusWords("overloaded")).toBe("The source worker is busy: it is tried again");
+    expect(workerStatusWords("timeout")).toBe("The source worker did not answer in time");
+    expect(workerStatusWords("unsupported")).toBe("The source worker cannot read a selected resource");
+    expect(workerStatusWords("stale")).toBe("The source changed, or the preview expired: preview again.");
+    expect(workerStatusWords("name_taken")).toBe("That name is taken in this place.");
+    expect(workerStatusWords("quarantined")).toBe("quarantined");
+    // A word that names an object member is a word like any other.
+    expect(workerStatusWords("toString")).toBe("toString");
+  });
+});

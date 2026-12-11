@@ -574,7 +574,8 @@ def test_the_code_backfill_index_run_sends_nothing_for_a_switched_off_org(monkey
     sent: list[str] = []
 
     class _Embedder:
-        model_name, dim = "m", 2
+        # a name a provider serves, as every embedder `get_embedder` builds has
+        model_name, dim = "text-embedding-3-small", 2
 
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
             await customer.require()  # as every sender does

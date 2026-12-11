@@ -5,6 +5,7 @@ import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { listGrants } from "../api";
 import { assignStewardship, getStewardship, type StewardTarget, type StewardshipRead } from "../api/stewardship";
+import { RewrittenSinceMark } from "../components/RewrittenSinceMark";
 import { Alert, Loading } from "../components/ui";
 import { fieldError } from "../components/ui/fieldError";
 import { ListTime } from "../components/ui/ListTime";
@@ -38,7 +39,9 @@ const PICKER_HINT = "People with a writer or admin grant on this namespace. Add 
  * steward and the interval; every other role sees the same facts and the role a change needs.
  * A refused change is said beside the field it is about.
  *
- * Mounted per target, so a draft never carries over to another item.
+ * Mounted per target, so a draft never carries over to another item. `onOpenDocument` opens
+ * the document of a host that holds it (the Library, in the place its row is in); without it
+ * the document opens in the Library under the header's namespace.
  */
 export function StewardshipDialog({
   org,
@@ -46,12 +49,14 @@ export function StewardshipDialog({
   target,
   onClose,
   onChanged,
+  onOpenDocument,
 }: {
   org: string;
   namespace: string;
   target: StewardTarget;
   onClose: () => void;
   onChanged?: () => void;
+  onOpenDocument?: () => void;
 }) {
   const mounted = useMounted();
   const me = useStore((s) => s.whoami?.subject ?? "");
@@ -192,6 +197,10 @@ export function StewardshipDialog({
                       <dd className="m-0 flex flex-wrap items-center gap-2">
                         every {item.review_every_days} days
                         {item.state && <Badge text={stateLabel(item.state)} state="neutral" size="sm" />}
+                        {/* The link leaves the dialog: over the Library it would cover the document. */}
+                        {item.rewritten_since_review && target.kind === "document" && (
+                          <RewrittenSinceMark uri={target.uri} open={onOpenDocument} onOpen={onClose} />
+                        )}
                       </dd>
                     </>
                   )}

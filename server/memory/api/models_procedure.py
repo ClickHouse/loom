@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, PrivateAttr
 
+from server.memory.api.models_common import IdentityName
 from server.memory.domain.use_guidance import UseGuidance
 
 
@@ -20,8 +21,8 @@ class ProcedureAddInput(BaseModel):
     org: str
     namespace: str
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # Procedure name; the memory key is `procedure_<slug of name>`, so the same name rewrites it.
     name: str = Field(min_length=1, max_length=128)
@@ -56,8 +57,8 @@ class ProcedureMatchInput(BaseModel):
     org: str
     namespace: str
     agent: str = "*"  # default fan-out — procedures from any agent in scope
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # The state the agent is in; compared against each procedure's stored situation.
     situation: str = Field(min_length=1)
@@ -161,8 +162,8 @@ class ProcedureListInput(BaseModel):
     org: str
     namespace: str
     agent: str = "*"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # Only procedures whose key starts with `procedure_` + this; "" lists all.
     prefix: str = ""
@@ -189,8 +190,8 @@ class ProcedureRecordRunInput(BaseModel):
     org: str
     namespace: str
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # Key of the procedure that was run (`procedure_<slug>`).
     memory_key: str = Field(min_length=1)
@@ -226,8 +227,8 @@ class ProcedureEvolveInput(BaseModel):
     org: str
     namespace: str
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # Key of the procedure to evolve (`procedure_<slug>`).
     memory_key: str = Field(min_length=1)
@@ -322,8 +323,8 @@ class ProcedureReviseInput(BaseModel):
     org: str
     namespace: str
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # Key of the procedure to revise (`procedure_<slug>`).
     memory_key: str = Field(min_length=1)
@@ -373,8 +374,8 @@ class ProcedureForkInput(BaseModel):
     org: str
     namespace: str  # target (the request namespace; WRITER enforced by the op)
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # Namespace to copy from; the caller needs read access to it.
     from_namespace: str = Field(min_length=1)
@@ -405,8 +406,8 @@ class ProcedureLocateInput(BaseModel):
     org: str
     namespace: str
     agent: str = "*"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
 
     # Key of the procedure the agent is following (`procedure_<slug>`).
     memory_key: str = Field(min_length=1)

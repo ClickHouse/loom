@@ -150,12 +150,12 @@ async def _heads(org: str, namespace: str, targets: Sequence[_Target]) -> dict[_
 
 
 async def _document_heads(org: str, namespace: str, uris: Sequence[str]) -> dict[str, rules.Head]:
-    """The live head of each document target: the version and the stored hash of the
-    row `knowledge.get` serves, read without its title or text. Only a document the
-    namespace owns is a target, so one user's reads as absent. The read is made where
-    the document's last write is, and under the Postgres authority the source's
-    committed head answers while ClickHouse does not hold it yet, so no head is
-    unsettled."""
+    """The live head of each document target: the version, the stored hash and the
+    revision of the row `knowledge.get` serves, read without its title or text. Only a
+    document the namespace owns is a target, so one user's reads as absent. The read is
+    made where the document's last write is, and under the Postgres authority the
+    source's committed head answers while ClickHouse does not hold it yet, so no head
+    is unsettled."""
     if not uris:
         return {}
     live = await document_reads.document_heads(org, namespace, list(uris))
@@ -241,6 +241,7 @@ def _newest_review(row: dict[str, Any]) -> rules.Review | None:
         target_version=int(row["target_version"]),
         actor=str(row["reviewed_by"]),
         at=to_naive_utc(row["reviewed_at"]),
+        target_revision=int(row["target_revision"]),
     )
 
 
@@ -260,6 +261,7 @@ def _event_review(row: dict[str, Any]) -> rules.Review:
         target_version=int(row["target_version"]),
         actor=str(row["actor"]),
         at=to_naive_utc(row["at"]),
+        target_revision=int(row["target_revision"]),
     )
 
 
@@ -283,6 +285,7 @@ def _wire_review(review: rules.Review) -> dict[str, Any]:
         "result": review.result,
         "target_version": review.target_version,
         "target_version_text": str(review.target_version),
+        "target_revision": review.target_revision if review.target_revision >= 0 else None,
     }
 
 
@@ -324,6 +327,9 @@ def _item(
         problem=problem,
         next_review_at=as_aware_utc(due),
         last_review=StewardshipReview(**_wire_review(review)) if review is not None else None,
+        rewritten_since_review=(
+            head is not None and under and rules.rewritten_since(kind, head, review)
+        ),
     )
 
 
@@ -669,8 +675,11 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
     fallback = _fallback(rows)
     # Read before the writes: the answer needs it, and no read follows the insert.
     standing = await _standing(org, ns, [assigned.steward, fallback])
+    # A document's review stores the revision it read; a memory has none.
+    revision = -1
     if target[0] == "document":
         version = _document_version(input, live)
+        revision = live.revision
     else:
         version = await _attest_or_revoke(input, target)
     newest = next((to_naive_utc(r["at"]) for r in own if r["event"] == "review"), None)
@@ -680,10 +689,12 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
         target_version=version,
         actor=actor,
         at=rules.next_at(_now_ms(), newest),
+        target_revision=revision,
     )
     # The head the review binds: the content read strongly (`_attest_or_revoke`, or the
-    # document's head), at the version that holds it.
-    head = rules.Head(content_sha256=review.sha256, version=version)
+    # document's head), at the version that holds it and, for a document, the revision
+    # the row stores, so the item answered never reads as rewritten since this review.
+    head = rules.Head(content_sha256=review.sha256, version=version, revision=live.revision)
     item = _item(target, assigned, review, head, standing, fallback, naive_utc_now())
     await store.insert_event(
         store.review_row(
@@ -694,6 +705,7 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
             result=review.result,
             sha256=review.sha256,
             target_version=review.target_version,
+            target_revision=review.target_revision,
             actor=review.actor,
         )
     )

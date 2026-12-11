@@ -20,6 +20,19 @@ from server.memory.app import query as mq
 from server.transport import mcp_schemas
 
 
+@pytest.fixture(autouse=True)
+def _every_head_has_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scopes these tests stub hold a history row of every head. A test of a head
+    the history holds no row of sets its own heads."""
+
+    from server.memory.store import past_time as store
+
+    async def _none(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(store, "heads_behind", _none)
+
+
 class _CH:
     def __init__(self, answers: list[list[dict[str, Any]]]) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []

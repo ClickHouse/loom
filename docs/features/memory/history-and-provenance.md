@@ -67,7 +67,7 @@ governed, shared or saved for the whole namespace. Its `dispute` reads:
 - `unresolved`: another definition of the name says something else and nothing
   separates the two. `next_step` is `clarify_dispute`.
 - `none`: no other definition holds its names with different text, or each one that
-  does applies to another team or product or was recorded as applying too.
+  does applies to another team, product or period or was recorded as applying too.
 - `unknown`: the comparison was not made or could not prove the answer.
 
 When another definition holds one of its names with different text, the hit also
@@ -77,7 +77,7 @@ carries `use_guidance.definition_dispute`:
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `state`      | `suspected`, `alternatives`, `allowed` or `confirmed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                                                                                                                                                                                           |
 | `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                                                                                                                                                                                |
-| `applies_to` | The team or product the served definition declares.                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `applies_to` | What the served definition declares it applies to: its team, product, period (`effective_from`, `effective_to`) and `note`.                                                                                                                                                                                                                                                                                                                            |
 | `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text or when a search that keeps [reviewed rows only](search-and-ask.md#reviewed-rows-only) finds that no person other than its writer attested its current text. |
 | `incomplete` | True when more than three other definitions hold the names, a body was cut or left out (a response carries at most twenty, and a search that keeps reviewed rows only carries none that only its writer attested), the namespace holds more definitions than were compared, or a definition changed while it was read.                                                                                                                                 |
 
@@ -749,6 +749,12 @@ covers the text `knowledge.get` returned and nothing the extraction did not read
 the answer's `coverage` names failed or lost parts, the original file holds content the
 review does not cover. An answer with no `content_sha256` has nothing to send, and the
 document takes no review until it is written again.
+
+When a document's text is stored again after its review and still has the reviewed
+hash, the review stays as it is and the item carries `rewritten_since_review: true`;
+the Stewardship tab marks it **Text stored again since the review**, with a link to the
+document. The next review clears the mark
+([what sets it](../../architecture/stewardship.md#text-stored-again-since-the-review)).
 
 `result` is one of:
 

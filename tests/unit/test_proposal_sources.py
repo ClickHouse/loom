@@ -70,7 +70,14 @@ def _every_source_exists(**answers: Answer) -> RecordingCH:
         "documents": (
             _DOCUMENTS,
             lambda _sql, p: [
-                {"source_uri": u, "version": 1, "content_sha256": "", "user_id": "-", "deleted": 0}
+                {
+                    "source_uri": u,
+                    "version": 1,
+                    "content_sha256": "",
+                    "user_id": "-",
+                    "revision": 1,
+                    "deleted": 0,
+                }
                 for u in p["uris"]
             ],
         ),

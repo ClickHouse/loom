@@ -79,7 +79,7 @@ async def test_the_mcp_repeat_passes_against_a_live_server(
     result = over_mcp.result
     assert over_mcp.code == 0, [check for check in result["checks"] if not check["passed"]]
     expected = json.loads((example.FIXTURE / "expected.json").read_text())["result"]
-    (name,) = OVERLAYS[example.DEFAULT_CASE]
+    name = OVERLAYS[example.DEFAULT_CASE]["--transport mcp"]
     over = json.loads((example.FIXTURE / name).read_text())["result"]
     assert comparable(result) == overlaid(expected, over)
     entry = result["stages"][-1]
@@ -92,7 +92,7 @@ async def test_the_mcp_repeat_passes_against_a_live_server(
     assert all(found["answered"] for name in ("http", "mcp") for found in reach[name]["operations"])
     tools = {found["op"]: found["tool"] for found in reach["mcp"]["operations"]}
     assert tools.pop("search.query") == "loom_search" and set(tools.values()) == {"loom_op"}
-    assert result["coverage"]["mcp_path"]["exercised"] is True and result["qualified"] is False
+    assert result["coverage"]["mcp_path"]["exercised"] is True and result["qualified"] is True
     # The MCP run is a run of its own, closed, with the report of the fresh run.
     fresh, repeated = (result["runs"][name] for name in (FRESH, STAGE))
     assert repeated["report"] == fresh["report"] and repeated["run_id"] != fresh["run_id"]

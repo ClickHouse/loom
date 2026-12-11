@@ -385,7 +385,7 @@ async def test_the_rule_applies_to_a_namespace_only_after_the_pass_reached_it(
         return [n for n in [(mine, NS), (other, NS)] if n >= (org, namespace)][:limit]
 
     mine = org
-    monkeypatch.setattr(status_store, "resume_cursor", cursor_row)
+    monkeypatch.setattr(status_store, "read_resume_cursor", cursor_row)
     monkeypatch.setattr(graph_relink.store, "namespaces_from", these_namespaces)
     monkeypatch.setattr(graph_support, "_REFRESH_SECONDS", 0.0)
     graph_support.forget()

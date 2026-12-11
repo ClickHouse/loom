@@ -18,6 +18,7 @@ import asyncio
 import json
 import os
 import subprocess
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -4447,6 +4448,10 @@ async def test_the_sweep_reads_page_after_page(env, monkeypatch) -> None:
 async def test_a_memory_stored_without_a_user_or_session_keeps_its_links_through_backfill(
     env, ch_client, monkeypatch
 ) -> None:
+    """A row stored under the empty user and session, which `memory.set` reads as `-`
+    and so writes no more: the row is built from a written head and inserted through
+    the store."""
+    import server.memory.store as memory_repo
     from server.code.app import memory_links
     from server.memory.workers.code_links import run_pass
     from server.settings import settings
@@ -4454,7 +4459,21 @@ async def test_a_memory_stored_without_a_user_or_session_keeps_its_links_through
     repo = env
     c1 = repo.commit({"src/old.py": "def legacy_value():\n    return 8\n"})
     await _index(TRUNK, repo, c1, ["src/old.py"])
-    mid = await _remember(MEM, "anon", "`legacy_value` is eight", user_id="", session_id="")
+    written = await _row(await _remember(MEM, "anon-written", "plain words that name no code"))
+    mid = str(uuid.uuid4())
+    row = memory_repo.build_memory_version_row(
+        written,
+        memory_id=mid,
+        memory_key="anon",
+        user_id="",
+        session_id="",
+        value='"`legacy_value` is eight"',
+        content_sha256="anon",
+        version=memory_repo.next_version(),
+    )
+    await memory_repo.insert_memory_versions([row])
+    stored = await _row(mid)
+    assert (stored.user_id, stored.session_id) == ("", "")
     await _pass()
     assert await _links(mid)
     monkeypatch.setattr(settings, "memory_code_links_batch", 1)  # one identity a page

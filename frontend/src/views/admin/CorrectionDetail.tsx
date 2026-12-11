@@ -8,55 +8,24 @@ import {
   type CorrectionDetail as Correction,
   type CorrectionInspected,
   type CorrectionReference,
-  type CorrectionRow,
   type CorrectionStage,
 } from "../../api/corrections";
 import { NameBadge } from "../../components/AgentBadge";
 import { TableSkeleton } from "../../components/Skeleton";
 import { Alert, ListTime, MetaList, MetaRow, Panel, SectionHeading, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import { planWords, resultWords, stateWords, usd, worded } from "../../lib/corrections";
 import { ApiError } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { CorrectionPlan, worded } from "./CorrectionPlan";
+import { CorrectionPlan } from "./CorrectionPlan";
 import { CorrectionReasonDialog } from "./CorrectionReasonDialog";
 
-const STATE: Record<string, string> = { open: "Open", closed: "Closed", cancelled: "Cancelled" };
-const RESULT: Record<string, string> = {
-  no_correction_needed: "No correction needed",
-  evidence_unavailable: "Evidence unavailable",
-  budget_exhausted: "Budget exhausted",
-  awaiting_review: "Plan ready",
-};
-const PLAN: Record<string, string> = {
-  awaiting_review: "Awaiting review",
-  partly_applied: "Partly published",
-  applied: "Published",
-  rejected: "Rejected",
-  stale: "Stale",
-};
 const OUTCOME: Record<string, string> = { completed: "Completed", skipped: "Skipped", failed: "Failed" };
 /** A reference the host did not read: the gap, in place of a revision. */
 const GAP: Record<string, string> = { unreadable: "Not read: no access", missing: "Not read: missing" };
 const EXTERNAL: Record<string, string> = { read: "Read", unavailable: "Unavailable", no_access: "No access" };
-
-export const stateWords = (code: string) => worded(STATE, code);
-export const resultWords = (code: string) => worded(RESULT, code);
-
-/** A plan's state, followed by how many of its changes are published: wherever one is,
- *  a rejected plan included, and with `counted` also where none is. */
-export function planWords(
-  row: Pick<CorrectionRow, "plan_state" | "plan_items" | "applied_items">,
-  counted = false,
-): string {
-  const state = worded(PLAN, row.plan_state ?? "");
-  const applied = row.applied_items ?? 0;
-  return applied > 0 || counted ? `${state}, ${fmtInt(applied)} of ${fmtInt(row.plan_items ?? 0)} published` : state;
-}
-
-/** A sum in US dollars; a dash for none. */
-export const usd = (sum: number | undefined) => (sum && sum > 0 ? `$${sum.toFixed(4)}` : "—");
 
 /** Whole hours or minutes where the seconds make them, else the seconds. */
 function span(seconds: number): string {

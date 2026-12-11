@@ -132,6 +132,27 @@ describe("declareAppliesTo", () => {
     expect(calls[1][1].value).toEqual({ term: "Active user", body: "Signed in during the last 30 days." });
   });
 
+  it("writes the period and the reason into applies_to and drops an empty one", async () => {
+    const calls = serve(STORED);
+    await declareAppliesTo(ID, CLAIM, {
+      team: "",
+      product: "Cloud",
+      effective_from: "2024-01-01",
+      effective_to: "",
+      note: "Replaced by the 90-day window.",
+    });
+    expect(calls[1][1].value).toEqual({
+      term: "Active user",
+      body: "Signed in during the last 30 days.",
+      applies_to: { product: "Cloud", effective_from: "2024-01-01", note: "Replaced by the 90-day window." },
+    });
+    expect(calls[1][1].if_match_sha256).toBe(CLAIM.content_sha256);
+    // Every entry empty: no scope is left on the definition.
+    const none = serve(STORED);
+    await declareAppliesTo(ID, CLAIM, { team: "", product: "", effective_from: "", effective_to: "", note: "" });
+    expect(none[1][1].value).toEqual({ term: "Active user", body: "Signed in during the last 30 days." });
+  });
+
   it.each([
     ["a text", { ...STORED, value: "Active user: signed in." }],
     ["a list", { ...STORED, value: ["Active user"] }],

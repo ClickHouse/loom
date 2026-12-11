@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND
+from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, NOTE_KEY
 
 # The pack's first line. Recalled text can come from anyone who writes to the namespace, so
 # the reader is told once that it is data, that an item names its author (`by=`), and
@@ -98,7 +98,9 @@ def _of(obj: Any, name: str) -> Any:
 
 
 def _scope(applies_to: Any) -> str:
-    pairs = [f"{label_part(k)}={label_part(v)}" for k, v in dict(applies_to or {}).items()]
+    """What tells a definition from another: every declared key but the note."""
+    declared = dict(applies_to or {})
+    pairs = [f"{label_part(k)}={label_part(v)}" for k, v in declared.items() if k != NOTE_KEY]
     return ", ".join(pairs) or "no declared scope"
 
 

@@ -38,7 +38,7 @@ export interface OverTime {
   firstDay: string | null;
   /** The days a report did not finish, newest first. */
   incomplete: string[];
-  /** The worklist kinds the caller's role may not list: names, with no count. */
+  /** The worklist kinds whose stored count the caller is not shown: names, with no count. */
   notShown: string[];
   rows: OverTimeRow[];
 }

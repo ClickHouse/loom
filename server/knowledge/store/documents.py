@@ -611,12 +611,14 @@ async def _revision_rows(
 
 class DocumentHead(NamedTuple):
     """A document's row version, its stored `content_sha256` ('' on a row stored
-    without one), the user it belongs to ('-' for the namespace's own) and whether the
-    head is a deleted one, which only a read that asks for deleted heads returns."""
+    without one), the user it belongs to ('-' for the namespace's own), the revision
+    its text was last written as and whether the head is a deleted one, which only a
+    read that asks for deleted heads returns."""
 
     version: int
     content_sha256: str
     user_id: str
+    revision: int
     deleted: bool = False
 
 
@@ -643,7 +645,7 @@ async def document_heads(
     ch = ch or _default_client()
     authority = pg.enabled()
     rows = await ch.query_all(
-        "SELECT source_uri, version, content_sha256, user_id,"
+        "SELECT source_uri, version, content_sha256, user_id, revision,"
         " superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND source_uri IN {uris:Array(String)}"
@@ -656,6 +658,7 @@ async def document_heads(
             int(r["version"]),
             hash_text(r["content_sha256"]),
             str(r["user_id"]),
+            int(r["revision"]),
             bool(r["deleted"]),
         )
         for r in rows
@@ -670,7 +673,7 @@ async def document_heads(
             # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
             if uri not in newest or newest[uri].version < head.version:
                 newest[uri] = DocumentHead(
-                    head.version, head.content_sha256, head.user_id, head.deleted
+                    head.version, head.content_sha256, head.user_id, head.revision, head.deleted
                 )
     return {uri: head for uri, head in newest.items() if deleted or not head.deleted}
 

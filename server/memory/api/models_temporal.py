@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from server.core.past_time import Coverage
-from server.memory.api.models_common import MemoryType, _Identity
+from server.memory.api.models_common import IdentityName, MemoryType, _Identity
 from server.memory.domain.past_time import ChangeKind, StartBasis
 from server.operations.base import MCP_HIDDEN
 
@@ -23,7 +23,7 @@ class MemoryDigestsInput(_Identity):
     session id lists that one."""
 
     # One session's digests; "*" or "-" = every session.
-    session_id: str = "*"
+    session_id: IdentityName = "*"
     # At most this many digests, oldest session first; `truncated` says more exist.
     limit: int = Field(default=200, ge=1, le=2000)
 
@@ -425,7 +425,7 @@ class MemoryOutcomeInput(BaseModel):
     # The row's key, used when `memory_id` is empty; resolved under `agent`/`user_id`.
     memory_key: str = ""
     agent: str = "*"
-    user_id: str = "-"
+    user_id: IdentityName = "-"
     # `positive` adds evidence, `negative` records harm (and counts toward the
     # auto-quarantine threshold), `used` adds search-side reinforcement.
     outcome: Literal["positive", "negative", "used"]

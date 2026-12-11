@@ -10,6 +10,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass
+from functools import partial
 from typing import Annotated, Any, Literal, Protocol, Self
 from uuid import UUID, uuid4
 
@@ -33,9 +34,12 @@ from server.knowledge.domain.mcp_worker_source import ReaderConnection, WorkerFa
 
 WorkerOperation = Literal["live", "check_access"]
 _PATHS: dict[WorkerOperation, str] = {"live": "/v1/live", "check_access": "/v1/check-access"}
-# One page of an account's resources: the grant names a listing or a search.
-AccountOperation = Literal["list", "search"]
+# One call on a person's own account: the grant names a listing, a search or a
+# capability report.
+AccountOperation = Literal["list", "search", "capabilities"]
 _LIST_PATH = "/v1/list"
+_CAPABILITIES_PATH = "/v1/capabilities"
+_CAPABILITIES_BYTES = 4096  # not a setting: eight closed words and a request id
 _ENROLLMENT_PATH = "/v1/enroll"
 # not a setting: bounds the signed enrollment response and its JSON envelope
 _MAX_ENROLLMENT_BODY = 8192 + 64
@@ -207,8 +211,9 @@ def _issue_account(
     signing_key: Ed25519PrivateKey,
     lifetime_seconds: int,
 ) -> _Issued:
-    """A grant for one page of `account`'s resources: the query is empty for `list`. A
-    signed grant past the source worker's byte bound is `unsupported` and never sent."""
+    """A grant for one call on `account`: the query is empty for `list` and for
+    `capabilities`, which carries no cursor either. A signed grant past the source
+    worker's byte bound is `unsupported` and never sent."""
     binding = asdict(account)
     # Loom rechecks the approval generation itself after the reply.
     del binding["approval_generation"]
@@ -294,6 +299,42 @@ class WorkerListing(BaseModel):
         return self
 
 
+type _Offered = Literal["supported", "unsupported"]
+
+
+class WorkerCapabilityWords(BaseModel):
+    """A closed word a key. No server proves that a resource is gone or says who may
+    see a document, and no listing promises to be everything: a reply that claims one
+    fails here."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    listing: _Offered
+    search: _Offered
+    revisions: _Offered
+    removal_evidence: Literal["unsupported"]
+    subscriptions: _Offered
+    list_changes: _Offered
+    complete_enumeration: Literal["unknown", "unsupported"]
+    document_permissions: Literal["unsupported"]
+
+    @model_validator(mode="after")
+    def _enumeration_follows_listing(self) -> Self:
+        if (self.complete_enumeration == "unknown") != (self.listing == "supported"):
+            raise ValueError("a listing's completeness is unknown, and nothing else's is")
+        return self
+
+
+class WorkerCapabilities(BaseModel):
+    """What the server behind an account supports, as the source worker answers it."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    status: Literal["ok"]
+    request_id: UUID
+    capabilities: WorkerCapabilityWords
+
+
 class ProofCheck(Protocol):
     """A selection proof's access check, as `WorkerReadChannel.selection_proof` yields it."""
 
@@ -329,16 +370,20 @@ def _answers(reading: WorkerReading | WorkerAccess, issued: _Issued) -> None:
         raise WorkerReadRefused("denied")
 
 
-def _validate_listing(payload: bytearray, issued: _Issued) -> WorkerListing:
-    """A page Loom can show whole: one row a selection cannot name, a text field or any
-    unknown field makes it `unsupported`, so no row is dropped unseen."""
+def _account_reply[Reply: (WorkerListing, WorkerCapabilities)](
+    model: type[Reply], payload: bytearray, issued: _Issued
+) -> Reply:
+    """An account call's reply that Loom can show whole. A page with a row a selection
+    cannot name or a text field, a capability report with a word its key can never hold,
+    and any unknown or missing field are `unsupported`, so nothing is dropped unseen and
+    no part is answered. A reply bound to another request is `denied`."""
     try:
-        listing = WorkerListing.model_validate_json(payload)
+        reply = model.model_validate_json(payload)
     except ValidationError:
         raise WorkerReadRefused("unsupported") from None
-    if listing.request_id != issued.request_id:
+    if reply.request_id != issued.request_id:
         raise WorkerReadRefused("denied")
-    return listing
+    return reply
 
 
 def _validate_access(payload: bytearray, issued: _Issued) -> WorkerAccess:
@@ -564,10 +609,29 @@ class WorkerReadChannel:
             account,
             "search" if query else "list",
             _LIST_PATH,
-            _validate_listing,
+            partial(_account_reply, WorkerListing),
             require_current,
             query=query,
             cursor=cursor,
+        )
+
+    async def capabilities(
+        self,
+        account: WorkerAccountScope,
+        *,
+        require_current: Callable[[], Awaitable[WorkerAccountScope]],
+    ) -> WorkerCapabilities:
+        """What the server behind `account` supports, which the source worker reads from
+        what the server advertises and the profile maps. It takes one of the account
+        share's slots, as a listing does. The caller resolved `account` just before this
+        call; `require_current` checks it again after the worker's reply."""
+        return await self._account_exchange(
+            account,
+            "capabilities",
+            _CAPABILITIES_PATH,
+            partial(_account_reply, WorkerCapabilities),
+            require_current,
+            maximum=_CAPABILITIES_BYTES,
         )
 
     async def _account_exchange[T](
@@ -580,9 +644,11 @@ class WorkerReadChannel:
         *,
         query: str = "",
         cursor: str | None = None,
+        maximum: int | None = None,
     ) -> T:
         """A call that reads a person's own account, in the account share: the grant names
-        the account and no source, and the request has no body."""
+        the account and no source, and the request has no body. The reply is read under
+        `maximum` bytes, the channel's response ceiling when none is given."""
 
         def issue() -> _Issued:
             return _issue_account(
@@ -599,7 +665,13 @@ class WorkerReadChannel:
             return await require_current() == account
 
         return await self._granted(
-            "account", account.worker_id, issue, path, self._maximum, validate, unchanged
+            "account",
+            account.worker_id,
+            issue,
+            path,
+            self._maximum if maximum is None else maximum,
+            validate,
+            unchanged,
         )
 
     async def _exchange[T](

@@ -22,8 +22,10 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import pg
 from tests.integration._eventually import overrides_adopted
 from tests.integration._resources import unique_org
+from tests.integration.test_pg_authority import _published_or_delivered
 
 pytestmark = pytest.mark.asyncio
 
@@ -87,8 +89,8 @@ def org() -> str:
     return unique_org("pgbudget")
 
 
-@pytest.fixture
-def call(control_plane_url: str, mint_test_token: Any, org: str) -> Any:
+def _caller(control_plane_url: str, mint_test_token: Any, org: str) -> Any:
+    """Send an op in `org`, as its writer and administrator."""
     token = mint_test_token(org=org, namespaces=["*"], roles=["writer", "admin", "org_admin"])
 
     async def _call(op: str, body: dict[str, Any]) -> httpx.Response:
@@ -100,6 +102,11 @@ def call(control_plane_url: str, mint_test_token: Any, org: str) -> Any:
             )
 
     return _call
+
+
+@pytest.fixture
+def call(control_plane_url: str, mint_test_token: Any, org: str) -> Any:
+    return _caller(control_plane_url, mint_test_token, org)
 
 
 def _retry_after(response: httpx.Response) -> tuple[int, str]:
@@ -130,9 +137,13 @@ async def _until_answered(call: Any, op: str, body: dict[str, Any]) -> tuple[htt
         await asyncio.sleep(wait)
 
 
-# The server's backends by process (participant_tag), the test's own session aside.
+# The server's backends by process (participant_tag), the test's own session aside, and
+# how many of them wait for a lock that session holds. Read after `pg_stat_clear_snapshot`
+# inside a transaction, which reads pg_stat_activity once.
 _BACKENDS = (
-    "SELECT application_name, count(*) AS n FROM pg_stat_activity "
+    "SELECT application_name, count(*) AS n, "
+    "count(*) FILTER (WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting "
+    "FROM pg_stat_activity "
     "WHERE datname = current_database() AND pid <> pg_backend_pid() "
     "AND application_name LIKE 'loom-participant/%' GROUP BY application_name"
 )
@@ -161,6 +172,7 @@ async def test_a_burst_of_writes_is_answered_or_refused_and_none_waits_forever(
         }
 
     peak: dict[str, int] = {}
+    blocked: dict[str, int] = {}
     # The org's policy lock, which every write of the org takes shared before its commit:
     # while the test holds it, each process's first writes keep their pooled connections
     # waiting for it, and the rest of the burst finds the pool full. 50 writes over a few
@@ -171,55 +183,76 @@ async def test_a_burst_of_writes_is_answered_or_refused_and_none_waits_forever(
             org,
         )
         burst = asyncio.gather(*(_until_answered(call, "memory.set", body(i)) for i in range(50)))
-        # Held past the request wait, and released before the writes' own lock timeout.
+        # Held until a process's pool fills with writes waiting for it, at the runner's
+        # pace (a second or more after the burst starts), then past the request wait for
+        # 1 s or half the writes' own lock timeout. A write that waited past that timeout
+        # answers a retryable 503 and is sent again.
+        pool = int(server_pg_settings["pg_pool_max_size"])
         lock_timeout_ms = int(server_pg_settings["pg_commit_lock_timeout_ms"])
-        end = time.monotonic() + min(1.0, lock_timeout_ms / 2000)
+        end, full = time.monotonic() + 30, False
         while time.monotonic() < end:
+            await pg_conn.execute("SELECT pg_stat_clear_snapshot()")
             for row in await pg_conn.fetch(_BACKENDS):
                 name = row["application_name"]
                 peak[name] = max(peak.get(name, 0), row["n"])
+                blocked[name] = max(blocked.get(name, 0), row["waiting"])
+                if row["waiting"] >= pool and not full:
+                    end, full = time.monotonic() + min(1.0, lock_timeout_ms / 2000), True
             await asyncio.sleep(0.05)
     answers = await burst
     assert all(r.status_code == 200 for r, _ in answers), [r.text for r, _ in answers]
+    # The burst filled a pool while the lock was held: as many of one process's backends
+    # waited for it as its pool has connections.
+    assert full, f"the most backends of each process that waited for the lock: {blocked}"
     refusals = [refused for _, refused in answers]
     # Writes past the pool were refused, and the ones holding it went through once the
     # lock was free: a full pool refuses the excess, never every request.
     assert sum(refusals) >= 1 and refusals.count(0) >= 1, refusals
-    # Every process stayed within its caps, and the burst did fill a pool.
+    # Every process stayed within its caps.
     assert peak and max(peak.values()) <= _most_per_process(server_pg_settings), peak
-    assert max(peak.values()) >= int(server_pg_settings["pg_pool_max_size"]), peak
 
 
 async def test_an_erasure_refused_for_a_busy_process_records_nothing(
-    call, pg_conn, org, request_wait, server_pg_settings
+    control_plane_url, mint_test_token, pg_conn, request_wait, server_pg_settings
 ) -> None:
     # More erasures at once than the server's processes have long sessions: one process
     # gets more than it has, and the one past them is refused while the others run. The
     # test relies on a saga lasting longer than the 250 ms wait; a faster one would free
-    # its session in time and refuse none.
+    # its session in time and refuse none. Each erasure is of an org of its own: two in
+    # one org meet at its org-wide steps, where one fails for the recovery worker to rerun.
     places = int(server_pg_settings["web_workers"]) * int(
         server_pg_settings["pg_dedicated_long_max_sessions"]
     )
-    users = [f"user{i}" for i in range(places + 1)]
-    for user in users:
+    calls = {
+        org: _caller(control_plane_url, mint_test_token, org)
+        for org in (unique_org("pgbudget") for _ in range(places + 1))
+    }
+    delivered = 0
+    for org, call in calls.items():
         response = await call(
             "memory.set",
             {
                 "namespace": "people",
                 "agent": "a",
-                "user_id": user,
+                "user_id": "user",
                 "memory_key": "fact",
-                "value": f"a fact about {user}",
+                "value": f"a fact about the user of {org}",
                 "classify": False,
             },
         )
         assert response.status_code == 200, response.text
+        delivered += await _published_or_delivered(pg_conn, org)
+    # A delivery this process made stays settled, and an erasure that removes it waits out
+    # the insert bound on its long session (`pg.wait_out`); that wait passes here instead,
+    # at this process's bound, which CI gives the server too.
+    if delivered:
+        await asyncio.sleep(pg.insert_bound_s())
 
-    async def erase(user: str) -> tuple[httpx.Response, int]:
-        body = {"scope_type": "user_id", "scope_value": user, "requester": "operator"}
-        return await _until_answered(call, "erasure.request", body)
+    async def erase(org: str) -> tuple[httpx.Response, int]:
+        body = {"scope_type": "user_id", "scope_value": "user", "requester": "operator"}
+        return await _until_answered(calls[org], "erasure.request", body)
 
-    answers = await asyncio.gather(*(erase(user) for user in users))
+    answers = await asyncio.gather(*(erase(org) for org in calls))
     for response, _ in answers:
         assert response.status_code == 200 and response.json()["status"] == "completed", (
             response.text
@@ -229,7 +262,9 @@ async def test_an_erasure_refused_for_a_busy_process_records_nothing(
     # A refusal came before anything was recorded: one ledger row per erasure, each
     # completed.
     rows = await pg_conn.fetch(
-        "SELECT completed_at IS NOT NULL AS completed FROM loom.erasure_ledger WHERE org = $1",
-        org,
+        "SELECT org, completed_at IS NOT NULL AS completed FROM loom.erasure_ledger "
+        "WHERE org = ANY($1::text[])",
+        list(calls),
     )
-    assert [r["completed"] for r in rows] == [True] * len(users), rows
+    recorded = sorted((r["org"], r["completed"]) for r in rows)
+    assert recorded == [(org, True) for org in sorted(calls)], rows

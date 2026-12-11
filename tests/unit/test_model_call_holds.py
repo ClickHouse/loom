@@ -292,6 +292,59 @@ async def test_the_embedding_worker_holds_only_the_group_it_cannot_name(by_org) 
     assert "embed_retry_at" not in rows[1]
 
 
+class _RefusesAcme:
+    """An embedder the provider answers `status` for acme's calls."""
+
+    model_name, dim = "text-embedding-3-small", 2
+
+    def __init__(self, status: int) -> None:
+        self.status, self.acme_calls = status, 0
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        from tests.unit.test_code_embed_credentials import _status
+
+        if customer.current() == "acme":
+            self.acme_calls += 1
+            raise _status(self.status)
+        return [[0.5, 0.5] for _ in texts]
+
+
+def _two_orgs() -> list[dict[str, Any]]:
+    rows = [("acme", "k1"), ("acme", "k2"), ("acme", "k3"), ("beta", "k4")]
+    return [
+        {
+            "org": o,
+            "namespace": "n",
+            "memory_key": k,
+            "content_excerpt": k,
+            "agent": "a",
+            "user_id": "-",
+        }
+        for o, k in rows
+    ]
+
+
+async def test_a_refused_key_holds_its_rows_with_one_call_and_no_attempt(by_org) -> None:
+    from server.memory.workers import embedding as w
+
+    embedder, rows = _RefusesAcme(401), _two_orgs()
+    out = await w._embed_rows(embedder, rows)
+    assert out == [(None, w.HELD)] * 3 + [([0.5, 0.5], "")]  # beta's vector is kept
+    assert embedder.acme_calls == 1  # no per-row call after the batch's 401
+    wait = timedelta(seconds=settings.inference_refusal_cooldown_seconds)
+    assert rows[0]["embed_retry_at"] > w.utc_now() + wait - timedelta(minutes=1)
+
+
+async def test_a_403_is_each_rows_failure_stored_without_the_message(by_org) -> None:
+    from server.memory.workers import embedding as w
+
+    embedder, rows = _RefusesAcme(403), _two_orgs()
+    out = await w._embed_rows(embedder, rows)
+    assert out == [(None, "HTTP 403 invalid_api_key")] * 3 + [([0.5, 0.5], "")]
+    assert embedder.acme_calls == 4  # the batch, then each row
+    assert "embed_retry_at" not in rows[0]
+
+
 def test_code_recovery_holds_only_the_group_it_cannot_name(by_org) -> None:
     from server.code.workers import embed_recovery as w
 

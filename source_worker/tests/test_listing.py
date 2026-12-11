@@ -84,7 +84,8 @@ class _Upstream(httpx.MockTransport):
 
     def __init__(self, *, resources: bool = True) -> None:
         super().__init__(self._respond)
-        self.resources = resources
+        # What the server advertises when a session opens; a test may replace it.
+        self.capabilities: dict[str, Any] = {"resources": {}} if resources else {"tools": {}}
         self.sent: list[str] = []
         self.params: list[dict[str, Any]] = []
         self.handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
@@ -99,10 +100,9 @@ class _Upstream(httpx.MockTransport):
         method, params = body["method"], body.get("params") or {}
         self.sent.append(method + (":" + params["name"] if method == "tools/call" else ""))
         if method == "initialize":
-            capabilities = {"resources": {}} if self.resources else {"tools": {}}
             result = {
                 "protocolVersion": params["protocolVersion"],
-                "capabilities": capabilities,
+                "capabilities": self.capabilities,
                 "serverInfo": {"name": "scripted", "version": "1"},
             }
             return _reply(body["id"], result)

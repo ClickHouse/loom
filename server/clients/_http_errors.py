@@ -69,6 +69,38 @@ def provider_error_code(exc: BaseException) -> str:
     return code[:64]
 
 
+def refused_credentials(exc: BaseException) -> str:
+    """`HTTP <status> <error code>` when the provider refused the deployment's
+    credentials, which every later call gets too until an operator fixes them; ''
+    otherwise. A 403, or a 401 outside the bearer mode, where a 401 makes the next
+    call read the workload token file again. Never the body's message, which can
+    quote part of the key."""
+    from server.llm import gateway
+
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return ""
+    status = exc.response.status_code
+    if status == 403 or (status == 401 and not gateway.bearing()):
+        code = provider_error_code(exc)
+        return f"HTTP {status}" + (f" {code}" if code and code != str(status) else "")
+    return ""
+
+
+class CredentialsRefused(Exception):
+    """The provider answered an embed call 401, outside the bearer mode
+    (`refused_key`): the key is not accepted, for the deployment or, behind a metering
+    gateway, for one org. A background job leaves that work with no attempt spent.
+    Carries the status and error code, never the provider's message, which can quote
+    part of the key."""
+
+
+def refused_key(exc: BaseException) -> str:
+    """`refused_credentials` for a 401 only, the one answer that names the key itself:
+    a proxy in front of the provider can answer one text's content 403."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return refused_credentials(exc) if status == 401 else ""
+
+
 def raise_for_status_with_detail(response: httpx.Response, provider: str) -> None:
     """`response.raise_for_status()` whose error's first line carries the
     provider's own reason. A body without one raises the original."""

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -259,6 +260,117 @@ async def test_a_pair_the_resolver_would_not_retire_is_refused(monkeypatch, held
     )
     assert [(r.status, r.reason) for r in out.results] == [
         ("failed", "The resolver leaves this pair to a person's decision")
+    ]
+
+
+class _RuleRead:
+    """The client the review rule is read through. It fails on the reads numbered in
+    `failing`, counted from 1, and finds no namespace row on the others: the rule is off."""
+
+    def __init__(self, *failing: int) -> None:
+        self.failing, self.reads = failing, 0
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.reads += 1
+        if self.reads in self.failing:
+            raise OSError("the namespaces table is away")
+        return []
+
+
+@pytest.mark.asyncio
+@pytest.mark.review_gate  # the rule is read through the store's own read
+async def test_an_item_whose_review_rule_read_failed_says_so_and_the_other_items_settle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A service account accepts three shared pairs and the read of the review rule
+    fails for the second. Fails when that item is answered as any other failure, with no
+    word that it can be sent again; when a row or an audit event is written for it;
+    when its degradation note is lost; or when an item beside it does not settle."""
+    import server.memory.store as memory_repo
+    from server.auth import context
+    from server.auth.jwt import AuthInfo
+    from server.memory.app import conflict_resolver as resolver
+    from server.memory.app import conflicts_ops, review_routes
+    from server.memory.domain import review_policy
+    from server.memory.store import conflicts as conflicts_repo
+    from server.memory.store import key_write_lock
+    from server.observability import audit, degradations
+    from server.operations.base import Role
+
+    rows: dict[str, SimpleNamespace] = {}
+    for n in (1, 2, 3):
+        rows[f"w{n}"] = _row(f"w{n}", f"l{n}", "a" * 64, f"new-{n}")
+        rows[f"l{n}"] = _row(f"l{n}", f"w{n}", "b" * 64, f"old-{n}")
+    for row in rows.values():
+        row.user_id = row.session_id = "-"  # the scope the whole namespace reads
+
+    async def get_by_id(memory_id: str, **_kwargs):
+        return rows.get(memory_id)
+
+    day = 86_400 * 10**9
+
+    async def assertion_order(org: str, ns: str, pair_rows: list[object]):
+        return resolver.AssertionOrder(
+            {str(r.memory_id): ((2 if i == 0 else 0) * day, 0) for i, r in enumerate(pair_rows)},
+            [],
+        )
+
+    @asynccontextmanager
+    async def no_lease(*_key: str) -> AsyncIterator[None]:
+        yield
+
+    settled: list[list[str]] = []
+
+    async def settle(org: str, *, tombstone: list[str], **_kwargs) -> list[object]:
+        settled.append(tombstone)
+        return []
+
+    audited: list[str] = []
+
+    async def emit(event: str, *, subject: dict[str, str], **_kwargs) -> str:
+        audited.append(subject["memory_id"])
+        return "hash"
+
+    bot = AuthInfo(
+        subject="bot", org="org", namespaces=("ns",), roles=(Role.ADMIN,), is_service_account=True
+    )
+    monkeypatch.setattr(context, "current_auth", lambda: bot)
+    monkeypatch.setattr(review_routes, "get_client", lambda: rule_read)
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(resolver, "_assertion_order", assertion_order)
+    monkeypatch.setattr(resolver, "_undone", lambda *args: False)
+    monkeypatch.setattr(resolver, "_outranked", lambda *args: _async_value(False))
+    monkeypatch.setattr(resolver.queue, "under_erasure", lambda org: _async_value(False))
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", no_lease)
+    monkeypatch.setattr(conflicts_repo, "settle", settle)
+    monkeypatch.setattr(conflicts_ops.webhooks, "announce", lambda events: _async_value(None))
+    monkeypatch.setattr(audit, "emit", emit)
+    rule_read = _RuleRead(2)
+    degradations.begin()
+    out = await conflicts_ops.handle_conflicts_bulk_accept(
+        ConflictsBulkAcceptInput(
+            org="org",
+            namespace="ns",
+            items=[_item(f"w{n}", f"l{n}", "a" * 64, "b" * 64) for n in (1, 2, 3)],
+        )
+    )
+
+    # The 503's own text, and that the item is safe to send again.
+    unread = (
+        "the namespace's review rule could not be read; nothing was written. Send the item again."
+    )
+    assert [(r.memory_id, r.status, r.reason) for r in out.results] == [
+        ("w1", "resolved", ""),
+        ("w2", "failed", unread),
+        ("w3", "resolved", ""),
+    ]
+    assert unread == review_policy.ITEM_RULE_UNREAD and review_policy.RULE_UNREAD in unread
+    assert (out.requested, out.resolved, out.stale, out.failed) == (3, 2, 0, 1)
+    assert rule_read.reads == 3  # one read an item, never an earlier item's answer
+    assert settled == [["l1"], ["l3"]]
+    assert audited == ["w1", "w3"]
+    assert degradations.current() == [
+        f"conflicts.bulk_accept: item_unresolved (OVERLOADED: {review_policy.RULE_UNREAD})"
     ]
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import time
 import uuid
 from datetime import datetime
 from typing import Any
@@ -20,6 +21,9 @@ from server.memory.store import query_spellings as store
 from server.memory.store.query_spellings import spelling_rows
 
 MODEL = "fake-spelling-test"
+# Sorts after every other test's org, and each case's namespace after every earlier
+# case's: in a sequential run no other part spans a case's rows, so read_rows is the lookup's.
+ORG = "~spelling"
 # The stored vector column is quantized at Loom's standard width.
 VEC = [0.1] * 3072
 
@@ -38,11 +42,11 @@ class _Async:
 
 @pytest.fixture
 def ns(ch_client: Any) -> Any:
-    name = f"test-spelling-{uuid.uuid4().hex[:10]}"
+    name = f"test-spelling-{time.time_ns()}-{uuid.uuid4().hex[:6]}"
     yield name
     ch_client.command(
-        "DELETE FROM loom.memory_embeddings WHERE org = 'test' AND namespace = {ns:String}",
-        parameters={"ns": name},
+        "DELETE FROM loom.memory_embeddings WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": ORG, "ns": name},
     )
 
 
@@ -50,7 +54,7 @@ def _insert(ch: Any, ns: str, rows: list[tuple[str, str, str, str, int]], **extr
     """rows: (memory_key, content, user_id, session_id, version); `extra` sets a column on
     every row. Both vector columns are quantized, so both carry a full-width vector."""
     cols = {
-        "org": "test",
+        "org": ORG,
         "namespace": ns,
         "agent": "a",
         "memory_type": "semantic",
@@ -80,9 +84,11 @@ def _fill(
     agents: int = 1,
     every: int = 0,
     other: str = "",
+    part_rows: int = 4096,
 ) -> None:
     """`n` rows of `content` (every `every`-th row `other` instead), built on the server, under
-    `agents` agents named a0.. (or `a` for one)."""
+    `agents` agents named a0.. (or `a` for one), in parts of `part_rows` rows (a multiple of
+    4096) whose key ranges overlap, the keys sorting as strings."""
     agent = "'a'" if agents == 1 else f"concat('a', toString(number % {agents}))"
     text = "{content:String}"
     if every:
@@ -93,21 +99,28 @@ def _fill(
             (org, namespace, agent, memory_key, content_excerpt, user_id, session_id, version,
              memory_type, scope, embedding_model, embedding_dim, embedding,
              memory_key_embedding_dim, memory_key_embedding)
-        SELECT 'test', {{ns:String}}, {agent}, concat('f', toString(number)), {text},
+        SELECT {{org:String}}, {{ns:String}}, {agent}, concat('f', toString(number)), {text},
                {{user:String}}, 's', 1, 'semantic', 'private', {{model:String}}, 3072,
                arrayWithConstant(3072, toBFloat16(0.1)), 3072,
                arrayWithConstant(3072, toBFloat16(0.1))
         FROM numbers({n})
-        SETTINGS max_block_size = 4096, max_insert_block_size = 4096,
-            min_insert_block_size_rows = 4096, min_insert_block_size_bytes = 0
+        SETTINGS max_block_size = 4096, max_insert_block_size = {part_rows},
+            min_insert_block_size_rows = {part_rows}, min_insert_block_size_bytes = 0
         """,
-        parameters={"ns": ns, "content": content, "other": other, "user": user_id, "model": MODEL},
+        parameters={
+            "org": ORG,
+            "ns": ns,
+            "content": content,
+            "other": other,
+            "user": user_id,
+            "model": MODEL,
+        },
     )
 
 
 def _q(ns: str, **kw: Any) -> SearchQuery:
     return SearchQuery(
-        org="test",
+        org=ORG,
         namespace=ns,
         scope="private",
         agent="*",
@@ -215,16 +228,18 @@ def test_a_newer_identifier_spelling_votes(ch_client, ns):
 
 
 def test_a_deleted_row_does_not_vote(ch_client, ns):
-    # The status index skips the tombstone's granule (exact mode is off), so a
-    # single deleted row can still vote; two are checked and drop out.
+    # The status index skips a tombstone's granule (exact mode is off), so one deleted row can
+    # still vote; two are checked and drop out. k2 and k3 share both inserts and a word k1 lacks,
+    # so a merge drops both their votes or neither: a lone vote is never checked.
     _insert(ch_client, ns, [("k1", "DataLakeCatalog", "u", "s", 1)])
     _insert(ch_client, ns, [("k1", "DataLakeCatalog", "u", "s", 2)], status="tombstoned")
     q = _q(ns)
     assert _same_picks(ch_client, q, ["datalakecatalog"]) == {}
-    _insert(ch_client, ns, [("k2", "DataLakeCatalog", "u", "s", 1)])
-    _insert(ch_client, ns, [("k2", "DataLakeCatalog", "u", "s", 2)], status="tombstoned")
-    assert _counts(ch_client, q, ["datalakecatalog"]) == {}
-    assert _same_picks(ch_client, q, ["datalakecatalog"]) == {}
+    keys = ("k2", "k3")
+    _insert(ch_client, ns, [(k, "DataLakeTable", "u", "s", 1) for k in keys])
+    _insert(ch_client, ns, [(k, "DataLakeTable", "u", "s", 2) for k in keys], status="tombstoned")
+    assert _counts(ch_client, q, ["datalaketable"]) == {}
+    assert _same_picks(ch_client, q, ["datalaketable"]) == {}
 
 
 def test_only_whole_words_count(ch_client, ns):
@@ -281,7 +296,16 @@ def test_a_common_word_does_not_read_the_namespace(ch_client, ns):
 
 
 def test_a_common_identifier_word_reads_a_bounded_slice(ch_client, ns):
-    _fill(ch_client, ns, 12_000, "the kafka consumer lag", every=10, other="the JSON parser fails")
+    n, every, part_rows = 36_000, 10, 12_288
+    _fill(
+        ch_client,
+        ns,
+        n,
+        "the kafka consumer lag",
+        every=every,
+        other="the JSON parser fails",
+        part_rows=part_rows,
+    )
     _insert(ch_client, ns, [(f"p{i}", "open the json file", "u", "s", 1) for i in range(10)])
     q, tag = _q(ns), f"spelling-{uuid.uuid4().hex}"
     got = _counts(ch_client, q, ["json"], tag)
@@ -292,7 +316,13 @@ def test_a_common_identifier_word_reads_a_bounded_slice(ch_client, ns):
         == pick_spellings(["json"], _full_counts(ch_client, q, ["json"]))
         == {"json": "JSON"}
     )
-    assert sum(r for r, _ in _read(ch_client, tag)) < 12_000 // 3
+    # The ceiling is what a tenfold slice reads on its own, 640 rows of JSON at one row in
+    # `every`, so that slice fails whatever FINAL reads ahead. The lookup reads the granules
+    # holding its 64 rows and FINAL's two streams read ahead under three granules of each
+    # overlapping part, well under it. The cap is pinned, not imported: a larger COUNT_CAP
+    # must not raise the ceiling.
+    cap = 64
+    assert sum(r for r, _ in _read(ch_client, tag)) < 10 * cap * every
 
 
 def test_identifier_parts_do_not_widen_the_gate(ch_client, ns):
@@ -354,8 +384,8 @@ def test_the_word_columns_hold_the_right_words(ch_client, ns):
     _insert(ch_client, ns, [("k1", text, "u", "s", 1)])
     ((cased, plain),) = ch_client.query(
         "SELECT content_excerpt_cased, content_excerpt_plain FROM loom.memory_embeddings "
-        "WHERE org = 'test' AND namespace = {ns:String}",
-        parameters={"ns": ns},
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": ORG, "ns": ns},
     ).result_rows
     assert set(cased.split()) == {"datalakecatalog", "prewhere"}
     assert set(plain.split()) == {"what", "json"}

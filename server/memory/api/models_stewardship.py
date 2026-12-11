@@ -61,6 +61,9 @@ class StewardshipReview(BaseModel):
     # The same version as a decimal string, exact for a JavaScript caller (the number
     # is above 2^53, which JSON.parse rounds).
     target_version_text: str
+    # The document revision that held the reviewed text; null for a memory's review and
+    # for a review stored without one.
+    target_revision: int | None = None
 
 
 class StewardshipReviewRow(StewardshipReview):
@@ -91,6 +94,10 @@ class StewardshipItem(ProjectedRow):
     # When a confirmed review of the current content runs out; null without one.
     next_review_at: datetime | None = None
     last_review: StewardshipReview | None = None
+    # True when a document's text was stored again after its last review and its content
+    # hash is the reviewed one: the words are the same and the review stands. Always
+    # false for a memory, and for a review that stored no revision.
+    rewritten_since_review: bool = False
 
 
 class StewardshipAssignOutput(BaseModel):

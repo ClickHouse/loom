@@ -6,7 +6,8 @@ Needs a disposable org on a Loom server and the three tokens of the
 runs one case per command. Without a flag it runs `correction`, the loop the workflow
 guide describes. `run --case NAME` runs another, and `run --help` lists each case with
 its stages. This page gives, for each other case, the command, what its stages do, what
-the result holds and what the cleanup removes.
+the result holds and what the cleanup removes, and then the
+[opt-in stages](#opt-in-stages) that `run --stage NAME` adds to a case.
 
 Every role is scripted and no call is answered by a model, as in the default case. A
 `--case` that names no case is a usage error, exit code 2, that lists the cases. The
@@ -294,6 +295,286 @@ From the command line the reliance read of a run over other collections is:
 loom call run.reliance namespace=<team> run_id=<id> \
   namespaces:='["<collection>", "<collection>"]'
 ```
+
+## A dispute
+
+Two definitions of one name can say different things, and Loom prefers neither
+([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
+The case shows the three states such a name reads as: `suspected`, `allowed` once an
+administrator records that both apply, and `suspected` again after an edit.
+
+The fixture is `knowledge_factory_fixture/dispute/case.json` beside the example. It
+names the name `active customer` with a question about it, three definitions of that
+name, the published one, a second one and one labelled `high`, two later wordings of
+the second, two definitions of the name `churned customer` that declare different
+teams in `applies_to`, and the reason of the allow.
+
+```sh
+python sdk/python/examples/knowledge_factory.py run --case dispute \
+  --result kf-dispute.json
+```
+
+The case has five stages: `preflight`, `setup`, `dispute`, `resolution` and `reopen`. A
+run of it reads the coverage entry `disputes` as exercised, which does not gate
+`qualified`. `preflight` works as in the [two-source case](#two-sources): a case file
+that lacks a key a stage reads ends the run `not_ready`, exit code 3, and a missing op
+or field of this case ends it `unavailable`, exit code 4, before any write.
+
+Every definition is a row saved for the whole team namespace under a `definition/` key:
+each `memory.set` sends `agent: "-"` and `memory_type: "definition"`. The reader of the
+dispute is the reporter: the read needs `viewer` on the team namespace, and the reporter
+holds `writer`.
+
+`setup` registers the two namespaces with the run's marker. The curator writes the
+first definition, and the reviewer reads it and publishes it with `memory.promote` by
+its content hash. The curator then writes the second definition of the name and the two
+definitions of the other name.
+
+### The dispute
+
+1. The reporter's `memory.definitions.disputes` with `term` reads the name as one
+   dispute with the state `suspected`, the two definitions as its claims and no
+   exception. Each claim carries the id, the version and the content hash that the
+   reporter's `memory.get` of its key serves.
+2. The other name reads as `alternatives`: its two definitions are for different teams.
+3. The curator sends the second definition again as it is, and then edits it with
+   `if_match_sha256`. After each write the dispute holds both definitions, and the
+   published one keeps its version and hash. It is still governed, under the same
+   promotion: a write selects no winner.
+4. The curator's allow of the two definitions is refused for its role, 403
+   `AUTH_INSUFFICIENT`, and the dispute reads as before. An answer of
+   `resolved: false` counts as refused too.
+5. The reviewer writes a third definition of the name with `sensitivity: "high"`. The
+   read does not compare such a row. Against the answer before the write, `skipped` is
+   one higher, `disputes`, `compared`, `capped` and `unread_names` are the same, and the
+   answer holds neither the row's key, its content hash nor its text.
+
+`compared` and `skipped` count the definitions of the whole namespace, whatever `term`
+names: `compared` reads 4 here, the two definitions of each name. `skipped` counts the
+rows the read left out, so the case reads its rise by one and not its value.
+
+```text
+  active customer: suspected; churned customer: alternatives
+```
+
+### The allow
+
+`resolution` opens a run of the reporter on a new client, searches the question with the
+run's label and closes the run. The first result is the governed definition with the
+published text, and `run.reliance` lists the revision the run was served.
+
+The reviewer then reads the dispute and sends one `conflicts.resolve` with
+`decision: "allow"`: the ids of the two definitions, the content hash of each as that
+read served it, and the reason. The reporter's read then shows the state `allowed` and
+one exception that is `current`, names both keys and the reason, and reads
+`allowed_by: human:<the reviewer's subject>`. The two claims hold the hashes the allow
+named.
+
+A second run of the reporter is served the same revision as the first. The allow
+changes no memory and no served text: it records that two texts both apply, and the
+published definition still holds the hash the allow named.
+
+```text
+  active customer: allowed
+```
+
+When the reviewer's read does not show both definitions within 10 s, the stage fails
+with `not_visible_in_time` and sends no allow. An allow that Loom refuses stops the
+stage. One that gets no usable answer is not sent again: the reporter's dispute read
+says whether it was recorded, and the stage fails when the read does not show it within
+10 s. While a replica that does not read an allowed pair is live, an allow answers 503
+and the stage ends `failed`: run the case after the rollout.
+
+### After an edit
+
+`reopen` has the curator edit the second definition once more. The reporter's read
+shows the name as `suspected` with both definitions, the exception reads
+`current: false`, and the second definition holds a hash the allow did not name. An
+allow covers two texts, so an edit of either ends it.
+
+```text
+  active customer: suspected
+```
+
+With `--transport mcp` the stages `dispute`, `resolution` and `reopen` each also read
+the dispute over MCP, through `loom_op` in a session of the reporter's token, and
+compare the answer with the HTTP one on `disputes`, `compared`, `skipped`, `capped` and
+`unread_names`. An MCP answer leaves out empty values and writes a large integer as
+decimal text, so both answers are compared without them. The check is
+`mcp_read_equals_http_suspected`, `_allowed` or `_reopened`, and the stage's entry gains
+`mcp_session_id` and `mcp_read_equals_http`. The allow is sent over HTTP. The result's
+`reach` then holds `mcp`: the stage `dispute`, the first to read over MCP, and the
+operation `memory.definitions.disputes` with the tool `loom_op`; without the flag it
+holds `role` alone.
+
+### What the dispute result holds
+
+The result holds, beside the fields of the
+[result document](knowledge-factory-workflow.md#the-result-document):
+
+| Field          | Holds                                                                                                                        |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `case`         | `dispute`                                                                                                                    |
+| `qualified`    | `null`                                                                                                                       |
+| `runs`         | `before_allow` and `after_allow`, each with its `run_id` and the `revision` it was served                                    |
+| `revision`     | In `setup`: the published definition as the reviewer read it before the promotion, with `promotion_event` and `copy`         |
+| `state`        | In `dispute`, `resolution` and `reopen`: the state of the name, `suspected`, `allowed` and `suspected`                       |
+| `suspected`    | In the same three stages: the names that read `suspected`, the name, none and the name again                                 |
+| `claims`       | In `dispute`: per definition its `key`, its `source` in the fixture, and the `version` and `sha256` the read served          |
+| `alternatives` | In `dispute`: the names that read `alternatives`, with `name`, the disputed name, and `compared`, the count the read gave    |
+| `withheld`     | In `dispute`: `skipped_before`, `skipped_after` and `in_answer`, whether the answer held anything of the row                 |
+| `exception`    | In `resolution`: `keys`, the `sha256` of each text the allow named, `allowed_by` and `current`; in `reopen`: `current` alone |
+| `served`       | In `resolution`: the revisions `before` and `after` the allow                                                                |
+| `note`         | In `resolution`: `the allow changes no served text`                                                                          |
+
+`tests/unit/test_sdk_example_knowledge_factory_dispute.py` runs the case against a
+scripted server, and `tests/integration/test_sdk_example_knowledge_factory_dispute.py`
+against a live one, where it also compares the result with the fixture's
+`dispute/expected.json` and sends both writes twenty times in parallel.
+
+`cleanup` is the one of the default case. The definitions, the allow and the two runs
+are rows of the team namespace and are erased with it.
+
+On each surface:
+
+| Operation                                                                                                                         | MCP                                               | SDK                                             | CLI                                     | Dashboard                                             |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | ----------------------------------------------- | --------------------------------------- | ----------------------------------------------------- |
+| `memory.definitions.disputes` with `term`                                                                                         | `loom_op`                                         | `agent.client.memory.definitions_disputes(...)` | `loom call memory.definitions.disputes` | Review queue, Definitions tab (`/admin/review_queue`) |
+| `conflicts.resolve` with `memory_id`, `peer_id`, `decision`, `reason`, `approved_sha256`, `peer_approved_sha256`                  | `loom_op`                                         | `agent.client.conflicts.resolve(...)`           | `loom call conflicts.resolve`           | Review queue, Definitions tab (`/admin/review_queue`) |
+| `memory.set` with `memory_key`, `value`, `memory_type`, `if_match_sha256`, `sensitivity`                                          | `loom_op`                                         | `agent.client.memory.set(...)`                  | `loom call memory.set`                  | Memories (`/memories`)                                |
+| `memory.get` with `memory_key`                                                                                                    | `loom_op`                                         | `agent.client.memory.get(...)`                  | `loom call memory.get`                  | Memories (`/memories`)                                |
+| `memory.promote` with `memory_key`, `approved_sha256`, `rationale`                                                                | `loom_op`                                         | `agent.client.memory.promote(...)`              | `loom call memory.promote`              | Memories (`/memories`)                                |
+| `memory.definitions.list`                                                                                                         | `loom_op`                                         | `agent.client.memory.definitions_list(...)`     | `loom call memory.definitions.list`     | Review queue, Definitions tab (`/admin/review_queue`) |
+| `memory.lineage` with `memory_key`, `scope`                                                                                       | `loom_op`                                         | `agent.client.memory.lineage(...)`              | `loom call memory.lineage`              | Memories (`/memories`)                                |
+| `memory.search` with `query`, `namespace_scope`, `search_mode`, `rerank`, `bodies`, `retrieval_budget`, `scope`, `min_body_chars` | none: an agent searches memory with `loom_search` | `agent.client.memory.search(...)`               | `loom call memory.search`               | Memories (`/memories`)                                |
+| `run.begin` with `goal`                                                                                                           | `loom_op`                                         | `agent.client.run.begin(...)`                   | `loom call run.begin`                   | none: an agent's own step                             |
+| `run.complete` with `run_id`, `status`, `outcome`, `memories_used`                                                                | `loom_op`                                         | `agent.client.run.complete(...)`                | `loom call run.complete`                | none: an agent's own step                             |
+| `run.reliance` with `run_id`                                                                                                      | `loom_op`                                         | `agent.client.run.reliance(...)`                | `loom call run.reliance`                | Runs (`/runs`)                                        |
+
+The example makes these calls over HTTP with the Python SDK's `call_with_meta`. Over
+MCP a definition that the read compares is saved by a call that names `agent: "-"`,
+because a write otherwise lands under the client's agent. An allow needs `admin` on the
+namespace on every surface. In the dashboard the Review queue's Definitions tab lists
+the names whose definitions differ with their state, and records an allow.
+
+## Opt-in stages
+
+A case can have stages that a run makes only when asked. `run --stage NAME` adds one
+after the case's own stages, and the flag may be repeated: a name given twice runs
+once. `run --help` lists each case's opt-in stages under the case. The default case has
+`stewardship`, and the cases `two-source` and `dispute` have none.
+
+```sh
+python sdk/python/examples/knowledge_factory.py run --stage stewardship \
+  --result kf-result.json
+```
+
+The run order is fixed, whatever the order of the flags: the case's own stages, with
+`--transport mcp` the stage `mcp_run`, and then the selected opt-in stages in the order
+`run --help` lists them. Every opt-in stage runs after `evidence`, the last stage of the
+default loop, because a stage ahead of it would change what `evidence` reads. The
+default stages therefore read the same in every selection. When a default stage fails,
+the run stops there and the selected stages stay `not_run`.
+
+A name that is not an opt-in stage of the chosen case is a usage error, exit code 2,
+before any call or file. Its message lists the case's opt-in stages and not the word
+typed. The flag has no environment variable.
+
+Preflight asks the deployment for the ops and request fields of each selected stage
+beside the case's own, and a missing one ends the run `unavailable`, exit code 4,
+before any write. A stage that is not selected is not probed: a run without the flag is
+not refused for an op that only an opt-in stage calls.
+
+The result lists the selected stages in `stages_selected`, in run order, and holds one
+entry of `stages` for each, after the case's own. The coverage entry of a selected
+stage reads exercised. In a run without the flag its `needs` names the flag.
+
+### Stewardship
+
+`--stage stewardship` gives the definition the loop corrected a
+[steward](../features/memory/history-and-provenance.md#stewardship) and a dated review
+of its text. The target is the namespace-wide row of the definition, so every call
+that names it sends `target_kind: "memory"`, the definition's key and `agent: "-"`: a
+client otherwise puts the caller's agent on the call.
+
+1. The reviewer and the reporter each read the definition with `memory.get`. Both must
+   be served the `content_sha256` of the revision `publication` recorded: the text to
+   review is the published text.
+2. The curator's `stewardship.assign` is refused for its role, 403 `AUTH_INSUFFICIENT`,
+   and the reviewer's `stewardship.get` answers `found: false`.
+3. The reviewer, a person with `admin` on the team namespace, assigns itself as steward
+   with `review_every_days: 90`. The answer reads `changed: true` and names the steward
+   as the reviewer's subject in lower case.
+4. The steward's own list, `stewardship.list` with `mine: true`, holds the definition
+   with the state `never_reviewed`.
+5. The steward records a review with `stewardship.review`: `result: "confirmed"` and,
+   as `if_match_sha256`, the hash its own `memory.get` served. No stewardship answer
+   carries a content hash, so the hash the stage records is the one it sent.
+6. The steward's `stewardship.get` reads the state `current`, the newest review
+   `confirmed` with `of_current_content: true`, and a `next_review_at` between 89 and
+   91 days after the review's `reviewed_at`. Both dates are of the one answer, so the
+   check reads no clock of the client. The review is not compared by version: a
+   confirmed review attests the memory, which writes a version of the row with the
+   same text.
+7. The reporter's search has the governed definition as its first result, with the
+   published text, and its `memory.get` serves the `content_sha256` it served before
+   the review. A review changes no text, and a state changes no read.
+
+A read that must show the assign or the review is repeated for up to 10 s. The stage
+prints one line:
+
+```text
+  stewardship: never_reviewed -> current, next review in 90 days
+```
+
+Its entry of `stages` holds:
+
+| Field                 | Holds                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------- |
+| `assignment`          | `target_kind`, `target_key`, `steward` and `review_every_days`, as the assign answered them |
+| `state_before`        | The state the steward's list showed after the assign: `never_reviewed`                      |
+| `state_after`         | The state after the review: `current`                                                       |
+| `reviewed`            | `sha256`, the hash the review sent, and `result` and `of_current_content` of the review     |
+| `next_review_in_days` | The whole days from the review to the next one: 90; `not_recorded` without a next review    |
+
+The entry holds no date, so the results of two runs compare equal.
+
+The stage fails on an assign the curator is admitted to, a definition that has a
+steward before the assign, an item that does not read `never_reviewed` after it, a
+review recorded for other text, after which the item reads `out_of_date`, a next review
+outside 89 to 91 days, a definition that is not governed after the review, and a
+changed content hash. A review answered 409 `PRECONDITION_FAILED` means that the text
+changed between the read and the review: the stage fails and does not read the text
+again to review it unseen. An assign or a review that gets no usable answer fails the
+stage and is not sent again. The reviewer sends no assign for a definition that has a
+steward, and no review of an item that does not read `never_reviewed`.
+
+While a replica that does not record stewardship is live, an assign or a review
+answers 503 and the stage ends `failed`: run the stage after the rollout.
+
+`cleanup` is the one of the default case. The assignment and the review are rows of the
+team namespace and are erased with it.
+
+`tests/unit/test_sdk_example_knowledge_factory_stage_stewardship.py` runs the stage
+against a scripted server, and `tests/integration/test_sdk_example_knowledge_factory_stages.py`
+against a live one, where it also compares the result with the fixture's
+`stage-stewardship/expected.json`.
+
+On each surface:
+
+| Operation                                                                                              | MCP                                               | SDK                                    | CLI                            | Dashboard                                             |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------- | -------------------------------------- | ------------------------------ | ----------------------------------------------------- |
+| `stewardship.assign` with `target_kind`, `target_key`, `agent`, `steward`, `review_every_days`         | `loom_op`                                         | `agent.client.stewardship.assign(...)` | `loom call stewardship.assign` | Review queue, Stewardship tab (`/admin/review_queue`) |
+| `stewardship.list` with `mine`                                                                         | `loom_op`                                         | `agent.client.stewardship.list(...)`   | `loom call stewardship.list`   | Review queue, Stewardship tab (`/admin/review_queue`) |
+| `stewardship.review` with `target_kind`, `target_key`, `agent`, `result`, `if_match_sha256`            | `loom_op`                                         | `agent.client.stewardship.review(...)` | `loom call stewardship.review` | Review queue, Stewardship tab (`/admin/review_queue`) |
+| `stewardship.get` with `target_kind`, `target_key`, `agent`                                            | `loom_op`                                         | `agent.client.stewardship.get(...)`    | `loom call stewardship.get`    | Review queue, Stewardship tab (`/admin/review_queue`) |
+| `memory.get` with `memory_key`                                                                         | `loom_op`                                         | `agent.client.memory.get(...)`         | `loom call memory.get`         | Memories (`/memories`)                                |
+| `memory.search` with `query`, `namespace_scope`, `search_mode`, `rerank`, `bodies`, `retrieval_budget` | none: an agent searches memory with `loom_search` | `agent.client.memory.search(...)`      | `loom call memory.search`      | Memories (`/memories`)                                |
+
+The example makes these calls over HTTP with the Python SDK's `call_with_meta`. Over
+MCP each stewardship op and `memory.get` is reached by name through `loom_op`. A review
+needs a person's token on every surface. In the dashboard the Review queue's
+Stewardship tab shows the item, its steward, its state and its last and next review.
 
 ## Related
 

@@ -354,6 +354,9 @@ export interface WorklistItem {
   /** `human:<subject>` or `process:<subject>`; empty when nobody verified the row. */
   verified_by: string;
   verified_at: string | null;
+  /** What the kind found on the row: `source_changed` or `source_gone` for changed
+   *  evidence, empty for every other kind, absent from a server a release behind. */
+  state?: string;
   /** The steward named for the row's key, the account that should act and what keeps the
    *  steward from acting: empty for none, null when the stewards could not be read, absent
    *  from a server a release behind. */
@@ -376,7 +379,8 @@ export interface WorklistItem {
  *  the thing it names. */
 export interface WorklistEntry {
   kind: string;
-  /** What waits: `memory`, `document`, or a target added later. */
+  /** What waits: `memory`, `document`, `definition`, `skill`, `report`, `correction`, or a
+   *  target added later. */
   target_kind: string;
   target_key: string;
   /** `-` when the target has no agent. */
@@ -489,7 +493,7 @@ export interface NamespaceFindingsHistory {
   codes: StoredFindingCode[];
   /** The stored days of the window, newest first; a day with no stored count is absent. */
   days: StoredFindingDay[];
-  /** The stored keys of worklist kinds the caller's role may not list: named, with no count. */
+  /** The stored keys of worklist kinds whose count the caller is not shown: named, with no count. */
   not_shown: string[];
 }
 

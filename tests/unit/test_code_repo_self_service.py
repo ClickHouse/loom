@@ -11,6 +11,7 @@ import pwd
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -1254,6 +1255,51 @@ async def test_an_extra_branch_past_the_quota_runs_no_remote_job(
     )
     assert asked == ["main"]
     assert out.skipped == [{"branch": "dev", "reason": "the org's repository quota is reached"}]
+
+
+@pytest.mark.asyncio
+async def test_an_add_taking_back_a_restricted_name_registers_its_other_branches_restricted(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other branches take the rule the first one was registered with, as
+    `code.repo.add_branch` gives a branch of a restricted repository."""
+    from datetime import datetime
+
+    import server.identity.app.namespace_classification as nc
+
+    first, other = (
+        reg.namespace_for("acme/widgets", "main"),
+        reg.namespace_for("acme/widgets", "dev"),
+    )
+    deleted = {
+        "org": ORG,
+        "namespace": first,
+        "kind": "code",
+        "active": False,
+        "classification": "restricted",
+        "join_policy": "approval",
+        "updated_at": datetime(2026, 1, 1),
+    }
+
+    async def _row(org: str, namespace: str, **_: Any) -> dict[str, Any] | None:
+        return deleted if namespace == first else None
+
+    monkeypatch.setattr("server.identity.app.registration.namespace_row", _row)
+    monkeypatch.setattr(admin, "_namespace_taken", AsyncMock(return_value=False))
+    try:
+        out = await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", branches=["dev"])
+        )
+    finally:  # the take-back notes the names restricted in this process's snapshot
+        nc.reset()
+    assert [a["branch"] for a in out.also] == ["dev"]
+    entries = {
+        r["namespace"]: (r["classification"], r["join_policy"])
+        for t, rows in plane.ch.inserted
+        if t == "loom.code_repos"
+        for r in rows
+    }
+    assert entries == {first: ("restricted", "approval"), other: ("restricted", "approval")}
 
 
 @pytest.mark.asyncio

@@ -40,6 +40,7 @@ from server.memory.api.models_bulk import (
 from server.memory.app import (
     after_write,
     blacklist_guard,
+    graph_write_marks,
     pg_admission,
     scan_ceiling,
     suite_holds,
@@ -1290,6 +1291,11 @@ async def _bulk_run_projections(
         ),
     ]
     await asyncio.gather(*(leg() for leg in _legs))
+    # A revised value drops the walks remembered before it, as memory.set does.
+    for row in state.memory_rows:
+        previous = state.existing_rows.get(str(row["memory_key"]))
+        if previous is not None:
+            graph_write_marks.note_revision(previous, row, str(row["content_sha256"]))
     # A row revised in place keeps its id: what it held before is judged against its
     # new value, once its new links are in ('high' and judged-superseded included: it
     # now holds none). A brand-new row held nothing, unless this batch wrote it twice.

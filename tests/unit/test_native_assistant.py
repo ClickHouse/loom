@@ -176,6 +176,8 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
         harm_count=10**6,
         verified_by="process:" + "v" * 64,
         verified_at=served,
+        # The longer of the two states an item of changed evidence carries.
+        state="source_changed",
         steward="group:" + "g" * 64,
         responsible="r" * 64,
         steward_problem="steward_no_grant",
@@ -1653,7 +1655,7 @@ def test_a_worklist_row_is_not_a_memory_citation():
 
 # The most lines the worklist paragraph of the instructions holds: every answer pays for
 # each of them.
-_WORKLIST_PARAGRAPH_LINES = 14
+_WORKLIST_PARAGRAPH_LINES = 16
 
 
 def _worklist_paragraph() -> str:
@@ -1705,6 +1707,20 @@ def test_the_worklist_paragraph_says_how_a_dispute_and_a_skill_draft_are_named()
     assert (
         "Name a skill draft by its skill and revision; an admin publishes it or sends it "
         "back on the skill's Changes tab."
+    ) in said
+
+
+def test_the_worklist_paragraph_says_how_changed_evidence_and_a_drafted_answer_are_named():
+    """Fails when an answer may name the document a fact cites, which the row does not
+    carry, or may say what a drafted answer holds, which the worklist never reads."""
+    said = " ".join(_worklist_paragraph().split())
+    assert (
+        "For changed evidence, say from state whether the cited document changed or is gone; "
+        "the row does not name the document."
+    ) in said
+    assert (
+        "Name a drafted answer by its key; its text is read in the Review queue, and the "
+        "worklist never carries it."
     ) in said
 
 

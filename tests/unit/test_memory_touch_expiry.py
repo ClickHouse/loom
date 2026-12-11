@@ -166,26 +166,18 @@ def test_arguments_name_exactly_one_target_and_one_expiry() -> None:
 
 
 class _SQLCapture:
-    """Answers the locate with one head, then records the fetch."""
+    """Answers the locate with one head and the fetch with that head's row, recording
+    both: a fetch without the located row would be located again."""
 
     def __init__(self) -> None:
         self.sql: list[str] = []
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         self.sql.append(sql)
+        head = {"memory_id": "m", "version": 1, "memory_key": "k"}
         if len(self.sql) == 1:
-            return [
-                {
-                    "memory_id": "m",
-                    "version": 1,
-                    "agent": "a",
-                    "user_id": "-",
-                    "session_id": "-",
-                    "memory_key": "k",
-                    "created_at": None,
-                }
-            ]
-        return []
+            return [{**head, "agent": "a", "user_id": "-", "session_id": "-", "created_at": None}]
+        return [{**build_memory_version_row(_mk_row(), version=1), **head}]
 
 
 @pytest.mark.asyncio

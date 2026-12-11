@@ -1406,6 +1406,7 @@ export * from "./api/grants";
 export * from "./api/conflicts";
 export * from "./api/tokens";
 export * from "./api/namespaces";
+export * from "./api/historyCoverage";
 export * from "./api/knowledge";
 export * from "./api/conversations";
 export * from "./api/admin";

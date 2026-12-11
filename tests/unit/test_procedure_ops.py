@@ -115,6 +115,27 @@ def test_match_never_returns_a_high_procedure(monkeypatch: pytest.MonkeyPatch) -
     assert [m.memory_key for m in out.matches] == ["p:auth"]
 
 
+def test_match_sent_an_empty_user_reads_the_row_add_stored_under_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`procedure.add` stores its row under `-` for a request that sends an empty user
+    or session, so a match sent the same reads the candidates' rows under `-`: a lookup
+    under the empty string finds no row and the match answers nothing."""
+    from server.memory.api.models_procedure import ProcedureMatchInput
+    from server.memory.app.procedure import handle_procedure_match
+
+    _stub_search_and_bulk(monkeypatch, {}, ["p:auth"])
+
+    async def _rows(ident: Any, keys: list[str], **_: Any) -> list[Any]:
+        stored = (ident.user_id, ident.session_id) == ("-", "-")
+        return [NS(memory_key=k, value=_value("auth"), expires_at=None) for k in keys if stored]
+
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", _rows)
+    sent = ProcedureMatchInput(org="o", namespace="ns", situation="x", user_id="", session_id="")
+    out = asyncio.run(handle_procedure_match(sent))
+    assert [m.memory_key for m in out.matches] == ["p:auth"]
+
+
 def test_match_surfaces_fail_prone_steps_as_pitfalls(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.api.models_procedure import ProcedureMatchInput
     from server.memory.app.procedure import handle_procedure_match

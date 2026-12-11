@@ -33,6 +33,7 @@ from server.knowledge.app.mcp_worker_approval import (
     namespace_erasing,
     require_worker_writer,
 )
+from server.knowledge.app.mcp_worker_read import WorkerAccountScope
 from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.app.mcp_worker_selection import SelectionAuthority
 from server.knowledge.domain.mcp_identity import ResourceIdentity, resource_uri
@@ -66,7 +67,11 @@ if TYPE_CHECKING:
     from asyncpg import Connection
 
     from server.auth.jwt import AuthInfo
-    from server.knowledge.api.models_worker_setup import WorkerSourceSetup
+    from server.knowledge.api.models_worker_setup import (
+        WorkerCapabilitiesInput,
+        WorkerResourcesInput,
+        WorkerSourceSetup,
+    )
     from server.knowledge.app.mcp_worker_routes import WorkerRoutes
 
 _EVIDENCE_PURPOSE = "knowledge_sources.worker_setup_evidence"
@@ -230,6 +235,32 @@ async def approved_account(
     if row is None or row[0] != profile_digest or not row[1].active:
         raise SetupRefused("denied")
     return approval, modes, row[1]
+
+
+async def account_scope(
+    named: WorkerResourcesInput | WorkerCapabilitiesInput, owner: str, routes: WorkerRoutes
+) -> WorkerAccountScope:
+    """`owner`'s own account under the collection's approval (`approved_account`), as one
+    read found it, for a call that reads the account through its worker."""
+    approval, _, state = await approved_account(
+        named.org,
+        named.namespace,
+        named.worker_id,
+        named.profile_digest,
+        named.connection_id,
+        owner,
+        routes,
+    )
+    return WorkerAccountScope(
+        named.worker_id,
+        named.org,
+        named.namespace,
+        owner,
+        named.connection_id,
+        state.generation,
+        named.profile_digest,
+        approval.generation,
+    )
 
 
 async def resolve(

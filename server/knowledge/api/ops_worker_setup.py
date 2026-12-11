@@ -1,14 +1,17 @@
 """Operations a collection sets up source workers with: an administrator's profile list
 and approval, a member's list of approved profiles, link of their own worker account and
-link of that account to a team worker source, the unlink of a reader, a member's
-disconnect of their own account, and a writer's listing of that account's resources and
-preview and registration of a worker source on it."""
+link of that account to a team worker source, the unlink of a reader, a member's read
+of what the server behind their own account supports, a member's disconnect of their
+own account, and a writer's listing of that account's resources and preview and
+registration of a worker source on it."""
 
 from server.knowledge.api.models_worker_setup import (
     WorkerAccountsInput,
     WorkerAccountsOutput,
     WorkerApproveInput,
     WorkerApproveOutput,
+    WorkerCapabilitiesInput,
+    WorkerCapabilitiesOutput,
     WorkerDisconnectInput,
     WorkerDisconnectOutput,
     WorkerEnrollInput,
@@ -28,6 +31,7 @@ from server.knowledge.api.models_worker_setup import (
 )
 from server.knowledge.app.mcp_worker_setup_accounts import handle_worker_accounts
 from server.knowledge.app.mcp_worker_setup_approve import handle_worker_approve
+from server.knowledge.app.mcp_worker_setup_capabilities import handle_worker_capabilities
 from server.knowledge.app.mcp_worker_setup_disconnect import handle_worker_disconnect
 from server.knowledge.app.mcp_worker_setup_enroll import handle_worker_enroll
 from server.knowledge.app.mcp_worker_setup_link import handle_worker_link, handle_worker_unlink
@@ -131,6 +135,21 @@ knowledge_source_worker_disconnect = Operation(
     maturity="experimental",
 )
 
+# A viewer, as for the list of the caller's own accounts: it reads that account through
+# the worker and writes nothing, so it is a read and the replay store keeps no answer. Not
+# marked as text of a private source: the answer is eight closed words, and the arguments
+# are the opaque ids `worker_accounts` answers.
+knowledge_source_worker_capabilities = Operation(
+    name="knowledge.source.worker_capabilities",
+    input_model=WorkerCapabilitiesInput,
+    output_model=WorkerCapabilitiesOutput,
+    handler=handle_worker_capabilities,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+    maturity="experimental",
+)
+
 # A writer, as the registration the listing serves: it reads the caller's own account
 # through the worker and stores nothing, so a retry is safe. `replays=False`: the
 # answer, ids and titles of a private source, is kept nowhere, the replay store included.
@@ -187,6 +206,7 @@ OPERATIONS = [
     knowledge_source_worker_link,
     knowledge_source_worker_unlink,
     knowledge_source_worker_disconnect,
+    knowledge_source_worker_capabilities,
     knowledge_source_worker_resources,
     knowledge_source_worker_preview,
     knowledge_source_worker_register,

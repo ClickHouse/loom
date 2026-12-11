@@ -38,13 +38,14 @@ SELECT target_kind, target_key, agent,
        tupleElement(r, 2) AS sha256,
        tupleElement(r, 3) AS target_version,
        tupleElement(r, 4) AS reviewed_by,
-       tupleElement(r, 5) AS reviewed_at
+       tupleElement(r, 5) AS reviewed_at,
+       tupleElement(r, 6) AS target_revision
 FROM (
     SELECT target_kind, target_key, agent,
            argMaxIf((steward, review_every_days, actor, at),
                     (at, steward, review_every_days, actor), event = 'assign') AS a,
-           argMaxIf((toString(result), sha256, target_version, actor, at),
-                    (at, sha256, actor, toString(result), target_version),
+           argMaxIf((toString(result), sha256, target_version, actor, at, target_revision),
+                    (at, sha256, actor, toString(result), target_version, target_revision),
                     event = 'review') AS r
     FROM loom.stewardship_events
     WHERE org = {org:String} AND namespace = {ns:String}
@@ -86,14 +87,14 @@ async def target_events(
     rows: list[dict[str, Any]] = await ch.query_all(
         """
         SELECT target_kind, event, at, steward, review_every_days,
-               toString(result) AS result, sha256, target_version, actor
+               toString(result) AS result, sha256, target_version, actor, target_revision
         FROM loom.stewardship_events
         WHERE org = {org:String} AND namespace = {ns:String}
           AND ((target_kind = {kind:String} AND target_key = {key:String}
                 AND agent = {agent:String})
                OR (target_kind = 'namespace' AND target_key = '' AND agent = '-'))
         ORDER BY at DESC, steward DESC, review_every_days DESC, sha256 DESC, actor DESC,
-                 toString(result) DESC, target_version DESC
+                 toString(result) DESC, target_version DESC, target_revision DESC
         LIMIT {n:UInt32} BY target_kind, event
         """,
         params={
@@ -143,10 +144,12 @@ def review_row(
     result: str,
     sha256: str,
     target_version: int,
+    target_revision: int,
     actor: str,
 ) -> dict[str, Any]:
     """A `review` row of the target (target_kind, target_key, agent): the verdict, and
-    the content hash and version it was given on."""
+    the content hash and version it was given on. `target_revision` is the revision of
+    the document that held the text, -1 for a memory."""
     target_kind, target_key, agent = target
     return {
         "org": org,
@@ -159,5 +162,6 @@ def review_row(
         "result": result,
         "sha256": sha256,
         "target_version": target_version,
+        "target_revision": target_revision,
         "actor": actor,
     }

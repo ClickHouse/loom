@@ -29,6 +29,7 @@ from server.memory.app.learning_access import (
     private_candidates_visible_in,
 )
 from server.memory.app.provenance import deciding_actor
+from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import (
     CURATOR_DRAFT_KIND,
@@ -221,6 +222,11 @@ async def handle_learnings_review(
     if row is not None and row.get("source_kind") in PRIVATE_CANDIDATE_KINDS:
         if not await private_candidates_visible(input.org, input.namespace):
             raise HTTPException(status_code=404, detail={"code": "RESOURCE_NOT_FOUND"})
+    if row is not None and input.decision == "promote":
+        # Past the caller's reach on the candidate and before its claim: the candidate
+        # stays pending, whatever the destination.
+        await refuse_non_person(input.org, input.namespace)
+    if row is not None and row.get("source_kind") in PRIVATE_CANDIDATE_KINDS:
         from server.core import leases
         from server.core.errors import OverloadedError
 

@@ -32,8 +32,8 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     from server.workers.registry import pass_deadline_seconds
 
     ch = ch or _default_client()
-    cursor = Cursor.parse(pass_context.resume_cursor())
     with record_pass(WORKER) as rec:
+        cursor = Cursor.parse(await _cursor_to_resume())
         progress = await relink(ch, cursor, seconds=pass_deadline_seconds(WORKER) * _BUDGET_SHARE)
         # The facts found with no link at their row's current value are the gauge
         # `loom.integrity.graph_facts_unlinked`; the pass linked each of them.
@@ -53,6 +53,16 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     if progress.found:
         log.info("graph_relink: %d facts found without a link, and linked", progress.found)
     return outcome
+
+
+async def _cursor_to_resume() -> str:
+    """The cursor the pass continues from. The loop reads its cursor once, and reads none
+    when that read fails, so an empty one is read again here before a sweep starts at
+    zero. This read raises when it fails: the pass fails and leaves no cursor, so a
+    cursor that could not be read never starts the count of sweeps again."""
+    from server.workers import status_store
+
+    return pass_context.resume_cursor() or await status_store.read_resume_cursor(WORKER)
 
 
 async def first_pass_due() -> bool:

@@ -33,7 +33,7 @@ from tests.unit.test_cli_curator import _wired
 NOW = datetime(2027, 1, 15, 12, tzinfo=UTC).timestamp()
 AT = "2027-01-12T12:00:00"
 SESSION = {"agent": "loom-cli", "user_id": "-", "session_id": "-", "run_id": "-"}
-TOTALS = {"conflict": 12, "stale_verification": 0, "proposal": 3}
+TOTALS = {"conflict": 12, "evidence_changed": 2, "stale_verification": 0, "proposal": 3}
 # The fake deployment's own kinds are the memory-row kinds; a kind of entries is one a
 # test hands it.
 ROW_KINDS = tuple(k for k in KINDS if k.row)
@@ -158,6 +158,8 @@ def test_without_a_kind_it_prints_each_kind_and_lists_nothing(
     assert out.split("\n") == [
         "conflict: 12 waiting, settled by admin (conflicts.resolve)",
         f"  {by_name['conflict'].reason}",
+        "evidence_changed: 2 waiting, settled by writer (memory.update_by_id)",
+        f"  {by_name['evidence_changed'].reason}",
         "stale_verification: 0 waiting, settled by writer (memory.verify)",
         f"  {by_name['stale_verification'].reason}",
         "proposal: 3 waiting, settled by admin (memory.proposal_decide)",
@@ -217,6 +219,27 @@ def test_a_named_kind_lists_its_memory_rows_without_a_value_or_an_id(
     ]
     assert "proposal/one" not in out
     assert MEMORY_ID not in out and "424242" not in out
+
+
+def test_a_changed_evidence_row_prints_the_state_of_its_cited_document(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a row of changed evidence does not say whether its document changed or
+    is gone, or when a row of another kind prints a state."""
+    items = [
+        _item("refunds/annual", kind="evidence_changed", state="source_changed"),
+        _item("refunds/monthly", kind="evidence_changed", state="source_gone"),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(items=items))
+    code, out, err = _run(capsys, "--kind", "evidence_changed")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[-4:] == [
+        "evidence_changed: 2 of 2 listed",
+        "  refunds/annual  source_changed  by sre-agent  served 9 times to 2 agents"
+        "  written 3d ago",
+        "  refunds/monthly  source_gone  by sre-agent  served 9 times to 2 agents  written 3d ago",
+        "",
+    ]
 
 
 def test_a_namespace_with_no_served_read_prints_no_served_count(

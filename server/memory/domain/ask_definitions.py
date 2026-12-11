@@ -14,7 +14,12 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
 
-from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, SCOPE_KEYS
+from server.memory.domain.definition_disputes import (
+    ALLOWED,
+    ALTERNATIVES,
+    PERIOD_KEYS,
+    SCOPE_KEYS,
+)
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.prompt_fence import fence, fence_label
@@ -79,7 +84,9 @@ def holds_definitions_of_one_name(window: list[Any]) -> bool:
 
 
 def _scope(applies_to: dict[str, str]) -> str:
-    declared = [f"{k}={fence_label(applies_to[k])}" for k in SCOPE_KEYS if k in applies_to]
+    """What tells a definition from another: its team, product and period, not its note."""
+    told_by = (*SCOPE_KEYS, *PERIOD_KEYS)
+    declared = [f"{k}={fence_label(applies_to[k])}" for k in told_by if k in applies_to]
     return ", ".join(declared) or "no declared scope"
 
 

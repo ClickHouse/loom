@@ -656,6 +656,7 @@ async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
     # still project. Fenced on its value as `_set_post_insert` projects it: a revision
     # awaits it, a first write leaves it running beside the response.
     declared = declared_entities(input.entities) if high else None
+    _note_revised_value(w)
     if not high or declared:
         await asyncio.gather(
             *_entity_projection_tail(
@@ -1264,6 +1265,7 @@ async def _set_post_insert(
             agent=input.agent,
         )
 
+    _note_revised_value(w)
     tail = [
         _supersession(),
         _receipt_for_set(w, ch, verdict),
@@ -1277,6 +1279,15 @@ async def _set_post_insert(
     ]
     with traced("memory.set.post_insert", concurrent=len(tail)):
         await finish_followups(_await_point_followups(tail), name="memory.set.post_insert")
+
+
+def _note_revised_value(w: _SetWrite) -> None:
+    """A write over a row that held another value, or held no edge, retires the walks
+    remembered before it."""
+    from server.memory.app import graph_write_marks
+
+    if w.had_existing_row:
+        graph_write_marks.note_revision(w.existing, w.memory_row, w.new_sha)
 
 
 def _entity_projection_tail(

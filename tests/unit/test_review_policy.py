@@ -667,6 +667,24 @@ def test_the_write_tool_description_names_the_rule() -> None:
         assert texts["memory.set"].count(sentence) == 1
 
 
+def test_the_guide_tool_description_names_the_rule() -> None:
+    """Fails when the guide tool stops saying that a service account's save is refused
+    where the namespace requires review, or the conflict tool that a person settles a
+    conflict between shared rows: the agent would retry a call that cannot land."""
+    from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
+
+    guide = (
+        " Where the namespace requires independent review, a person saves the guide: a "
+        "service account's save is refused."
+    )
+    assert TOOL_DESCRIPTIONS["namespace.guide_set"].count(guide) == 1
+    settle = (
+        " Where the namespace requires independent review, a person settles a conflict "
+        "between shared rows."
+    )
+    assert TOOL_DESCRIPTIONS["conflicts.resolve"].count(settle) == 1
+
+
 def test_the_refusal_over_a_fact_names_a_registered_op() -> None:
     """Fails when the refusal sends a writer to an op that is not registered."""
     from server.operations.registry import ALL_OPERATIONS

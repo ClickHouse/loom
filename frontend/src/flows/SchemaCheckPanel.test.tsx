@@ -671,7 +671,7 @@ describe("the schema check panel", () => {
       fireEvent.click(runButton());
     });
     expect(runButton()).toHaveAccessibleDescription("Run again in 1 second.");
-    await waitFor(() => expect(runButton()).not.toHaveAttribute("aria-disabled"), { timeout: 3000 });
+    await waitFor(() => expect(runButton()).not.toHaveAttribute("aria-disabled"));
     vi.mocked(runSchemaCheck).mockRejectedValueOnce(refusal(503, "OVERLOADED", "a rollout is not finished"));
     await act(async () => {
       fireEvent.click(runButton());

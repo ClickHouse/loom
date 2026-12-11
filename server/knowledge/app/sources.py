@@ -1778,19 +1778,20 @@ async def require_manager(src: KnowledgeSource) -> None:
         await _require_source_admin(src.org, src.namespace)
 
 
-def _require_registrant_or_operator(src: KnowledgeSource) -> None:
+def _require_registrant_or_operator(src: KnowledgeSource, there: str = "remove it there") -> None:
     """An assigned source is removed where it was turned on: by the subject that
     assigned it. The deployment's operator, a token that wields `platform_admin`,
     removes it too, which is how a rollback takes the copies away. Anyone else, a
     namespace or org administrator included, is refused. With sign-in off no transport
-    asks for a token, so there is no caller to refuse."""
+    asks for a token, so there is no caller to refuse. The same callers accept a
+    retirement its turn held; `there` ends the refusal with what to do instead."""
     auth = current_auth()
     if auth is None:
         if not settings.auth_actually_required():
             return
     elif auth.subject == src.registrant_subject or auth.has_role(Role.PLATFORM_ADMIN):
         return
-    refused = f"source {src.name!r} is managed where it was turned on; remove it there"
+    refused = f"source {src.name!r} is managed where it was turned on; {there}"
     raise AuthInsufficientError(
         authz.unwielded_note(refused, authz.wielding_admits(auth), auth),
         code="SOURCE_MANAGED_BY_REGISTRANT",
@@ -1836,9 +1837,11 @@ async def handle_knowledge_source_sync_now(
         await _require_syncable(fresh)
         state = await _read_state(fresh)
         # A full request waiting (an update's) already asks for more: a plain sync now
-        # leaves it as it is, neither narrowed nor started over.
-        if input.full or not _full_request_waiting(state):
-            await _update_state(fresh, state, _asked(full=bool(input.full)))
+        # leaves it as it is, neither narrowed nor started over. Only an assigned
+        # source holds a retirement, so here `accept_absent` asks for a full pass.
+        full = bool(input.full or input.accept_absent)
+        if full or not _full_request_waiting(state):
+            await _update_state(fresh, state, _asked(full=full))
         starts_after = await start_soon(fresh, state)
     return KnowledgeSourceSyncNowOutput(
         name=src.name,
@@ -1891,7 +1894,12 @@ async def _request_assigned_sync(
     """Record a sync request for a source assigned to a worker subject, from any writer
     of the namespace: the worker's next claim starts the turn. One request waits at a
     time, so a turn that started with it can tell it from a later one. A paused source
-    takes none and refuses by name (SOURCE_PAUSED)."""
+    takes none and refuses by name (SOURCE_PAUSED).
+    With `accept_absent`, from the subject that assigned the source or the deployment's
+    operator alone, the request is a full one that accepts the retirement a turn held.
+    It is always written, with a stamp of its own in place of a request that waits: a
+    turn already running started before that stamp, so only a turn claimed after the
+    acceptance retires under it, and it ends with that turn (`schedule.ended`)."""
     async with sources_lease(input.org, input.namespace):
         with sequential_reads():
             fresh = await _source_or_404(input.org, input.namespace, src.name)
@@ -1900,6 +1908,8 @@ async def _request_assigned_sync(
                 f"source {src.name!r} was removed and added again; call "
                 "knowledge.source.sync_now again for the current source"
             )
+        if input.accept_absent:
+            _require_registrant_or_operator(fresh, "accept its held retirement there")
         try:
             config, _items = decode_assigned_source(fresh)
         except AssignedSourceRefused:
@@ -1908,13 +1918,16 @@ async def _request_assigned_sync(
         if config.paused:
             raise _paused(src)
         state = await _read_state(fresh)
-        if not domain.json_object(state.get("detail", "")).get("requested_at"):
-            await _update_state(
-                fresh,
-                state,
-                # A turn compares the stamp with when its lease was taken.
-                {"requested_at": _request_stamp(), "full": bool(input.full)},
-            )
+        # A turn compares the stamp with when its lease was taken.
+        stamp = _request_stamp()
+        if input.accept_absent:
+            # The acceptance is stored as the stamp of its own request, so it is read
+            # with that request alone. A full request kept beside the one that waited
+            # (`full_again`) is answered by this one.
+            asked = {"requested_at": stamp, "full": True, "accept_absent": stamp}
+            await _update_state(fresh, state, {**asked, "full_again": False})
+        elif not domain.json_object(state.get("detail", "")).get("requested_at"):
+            await _update_state(fresh, state, {"requested_at": stamp, "full": bool(input.full)})
     return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
 
 
@@ -2020,9 +2033,13 @@ async def request_full_turn(src: KnowledgeSource) -> None:
     ):
         detail["full_again"] = True
     else:
-        # A turn claimed after this stamp lists after every request made so far.
+        # A turn claimed after this stamp lists after every request made so far. An
+        # acceptance that waits with the request it replaces stays with this one.
+        accepted = schedule.turn_state(detail).request_accept_absent
         detail.pop("full_again", None)
         detail.update(requested_at=_request_stamp(), full=True)
+        if accepted:
+            detail["accept_absent"] = detail["requested_at"]
     await store.write_state(
         src.org, src.namespace, src.name, state_value=state.get("state_value", ""), detail=detail
     )

@@ -811,6 +811,105 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     assert (after["synced_from"], after["source_link"]) == (before, link)
 
 
+def _copy_row(ch_client: Any, org: str, uri: str) -> dict[str, Any]:
+    """Every column of the live document row at `uri`."""
+    (row,) = ch_client.query(
+        "SELECT * FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
+        "AND superseded_at IS NULL",
+        parameters={"org": org, "ns": HOME, "uri": uri},
+    ).named_results()
+    return dict(row)
+
+
+def _chunk_rows(ch_client: Any, org: str, uri: str) -> int:
+    """How many chunk rows `uri` holds, live or retired."""
+    ((count,),) = ch_client.query(
+        "SELECT count() FROM loom.chunks "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
+        parameters={"org": org, "ns": HOME, "uri": uri},
+    ).result_rows
+    return int(count)
+
+
+def test_a_new_revision_of_the_same_text_writes_one_row_and_keeps_the_chunks(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when an upload of a new revision of a document whose title, text and tags
+    did not change writes a chunk row or retires the copy's chunks, when its row does
+    not name the upload's revision and link, loses the date the copy held or differs in
+    another column, when the page of stored copies does not list the copy as searchable
+    at the new revision, when a member's search no longer finds it, when the same
+    upload repeated writes again, or when a changed tag keeps the old chunks."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-same-text"
+    )
+    member = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": HOME}
+    mine = {**at, "name": "notes", "claim": _claimed(control_plane_url, worker, org)["claim"]}
+    text = "# Slipway rota\n\nThe thistlewharf winch is greased on the first tide of the month."
+    query = "thistlewharf winch first tide"
+    sent = {"tags": ["label:slipway"], "title": "Slipway rota"}
+
+    def put(**fields: Any) -> dict[str, Any]:
+        answer = _post(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.put",
+            {**mine, **_upload("page-1", text, **{**sent, **fields})},
+        )
+        assert answer.status_code == 200, answer.text[:300]
+        return dict(answer.json())
+
+    first = put(
+        modified_at="2026-02-27T10:00:00+02:00", source_link="https://pages.example.com/page-1"
+    )
+    uri = first["source_uri"]
+    assert first["status"] == "stored"  # the sentinel: the copy and its chunks are written
+    before = _copy_row(ch_client, org, uri)
+    chunk_rows = _chunk_rows(ch_client, org, uri)
+    assert chunk_rows > 0 and _live_chunk_versions(ch_client, org, uri) == [before["version"]]
+
+    moved = "https://pages.example.com/slipway/page-1"
+    again = put(revision="r2", modified_at="2026-03-01T09:30:00+00:00", source_link=moved)
+    assert again == {"status": "unchanged", "source_uri": uri}
+    # One document row and nothing else: no chunk row, and the copy's chunks still live.
+    assert _chunk_rows(ch_client, org, uri) == chunk_rows
+    assert _live_chunk_versions(ch_client, org, uri) == [before["version"]]
+    after = _copy_row(ch_client, org, uri)
+    assert after["version"] > before["version"]
+    assert json.loads(after["metadata"]) == {
+        **json.loads(before["metadata"]),
+        "source_revision": "r2",
+        "source_link": moved,
+    }
+    assert json.loads(after["metadata"])["source_modified_at"] == "2026-02-27T08:00:00+00:00"
+    carried = [column for column in before if column not in ("metadata", "version")]
+    assert {c: after[c] for c in carried} == {c: before[c] for c in carried}
+
+    # The worker's next listing finds the copy at the new revision, a member still finds
+    # its text, and the hit names the upload's link.
+    stored = _post(control_plane_url, worker, "knowledge.source.worker.stored", mine)
+    assert stored.status_code == 200, stored.text[:300]
+    (item,) = stored.json()["items"]
+    assert (item["document_id"], item["revision"], item["searchable"]) == ("page-1", "r2", True)
+    assert item["content_sha256"] == before["content_sha256"]
+    hit = _hit(control_plane_url, member, org, query, uri)
+    assert (hit["title"], hit["source_link"]) == ("Slipway rota", moved)
+    # The same upload again writes nothing.
+    assert put(revision="r2", source_link=moved) == {"status": "unchanged", "source_uri": uri}
+    assert _copy_row(ch_client, org, uri)["version"] == after["version"]
+
+    # A changed tag is stored on the row and on new chunks, and the old ones are retired.
+    retagged = put(revision="r3", tags=["label:slipway", "state:open"], source_link=moved)
+    assert retagged == {"status": "stored", "source_uri": uri}
+    last = _copy_row(ch_client, org, uri)
+    assert last["tags"][3:] == ["label:slipway", "state:open"]
+    assert _live_chunk_versions(ch_client, org, uri) == [last["version"]]
+    assert _chunk_rows(ch_client, org, uri) > chunk_rows
+    assert _hit(control_plane_url, member, org, query, uri)["source_uri"] == uri
+
+
 @pytest.mark.parametrize(
     "read",
     [

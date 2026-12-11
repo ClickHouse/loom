@@ -36,6 +36,7 @@ import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { SkeletonCard, TableSkeleton } from "../../components/Skeleton";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { DateRange, type DayRange } from "../../components/DateRange";
 import { appliesTo } from "../../components/GuidanceLabel";
 import { toast, toastError } from "../../components/Toast";
 import { ReportProblemButton } from "../../flows/ReportProblemButton";
@@ -253,10 +254,11 @@ const ClaimReports = memo(function ClaimReports({
 });
 
 /** One definition that holds a disputed name: its key, its names as written, its text, what
- *  it applies to, who wrote it and from what, its open problem reports, and the buttons that
- *  open it, declare what it applies to and report a problem with it. No claim is marked as
- *  the right one. `setReason` is why the caller cannot edit a definition; `onReported` hears
- *  the report dialog close. */
+ *  it applies to with the reason given for it (or that its stored scope is not valid), who
+ *  wrote it and from what, its open problem reports, and the buttons that open it, declare
+ *  what it applies to and report a problem with it. No claim is marked as the right one.
+ *  `setReason` is why the caller cannot edit a definition; `onReported` hears the report
+ *  dialog close. */
 function Claim({
   claim,
   setReason,
@@ -279,7 +281,16 @@ function Claim({
         {claim.aliases.length > 0 && <span className="text-text-muted"> · {claim.aliases.join(" · ")}</span>}
       </div>
       <ClaimBody body={claim.body} />
-      <div className="mt-2 text-xs text-text-muted wrap-anywhere">Applies to: {appliesTo(claim.applies_to)}</div>
+      {claim.applies_to_invalid ? (
+        <div className="mt-2 text-xs text-text-muted wrap-anywhere">Scope not valid</div>
+      ) : (
+        <>
+          <div className="mt-2 text-xs text-text-muted wrap-anywhere">Applies to: {appliesTo(claim.applies_to)}</div>
+          {claim.applies_to?.note && (
+            <div className="mt-1 text-xs text-text-muted wrap-anywhere">Reason: {claim.applies_to.note}</div>
+          )}
+        </>
+      )}
       {claim.actor && (
         <div className="mt-1 text-xs text-text-muted wrap-anywhere">
           Written by {claim.actor}
@@ -326,6 +337,11 @@ function Claim({
 // saved and then read as not declared.
 const APPLIES_TO_MAX = 64;
 const TOO_LONG = `Use at most ${fmtInt(APPLIES_TO_MAX)} characters.`;
+// The longest reason the server reads, in characters.
+const NOTE_MAX = 500;
+const NOTE_TOO_LONG = `Use at most ${fmtInt(NOTE_MAX)} characters.`;
+const BACKWARDS = "The end date is before the start date.";
+const NOT_SHOWN = "The scope stored on this definition is not valid and is not shown. Saving replaces it.";
 const MOVED = "This definition changed after the list was read, so nothing was saved. Close this and open it again.";
 const GOVERNED =
   "This definition is governed. Saving edits it, so it stops being governed until an admin shares it again.";
@@ -337,11 +353,13 @@ const moved = (e: unknown) =>
   e instanceof NotADefinition || (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED");
 
 /**
- * The dialog that declares the team and product a definition applies to. Save writes them
- * into the definition's stored value under the hash the claim was read with, which is an edit
- * of the definition: `governed` says before Save whether that ends its governed status (true),
- * leaves none to end (false) or cannot be told (null: the shared list is not read). A saved
- * change bumps the store's version, so both sections read again.
+ * The dialog that declares the team, the product and the period a definition applies to,
+ * with the reason. It starts on what the claim declares, and empty for a claim whose stored
+ * scope is not valid. Save writes them into the definition's stored value under the hash the
+ * claim was read with, which is an edit of the definition: `governed` says before Save
+ * whether that ends its governed status (true), leaves none to end (false) or cannot be
+ * told (null: the shared list is not read). A saved change bumps the store's version, so both
+ * sections read again.
  */
 function AppliesToDialog({
   claim,
@@ -355,18 +373,33 @@ function AppliesToDialog({
   const identity = useIdentity();
   const bumpMemoriesVersion = useStore((s) => s.bumpMemoriesVersion);
   const id = useId();
-  const [team, setTeam] = useState(claim.applies_to?.team ?? "");
-  const [product, setProduct] = useState(claim.applies_to?.product ?? "");
+  const stored = claim.applies_to_invalid ? undefined : claim.applies_to;
+  const [team, setTeam] = useState(stored?.team ?? "");
+  const [product, setProduct] = useState(stored?.product ?? "");
+  const [period, setPeriod] = useState<DayRange>({
+    from: stored?.effective_from ?? "",
+    to: stored?.effective_to ?? "",
+  });
+  const [note, setNote] = useState(stored?.note ?? "");
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const tooLong = (name: string) => (name.trim().length > APPLIES_TO_MAX ? TOO_LONG : null);
+  // Two days written `YYYY-MM-DD` order as text.
+  const backwards = period.from && period.to && period.to < period.from ? BACKWARDS : null;
+  const noteTooLong = note.trim().length > NOTE_MAX ? NOTE_TOO_LONG : null;
 
   const save = async () => {
-    if (busy || tooLong(team) || tooLong(product)) return;
+    if (busy || tooLong(team) || tooLong(product) || backwards || noteTooLong) return;
     setBusy(true);
     setRefusal(null);
     try {
-      await declareAppliesTo(identity, claim, { team: team.trim(), product: product.trim() });
+      await declareAppliesTo(identity, claim, {
+        team: team.trim(),
+        product: product.trim(),
+        effective_from: period.from,
+        effective_to: period.to,
+        note: note.trim(),
+      });
       toast("Saved", "ok");
     } catch (e) {
       // Saved, with only lists and search behind: closed as after a success, not sent again.
@@ -388,7 +421,7 @@ function AppliesToDialog({
       open
       onOpenChange={(open) => !open && !busy && onClose()}
       title="What this definition applies to"
-      description="Two definitions of one name are shown as alternatives when both name a different team, or both name a different product. Leave a field empty to name none."
+      description="Two definitions of one name are shown as alternatives when both name a different team, both name a different product, or both give periods that share no day. Leave a field empty to declare nothing for it."
       className="w-full max-w-[520px]"
     >
       <form
@@ -400,6 +433,7 @@ function AppliesToDialog({
         }}
       >
         <div className="break-all font-mono text-xs text-text-muted">{claim.memory_key}</div>
+        {claim.applies_to_invalid && <Alert state="warning" text={NOT_SHOWN} />}
         <TextField
           id={`${id}team`}
           label="Team"
@@ -413,6 +447,14 @@ function AppliesToDialog({
           value={product}
           onChange={setProduct}
           {...fieldError(`${id}product-error`, tooLong(product))}
+        />
+        <DateRange label="Period" value={period} onChange={setPeriod} error={backwards} />
+        <TextField
+          id={`${id}note`}
+          label="Reason"
+          value={note}
+          onChange={setNote}
+          {...fieldError(`${id}note-error`, noteTooLong)}
         />
         {governed !== false && <Alert state="warning" text={governed ? GOVERNED : MAY_BE_GOVERNED} />}
         {refusal && <Alert role="alert" state="danger" text={refusal} />}
@@ -875,7 +917,8 @@ function DisputesSection({
                   A name leaves this list when its definitions say the same: edit or delete one of them.
                 </p>
                 <p className="m-0">
-                  Definitions meant for different teams or products are alternatives once each says which it applies to.
+                  Definitions meant for different teams, products or periods are alternatives once each says which it
+                  applies to.
                 </p>
                 <p className="m-0">
                   An admin can allow two definitions that both apply. The decision holds until either one is edited.

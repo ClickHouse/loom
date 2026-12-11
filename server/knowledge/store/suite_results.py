@@ -1,10 +1,16 @@
 """Repository for loom.knowledge_suite_results: one row per result set a runner
-recorded for one content of a memory key under one suite revision
+recorded for one content of a memory key or of a document under one suite revision
 (schemas/migrations/133_knowledge_suite_results.sql).
 
-A row is only inserted, and a read names memory keys, the head of the sort key. The
-sets of a key are read as one aggregate per content hash and revision: the newest set's
-columns are taken together, as a tuple, so no read mixes two sets."""
+A set about a document holds the document's address in `memory_key` and `document` in
+`target_kind`; a set about a memory key holds `memory`
+(schemas/migrations/189_knowledge_suite_documents.sql). Keys and addresses are two
+spaces: every read names its kind, so a key whose text equals an address reads only its
+own sets.
+
+A row is only inserted, and a read names memory keys or addresses, the head of the sort
+key. The sets of a key are read as one aggregate per content hash and revision: the
+newest set's columns are taken together, as a tuple, so no read mixes two sets."""
 
 from __future__ import annotations
 
@@ -32,7 +38,7 @@ _COUNTS = (
     f"argMax(candidate, {_DECIDES}) AS newest "
     "FROM loom.knowledge_suite_results "
     "WHERE org = {org:String} AND namespace = {ns:String} "
-    "AND memory_key IN {keys:Array(String)} "
+    "AND memory_key IN {keys:Array(String)} AND target_kind = {kind:String} "
     "GROUP BY memory_key, suite, content_sha256, suite_revision "
     "LIMIT {lim:UInt32})"
 )
@@ -45,7 +51,7 @@ _SETS = (
     f"countIf(has(candidate, 'fail')) AS failed_sets, {_NEWEST} AS newest "
     "FROM loom.knowledge_suite_results "
     "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String} "
-    "AND suite = {suite:String} "
+    "AND target_kind = {kind:String} AND suite = {suite:String} "
     "GROUP BY content_sha256, suite_revision "
     # The asked content at the asked revision first; one more row says another exists.
     "ORDER BY content_sha256 = {sha:String} AND suite_revision = {rev:UInt32} DESC "
@@ -54,7 +60,8 @@ _SETS = (
 
 
 class GroupBoundError(RuntimeError):
-    """One memory key holds more groups of result sets than one statement reads."""
+    """One memory key or address holds more groups of result sets than one statement
+    reads."""
 
 
 async def insert_set(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
@@ -75,9 +82,11 @@ async def sets_for(
     content_sha256: str,
     revision: int,
     *,
+    target_kind: str,
     ch: _CHClient | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
-    """The sets that name `memory_key` under `suite`, grouped by content hash and
+    """The sets of kind `target_kind` (`memory` or `document`) that name `memory_key`,
+    a memory key or a document's address, under `suite`, grouped by content hash and
     revision. First, the group of `content_sha256` at `revision`, None when it has no
     set: its newest set's columns, that set's cases by outcome (`passed`, `failed`,
     `unavailable`), and how many sets (`sets`) and sets with a failed case
@@ -89,6 +98,7 @@ async def sets_for(
             "org": org,
             "ns": namespace,
             "key": memory_key,
+            "kind": target_kind,
             "suite": suite,
             "sha": content_sha256,
             "rev": revision,
@@ -102,10 +112,16 @@ async def sets_for(
 
 
 async def newest_counts(
-    org: str, namespace: str, keys: Collection[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    keys: Collection[str],
+    *,
+    target_kind: str,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The sets that name any of `keys`, grouped by memory key, suite, content hash and
-    revision: how many sets the group holds (`sets`) and its newest set's cases by
+    """The sets of kind `target_kind` (`memory` or `document`) that name any of `keys`,
+    memory keys or documents' addresses, grouped by `memory_key`, suite, content hash
+    and revision: how many sets the group holds (`sets`) and its newest set's cases by
     outcome (`passed`, `failed`, `unavailable`), the set `sets_for` takes. The keys are
     bound a slice at a time, each under the field limit. A slice with more groups than
     one statement reads is read again in two halves, and one key with more raises: a
@@ -117,7 +133,14 @@ async def newest_counts(
     while slices:
         part = slices.pop()
         rows: list[dict[str, Any]] = await ch.query_all(
-            _COUNTS, params={"org": org, "ns": namespace, "keys": part, "lim": _MAX_GROUPS + 1}
+            _COUNTS,
+            params={
+                "org": org,
+                "ns": namespace,
+                "keys": part,
+                "kind": target_kind,
+                "lim": _MAX_GROUPS + 1,
+            },
         )
         if len(rows) <= _MAX_GROUPS:
             out += rows

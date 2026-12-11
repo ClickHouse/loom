@@ -37,7 +37,9 @@ from server.memory.api.models_conflicts import (
     _ConflictRow,
 )
 from server.memory.app import definition_allow, webhooks
+from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import conflict_resolution as cr
+from server.memory.domain import review_policy
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.sensitivity import HIGH
 from server.memory.store.rows import stored_value_text
@@ -384,7 +386,10 @@ async def _sides(
     An ordinary fact is not a resolve's to tombstone, and a proposal awaiting review is
     not a resolve's to serve. A row keeps its `conflict_with` once its conflict is
     settled, so a target names peers settled earlier beside the ones flagged now: a
-    resolve writes the flagged ones and leaves the others as they are."""
+    resolve writes the flagged ones and leaves the others as they are.
+
+    Refuses a writer who is not a person where the namespace requires independent
+    review and the target or a peer it would write is shared."""
     if target is None or not _awaits_decision(target):
         return None
     own = str(target.memory_id)
@@ -398,6 +403,11 @@ async def _sides(
     flagged = [p for p, head in peers.items() if _awaits_decision(head)]
     if input.peer_id and not flagged:
         return None
+    if any(review_policy.shared_scope(head) for head in (target, *(peers[p] for p in flagged))):
+        # Past the answer for an unknown target and before the write: where the
+        # namespace requires independent review, a person settles a conflict whose
+        # target or written peer is shared. The settlement passes the commit check.
+        await refuse_non_person(input.org, input.namespace)
     return target, peers, flagged
 
 
@@ -559,9 +569,17 @@ async def handle_conflicts_bulk_accept(
         except Exception as e:  # noqa: BLE001 — one item's failure must not stop the others
             from server.memory.store.pg_memory import AdmissionContendedError
 
+            if review_policy.refused(e):
+                # The rule's answer for this item, in its words: no failure of the call.
+                results.append(_bulk_accept_result(item, "failed", review_policy.REVIEW_REQUIRED))
+                continue
             degradations.partial("conflicts.bulk_accept", "item_unresolved", e)
             if isinstance(e, AdmissionContendedError):
                 result = _bulk_accept_result(item, "stale", "A memory changed during acceptance")
+            elif review_policy.unread(e):
+                # `conflicts.resolve` answers 503 here. The items before this one are
+                # written, so the call answers and the item says it can be sent again.
+                result = _bulk_accept_result(item, "failed", review_policy.ITEM_RULE_UNREAD)
             else:
                 log.warning("conflicts.bulk_accept: item failed for %s: %s", item.memory_id, e)
                 result = _bulk_accept_result(item, "failed", "Item could not be resolved")

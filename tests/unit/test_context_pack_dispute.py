@@ -183,6 +183,20 @@ async def test_alternatives_print_both_scopes_and_never_the_word_disputed(
     assert bare.lead.endswith(
         "this one applies to no declared scope, definition/a applies to no declared scope."
     )
+    # A period is named like a team is, and the note is the reviewer's reason, not a scope.
+    ended = {"effective_to": "2024-12-31", "note": "Replaced by the longer window."}
+    since = {"team": "Growth", "effective_from": "2025-01-01", "note": "why"}
+    [dated] = dispute_items(
+        A, _detail(_other(B, applies_to=ended), state="alternatives", applies_to=since)
+    )
+    assert dated.lead.endswith(
+        "this one applies to effective_to=2024-12-31, "
+        "definition/a applies to team=Growth, effective_from=2025-01-01."
+    )
+    [noted] = dispute_items(A, _detail(_other(B, applies_to={"note": "why"}), state="alternatives"))
+    assert noted.lead.endswith(
+        "this one applies to no declared scope, definition/a applies to no declared scope."
+    )
 
 
 async def test_an_allowed_pair_prints_both_apply(monkeypatch: pytest.MonkeyPatch) -> None:

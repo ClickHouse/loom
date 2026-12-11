@@ -609,6 +609,21 @@ async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.stub_heads([(ORG, NS, AGENT, "-", "s1", "k1")], ch=ch)
 
 
+# A qualifying physical row, so the expiry read goes past its probe.
+_EXPIRED_ROWS = rows_by_substring({"SELECT 1": [{"1": 1}]})
+
+
+async def _expired_candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The expiry sweep's batch statement: the keys that hold a qualifying physical row,
+    of their heads the ones still due, and the projection of those."""
+    from server.memory import store as M
+
+    org = ORG if c["filters"] else None
+    ns = NS if c["filters"] else None
+    refused = ("held",) if c["filters"] else ()
+    await M.find_expired_candidates(org_filter=org, namespace_filter=ns, ch=ch, refused=refused)
+
+
 # A live head that no embedding row mirrors, so the queue reaches its keyed read of the
 # key's embedding rows.
 _QUEUE_ROWS = rows_by_substring(
@@ -1038,6 +1053,13 @@ def cases() -> list[Case]:
             _embedding_stubs,
             {},
             rows=_STUB_ROWS,
+        ),
+        Case(
+            "memory_repo.expired_candidates",
+            MR,
+            _expired_candidates,
+            {"filters": (False, True)},
+            rows=_EXPIRED_ROWS,
         ),
         Case(
             "memory_repo.queue_for_embedding",

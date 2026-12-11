@@ -35,6 +35,7 @@ from ._syntax import (
     has_cc_control,
     visible_ascii,
 )
+from .protocol import CapabilityReport, Offered
 
 ErrorCode = Literal[
     "config",
@@ -1051,6 +1052,10 @@ class MCPSourceClient:
         self._deadline = 0.0
         self._outer_deadline = deadline
         self._resources = False
+        # What else the server advertises; only a capability report reads these.
+        self._subscribe = False
+        self._list_changed = False
+        self._tools = False
         self._tool_epoch = 0
         self._tool_dispatch_epoch: int | None = None
 
@@ -1177,7 +1182,11 @@ class MCPSourceClient:
             )
         )
         result = await self._request(ClientSession.initialize)
-        self._resources = result.capabilities.resources is not None
+        resources = result.capabilities.resources
+        self._resources = resources is not None
+        self._subscribe = resources is not None and resources.subscribe is True
+        self._list_changed = resources is not None and resources.listChanged is True
+        self._tools = result.capabilities.tools is not None
         await self._authorize()
 
     async def _close(self) -> None:
@@ -1277,8 +1286,24 @@ class MCPSourceClient:
     async def _discover(
         self, session: ClientSession, read: MCPToolMapping | MCPSearchMapping
     ) -> int:
+        """The tool list's epoch, once the list names `read` with its approved schemas."""
+        epoch, _ = await self._tool_listing(session, read)
+        return epoch
+
+    async def _tool_listing(
+        self,
+        session: ClientSession,
+        read: MCPToolMapping | MCPSearchMapping | None,
+        probe: MCPSearchMapping | None = None,
+    ) -> tuple[int, bool]:
+        """Page the server's tool list once. `read` must be listed with its approved
+        schemas, or the call fails as a read does. Whether `probe` is so listed is the
+        second answer: its absence, or schemas that differ or pass their bounds, refuse
+        nothing. A tool's description and annotations are parsed with the page and
+        compared with nothing."""
         epoch = self._tool_epoch
-        found = False
+        found = read is None
+        offered = False
         cursor: str | None = None
         seen: set[str] = set()
         limits, policy = self._config.limits, self._config.data_policy
@@ -1300,16 +1325,23 @@ class MCPSourceClient:
                 {k: v for k, v in data.items() if k != "tools"}, limits.max_wire_bytes, policy
             )
             for tool in tools:
-                if isinstance(tool, dict) and tool.get("name") == read.name:
+                if read is not None and isinstance(tool, dict) and tool.get("name") == read.name:
                     _bounded_members(tool, limits.max_wire_bytes, policy)
             result = types.ListToolsResult.model_validate(data)
-            for tool in result.tools:
+            for raw, tool in zip(tools, result.tools, strict=True):
                 if tool.name in seen:
                     raise MCPSourceError("schema")
                 seen.add(tool.name)
-                if tool.name == read.name:
+                if read is not None and tool.name == read.name:
                     _check_tool_schema(tool, read)
                     found = True
+                if probe is not None and tool.name == probe.name:
+                    try:
+                        _bounded_members(raw, limits.max_wire_bytes, policy)
+                        _check_tool_schema(tool, probe)
+                        offered = True
+                    except MCPSourceError:
+                        offered = False
             if len(seen) > limits.max_results:
                 raise MCPSourceError("limit")
             cursor = result.nextCursor
@@ -1322,7 +1354,7 @@ class MCPSourceClient:
             raise MCPSourceError("unsupported")
         if epoch != self._tool_epoch:
             raise MCPSourceError("schema")
-        return epoch
+        return epoch, offered
 
     def _check_tool_dispatch(self) -> None:
         if self._tool_dispatch_epoch != self._tool_epoch:
@@ -1529,3 +1561,39 @@ class MCPSourceClient:
             return _page(rows, next_cursor, len(found))
 
         return await self._listing(action, cursor, calls_tool=True)
+
+    async def capabilities(self) -> CapabilityReport:
+        """What the server advertised when the session opened and what the profile maps.
+        A mapped read tool, or a mapped search tool on a server that advertises tools,
+        also runs the tool discovery a read runs; nothing else is sent: no listing, no
+        read, no tool call and no subscription. A mapped read tool that is absent or
+        changed fails the call, as it fails a read."""
+        config = self._config
+        # A server that advertises no tools refuses a request for its tool list, which
+        # would fail the call: a search mapping alone asks for none there, and reads as
+        # a search tool that is not listed.
+        discovers = config.read is not None or (config.search is not None and self._tools)
+
+        async def action(session: ClientSession) -> bool:
+            if not discovers:
+                return False
+            _, searches = await self._tool_listing(session, config.read, config.search)
+            return searches
+
+        searches = await self._execute(action, calls_tool=discovers)
+        self._read_completed = True
+        # A mapped read takes an id that is no resource address, so such a profile neither
+        # lists nor subscribes, whatever the server advertises.
+        listing = self._resources and config.read is None
+
+        def word(offered: bool) -> Offered:
+            return "supported" if offered else "unsupported"
+
+        return CapabilityReport(
+            listing=word(listing),
+            search=word(searches),
+            revisions=word(config.read is not None and config.read.revision_path is not None),
+            subscriptions=word(listing and self._subscribe),
+            list_changes=word(listing and self._list_changed),
+            complete_enumeration="unknown" if listing else "unsupported",
+        )

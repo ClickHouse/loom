@@ -41,6 +41,8 @@ from server.identity.app import past_reads
 from server.identity.app.request_scope import request_narrowed
 from server.identity.store import namespace_guides as repo
 from server.memory.app.provenance import writer_actor
+from server.memory.app.review_routes import refuse_non_person
+from server.memory.domain import review_policy
 
 # 072_namespace_guides.sql made the table: a build below it cannot erase a guide.
 _GUIDES_MIGRATION = 72  # tests/unit/test_namespace_guide.py ties it to the file
@@ -108,6 +110,7 @@ async def handle_namespace_guide_set(input: NamespaceGuideSetInput) -> Namespace
         # An end user's personal collection needs no guide, and only their user
         # erasure removes it.
         raise ValidationError("a personal collection (col-me-…) has no guide")
+    await refuse_non_person(input.org, input.namespace, text=review_policy.GUIDE_REVIEW_REQUIRED)
     if not _every_replica_erases_guides():
         raise OverloadedError(
             "not every replica serves namespace guides yet; retry once the rollout is done",

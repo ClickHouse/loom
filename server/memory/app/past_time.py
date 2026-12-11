@@ -1226,6 +1226,9 @@ class PastPage:
     # list would list follows the last one listed, or a key the page did not judge
     # follows the last one it may judge without listing. None when the list ended.
     position: KeyId | None
+    # What the keys the page covers whose head the history holds no row of answer
+    # (`heads_behind`): the coverage counts them.
+    behind: tuple[KeyAnswer, ...] = ()
 
     @property
     def more(self) -> bool:
@@ -1241,6 +1244,7 @@ class PastPage:
             for key, answer in self.answers.items()
             if key in listed or answer.gaps or answer.decision.date_not_stated
         ]
+        counted += self.behind
         return _coverage(
             instants, namespace, counted, history=self.history, window=self.window, counted=True
         )
@@ -1375,6 +1379,59 @@ async def _judged(
     return _Judged(answers, len(kept), fence, window, start)
 
 
+async def heads_behind(
+    query: store.ScopeQuery,
+    instants: Instants,
+    *,
+    window: Window | None,
+    started_s: int,
+    narrow: str,
+    after: KeyId | None = None,
+    up_to: KeyId | None = None,
+) -> tuple[KeyAnswer, ...]:
+    """What the keys of `query`'s scope whose head the history holds no row of answer,
+    each without a row: `pending`, as a read of that key answers (`head_verdict`), or
+    `not_retained` under a window that has passed. `after` and `up_to` bound the keys
+    to those one page covers.
+
+    A list and a search name their keys from the history, so neither names such a key.
+    Each counts these answers in its coverage, which then says that it may miss a key.
+    The erasure fence is read after the heads, and a key it drops is left out, as a key
+    that never existed. `narrow` says how the caller asks for less when the statement
+    passes a ceiling of one request."""
+    from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
+
+    with sequential_reads(), caller_shaped(narrow=narrow):
+        heads = await store.heads_behind(
+            query,
+            instants.record_ns,
+            scope=request_scope(),
+            after=after,
+            up_to=up_to,
+            since_s=started_s,
+            margin_s=LEDGER_CLOCK_MARGIN_S,
+        )
+    if not heads:
+        return ()
+    fence = await _fence(query.org, query.namespace, started_s)
+    now = utc_now()
+    answers = (
+        judge(
+            key,
+            [],
+            None,
+            head,
+            instants,
+            window=window,
+            fence=fence,
+            stated_dates_only=False,
+            now=now,
+        )
+        for key, head in heads.items()
+    )
+    return tuple(answer for answer in answers if not answer.dropped)
+
+
 async def read_scope(
     query: store.ScopeQuery,
     instants: Instants,
@@ -1414,6 +1471,10 @@ async def read_scope(
     is refused with a 503 the caller retries, since nothing else ends a request while
     erasures keep landing in the org.
 
+    The keys are named from the history, so a key whose head the history holds no row
+    of is on no page. One more statement reads those heads over the keys the page
+    covers (`heads_behind`), and the page counts each as `pending`.
+
     Under the Postgres authority the page first waits at the barrier a read by key waits
     at (`_admit`), so a key whose write answered a moment ago is named. The statements
     run under the ceilings of a caller-shaped read: a scope that passes one is refused,
@@ -1423,7 +1484,16 @@ async def read_scope(
     for _ in range(_PAGE_READINGS_MAX):
         answer = await _under_one_fence(page, after, limit, lists)
         if answer is not None:
-            return answer
+            behind = await heads_behind(
+                query,
+                instants,
+                window=answer.window,
+                started_s=page.started_s,
+                narrow=_NARROW_LIST,
+                after=after,
+                up_to=answer.position,
+            )
+            return replace(answer, behind=behind)
     raise BackendUnavailableError(
         f"the erasure ledger changed during each of {_PAGE_READINGS_MAX} readings of the "
         "page; retry shortly",

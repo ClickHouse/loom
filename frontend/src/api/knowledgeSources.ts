@@ -8,6 +8,7 @@ import type {
   KnowledgeSourceCheckResult,
   KnowledgeSourceDetail,
   KnowledgeSourceList,
+  KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
   KnowledgeSourceRemoveResult,
   KnowledgeSourceRotateResult,
@@ -63,6 +64,12 @@ export function updateKnowledgeSource(
   opts: RequestOpts = {},
 ): Promise<KnowledgeSourceUpdateResult> {
   return post("/v1/knowledge.source.update", { ...changes, org: id.org, namespace: id.namespace, name }, opts.signal);
+}
+
+/** Pause or resume a worker source: `paused` is the one change the request names, since
+ *  the server refuses it beside any other. */
+export function pauseSource(id: Ns, name: string, paused: boolean): Promise<KnowledgeSourcePauseResult> {
+  return post("/v1/knowledge.source.update", { org: id.org, namespace: id.namespace, name, paused });
 }
 
 export async function listKnowledgeSources(id: Ns, opts: RequestOpts = {}): Promise<KnowledgeSourceList> {

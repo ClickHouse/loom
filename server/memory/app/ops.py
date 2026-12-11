@@ -77,7 +77,7 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
             org=input.org,
             namespace=input.namespace,
             agent=input.agent or "*",
-            user_id=input.user_id or "-",
+            user_id=input.user_id,
             session_id="-",
         )
         row = await memory_repo.get_by_key(

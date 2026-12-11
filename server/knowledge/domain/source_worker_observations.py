@@ -7,18 +7,26 @@ listing, so it counts only when the listing was the whole source: a `full` turn 
 `listed` source whose commit declares the listing `complete`, without an error, and
 counts at least one listed document. A timeout, a partial listing and an empty listing
 retire nothing.
+
+A whole listing that lacks a large share of the source's copies is more often a broken
+upstream, a moved root or a narrowed permission than that many deletions, so a turn
+whose absent total is over a share of the copies retires none of them
+(`absent_over_share`) until a person accepts the loss.
 """
 
 from __future__ import annotations
 
 import base64
 import binascii
+import math
 import unicodedata
 import zlib
 
 # The kind of observation that is an inference from a listing, not the upstream's own
 # answer about one document.
 ABSENT = "absent"
+# A source of fewer copies is not held: one removal is already a large share of it.
+ABSENT_GUARD_MIN_COPIES = 20  # not a setting: the floor of the share rule
 
 MAX_TITLE_CHARS = 512  # not a setting: the put op's wire contract
 # The longest payload a put parses: twice the text a copy may have, so a text over that
@@ -63,6 +71,18 @@ def absent_refusal(
     if listed <= 0:
         return "observations: `absent` is accepted only when `counts.listed` is above 0"
     return ""
+
+
+def absent_over_share(total: int, *, copies: int, share_max: float) -> bool:
+    """Whether a turn that finds `total` documents absent loses more of a source of
+    `copies` copies than the share `share_max` allows. A total at exactly the share is
+    inside it, a source under ABSENT_GUARD_MIN_COPIES copies is never over, and a share
+    of 1 allows any total."""
+    if share_max >= 1 or copies < ABSENT_GUARD_MIN_COPIES:
+        return False
+    # The product of a share and a count can fall just under the whole number it means
+    # (0.29 * 100): the margin keeps a total at the share inside it.
+    return total > math.floor(share_max * copies + 1e-9)
 
 
 def inflate(payload: str, encoding: str, *, limit: int) -> str:
@@ -114,6 +134,7 @@ def clean_title(title: str) -> str:
 
 __all__ = [
     "ABSENT",
+    "ABSENT_GUARD_MIN_COPIES",
     "MAX_PAYLOAD_CHARS",
     "MAX_STORED_PAGE_BYTES",
     "MAX_TAGS",
@@ -123,6 +144,7 @@ __all__ = [
     "RESERVED_TAG_PREFIXES",
     "PayloadRefused",
     "PayloadTooLarge",
+    "absent_over_share",
     "absent_refusal",
     "clean_title",
     "inflate",

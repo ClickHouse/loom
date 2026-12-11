@@ -7,7 +7,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from server.memory.api.models_common import _Identity
+from server.memory.api.models_common import IdentityName, _Identity
 
 
 class MemoryConsolidateInput(_Identity):
@@ -192,7 +192,7 @@ class ConsolidationsListInput(_Identity):
     optional — runs aggregate across them when omitted."""
 
     agent: str = "-"
-    user_id: str = "-"
+    user_id: IdentityName = "-"
     # At most this many runs returned, newest first.
     limit: int = Field(default=50, ge=1, le=500)
 
@@ -232,7 +232,7 @@ class MemoryAgentsListInput(_Identity):
     which agents exist."""
 
     agent: str = "-"
-    user_id: str = "-"
+    user_id: IdentityName = "-"
 
 
 class MemoryAgentsListOutput(BaseModel):
@@ -246,7 +246,7 @@ class MemoryHealthInput(_Identity):
     sentinels — the report aggregates across them."""
 
     agent: str = "-"
-    user_id: str = "-"
+    user_id: IdentityName = "-"
     # A live row with no recall credit and no agent read in this many days is silent;
     # `silent_older` also needs the row to be older than this.
     silent_after_days: int = Field(default=30, ge=1, le=3650)

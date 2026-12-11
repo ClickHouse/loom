@@ -368,6 +368,71 @@ def test_sync_now_prints_the_start(
     assert _run(SYNC_NOW) == 0 and sent[-1]["full"] is False
 
 
+def test_sync_now_accept_absent_sends_a_full_acceptance(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--accept-absent` sends no acceptance or one that is not a full
+    request, when a call without the flag sends the field, when an accepted loss is
+    answered with the sentence that the copies are kept, when the sentence of an
+    accepted request tells a source worker's registration of a retirement, when a
+    server that did not read the field is not named, or when a source that keeps no
+    copies is told of a retirement."""
+    kept = {"name": "decks", "enabled": True, "copies": "kept"}
+    sent = _answers(monkeypatch, 200, kept)
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    assert (sent[-1]["full"], sent[-1]["accept_absent"]) == (True, True)
+    printed = capsys.readouterr()
+    assert printed.err == ""
+    # `kept` is the answer of an assigned source and of a registration alike.
+    assert printed.out.splitlines()[3:] == [
+        "An assigned source's next full turn retires every copy its listing no longer "
+        "names; a source worker's registration keeps its copies."
+    ]
+    assert _run(SYNC_NOW) == 0 and "accept_absent" not in sent[-1]
+    assert capsys.readouterr().out.splitlines()[3:] == ["Stored copies are kept."]
+    _answers(monkeypatch, 200, kept | {"ignored_args": ["accept_absent"]})
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    printed = capsys.readouterr()
+    # A server that did not read the field accepted nothing: its own sentence stands.
+    assert printed.out.splitlines()[3:] == ["Stored copies are kept."]
+    assert printed.err.strip() == (
+        "The server that answered holds no retirement: --accept-absent was not read, and "
+        "the request is a full sync."
+    )
+    # A source the sync worker reads answers no `copies` word and holds no retirement.
+    _answers(monkeypatch, 200, {"name": "decks", "enabled": True})
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    assert capsys.readouterr().out.splitlines()[3:] == []
+
+
+def test_list_names_each_held_retirement_on_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a source whose turn held a retirement is not named with its two
+    counts and the command that accepts it, when a source that holds none or an answer
+    without the fields is named, or when stdout is no longer the op's answer."""
+    held = {"name": "wiki notes", "sync": {"status": "ok", "absent_held": 500, "copies": 1000}}
+    fine = {"name": "decks", "sync": {"status": "ok", "absent_held": 0, "copies": 0}}
+    answer = {"sources": [held, fine, {"name": "older", "sync": {"status": "ok"}}]}
+    _answers(monkeypatch, 200, answer)
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    line = (
+        "HELD wiki notes: 500 of 1000 documents are no longer listed and were not retired. "
+        "Check the source, then accept the loss: loom knowledge source sync-now "
+        "--namespace 'team docs' --name 'wiki notes' --accept-absent"
+    )
+    assert printed.err.splitlines() == [line]
+    # The command prints the op's answer as JSON: the mark of private source text is
+    # in that answer, and no line of the commands that word theirs is added to it.
+    _answers(monkeypatch, 200, answer | {"mirrored": True})
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer | {"mirrored": True}
+    assert printed.err.splitlines() == [line]
+
+
 def test_sync_now_against_a_server_without_the_field_prints_the_next_pass(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

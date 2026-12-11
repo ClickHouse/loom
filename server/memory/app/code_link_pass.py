@@ -39,6 +39,9 @@ class PassResult:
     suggested: int = 0
     # memories whose text was brought up to a rename their links followed
     renamed: int = 0
+    # revisions the namespace's review rule refused: the text stays, and nothing of it
+    # is left due
+    review_required: int = 0
     # ranges that changed too many files to read whole for a definition renamed as it
     # moved: it is looked for in the files that hold its lines
     wide_ranges: int = 0
@@ -54,6 +57,7 @@ class PassResult:
             "rechecked": self.rechecked,
             "suggested": self.suggested,
             "renamed": self.renamed,
+            "review_required": self.review_required,
             "wide_ranges": self.wide_ranges,
             "skipped": self.skipped[:5],
             "errors": len(self.errors),

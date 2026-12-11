@@ -30,7 +30,9 @@ RUN = frozenset(
 # revision a report was resolved with, waits, the ids of its correction's attempts with
 # the hash of each plan, and over MCP the session's id and the run a read was filed
 # under. The two-source case adds the names of the collections a run created, the ids of
-# its two runs and each document revision.
+# its two runs and each document revision. The dispute case loads no document and adds
+# the versions and hashes of its definitions, the promotion, the ids of its two runs
+# and the actor an allow is recorded under.
 VOLATILE = {
     "correction": RUN
     | {
@@ -50,15 +52,25 @@ VOLATILE = {
         "filed_under",
     },
     "two-source": RUN | {"collections", "run_id", "revision"},
+    "dispute": (RUN - {"doc_id"})
+    | {"version", "sha256", "run_id", "promotion_event", "allowed_by"},
 }
 # A list of names or ids, compared by its length.
 COUNTED = frozenset({"promotion_events", "collections", "correction_ids"})
 # The file under the fixture folder that holds each case's expected result.
-EXPECTED = {"correction": "expected.json", "two-source": "two-source/expected.json"}
-# The files that hold what a flag adds to a case's expected result, by case.
-OVERLAYS: dict[str, tuple[str, ...]] = {
-    "correction": ("stage-mcp-run/expected.json",),
-    "two-source": (),
+EXPECTED = {
+    "correction": "expected.json",
+    "two-source": "two-source/expected.json",
+    "dispute": "dispute/expected.json",
+}
+# The file that holds what a flag adds to a case's expected result, by case and flag.
+OVERLAYS: dict[str, dict[str, str]] = {
+    "correction": {
+        "--transport mcp": "stage-mcp-run/expected.json",
+        "--stage stewardship": "stage-stewardship/expected.json",
+    },
+    "two-source": {},
+    "dispute": {},
 }
 
 

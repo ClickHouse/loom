@@ -63,7 +63,7 @@ class _World:
         self.source = source
         self.sources: dict[str, dict[str, Any]] = {"warehouse": self.registration()}
         self.memory: dict[tuple[str, str], Head] = {("-", KEY): Head(content_sha256=SHA, version=7)}
-        self.documents: dict[str, tuple[int, str, str]] = {URI: (3, SHA, "-")}
+        self.documents: dict[str, tuple[int, str, str, int]] = {URI: (3, SHA, "-", 1)}
         self.fleet = app.SCHEMA_CHECKS_MIGRATION
         self.busy = False
         self.erasure = False
@@ -245,7 +245,7 @@ class _World:
 
     async def document_heads(
         self, org: str, ns: str, uris: list[str]
-    ) -> dict[str, tuple[int, str, str]]:
+    ) -> dict[str, tuple[int, str, str, int]]:
         self.calls.append("head")
         return {u: self.documents[u] for u in uris if u in self.documents}
 
@@ -349,7 +349,7 @@ async def test_a_run_of_an_out_of_date_definition_is_409_and_writes_nothing(
     assert refused.value.extra == {"current_sha256": ""}
     world.define("deleted")
     world.define("wiki://hers", kind="document")
-    world.documents["wiki://hers"] = (3, SHA, "u1")
+    world.documents["wiki://hers"] = (3, SHA, "u1", 1)
     for key, kind in (("deleted", "memory"), ("wiki://hers", "document")):
         with pytest.raises(PreconditionFailedError) as refused:
             await _run(key, kind)

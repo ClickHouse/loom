@@ -29,7 +29,7 @@ from loom_source_worker._startup import read_token
 from loom_source_worker.loom_client import HttpLoom
 from loom_source_worker.readers.sitemap import SitemapSite
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
-from loom_source_worker.sync import SyncLimits
+from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_main import serve
 from loom_source_worker.sync_types import Listed, Page, SourceReader, SyncDocument
@@ -198,6 +198,130 @@ async def test_a_service_workers_documents_reach_a_shared_namespace(
         assert (sync["status"], sync["documents_seen"]) == ("ok", 1)
         assert (sync["changed"], sync["removed"]) == (1, 1)
         assert set(hits()) == {"harbour"}
+    finally:
+        await loom.aclose()
+
+
+async def _until_listed(loom: HttpLoom, backend: ServiceBackend) -> TurnReport:
+    """The source's turns, one after another, until one completes its listing: that
+    turn's report. A turn the server paced is followed after the wait it asked."""
+    for _ in range(12):
+        report = await run_turn(
+            loom,
+            backend,
+            readers=backend.readers,
+            digests=backend.digests,
+            limits=SyncLimits(),
+            now=asyncio.get_running_loop().time,
+        )
+        assert (report.outcome, report.error) == ("done", ""), report
+        if report.listing == "complete":
+            return report
+        await asyncio.sleep(report.retry_after_s)
+    raise AssertionError("no turn completed the listing")
+
+
+async def test_a_listing_that_loses_half_its_items_retires_nothing_until_accepted(
+    control_plane_url: str,
+    mint_test_token: Any,
+    worker_source_org: Any,
+    tmp_path: Path,
+) -> None:
+    """Fails when a turn whose complete listing lacks 50 of the source's 100 copies
+    retires one of them before the subject that assigned the source accepts the loss,
+    when the held source stops uploading, loses its `ok` status or is not shown as
+    held, when a writer who did not assign the source accepts, when a later full turn
+    retires without an acceptance, or when the accepted turn retires anything but the
+    50 documents the listing lacks."""
+    base = control_plane_url
+    org = worker_source_org(unique_org("service-held"))
+    pages = {
+        f"page-{n:03d}": f"# Ledger {n:03d}\n\nEntry {n:03d} of the tally." for n in range(100)
+    }
+    kept, lost = sorted(pages)[:50], sorted(pages)[50:]
+    profile = parse_profile(json.dumps({"reader": "pages", "pages": pages}).encode())
+    built: list[_Site] = []
+
+    def reader(held: Profile) -> _Site:
+        built.append(_Site(held))
+        return built[-1]
+
+    backend = ServiceBackend([profile], {"pages": reader})
+    registrant = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+    source = {"org": org, "namespace": DOCS, "name": NAME}
+    made = _post(
+        base,
+        registrant,
+        "knowledge.source.worker_assign",
+        {
+            **source,
+            "worker_subject": SERVICE,
+            "reader": "pages",
+            "ref": "docs",
+            "generation": 1,
+            "profile_digest": profile.digest,
+            "selection": "listed",
+            "items": [{"id": "site"}],
+        },
+    )
+    assert made.status_code == 200 and made.json()["created"], made.text[:300]
+    token = tmp_path / "loom-token"
+    token.write_text(mint_test_token(org=org, namespaces=[DOCS], roles=["writer"], subject=SERVICE))
+    token.chmod(0o400)
+    loom = HttpLoom(origin=base, org=org, token=partial(read_token, token))
+    viewer = mint_test_token(org=org, namespaces=[DOCS], roles=["viewer"], subject="vera")
+    writer = mint_test_token(org=org, namespaces=[DOCS], roles=["writer"], subject="wes")
+
+    def shown() -> dict[str, Any]:
+        listed = _post(base, viewer, "knowledge.source.list", {"org": org, "namespace": DOCS})
+        assert listed.status_code == 200, listed.text[:300]
+        (entry,) = listed.json()["sources"]
+        return dict(entry["sync"], uri_prefix=entry["uri_prefix"])
+
+    def copies() -> list[str]:
+        """The page ids of the source's live copies, as a reader of the namespace lists them."""
+        scope = {"org": org, "namespace": DOCS, "uri_prefix": [shown()["uri_prefix"]], "limit": 500}
+        listed = _post(base, viewer, "knowledge.list", scope)
+        assert listed.status_code == 200, listed.text[:300]
+        return sorted(row["source_link"].rsplit("/", 1)[1] for row in listed.json()["rows"])
+
+    def asks(token: str, **request: Any) -> httpx.Response:
+        return _post(base, token, "knowledge.source.sync_now", {**source, **request})
+
+    try:
+        first = await _until_listed(loom, backend)
+        assert first.counts["absent"] == 0 and copies() == sorted(pages)
+        verified = shown()["verified_at"]
+
+        # The site loses half of its pages and edits one it keeps.
+        (site,) = built
+        site.pages = {page: pages[page] for page in kept}
+        site.pages[kept[0]] += "\n\nCarried forward."
+        assert asks(writer, full=True).status_code == 200
+        held = await _until_listed(loom, backend)
+        assert (held.counts["absent"], held.counts["uploaded"], held.retired) == (50, 1, 0)
+        assert copies() == sorted(pages)
+        sync = shown()
+        assert (sync["status"], sync["reason"], sync["changed"]) == ("ok", "", 1)
+        assert (sync["absent_held"], sync["copies"], sync["removed"]) == (50, 100, 0)
+        assert sync["verified_at"] >= verified and sync["last_full_at"] == sync["verified_at"]
+
+        # Only the subject that assigned the source accepts; another full turn holds again.
+        refused = asks(writer, accept_absent=True)
+        assert refused.status_code == 403, refused.text[:300]
+        assert refused.json()["detail"]["code"] == "SOURCE_MANAGED_BY_REGISTRANT"
+        assert asks(writer, full=True).status_code == 200
+        again = await _until_listed(loom, backend)
+        assert (again.counts["absent"], again.retired) == (50, 0)
+        assert copies() == sorted(pages) and shown()["absent_held"] == 50
+
+        assert asks(registrant, accept_absent=True).status_code == 200
+        accepted = await _until_listed(loom, backend)
+        assert (accepted.counts["absent"], accepted.retired) == (50, 50)
+        assert copies() == kept and set(copies()).isdisjoint(lost)
+        sync = shown()
+        assert (sync["status"], sync["requested_at"]) == ("ok", "")
+        assert (sync["absent_held"], sync["copies"], sync["removed"]) == (0, 0, 50)
     finally:
         await loom.aclose()
 

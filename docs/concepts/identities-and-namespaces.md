@@ -404,9 +404,9 @@ A `definition` is promoted only:
   without it (422 `VALIDATION_FAILED`), and with 409 `PRECONDITION_FAILED` when the text
   no longer has it.
 - With a value that is a JSON object holding a non-empty string `term` and, optionally,
-  a list of string `aliases`; else 422 `VALIDATION_FAILED`. Its `applies_to` (the team
-  or product it is for) is part of the approved text and no condition: declaring or
-  changing it is an edit, which needs a new promotion.
+  a list of string `aliases`; else 422 `VALIDATION_FAILED`. Its `applies_to` (the team,
+  product or period it is for, and the reason) is part of the approved text and no
+  condition: declaring or changing it is an edit, which needs a new promotion.
 - Not labelled `medium` and not reading as `medium` or `high` (422
   `SENSITIVE_DEFINITION_REFUSED`; a `high` label answers
   `HIGH_SENSITIVITY_PROMOTION_REFUSED` first, as for any row).
@@ -416,7 +416,7 @@ A `definition` is promoted only:
   `DEFINITION_NAME_TAKEN`, naming the keys and the names), names compared folded: format
   characters dropped, NFKC, whitespace collapsed, case-folded, then NFKC again. A
   declared `applies_to` changes none of this: one definition of a name is shared, and a
-  second for another team or product stays an unshared row.
+  second for another team, product or period stays an unshared row.
 
 One namespace's definition promotions, with their ceiling and name checks, and its
 definition demotes run one at a time, the last to run deciding whether the definition is
@@ -486,20 +486,41 @@ declares, so a second team's definition stays a row saved for the whole namespac
 its declared `applies_to`. A search that serves the governed one carries the other with
 it ([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
 
-A definition says which team or product it is for in its value's `applies_to`: an object
-of `team`, `product` or both, each a string of at most 64 characters. A claim's
-`applies_to` carries the declared keys with their values as written, trimmed. It is empty
-when the definition declares none, and when its `applies_to` is anything else: with
-another key, a value that is no string or a longer value, the whole object declares
-nothing, so a misspelled key separates no definitions. A blank value declares nothing for
-its key only, and the other key still counts. Two claims are separated when both declare
-`team`, or both declare `product`, with values that differ once folded as names are (case
-and spacing make no difference). A scope on one side only, and `team` on one side with
-`product` on the other, separate nothing.
+A definition says what it is for in its value's `applies_to`, an object of up to five
+keys, each a string:
+
+| Key                              | Holds                                                                                                                                                                | Longest        |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `team`, `product`                | A name.                                                                                                                                                              | 64 characters  |
+| `effective_from`, `effective_to` | The first and the last day of the period the definition applies in, each written `YYYY-MM-DD`. Both days are in the period, and a key left out leaves that end open. | 64 characters  |
+| `note`                           | The reviewer's reason. It is served and tells no two definitions apart.                                                                                              | 500 characters |
+
+A claim's `applies_to` carries the declared keys in that order with their values as
+written, trimmed. A blank value declares nothing for its key only, and the other keys
+still count; an empty object declares nothing.
+
+Two claims are separated when both declare `team`, or both declare `product`, with values
+that differ once folded as names are (case and spacing make no difference), or when both
+declare a period and the two periods share no day: one claim's `effective_to` is before
+the other's `effective_from`. A period that ends on the day another starts shares that
+day with it. An open end reaches every day on its side, so a period with only an
+`effective_to` and one with only a later `effective_from` are apart. A scope or a period
+on one side only, and `team` on one side with `product` on the other, separate nothing.
+
+A declared scope is not valid when `applies_to` is not an object, or holds another key, a
+value that is no string, a value longer than its bound, a date that is not a calendar day
+written `YYYY-MM-DD`, or an `effective_to` before its `effective_from`. A write stores
+such a scope as any value, and the read reports it: the claim's `applies_to_invalid` is
+true and its `applies_to` is empty. The whole object then declares nothing, its team and
+product included, so a misspelled key separates no definitions and the dispute stays
+open. The read judges the value `memory.get` serves. Where ClickHouse holds the
+definition, a string the stored value reads as a date is served in a normal form
+(`2025-1-1` as `2025-01-01`, `2025-02-30` as `2025-03-02`, a date with spaces around it
+with a time of day), so write each date as exactly the ten characters of `YYYY-MM-DD`.
 
 A dispute's `state` is `alternatives` when every two of its claims whose texts differ are
-separated: the definitions are for different teams or products, and a caller asks which
-applies. It is `allowed` when every such pair is separated or covered by a decision that
+separated: the definitions are for different teams, products or periods, and a caller
+asks which applies. It is `allowed` when every such pair is separated or covered by a decision that
 both apply, at least one of them by a decision: an admin recorded that the definitions
 differ on purpose, and a caller shows both. It is `confirmed` when every such pair is
 separated, covered by a decision that both apply or covered by a confirmation that the
@@ -541,7 +562,18 @@ or `allowed` when they are meant to differ. A dispute is settled with one of fou
   with `copy_rule:` or `correction:`: `memory.set` refuses both from a caller (422). This is an edit: a
   governed definition lapses (`changed`) until an admin promotes the edited text with its
   hash. The name keeps one shared definition, and promoting a second is refused (409
-  `DEFINITION_NAME_TAKEN`).
+  `DEFINITION_NAME_TAKEN`). A person's attestation of the definition reads `stale`, and
+  a decision recorded on the text before the edit (that both apply, or that the two
+  disagree) counts no longer. From the command line it is two calls:
+
+  ```console
+  $ loom call memory.get agent=- memory_key=definition/active-user
+  $ loom call memory.set --data @definition.json
+  ```
+
+  The first prints the value, the fields to keep and `content_sha256`. The file of the
+  second holds `agent: "-"`, the key, the whole value with its new `applies_to`, those
+  fields, and that hash as `if_match_sha256`.
 
 - **An edit** of one definition to say what the other says: `memory.set` on its key, or
   `memory.update_by_id`. An edited definition that was governed lapses (`changed`) until
@@ -587,8 +619,9 @@ most a compared definition's names hold, is refused (422 `VALIDATION_FAILED`). A
 narrowed to a user or a session is refused, since these definitions belong to the whole
 namespace. The dashboard's Review queue shows the answer above the shared definitions on
 its **Definitions** tab: the names that need review first, each definition with what it
-applies to, a dialog in which a writer declares the team and the product, and, for an
-admin, **Allow both** on a name whose two definitions disagree.
+applies to and the reason given, or **Scope not valid** for a scope the read does not
+accept, a dialog in which a writer declares the team, the product, the period and the
+reason, and, for an admin, **Allow both** on a name whose two definitions disagree.
 
 ### Governed definitions in search
 

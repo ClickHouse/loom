@@ -45,7 +45,7 @@ describe("ThreadReplayDialog", () => {
     render(
       <ThreadReplayDialog identity={identity} thread={{ thread_id: "t-1", namespace: "ns" }} onClose={() => {}} />,
     );
-    expect(await screen.findByText("Loading thread", {}, { timeout: 2000 })).toBeInTheDocument();
+    expect(await screen.findByText("Loading thread")).toBeInTheDocument();
     expect(screen.queryByText("Loading…")).toBeNull();
   });
 
@@ -71,9 +71,9 @@ describe("ThreadReplayDialog", () => {
     render(
       <ThreadReplayDialog identity={identity} thread={{ thread_id: "t-1", namespace: "ns" }} onClose={() => {}} />,
     );
-    expect(await screen.findByText("Couldn't load the thread", {}, { timeout: 2000 })).toBeInTheDocument();
+    expect(await screen.findByText("Couldn't load the thread")).toBeInTheDocument();
     screen.getByRole("button", { name: "Retry" }).click();
-    expect(await screen.findByText("plan the fix", {}, { timeout: 2000 })).toBeInTheDocument();
+    expect(await screen.findByText("plan the fix")).toBeInTheDocument();
     expect(screen.queryByText("Couldn't load the thread")).toBeNull();
   });
 
@@ -83,7 +83,7 @@ describe("ThreadReplayDialog", () => {
     render(
       <ThreadReplayDialog identity={identity} thread={{ thread_id: "t-1", namespace: "ns" }} onClose={() => {}} />,
     );
-    const more = await screen.findByRole("button", { name: /^Load more/ }, { timeout: 2000 });
+    const more = await screen.findByRole("button", { name: /^Load more/ });
     more.focus();
     more.click();
     await waitFor(() => expect(screen.queryByRole("button", { name: /^Load more/ })).toBeNull());

@@ -10,11 +10,13 @@ unit suite shadows the `.env` loader and the token seeding here
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 
 from tests import _shards
 
@@ -74,6 +76,13 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         if item.path.is_relative_to(integration):
             item.add_marker(skip)
+
+
+@pytest_asyncio.fixture(scope="session")
+async def _shared_loop() -> asyncio.AbstractEventLoop:
+    """The event loop the tests share: pyproject.toml runs every async test and fixture
+    on the session's loop unless it asks for a loop of its own."""
+    return asyncio.get_running_loop()
 
 
 @pytest.fixture(scope="session", autouse=True)
