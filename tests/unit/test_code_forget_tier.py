@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -23,11 +24,13 @@ from server.code.domain.index import tier_health
 from server.core import org_registry, pg
 from server.settings import settings
 from server.workers import status_store
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 from tests.unit.test_code_tier_metrics import _Cfg, _failing
 
 # The registry's point read, which conftest's `org_registry_unread` replaces.
 _READ_ROW = org_registry._read_row
+# The real worker-status read, which the `run` fixture replaces.
+_SUPERVISOR_PASSES = status_store.supervisor_passes
 
 
 @pytest.fixture(autouse=True)
@@ -119,15 +122,14 @@ def run(monkeypatch: pytest.MonkeyPatch) -> _Run:
         seen.log.append(f"being_erased {ns}")
         return (org, ns) in seen.erased
 
-    async def _rows(**kwargs: Any) -> list[dict[str, Any]]:
-        assert kwargs.get("strict") is True
-        return seen.worker_rows
+    async def _passes(worker: str) -> list[dict[str, Any]]:
+        return [r for r in seen.worker_rows if r["worker"] == worker]
 
     monkeypatch.setattr(code_scip, "connect_declared", _connect)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     monkeypatch.setattr(entry_lock_mod, "entry_lock", _lock)
     monkeypatch.setattr(erasing, "being_erased", _erased)
-    monkeypatch.setattr(status_store, "latest_rows", _rows)
+    monkeypatch.setattr(status_store, "supervisor_passes", _passes)
     return seen
 
 
@@ -150,15 +152,14 @@ def _ago(seconds: float) -> str:
     return (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
 
 
-def _worker_row(worker: str, seconds_ago: float, **row: Any) -> dict[str, Any]:
+def _worker_row(worker: str, seconds_ago: float) -> dict[str, Any]:
+    """A `status_store.supervisor_passes` row of `worker`, which the fake filters on."""
     return {
         "worker": worker,
         "instance_label": "workers-0",
-        "trigger": "interval",
-        "pass_finished": _ago(seconds_ago),
+        "finished": _ago(seconds_ago),
         "interval_s": 600.0,
         "deadline_s": 1800.0,
-        **row,
     }
 
 
@@ -237,6 +238,43 @@ async def test_forget_tier_with_org_and_namespace_drops_only_that_entry(
     assert sorted((o, n) for o, n, _ in store.writes) == [("o1", "a"), ("o1", "b"), ("o2", "a")]
 
 
+@pytest.mark.asyncio
+async def test_forget_tier_touches_only_configured_entries(
+    monkeypatch: pytest.MonkeyPatch, run: _Run
+) -> None:
+    store = _TierStore()
+    cfgs = [_Cfg("o1", "a"), _Cfg("o2", "a"), _Cfg("o2", "b")]
+    for c in cfgs:
+        store.put(c.org, c.namespace, _failing("disk", tier="go"))
+    store.put("o3", "gone", _failing("disk", tier="go"))  # a removed entry's record
+    gone = store.value("o3", "gone", "go")
+    _over(monkeypatch, cfgs, store)
+
+    assert await _forget_tier(_args("go", namespace="a")) == 0
+    assert run.declared["org_free"].kind == "write"
+    assert sorted((o, n) for o, n, _ in store.writes) == [("o1", "a"), ("o2", "a")]
+
+    assert await _forget_tier(_args("go")) == 0
+    assert store.value("o3", "gone", "go") == gone
+    assert ("o3", "gone") not in run.locked
+
+
+@pytest.mark.asyncio
+async def test_forget_tier_refuses_an_unconfigured_entry_before_declaring_its_org(
+    monkeypatch: pytest.MonkeyPatch, run: _Run, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _TierStore()
+    store.put("o1", "a", _failing("disk", tier="go"))
+    _over(monkeypatch, [_Cfg("o1", "a")], store)
+
+    assert await _forget_tier(_args("go", org="typo")) == 2
+    assert await _forget_tier(_args("go", org="o1", namespace="typo")) == 2
+    assert await _forget_tier(_args("go", namespace="typo")) == 2
+    assert run.declared == {}  # no org declared, so a `recording` cell records none
+    assert "no configured entry" in capsys.readouterr().err
+    assert store.writes == [] and store.record_reads == 0
+
+
 def _registry_rows(monkeypatch: pytest.MonkeyPatch, states: dict[str, str | None]) -> list[str]:
     """`pg.fetchrow` answering the registry's point read (`_ROW`) for each org; the orgs
     asked, in order."""
@@ -274,8 +312,9 @@ async def test_forget_tier_skips_what_a_pass_skips(
     assert [(o, n) for o, n, _ in store.writes] == [("o1", "a")]
     assert sorted(asked) == ["o1", "o2", "o3"]  # one point read per org, not per entry
     err = capsys.readouterr().err
-    assert "o2 d: org not taking work" in err and "o3 e: org not taking work" in err
-    assert "o1 b: being erased" in err and "o1 c: entry lock held" in err
+    assert "o2 d: skipped: org not taking work" in err
+    assert "o3 e: skipped: org not taking work" in err
+    assert "o1 b: skipped: being erased" in err and "o1 c: skipped: entry lock held" in err
 
 
 @pytest.mark.asyncio
@@ -369,7 +408,7 @@ async def test_forget_tier_survives_an_unusable_lock_dir(
     _over(monkeypatch, cfgs, store)
     monkeypatch.setattr(code_scip, "connect_declared", _no_connect)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
-    monkeypatch.setattr(status_store, "latest_rows", _no_rows)
+    monkeypatch.setattr(status_store, "supervisor_passes", _no_rows)
     monkeypatch.setattr(erasing, "being_erased", _not_erased)
     # a lock dir under a regular file: makedirs fails whatever the test's uid
     (tmp_path / "file").write_text("")
@@ -387,7 +426,7 @@ async def _no_connect(ch: Any, **kwargs: Any) -> None:
     return None
 
 
-async def _no_rows(**kwargs: Any) -> list[dict[str, Any]]:
+async def _no_rows(worker: str) -> list[dict[str, Any]]:
     return []
 
 
@@ -415,21 +454,48 @@ async def test_forget_tier_refuses_while_the_tiers_worker_passed_recently(
     assert len(store.writes) == 1
 
 
+def _status_rows(*rows: tuple[str, str, int]) -> str:
+    """An insert of finished worker_status passes: (worker, trigger, seconds ago), each on
+    the workers pod's instance label, with the code_ingest worker's interval and deadline
+    on a supervisor row and none on a manual one, as `record_manual_pass` writes it."""
+    values = ", ".join(
+        f"('{w}', '{t}', {ago}, {0 if t == 'manual' else 120}, {0 if t == 'manual' else 900})"
+        for w, t, ago in rows
+    )
+    return (
+        "INSERT INTO loom.worker_status (pass_id, worker, instance_label, pass_started, "
+        "pass_finished, status, trigger, interval_s, deadline_s, version) "
+        "SELECT generateUUIDv4(), w, 'workers-0', now64(3) - toIntervalSecond(a + 5), "
+        "now64(3) - toIntervalSecond(a), 'ok', t, i, d, toUInt64(1e9) - a "
+        f"FROM values('w String, t String, a UInt32, i Float32, d Float32', {values})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 @pytest.mark.asyncio
-async def test_forget_tier_ignores_manual_rows(monkeypatch: pytest.MonkeyPatch, run: _Run) -> None:
+async def test_forget_tier_reads_supervisor_passes_past_a_newer_manual_one(
+    monkeypatch: pytest.MonkeyPatch, run: _Run, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A manual pass in the workers pod carries its instance label: a supervisor pass
+    before it still refuses, and a manual pass alone does not."""
     store = _TierStore()
     store.put("o1", "a", _failing("disk", tier="ingest"))
     store.put("o1", "a", _failing("disk", tier="clang"))
     _over(monkeypatch, [_Cfg("o1", "a")], store)
-    # as `loom code backfill` and `loom code scip-delta` write them
-    manual = {"trigger": "manual", "interval_s": 0.0, "deadline_s": 0.0}
-    run.worker_rows = [
-        _worker_row("code_ingest", 60, **manual),
-        _worker_row("code_scip_delta", 60, **manual),
-    ]
-    assert await _forget_tier(_args("ingest")) == 0
+    ch = LocalCH(
+        ddl("worker_status"),
+        # a backfill after the supervisor's pass; a scip-delta run by hand
+        _status_rows(("code_ingest", "interval", 120), ("code_ingest", "manual", 30)),
+        _status_rows(("code_scip_delta", "manual", 60)),
+    )
+    monkeypatch.setattr(
+        status_store, "supervisor_passes", functools.partial(_SUPERVISOR_PASSES, ch=ch)
+    )
+
+    assert await _forget_tier(_args("ingest")) == FORGET_TIER_WORKER_RUNS_EXIT
+    assert "code_ingest passed at" in capsys.readouterr().err
     assert await _forget_tier(_args("clang")) == 0
-    assert len(store.writes) == 2
+    assert store.writes == [("o1", "a", "tier_health:clang")]
 
 
 @pytest.mark.asyncio
@@ -440,10 +506,10 @@ async def test_forget_tier_refuses_when_worker_state_is_unreadable(
     store.put("o1", "a", _failing("disk", tier="go"))
     _over(monkeypatch, [_Cfg("o1", "a")], store)
 
-    async def _unread(**kwargs: Any) -> list[dict[str, Any]]:
+    async def _unread(worker: str) -> list[dict[str, Any]]:
         raise ConnectionError("no answer")
 
-    monkeypatch.setattr(status_store, "latest_rows", _unread)
+    monkeypatch.setattr(status_store, "supervisor_passes", _unread)
     assert await _forget_tier(_args("go")) == 1
     assert "worker state not read" in capsys.readouterr().err
     assert store.writes == []
@@ -493,7 +559,7 @@ async def test_forget_tier_under_lite(
     assert await _forget_tier(_args("fetch")) == 0
     assert store.value("o1", "a", "fetch") == ("", "not run")
     assert asked == []
-    # #3224's automatic skip of a switched-off compiler tier is unchanged
+    # `switched_off_tiers` still hides a switched-off compiler tier on Lite
     monkeypatch.setattr(settings, "code_scip_go_delta_enabled", False)
     assert "go" in recorder.switched_off_tiers()
 
@@ -526,7 +592,7 @@ async def test_forget_tier_on_a_cell_refuses_when_its_state_is_unread(
     monkeypatch.setattr(org_registry, "_holds", False)
     monkeypatch.setattr(org_registry, "_loaded", False)
     monkeypatch.setattr(_ch, "_read_state", _unread)
-    monkeypatch.setattr(status_store, "latest_rows", _no_rows)
+    monkeypatch.setattr(status_store, "supervisor_passes", _no_rows)
     monkeypatch.setattr(erasing, "being_erased", _not_erased)
 
     @contextlib.asynccontextmanager

@@ -171,15 +171,16 @@ class _BrokenRepo(_Repo):
 
 
 @pytest.mark.asyncio
-async def test_forget_returns_dropped_and_failed() -> None:
+async def test_forget_returns_the_tiers_it_could_not_drop() -> None:
     repo = _Repo()
     await recorder.record(repo, "o", "a", "go", "fatal: unable to access")
-    assert await recorder.forget(repo, "o", "a", ("go",)) == (("go",), ())
-    assert await recorder.forget(repo, "o", "a", ("go",)) == ((), ())  # no record left
+    assert await recorder.forget(repo, "o", "a", ("go",)) == ()
+    assert repo.state[("o", "a", "tier_health:go")] == ""
+    assert await recorder.forget(repo, "o", "a", ("go",)) == ()  # no record left
     for broken in ("get_state", "set_state"):
         repo = _BrokenRepo(broken)
         repo.state[("o", "a", "tier_health:go")] = _failing("disk", tier="go").to_json()
-        assert await recorder.forget(repo, "o", "a", ("go",)) == ((), ("go",))
+        assert await recorder.forget(repo, "o", "a", ("go",)) == ("go",)
 
 
 class _Cfg:

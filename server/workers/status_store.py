@@ -599,6 +599,30 @@ async def pass_summaries(prefix: str, days: int, *, ch: Any = None) -> list[dict
     return list(await client.query_all(PASS_SUMMARY_SQL, {"prefix": prefix, "days": int(days)}))
 
 
+# The newest supervisor pass of {worker} per instance within {days} days. A manual pass
+# (`loom code backfill`, `loom code scip-delta`) carries the label of the pod it runs in,
+# so it is dropped before the fold, where it would hide the supervisor's pass there.
+SUPERVISOR_PASSES_SQL = f"""
+SELECT instance_label,
+       max(pass_finished) AS finished,
+       argMax(interval_s, pass_finished) AS interval_s,
+       argMax(deadline_s, pass_finished) AS deadline_s
+FROM {TABLE}
+WHERE worker = {{worker:String}} AND trigger != 'manual'
+  AND pass_started > now() - toIntervalDay({{days:UInt32}})
+GROUP BY instance_label
+ORDER BY instance_label
+"""
+
+
+async def supervisor_passes(worker: str, *, days: int = 7, ch: Any = None) -> list[dict[str, Any]]:
+    """`SUPERVISOR_PASSES_SQL` rows for `worker`, `finished` as ISO UTC. Raises what the
+    read raises."""
+    client = ch if ch is not None else _client()
+    rows = await client.query_all(SUPERVISOR_PASSES_SQL, {"worker": worker, "days": int(days)})
+    return [{**r, "finished": _iso(r.get("finished"))} for r in rows or []]
+
+
 # The worker whose pass declares the three counts COUNTS_READING_SQL names
 # (`status.PUBLIC_COUNTS`): the retirement of document sources' copies.
 COUNTS_READING_WORKER = "knowledge_source_retire"

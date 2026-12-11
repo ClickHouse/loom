@@ -1672,26 +1672,29 @@ pass.
 Any other record stays until a run of its tier rewrites or drops it, so a tier that
 nothing runs any more keeps its last failure: it stays a `code_tier_failing` problem,
 and the ingest pass keeps counting its frozen watermark's lag, so it can turn `error`.
-Once the worker's switch-off has rolled out to every instance, stop the tier's cron
-jobs (`loom code scip-delta`, `loom code scip-full`, `loom code entry-lock --tier`) and
-run `loom code forget-tier --tier <tier>`. It drops the tier's failing records on every
+Once the worker's switch-off has rolled out to every instance, stop the tier's cron jobs
+(`loom code scip-delta`, `loom code scip-full`, `loom code entry-lock --tier`) and run
+`loom code forget-tier --tier <tier>`. It drops the tier's failing records on every
 configured entry (`--org` and `--namespace` narrow it) through the record's own writer,
-each under the entry's lock, and leaves ok records alone. It skips an org this cell
-does not admit (suspended, offboarding, deleted or with no registry row), a namespace
-being erased and an entry whose lock another pass holds, and counts an entry whose lock
-cannot be taken (no writable `LOOM_CODE_SCIP_LOCK_DIR` on this host, say) as failed;
-either exits 1, and a rerun drops what is left. A `code.refresh` call runs the fetch and
-ingest tiers of its entry again, so a record it writes after the drop is a live result.
+each under the entry's lock, and leaves ok records alone. It skips an org this cell does
+not admit (suspended, offboarding, deleted or with no registry row), a namespace being
+erased and an entry whose lock another pass holds, and counts an entry whose lock cannot
+be taken (no writable `LOOM_CODE_SCIP_LOCK_DIR` on this host, say) as failed; either
+exits 1, and a rerun drops what is left. It exits 2, with nothing declared or written,
+when `--org` and `--namespace` name no configured entry. A `code.refresh` call runs the
+fetch and ingest tiers of its entry again, so a record it writes after the drop is a
+live result.
 
-The command exits 4 while the tier's worker finished a supervisor pass, on any
-instance, within two of its intervals plus pass deadlines: about 34 minutes for fetch
-and ingest and about 28.5 hours for `clang_full` at the default settings. Only finished
-passes count: a worker held at admission (by a model change, say) or still in its first
-pass on an instance writes no pass row and does not hold the command back, which is
-why the switch-off must reach every instance first. On Loom Lite, run it with the
-server stopped; it refuses at once while the configuration still enables the tier's
-worker, since the server's next start would record the tier again. Running servers
-stop reporting the dropped records at their next code repository refresh.
+The command exits 4 while the tier's worker finished a supervisor pass, on any instance,
+within two of its intervals plus pass deadlines: about 34 minutes for fetch and ingest
+and about 28.5 hours for `clang_full` at the default settings. Only finished supervisor
+passes count, and a later manual pass on the same instance (`loom code backfill`, `loom
+code scip-delta`) does not hide one. A worker held at admission (by a model change, say)
+or still in its first pass on an instance writes no pass row and does not hold the
+command back, which is why the switch-off must reach every instance first. On Loom Lite,
+run it with the server stopped; it refuses at once while the configuration still enables
+the tier's worker, since the server's next start would record the tier again. Running
+servers stop reporting the dropped records at their next code repository refresh.
 
 Each dropped record costs a handful of statements in a row: the entry's lease taken and
 released, one erasure-ledger read, the record read, its next version and a one-row

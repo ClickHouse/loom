@@ -176,13 +176,16 @@ def _add_forget_tier_parser(csub: argparse._SubParsersAction[argparse.ArgumentPa
         "name. Stop the tier's cron jobs first (scip-delta, scip-full, entry-lock --tier); "
         "a code.refresh call records fetch and ingest again, as a live result. Skips an "
         "org this cell does not admit, a namespace being erased and an entry whose lock "
-        "another pass holds (exit 1: rerun later). Exit "
-        f"{FORGET_TIER_WORKER_RUNS_EXIT} while the tier's worker passed within two of its "
-        "intervals plus pass deadlines on any instance; only finished supervisor passes "
-        "count, so roll the switch-off out to every instance first. Under Loom Lite, run "
-        "it with the server stopped: it refuses at once while the worker is enabled.",
+        "another pass holds (exit 1: rerun later); exit 2 when --org and --namespace name "
+        f"no configured entry. Exit {FORGET_TIER_WORKER_RUNS_EXIT} while the tier's worker "
+        "passed within two of its intervals plus pass deadlines on any instance; only "
+        "finished supervisor passes count, so roll the switch-off out to every instance "
+        "first. Under Loom Lite, run it with the server stopped: it refuses at once while "
+        "the worker is enabled.",
     )
-    p.add_argument("--tier", required=True, choices=TIERS)
+    p.add_argument(
+        "--tier", required=True, choices=TIERS, help="the tier whose failing records to drop"
+    )
     p.add_argument("--org", default=None, help="only this org's entries")
     p.add_argument("--namespace", default=None, help="only entries of this namespace")
     p.set_defaults(func=_cmd_forget_tier)
