@@ -2357,6 +2357,57 @@ def test_the_stewardship_derivation_is_read_once_a_call(monkeypatch: pytest.Monk
     assert (reads, [_stewards(i) for i in out.items]) == (["n"], [named])
 
 
+def test_a_report_on_a_memory_names_the_steward_of_its_key_under_any_agent(
+    monkeypatch: pytest.MonkeyPatch, under_stewardship: list[StewardshipItem]
+) -> None:
+    """A report names a memory by its key alone. Fails when its entry names nobody for a
+    key whose row has a steward under an agent, names one steward where the key's rows
+    under two agents have different ones, or names anybody for a key nobody looks
+    after."""
+    _as(monkeypatch, "admin")
+    under_stewardship.extend(
+        [
+            _steward_item("billing/plan", "current", agent="bot"),
+            _steward_item("deploy/window", "current", agent="bot"),
+            _steward_item(
+                "deploy/window",
+                "current",
+                agent="docs",
+                steward="group:ops",
+                responsible="lead@example.com",
+            ),
+        ]
+    )
+
+    class _OnMemory(_Lister):
+        """A lister whose entries name memories by key, with no agent, as a report does."""
+
+        keys = ("billing/plan", "deploy/window", "unheld/key")
+
+        async def __call__(
+            self, org: str, namespace: str, limit: int, caller: Caller
+        ) -> tuple[int, bool, list[Entry]]:
+            total, capped, entries = await super().__call__(org, namespace, limit, caller)
+            return (
+                total,
+                capped,
+                [
+                    dataclasses.replace(e, target_kind="memory", target_key=key)
+                    for e, key in zip(entries, self.keys, strict=False)
+                ],
+            )
+
+    monkeypatch.setitem(worklist_app.LISTERS, "report", _OnMemory("report", total=3))
+    _ch([]).install(monkeypatch)
+    out = _run()
+    assert {e.target_key: _stewards(e) for e in out.entries if e.kind == "report"} == {
+        "billing/plan": ("ana@example.com", "ana@example.com", ""),
+        # Two rows of the key, two stewards: no one steward is the report's.
+        "deploy/window": (None, None, None),
+        "unheld/key": ("", "", ""),
+    }
+
+
 def test_the_graded_sentence_names_the_examined_bound() -> None:
     """Fails when `GRADED_COVERS` and `RUNS_EXAMINED` disagree."""
     assert re.findall(r"[0-9]+", GRADED_COVERS) == [str(RUNS_EXAMINED)]

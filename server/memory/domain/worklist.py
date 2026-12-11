@@ -197,16 +197,27 @@ def steward_fields(
     agent: str,
     *,
     shared: bool = True,
+    any_agent: bool = False,
 ) -> dict[str, Any]:
-    """The three steward fields of an item or an entry, by name. `None`: no derivation
-    was read, so nothing is known of a memory or a document. `''`: nobody is named, which
-    is also the answer for a target stewardship does not address: another target kind, a
-    memory row that is a user's or a session's (`shared` is False), or a target the
-    derivation holds no steward for. A document is one target whatever agent names it."""
+    """The three steward fields of an item or an entry, by name. `None`: no one steward
+    is known of a memory or a document, because no derivation was read, or because the
+    target is a memory named by its key alone (`any_agent`) whose rows under different
+    agents have different stewards. `''`: nobody is named, which is also the answer for a
+    target stewardship does not address: another target kind, a memory row that is a
+    user's or a session's (`shared` is False), or a target the derivation holds no
+    steward for. A document is one target whatever agent names it."""
+    unknown = {"steward": None, "responsible": None, "steward_problem": None}
     if target_kind not in STEWARDED_KINDS or not shared:
         return asdict(Steward())
     if stewards is None:
-        return {"steward": None, "responsible": None, "steward_problem": None}
+        return unknown
+    if any_agent and target_kind == "memory":
+        named = {
+            steward
+            for (kind, key, _), steward in stewards.by_target.items()
+            if (kind, key) == (target_kind, target_key)
+        }
+        return unknown if len(named) > 1 else asdict(next(iter(named), Steward()))
     target = (target_kind, target_key, "-" if target_kind == "document" else agent)
     return asdict(stewards.by_target.get(target, Steward()))
 

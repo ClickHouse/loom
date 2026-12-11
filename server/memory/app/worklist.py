@@ -444,9 +444,14 @@ async def waiting(
             key=lambda item: order[item.kind],
         ),
         # A lister's answer is shared by the calls it answers: an entry is copied, never
-        # written to.
+        # written to. A report names a memory by its key alone, under no agent.
         entries=[
-            replace(e, **steward_fields(stewards, e.target_kind, e.target_key, e.agent))
+            replace(
+                e,
+                **steward_fields(
+                    stewards, e.target_kind, e.target_key, e.agent, any_agent=e.kind == "report"
+                ),
+            )
             for e in entries
         ],
         not_listed=not_listed,

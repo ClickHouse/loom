@@ -128,7 +128,8 @@ class WorklistEntry(BaseModel):
     waiting_since: datetime
     # The steward named for the target, when the target is a memory or a document: an
     # account's subject or `group:<id>`. '' when nobody is named, the stewardship was
-    # ended, or the target is of another kind; None when the stewards could not be read.
+    # ended, or the target is of another kind; None when the stewards could not be read,
+    # or when a report's key has rows under different agents with different stewards.
     steward: str | None = ""
     # The account that should act: the steward, or the namespace's fallback steward when
     # the steward cannot. '' when nobody can; None when the stewards could not be read.

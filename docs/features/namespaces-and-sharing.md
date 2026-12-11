@@ -921,10 +921,12 @@ call makes for the `review` kind: `steward` (an account's subject or `group:<id>
 steward when the steward cannot) and `steward_problem` (`unassigned`, `steward_revoked`,
 `steward_no_grant` or `group_inactive`). The answer carries the namespace's
 `fallback_steward` and `fallback_problem`. One convention holds for the five fields: `""`
-is "none" and `null` is "not read". A row that is a user's or a session's, a target with
+is "none" and `null` is "not known". A row that is a user's or a session's, a target with
 no assignment, a target whose stewardship was ended and an entry of another target kind
 name nobody: all three fields are `""`. An item of a memory is matched by its key and its
-agent, a document by its address alone. When the `review` kind is in `not_listed`, the
+agent, a document by its address alone. A report names a memory by its key alone: its
+entry names the steward of that key's rows, and `null` when rows of the key under
+different agents have different stewards. When the `review` kind is in `not_listed`, the
 stewards were not read: the fields are `null` on every item and on every entry whose
 target is a memory or a document, and the two fallback fields are `null`.
 
