@@ -3467,6 +3467,7 @@ type ContextPackInput struct {
 	SessionBlock         *string           `json:"session_block,omitempty"`
 	OnlySections         *[]string         `json:"only_sections,omitempty"`
 	IncludeDecisions     *bool             `json:"include_decisions,omitempty"`
+	ReviewedOnly         *bool             `json:"reviewed_only,omitempty"`
 	DeadlineMs           *int64            `json:"deadline_ms,omitempty"`
 }
 
@@ -14979,6 +14980,7 @@ type SearchInput struct {
 	Bodies         *string          `json:"bodies,omitempty"`
 	Explain        *bool            `json:"explain,omitempty"`
 	Live           *bool            `json:"live,omitempty"`
+	ReviewedOnly   *bool            `json:"reviewed_only,omitempty"`
 	Page           *string          `json:"page,omitempty"`
 }
 
