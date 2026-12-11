@@ -149,8 +149,6 @@ class _GoContext:
     ) -> None:
         self.root = source_root
         self.prefix = path_prefix.strip("/")
-        # the directory as the store names a path; the reads below open it by its own
-        self.key = _path_text(self.prefix)
         self._clauses: dict[str, str] = {}
         # scip-go's own kind per definition symbol
         # (SymbolInformation.kind: Struct, Interface, Field, Method,
@@ -218,13 +216,13 @@ class _GoContext:
             # root): the directory is the real one, the clause the package's
             # clause plus `_test` — the fast tier's `cht.cht_test`
             rel = pkg_path[len(module) :].strip("/")[: -len("_test")].rstrip("/")
-            directory = "/".join(p for p in (self.key, rel) if p)
+            directory = "/".join(p for p in (self.prefix, rel) if p)
             base_path = pkg_path[: -len("_test")]
             return f"{self.dir_scope(directory)}.{self.clause(rel, base_path)}_test"
         if not (pkg_path == module or pkg_path.startswith(module + "/")):
             return None
         rel = pkg_path[len(module) :].strip("/")
-        directory = "/".join(p for p in (self.key, rel) if p)
+        directory = "/".join(p for p in (self.prefix, rel) if p)
         return f"{self.dir_scope(directory)}.{self.clause(rel, pkg_path)}"
 
 
@@ -1007,41 +1005,35 @@ def _document_path_bytes(payload: bytes) -> bytes:
     return _read_document_path(payload)[0]
 
 
-def _path_text(path: str | bytes) -> str:
-    """One logical path as the store holds it: its bytes decoded as UTF-8 with
-    `replace`, the one decode policy of the harness. `bytes` is the raw name a git
-    list carries; a `str` is a name Python already decoded — argv, a directory
-    listing — whose undecodable bytes came back as lone surrogates
-    (`surrogateescape`), which this turns into the same replacement character. So a
-    path is one key on both sides of a comparison; two paths that differ only in
-    which malformed byte they hold share that key."""
-    raw = path if isinstance(path, bytes) else path.encode("utf-8", "surrogateescape")
-    return raw.decode("utf-8", "replace")
-
-
-def _document_path(payload) -> str:
-    """The relative_path as text; a malformed byte reads as U+FFFD.
-
-    This string is the key a document is ordered and paired by and the name a skip is
-    reported under, so it must stay distinct per path: an undecodable path decodes with
-    `replace` (the one decode policy of the harness, and the key the store holds), where
-    "" would collapse every such path onto one shared key."""
-    return _path_text(_document_path_bytes(payload))
-
-
 class _Skips:
     """The documents one run skipped: one python-protobuf refuses (a string field that
     is not UTF-8, say) or one that fails to convert. Each is named once on stderr, the
     delta lists the named ones (`skipped_files`: the server keeps their rows and marks
     them stale) and counts all of them. With `stop` the failure fails the run instead.
     So does one with no path at all in a run over every document (`whole`): the server
-    reads a file such a delta does not name as gone and retires its rows."""
+    reads a file such a delta does not name as gone and retires its rows. A document
+    whose path is not UTF-8 is dropped, not skipped (`name`)."""
 
     def __init__(self, stop: bool = False, whole: bool = False) -> None:
         self.stop, self.whole = stop, whole
         self.labels: set[str] = set()
         self.paths: set[str] = set()
         self.failures = 0  # every skip, repeats included: a pass can tell it missed one
+        self.dropped: set[bytes] = set()
+
+    def name(self, raw: bytes) -> str | None:
+        """A document's path as text, or None for one that is not UTF-8. No tier holds a
+        row under such a name, so the document is dropped as a list drops the name
+        (`_path_list`): one warning a run, no skip, no stale mark. Nor is it counted in
+        `failures`: no pass ever reads it, so a scan that misses it reads the index as
+        one without it, where counting it would skip and mark each file that depends on
+        it (a factory call, a symbol with several bases) on every pass."""
+        if raw in self.dropped:
+            return None
+        name = next(_utf8_names([raw]), None)
+        if name is None:
+            self.dropped.add(raw)
+        return name
 
     def add(self, path: str, err: Exception, index: int) -> None:
         if self.stop:
@@ -1080,7 +1072,8 @@ def _indexed_documents(data, scip_pb2, skips: _Skips, paths: set[str] | None, or
     path (index order among equal paths), so the delta does not depend on
     the order a parallel indexer wrote its documents in. A document that does
     not parse is skipped (`skips`), named under the path its own records carry
-    before the damage; an index whose records cannot be read to the end raises."""
+    before the damage, and one whose path is not UTF-8 is dropped
+    (`_Skips.name`); an index whose records cannot be read to the end raises."""
     records = enumerate(payload for field, payload in _top_level_records(data) if field == 2)
     if paths is not None or ordered:
         keyed: list[tuple[str, int, bytes]] = []
@@ -1092,7 +1085,8 @@ def _indexed_documents(data, scip_pb2, skips: _Skips, paths: set[str] | None, or
                 # refresh unmarked, and it cannot be listed as skipped. Fails, as a whole
                 # run fails for any document it cannot name (`_Skips.add`).
                 raise ValueError(f"document {i}'s path cannot be read: {failure}") from failure
-            keyed.append((raw.decode("utf-8", "replace"), i, payload))
+            if (name := skips.name(raw)) is not None:
+                keyed.append((name, i, payload))
         if paths is not None:
             keyed = [k for k in keyed if k[0] in paths]
         if ordered:
@@ -1102,7 +1096,9 @@ def _indexed_documents(data, scip_pb2, skips: _Skips, paths: set[str] | None, or
         try:
             doc = _document(payload, scip_pb2)
         except Exception as e:  # noqa: BLE001 — any failure of one document skips it
-            skips.add(_document_path(payload), e, i)
+            # a path that is not UTF-8 lands here too: python-protobuf refuses it
+            if (name := skips.name(_document_path_bytes(payload))) is not None:
+                skips.add(name, e, i)
             continue
         yield i, doc
 
@@ -1121,9 +1117,11 @@ def _document(payload: bytes, scip_pb2):
         try:
             doc.ParseFromString(_text_as_utf8(payload, doc.DESCRIPTOR))
         except (DecodeError, UnicodeDecodeError) as e:
+            # the caller drops a path that is not UTF-8, but this decode runs first
+            path = _document_path_bytes(payload).decode("utf-8", "backslashreplace")
             raise DecodeError(
-                f"{_document_path(payload)}: refused with its text read as UTF-8: a path, a "
-                f"symbol or the record itself is malformed ({e})"
+                f"{path}: refused with its text read as UTF-8: a path, a symbol or the "
+                f"record itself is malformed ({e})"
             ) from e
         path = doc.relative_path
         if path not in _TEXT_REPAIRED:
@@ -1578,9 +1576,7 @@ class DeltaStream:
             data, scip_pb2, source_root, exclude_generated, path_prefix, self._skips
         )
         self._deleted = sorted(set(deleted))
-        # the emitted paths are the store's keys, so the module's directory is decoded
-        # as a window's names are; `_prepare` keeps the checkout's own name to read by
-        self._prefix = _path_text(path_prefix.strip("/"))
+        self._prefix = path_prefix.strip("/")
         # A FULL index converted with its source claims the feature: the
         # server records that this namespace's compiler tier carries
         # constructor calls through factories, and code.callers stops
@@ -1774,9 +1770,18 @@ def upload(
 
 def _strip_prefix(path: str, prefix: str) -> str:
     """A repository-relative changed path as the module-relative one the index
-    knows; a path outside the module is left as is (it matches nothing). Both are
-    the store's keys (`_path_text`), so an undecodable directory strips too."""
+    knows; a path outside the module is left as is (it matches nothing)."""
     return path[len(prefix) + 1 :] if path.startswith(prefix + "/") else path
+
+
+def _utf8_names(names):
+    """`utf8_paths.utf8_names`: the names that decode as UTF-8, each other one named on
+    stderr."""
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    from utf8_paths import utf8_names
+
+    return utf8_names(names)
 
 
 def _path_list(path: str | None) -> list[str]:
@@ -1788,14 +1793,10 @@ def _path_list(path: str | None) -> list[str]:
     name such a file, and is split on its lines."""
     if not path:
         return []
-    if str(_HERE) not in sys.path:
-        sys.path.insert(0, str(_HERE))
-    from utf8_paths import utf8_names
-
     raw = Path(path).read_bytes()
     if b"\0" in raw:
-        return list(utf8_names(name for name in raw.split(b"\0") if name))
-    return [name for name in (n.strip() for n in utf8_names(raw.splitlines())) if name]
+        return list(_utf8_names(name for name in raw.split(b"\0") if name))
+    return [name for name in (n.strip() for n in _utf8_names(raw.splitlines())) if name]
 
 
 def _summary(counts: dict) -> str:
@@ -1869,17 +1870,17 @@ def main() -> int:
         return 2
 
     prefix = args.path_prefix.strip("/")
-    # The directory as the delta keys a path: a window's names are the `replace`
-    # decoding of git's bytes, and argv's may hold a lone surrogate. `prefix` itself
-    # stays the checkout's name, which is what the source reads open.
-    prefix_key = _path_text(prefix)
     changed = None
     if args.changed_files:
         names = _path_list(args.changed_files)
-        changed = {_strip_prefix(name, prefix_key) if prefix_key else name for name in names}
+        changed = {_strip_prefix(name, prefix) if prefix else name for name in names}
     deleted = _path_list(args.deleted_files)
-    if prefix_key:
-        deleted = [f"{prefix_key}/{_strip_prefix(d, prefix_key)}" for d in deleted]
+    if prefix:
+        deleted = [f"{prefix}/{_strip_prefix(d, prefix)}" for d in deleted]
+    if next(_utf8_names([os.fsencode(prefix)]), None) is None:
+        # argv holds a directory that is not UTF-8 surrogate-escaped. No name under it is
+        # UTF-8 either, so the delta converts none of the module's files and lists none.
+        changed, deleted = set(), []
     stream = DeltaStream(
         args.index,
         changed,

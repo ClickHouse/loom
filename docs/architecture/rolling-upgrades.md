@@ -2803,11 +2803,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      raised. A mark kept too long reads stale; one ended on a partial apply would hide the
      failure the mark exists for. A marked file that N-1 deletes is never applied by N
      again, so N's next apply of the tier empties its mark when the entry's mirror holds the
-     delta's commit and the commit holds no file at that path, its names read as the keys
-     the store writes them by — so a name that is not UTF-8 matches its `replace` spelling
-     and an existing file is never read as gone; a mirror that cannot be read, or lacks the
-     commit, keeps the mark. `tests/integration/test_code_scip_stale_mark.py` applies these
-     orders.
+     delta's commit and the commit holds no file at that path. A path holding a line break,
+     which `cat-file` cannot take, is read from the tree, whose names decode with `replace`,
+     so a name there that is not UTF-8 and decodes to that path keeps its mark. A mirror
+     that cannot be read, or lacks the commit, keeps the mark.
+     `tests/integration/test_code_scip_stale_mark.py` applies these orders.
 
      A kept delta file (`scip-full --apply-delta`) is read by the CLI that applies it: N-1's
      CLI applies a retained version-2 file as version 1, so a skipped file's partial entry
