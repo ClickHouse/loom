@@ -31,11 +31,7 @@ from server.tasks.domain.revision_comparison import (
     missing_statement,
     named_revisions,
 )
-from server.tasks.domain.revision_outcomes import PAIR_CAP, entries_of, window_of
-
-
-def _iso(value: datetime) -> str:
-    return value.replace(tzinfo=None).isoformat(timespec="milliseconds") + "Z"
+from server.tasks.domain.revision_outcomes import PAIR_CAP, entries_of, iso_ms, window_of
 
 
 def _side(side: Side) -> RunCompareRevisionsSide:
@@ -87,8 +83,8 @@ def _not_found(
         found=False,
         kind=input.kind,
         key=input.key,
-        since=_iso(window[0]),
-        until=_iso(window[1]),
+        since=iso_ms(window[0]),
+        until=iso_ms(window[1]),
         missing=[name for name, _ in missing],
         truncated=cut,
         statement=missing_statement([int(version) for _, version in missing], cut),
@@ -159,8 +155,8 @@ async def handle_run_compare_revisions(
         found=True,
         kind=input.kind,
         key=input.key,
-        since=_iso(since),
-        until=_iso(until),
+        since=iso_ms(since),
+        until=iso_ms(until),
         baseline=_side(answer.baseline),
         compared=_side(answer.compared),
         truncated=cut,

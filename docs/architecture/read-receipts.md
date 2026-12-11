@@ -1032,7 +1032,7 @@ groups by the set of the two revisions each label was served.
   twice and the run rows of the namespaces read. For two revisions of 2,000 runs each,
   with 200,000 receipts of the item among 2.3 million of its namespace, 40,000 run rows
   in the namespace read and 200,000 in one the call did not name, it reads about
-  458,000 rows and each of the two reads of the record about 207,000
+  441,000 rows and each of the two reads of the record about 201,000
   (`test_two_revisions_of_two_thousand_runs_each_are_all_counted_in_the_stated_rows` in
   `tests/integration/test_run_compare_revisions.py`).
 - **A run the caller cannot read is one count.** The run rows are read in the item's

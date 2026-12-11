@@ -42,7 +42,7 @@ Open a RUN — one execution of a task — BEFORE you start working on it.
 
 ## `run.compare_revisions`
 
-Two revisions of one memory, document or skill compared by the runs each was served in a window: for each, the runs by grade, the pass share with its 95% Wilson interval, the durations and the agents…
+Two revisions of one memory, document or skill compared by the runs each was served in a window: for each, the runs by grade, the pass share with its 95% Wilson interval and the durations.
 
 `POST /v1/run.compare_revisions` · MCP `loom_run_compare_revisions` · role `viewer` · read · not listed under the MCP `all` toolset
 

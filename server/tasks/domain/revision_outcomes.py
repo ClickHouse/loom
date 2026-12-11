@@ -165,6 +165,11 @@ def window_of(
     return start, end
 
 
+def iso_ms(value: datetime) -> str:
+    """A UTC time as an answer prints it: ISO 8601 to the millisecond, ending in "Z"."""
+    return value.replace(tzinfo=None).isoformat(timespec="milliseconds") + "Z"
+
+
 def counted(n: int, noun: str) -> str:
     """`n` with its noun in the singular or the plural: "1 read", "3 reads"."""
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"

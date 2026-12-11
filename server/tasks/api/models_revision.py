@@ -230,7 +230,8 @@ class RunCompareRevisionsTaskSet(BaseModel):
 class RunCompareRevisionsInput(BaseModel):
     """Two revisions of one memory, document or skill compared by the runs each was
     served in a window: for each, the runs by grade, the pass share with its 95% Wilson
-    interval, the durations and the agents, environments, models and consumers.
+    interval and the durations. Each side also lists the agents, environments, models
+    and consumers of its runs.
 
     A side holds the runs that were served its revision and not the other, have one row
     in `namespace` or `run_namespaces`, and are inside `task_set`. The answer states an
