@@ -2,7 +2,7 @@
 the Postgres authority but did not publish to ClickHouse
 (`server.knowledge.app.pg_delivery`). Expired deletion evidence, settled deliveries and
 expired ingestion jobs are the retention worker's
-(`server.knowledge.workers.pg_retention_sweep`). Idle under the ClickHouse authority.
+(`server.knowledge.workers.pg_retention_sweep`). Runs only under the Postgres authority.
 """
 
 from __future__ import annotations
@@ -10,7 +10,6 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from server.core import pg
 from server.core.error_summary import error_summary
 from server.settings import settings
 from server.workers import pass_context
@@ -30,9 +29,6 @@ async def run_pass() -> KnowledgeDeliveryResult:
     from server.knowledge.app.pg_delivery import publish_due
 
     result = KnowledgeDeliveryResult()
-    if not pg.enabled():
-        pass_context.mark_idle()
-        return result
     with record_pass("knowledge_pg_delivery") as rec:
         await _read_backlog()
         result.claimed, result.published, result.failed = await publish_due(

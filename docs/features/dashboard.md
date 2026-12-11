@@ -140,6 +140,32 @@ opening a memory reads no check, and one user's or one session's memory and a se
 memory have no such section. See
 [schema checks](../architecture/schema-checks.md#in-the-dashboard).
 
+A search hit that is a definition whose name another live definition holds with different
+text shows a badge: on its row of a ranked search in Memories, beside its suggested use in
+the header search and in the Recall tab, and under **Why this result**. The badge reads
+**Disputed** (nobody decided between the definitions), **Disagreement confirmed** (a
+reviewer confirmed that they disagree), **Alternatives** (each declares another team or
+product) or **Both apply** (an admin recorded that both apply). No badge shows when the
+dispute was not read or when no other definition holds the name. Under **Why this
+result** and in the Recall tab, **Other definitions** opens the list: what this definition
+applies to, then each other definition with its key, its writer, what it applies to and
+its text (or "Its text is not shown." when the search serves none), one line that says
+what the state means, a line that says the list may not be complete when a definition
+or part of its text is left out, and **Open in the Review queue**, which opens the Definitions tab filtered to the name. The list
+marks no definition as the right one. In the Review queue's Definitions tab a name nobody
+decided reads **Disputed** too, and a name an admin allowed reads **Allowed**.
+
+The drawer of a definition the whole namespace shares has **Definitions of this name**:
+the state's badge, then each other definition that holds the name with its term, its key
+(which opens that definition), what it applies to and the first 600 characters of its
+text, and the link to the Definitions tab filtered to the name. It reads
+`memory.definitions.disputes` for the one name when the drawer opens and again when a
+memory changes; a read that fails shows its reason with **Retry**. The section is absent
+for every other memory, for a role that cannot call the read, on a server that refuses or
+does not serve it, and when no other definition holds the name. When the definitions of
+the name were too long to compare, it says so in one line with the same link. See
+[definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ).
+
 In the Library, the list is sorted by **Latest upload** (newest write first) or **Newest
 at the source** (newest first by the date of each document at its source, or its write
 time when it has none: `knowledge.list` with `order: "recent"`), both ordered and paged
@@ -330,6 +356,61 @@ an index was ranked by brute force it says why in words, such as "index building
 "filtered search", with the place in a search of several. A search with no vector leg
 names no method.
 
+The panel lists **Live sources** when the person has connected sources that keep no copy
+in the places searched. Up to three can be picked; the next **Find** searches them in the
+same call, and their hits and one line per source (searched, skipped, unavailable, cut
+off or not found, with the reason) show under the passages. A live hit links to its
+source and opens no document. See
+[searching named live sources](knowledge.md#searching-named-live-sources).
+
+Under the query the panel has one row of filters, each a field of `knowledge.search`:
+
+- **From** and **To** keep the passages of documents dated inside the range (`since`,
+  `until`): each is a day in the browser's time zone, sent as the instant it starts or
+  ends.
+- **All of these tags** keeps the documents that carry every tag the list is filtered by
+  (`tags` with `tags_every`). It is off, and cannot be set, until the list is filtered by
+  a tag; while it is off the search reads every document, whatever the tag filter.
+- **Match** is **Meaning and words** or **Words** (`search_mode: "lexical"`). In **Words**
+  the row also has **Order**, **Most relevant** or **Newest at the source**
+  (`order: "recent"`, one passage per document), **All words** (`match: "all"`) and
+  **Exact text** (`contains`, at most 200 characters). The order by date is offered in
+  **Words** alone, and not for a search at a record time.
+
+A change to the row searches the query on screen again from its first page, and the row
+is in the page's address (`passage_from`, `passage_to`, `passage_tags`, `passage_mode`,
+`passage_order`, `passage_match`, `passage_text`), so a reload and a copied link keep it.
+The states of a filtered search:
+
+- **Loading.** The passages on screen stay, dimmed, and the row's controls stay
+  enabled. An answer still on its way when a filter changes is dropped.
+- **Nothing matches.** "No passage matches these filters." with **Clear filters**, which
+  empties the row and searches again. A search with no filter that finds nothing says
+  "No passage answers that."
+- **Refused.** The server's words show under the control the refusal is about: the order
+  (`ORDER_RECENT_NEEDS_LEXICAL`, `ORDER_RECENT_NEEDS_A_WORD`), the date range
+  (`DATE_RANGE_EMPTY`) or the query (`TOO_MANY_TOKENS`). The passages on screen stay.
+  A search that names live sources takes no filter on stored passages, and its refusal
+  shows as the panel's own line.
+- **Not applied.** A server a release behind names the filters it did not read in
+  `ignored_args`. The panel then says "Not every filter was applied. Search again." above
+  the passages and offers no **Show more**.
+- **More.** A search by date is paged by the server's cursor: **Show more** reads the
+  next page and adds it, takes no second press while the page loads, and is gone after
+  the last page. A cursor refused as made for other filters (`CURSOR_FILTERS_CHANGED`)
+  starts the list again from its first page. In the other order **Show more** asks for
+  ten more passages, up to a hundred.
+
+The documents list has its own **From** and **To** under the toolbar, sent to
+`knowledge.list` as `since` and `until` and kept in the address as `from` and `to`, so
+the range covers the documents not loaded yet. The list is read again once the two fields
+have held still, so a year typed a digit at a time is one read. A range that holds no
+document reads as a filter that matches nothing, and **Find a passage** stays offered. A
+range the server refuses (`DATE_RANGE_EMPTY`) says why under its two fields. A server a
+release behind lists documents of any date: when it answers the first page or a later
+one, the range is dropped with a line that says so and the list is read again without
+it. See [filtering by date](knowledge.md#filtering-by-date).
+
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
 sentences name what you see, never an operation or an API path; an operation's name shows
@@ -463,6 +544,8 @@ as a fetch. For an administrator of the namespace the tab adds **Who fetched**: 
 principal that read a revision, between which times, over MCP or over HTTP (the command,
 an SDK or a job), and under which consumer. That read is made for an administrator alone.
 The tab says "fetched" throughout: Loom does not know whether a session followed the text.
+Under the fetch counts, [Served revisions](#served-revisions) lists the runs that read each
+revision and their grades, from the read record.
 
 A skill that is stale carries a label, on its row of the list and beside its name on its
 page, with one line that says what the label means. **Long wait for review**: a draft has
@@ -500,7 +583,18 @@ tabs beside **Files**:
   back, archive and delete, with who did it, when, and the note. **Compare** on a revision
   opens **Changes** between it and the latest one.
 
-Under the tabs, **Decision** holds the review of a draft:
+Under the tabs, a revision that [names what it was built from](skills.md#name-what-a-draft-was-built-from)
+has an **Evidence** section, for every reader the revision is shown to. It lists each
+entry in a namespace you can read: its position in the revision's list, **Memory** or
+**Run**, the namespace, the id, and **Available** or **Gone**. An available entry of the
+namespace the header shows has **Open memory**, which opens the memory in the drawer or
+says that it can no longer be opened, or **Open run**, which opens the run on the Runs
+page. An entry of another namespace, and a gone entry, has no link. Entries in namespaces
+you cannot read are not listed: the section says how many there are and names the
+revision's contributors, who could read them when they saved it. A revision that names no
+evidence has no section.
+
+Under it, **Decision** holds the review of a draft:
 
 - **Publish** serves the revision to every reader of the namespace. It sends the content
   hash of the answer the page drew, so a draft that changed after the page was read is not
@@ -540,6 +634,13 @@ Under the tabs, **Decision** holds the review of a draft:
   **Publish** stays available, because a skill may name an operation of another server
   version or a tool of its host, and **Checks** lists every operation the revision names.
   The confirmation of a publish says how many such names the published revision holds.
+- A draft that names evidence which no longer exists says above **Publish** that it
+  cannot be published and to save it again without that evidence. The warning shows when
+  an entry listed under **Evidence** is **Gone**, and on the draft that waits when the
+  skill is labelled **Draft evidence gone**, which also covers entries you cannot read.
+  **Publish** stays available: the server decides, and its refusal names the positions of
+  the gone entries and the contributors to ask. While that refusal shows, the warning does
+  not.
 
 **Archive…**, in a row's menu and on a skill's page, stops a published skill being served;
 its revisions stay. The confirmation lists who can read the namespace and says what
@@ -606,6 +707,8 @@ namespace you write, as a draft there.
   (what a reviewer may want to read) and **Operations it names** (an operation the
   server's build does not hold is marked). The name, the description and the content
   hash the folder declares follow.
+- A finding that has a section on the [skills page](skills.md#check-a-folder) links to
+  it with **What to do**, here and on a skill's **Checks** tab.
 - A folder with no refusal is a package Loom accepts. The check does not say whether the
   folder's text is safe to follow.
 
@@ -623,6 +726,16 @@ you publish the draft yourself.
   for review** works only on a check of the text now in the editor that refuses nothing.
 - The skill's other files are saved with the text, unchanged. They change through
   **Import a folder**.
+- When the revision names evidence, **Evidence this draft cites** has one checkbox for
+  each entry in a namespace you can read. An available entry is checked, and unchecking it
+  leaves it out of the save. A gone entry is unchecked and cannot be checked: a draft
+  cannot cite a row that does not exist. The save sends the checked entries. While the
+  latest revision is not the published one, the same text with fewer entries is stored as
+  a new revision, which is how a draft that evidence blocks is saved again without it;
+  over the published revision it stores nothing. The editor adds no entry. Under the
+  group it says how many entries are in namespaces you cannot read and how many no longer
+  exist: a save from the editor carries neither. A server one release behind stores the
+  draft without its evidence, and the confirmation says so.
 - When the skill's latest revision is not the one your text started from, nothing is
   stored: someone saved or deleted a revision in between, or a new skill's name is already
   held. The editor shows the latest revision beside your text to merge, and the next save
@@ -631,13 +744,16 @@ you publish the draft yourself.
   while the text names another skill.
 - A save the server refuses, such as a namespace at its limit of skills, shows the
   server's reason and keeps the text.
-- Closing the editor with unsent text asks first, and so does leaving the page. The
-  browser keeps no draft: work kept between sittings lives in a folder.
+- Closing the editor with unsent text, or with an entry unchecked, asks first, and so
+  does leaving the page. The browser keeps no draft: work kept between sittings lives in a
+  folder.
 
 **Import a folder** reads a folder as **Check a folder** does, checks it, and names what a
 save would do: start a new skill, or save a draft on top of the latest revision, with who
 saved that revision and when, and who publishes the draft. **Send for review** works once
-that is read, and sends the files as they were read. **New skill** and **Import a folder** save to the namespace in
+that is read, and sends the files as they were read. An import sends no evidence: when
+the revision it replaces cites entries, the dialog says how many and that an imported
+folder cites none. **New skill** and **Import a folder** save to the namespace in
 the header.
 
 **Delete…**, in a row's menu and on a skill's page, deletes the skill and every revision it
@@ -855,6 +971,46 @@ page says what the namespace holds instead. A server that does not serve the cop
 operations, as a replica of the earlier build during a
 [rolling upgrade](../architecture/rolling-upgrades.md), shows one line saying copy rules
 are not available, with no action.
+
+### Served revisions
+
+**Served revisions** shows which revisions of one item reads were served, and the runs
+behind each. It is a section of the memory drawer (after **Evidence**; a definition opens
+in the same drawer), of a document's preview in the Library and of a skill's **Fetches**
+tab. It is folded until you open it, and reads `run.revision_runs` when it opens and when
+its window changes; it writes nothing. What each count means is on the
+[runs page](runs.md#what-an-items-revisions-were-served-to): the section prints the
+server's counts, flags and sentences and adds none of its own.
+
+- **The window** is 7, 30 or 90 days back from now, 30 when the section opens. An item
+  read too often for one request shows the server's refusal beside the control, which
+  stays so a shorter window can be chosen.
+- **A row is one revision**, the most recently served first: its versions, when a memory
+  revision was written, when it was first and last served, the runs that read it, their
+  grades (Pass, Fail, Ungraded), for a memory whether those runs reported relying on it
+  (Reported, Retrieved only, Unknown), and its readers. Under the row stand the server's
+  sentence for the revision and its flags. A document has no write time column, and a
+  skill's table has the versions, the runs and the grades only. The reads whose revision
+  was not recorded are one row, **Revision not recorded**, and a revision the record
+  holds without a version reads **No version recorded**.
+- **A row unfolds** to its readable runs: each run's id links to the run on the Runs
+  page, in the namespace that stores it, with its status, grade and duration. A revision
+  whose runs are all [stored where the read did not look](runs.md#runs-stored-where-the-call-did-not-read)
+  says so.
+- **Runs are read from the item's namespace and from the other namespaces you can read**,
+  at most 100 of them: your own first, then the rest by name. When you can read more, a
+  line says how many were not looked for. When the server refuses the read because of a
+  namespace it names, or because their run rows are more than one request reads, the
+  section reads the item's namespace alone and says how many namespaces it left out, with
+  the server's reason.
+- **Problem reports** show to an administrator of the namespace: how many open and closed
+  [reports name the revision](runs.md#problem-reports-on-a-revision), each as a link to
+  the report in the Review queue's Reports tab, and the reports the revision resolved.
+- **Harm labels are not in the table**: they are counted against the key, not a version.
+
+A read that has no record in the table may still have happened, and the section says so
+under it. A server that does not serve `run.revision_runs`, as a replica of the earlier
+build during a [rolling upgrade](../architecture/rolling-upgrades.md), shows no section.
 
 ### Ask AI
 
@@ -1281,19 +1437,19 @@ Admins of the current namespace get a drawer with the Review and Observe groups;
 platform admins also get Access, and platform admins Deployment. A viewer never sees an
 entry that would answer 403.
 
-| Group      | Page                    | URL                 | What it is for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ---------- | ----------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Review     | **Guardrails**          | `/admin/guardrails` | Blacklist patterns: content Loom should never store, each added as text to find or as a regular expression, with a sweep that deletes the stored memories it already matches; for an org admin, the org's and the namespace's extraction rules and the org's model-call switch, and with no namespace selected only the org's rules and the switch.                                                                                                                                                                 |
-| Review     | **Policies**            | `/admin/policies`   | History policy rules, a dry run of a hypothetical call, and the decision ledger.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Review     | **Regression suites**   | `/admin/suites`     | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes and cases and publishes the changes as one revision; Retire leaves a suite covering no key. See [Regression suites](#regression-suites).                                                                                                                                                                         |
-| Observe    | **Health**              | `/admin/health`     | A platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not recalled in it), search gates and recent extractions; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore); an org admin's projection failures, retried or dismissed. |
-| Observe    | **Audit log**           | `/admin/activity`   | The audit feed, one readable line per event; the Erasures tab lists erasures with each one's details and, by role, erases or exports one namespace or one user; the Exposure tab shows which readers read the namespace's memories and one user's owner report.                                                                                                                                                                                                                                                     |
-| Observe    | **Flow**                | `/flow`             | Where memories flow — writes and recalls, cross-namespace reach, producer and consumer agents, memberships. Each memory namespace says whether it is in your sessions, with **Take it up** when it is not, the page's one action; collections and repositories are listed apart from the namespaces.                                                                                                                                                                                                                |
-| Observe    | **Usage**               | `/admin/usage`      | LLM and embedding cost by day, operation, agent or user, the namespace's daily cap, and on **Coding agents** the coding agents' own model spend.                                                                                                                                                                                                                                                                                                                                                                    |
-| Observe    | **Agents**              | `/admin/agents`     | Which clients connected in a window (`agents.connected`); confirms a new MCP connection works. A namespace admin can forget every memory one agent holds there.                                                                                                                                                                                                                                                                                                                                                     |
-| Access     | **Users**               | `/admin/users`      | Org and platform admins only: every subject, their grants (namespaces, collections and repositories) and roles, last activity, and releasing a namespace whose owner lost their password.                                                                                                                                                                                                                                                                                                                           |
-| Deployment | **Deployment settings** | `/admin/settings`   | Platform admins only: every setting the deployment runs with, where each value comes from, and the live ones to override or reset, with their history.                                                                                                                                                                                                                                                                                                                                                              |
-| Deployment | **Instance transfers**  | `/admin/transfers`  | Platform admins only: exports of whole orgs, each stored bundle's download, an upload of a bundle exported elsewhere, and its import, planned first and applied as reviewed ([consolidation](../operations/consolidation.md#from-the-dashboard-the-api-or-the-sdk)).                                                                                                                                                                                                                                                |
+| Group      | Page                    | URL                 | What it is for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------- | ----------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Review     | **Guardrails**          | `/admin/guardrails` | Blacklist patterns: content Loom should never store, each added as text to find or as a regular expression, with a sweep that deletes the stored memories it already matches; for an org admin, the org's and the namespace's extraction rules and the org's model-call switch, and with no namespace selected only the org's rules and the switch.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Review     | **Policies**            | `/admin/policies`   | History policy rules, a dry run of a hypothetical call, and the decision ledger.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Review     | **Regression suites**   | `/admin/suites`     | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes and cases and publishes the changes as one revision; Retire leaves a suite covering no key. See [Regression suites](#regression-suites).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Observe    | **Health**              | `/admin/health`     | A platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not recalled in it), search gates and recent extractions; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore); an org admin's projection failures, retried or dismissed.                                                                                                                                                                                                                                                                                                        |
+| Observe    | **Audit log**           | `/admin/activity`   | The audit feed, one readable line per event; the Erasures tab lists erasures with each one's details and, by role, erases or exports one namespace or one user; the Exposure tab shows which readers read the namespace's memories and one user's owner report.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Observe    | **Flow**                | `/flow`             | Where memories flow — writes and recalls, cross-namespace reach, producer and consumer agents, memberships. Each memory namespace says whether it is in your sessions, with **Take it up** when it is not, the page's one action, and how many memories it served to agents in seven days, context packs included (**served: not recorded** when that read failed); collections and repositories are listed apart from the namespaces. The Tool activity table's **Pack size** column is the median size, in tokens, of the context packs an agent received in a namespace in seven days, and **Taken up** the largest size of the two pack sections served from taken-up namespaces (`other_namespaces` and `taken_up_memories`); either reads **not recorded** when no pack of that agent and namespace recorded a size. |
+| Observe    | **Usage**               | `/admin/usage`      | LLM and embedding cost by day, operation, agent or user, the namespace's daily cap, and on **Coding agents** the coding agents' own model spend.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Observe    | **Agents**              | `/admin/agents`     | Which clients connected in a window (`agents.connected`); confirms a new MCP connection works. A namespace admin can forget every memory one agent holds there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Access     | **Users**               | `/admin/users`      | Org and platform admins only: every subject, their grants (namespaces, collections and repositories) and roles, last activity, and releasing a namespace whose owner lost their password.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Deployment | **Deployment settings** | `/admin/settings`   | Platform admins only: every setting the deployment runs with, where each value comes from, and the live ones to override or reset, with their history.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Deployment | **Instance transfers**  | `/admin/transfers`  | Platform admins only: exports of whole orgs, each stored bundle's download, an upload of a bundle exported elsewhere, and its import, planned first and applied as reviewed ([consolidation](../operations/consolidation.md#from-the-dashboard-the-api-or-the-sdk)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 Usage warns when the namespace is over its 24-hour cap, Agents counts clients new in the last
 24 hours. The header
@@ -1669,6 +1825,34 @@ shown with its title and who can change it, a namespace outside `assist` mode re
 opinions are asked for in that mode, a request that is already queued or running is said,
 and a busy curator offers **Retry**. The rows stay selected when the dialog closes.
 
+A proposal's review offers **Get an opinion** beside its decisions. It opens the same
+dialog on that one proposal, over the review, which stays open: a row with no checkbox,
+whose key several proposals hold, is asked about from there. It is unavailable, with the
+reason, for a role that cannot file a request and for a sensitive proposal, which is not
+sent to a model.
+
+Under the toolbar the tab says how the namespace's newest
+[request for opinions](memory/writing.md#a-models-opinion-on-a-proposal) stands, whoever
+filed it: when it was asked and that the curator starts at its next check, within 5
+minutes; how many proposals the model is reading; how many of them got an opinion, with
+why when fewer did; that the request was not started within 20 minutes and was dropped,
+or stopped before it finished, with what to do; or that the namespace left `assist` mode
+before it finished. The line comes with the tab's read of the opinions on the first 100
+rows listed. While the request is queued or running and the page is visible, the tab
+makes that one read again every 15 seconds, and once more when a request has been queued
+for 20 minutes; it reads no more once the request ended. The opinions appear on the rows
+with the read that says the request is done, and on the rows listed after the first 100
+with the reads that follow it. A read of the opinions that fails, whichever rows it
+named, leaves every row the opinion it showed, and the line says that the opinions could
+not be loaded, with the reason, and offers **Retry**. Retry, and the next 15-second read
+under a request that is queued or running, read the opinions of every row listed again,
+and the failure leaves the line once all of those reads answered and no other read of
+the opinions failed meanwhile, the read after **Load more** included. While the list
+itself could not be read, the opinions' failure and its **Retry** are left off the line;
+the list's own are shown. A request that ended is shown for an hour after it was filed. A
+namespace with no request shows no line unless a read failed, and then the line is that
+failure and **Retry**; an empty list and a role below admin show none.
+
 The **Learnings** tab (`?tab=learnings`) shows a namespace admin each
 [answer the curator drafted](memory/writing.md#a-drafted-answer-to-a-repeated-question)
 with the badge **Curator draft** and, under its key, the question it answers. The key
@@ -1707,7 +1891,13 @@ items are in each review state and how many have nobody to act, the inbox of the
 [weekly reminder](../architecture/stewardship.md#reminders) or that reminders are off or
 not posted, the newest reminder with a link to its task, and a link to the Stewardship
 tab), **Needs a second look**
-(facts reported harmful, or relied on by runs graded fail), **Out of date** (facts whose
+(facts with an open report that they are incorrect or outdated, facts reported harmful,
+and facts relied on by runs graded fail; a reported fact's count links to its report in
+the Reports tab, or to its reports there when it has several; under the facts, the
+reported documents the namespace holds, each opening on the Knowledge page with a link
+to its reports, and one line with the open reports of each kind, when the oldest was
+filed, a link to the Reports tab and how many reported items are not listed; reports
+that could not be read are said so, with no count), **Out of date** (facts whose
 linked code or source document changed, and facts whose cited document holds another
 title or text or was deleted; under the list the card says what lists such a fact and
 that saving the fact's text takes it off, and when those facts could not all be read it
@@ -1720,7 +1910,9 @@ fact was served on, and the readers and sessions it was served to, as counts: "S
 were not counted, and when the readers of the namespace could not be counted the card
 says above its list that facts read by many readers are not listed. The key opens that fact in the drawer, where it is edited, pinned
 or unpinned; the tab itself writes nothing. Where more than one agent, user or session
-holds a fact under the key, the drawer opens the one the finding lists. A list holds at
+holds a fact under the key, the drawer opens the one the finding lists. Under each key of
+**Needs a second look**, **Served revisions** opens the same fact with its
+[Served revisions](#served-revisions) section unfolded. A list holds at
 most 20 findings and says so when it holds that many. The tab reads once each time it
 opens. A section the server could not compute says why, and a section with no finding
 says **Nothing to do**. Above the cards, **Scheduled pass** says
@@ -1842,6 +2034,9 @@ routes serve the dashboard; they are not an integration surface.
   answer flagged `mirrored: true` posts no row, in any tab and for anyone who signs in,
   until its site data is cleared: on a deployment with mirrored sources the figures come
   only from browsers that never showed such an answer.
+- `run.revision_runs`: the [Served revisions](#served-revisions) section reads it when it
+  is opened, with the viewer role on the item's namespace and on each other namespace
+  whose runs it names.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

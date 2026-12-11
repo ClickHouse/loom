@@ -242,6 +242,11 @@ def test_browse_lists_a_restricted_namespace_exactly_where_the_join_takes_a_stra
         body = NamespaceBrowseInput(org="o", limit=limit, include_closed=include_closed)
         out = asyncio.run(ns_app.handle_namespace_browse(body))
         assert sorted(r.namespace for r in out.rows) == listed
+        # Browse drops code rows; none of the remaining rows may be restricted.
+        returned = {r.namespace for r in out.rows}
+        restricted = {s[0] for s in _SHAPES if s[5] == "restricted"} | _CONFIG_RESTRICTED
+        assert not ({r.namespace for r in out.rows if r.kind != "code"} & restricted)
+        assert "code-config-approval" in returned
 
 
 def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(

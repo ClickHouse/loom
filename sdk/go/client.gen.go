@@ -521,6 +521,9 @@ type CodeRepoAddInput = wire.CodeRepoAddInput
 // CodeRepoAddOutput is the response from code.repo.add.
 type CodeRepoAddOutput = wire.CodeRepoAddOutput
 
+// CodeRepoDocuments is a model used by Loom operations.
+type CodeRepoDocuments = wire.CodeRepoDocuments
+
 // CodeRepoRemoteBranchesInput is the request to code.repo.remote_branches.
 type CodeRepoRemoteBranchesInput = wire.CodeRepoRemoteBranchesInput
 
@@ -538,6 +541,12 @@ type CodeRepoSetAccessInput = wire.CodeRepoSetAccessInput
 
 // CodeRepoSetAccessOutput is the response from code.repo.set_access.
 type CodeRepoSetAccessOutput = wire.CodeRepoSetAccessOutput
+
+// CodeRepoSetDocumentsInput is the request to code.repo.set_documents.
+type CodeRepoSetDocumentsInput = wire.CodeRepoSetDocumentsInput
+
+// CodeRepoSetDocumentsOutput is the response from code.repo.set_documents.
+type CodeRepoSetDocumentsOutput = wire.CodeRepoSetDocumentsOutput
 
 // CodeRepoSetSourceInput is the request to code.repo.set_source.
 type CodeRepoSetSourceInput = wire.CodeRepoSetSourceInput
@@ -677,6 +686,12 @@ type CollectionMoveInput = wire.CollectionMoveInput
 // CollectionMoveOutput is the response from collection.move.
 type CollectionMoveOutput = wire.CollectionMoveOutput
 
+// ConflictBacklog is a model used by Loom operations.
+type ConflictBacklog = wire.ConflictBacklog
+
+// ConflictBulkResult is a model used by Loom operations.
+type ConflictBulkResult = wire.ConflictBulkResult
+
 // ConflictCandidateMemory is a model used by Loom operations.
 type ConflictCandidateMemory = wire.ConflictCandidateMemory
 
@@ -685,6 +700,9 @@ type ConflictRevisionSuggestion = wire.ConflictRevisionSuggestion
 
 // ConflictRow is a model used by Loom operations.
 type ConflictRow = wire.ConflictRow
+
+// ConflictSourceCounts is a model used by Loom operations.
+type ConflictSourceCounts = wire.ConflictSourceCounts
 
 // ConflictsAllowlistListInput is the request to conflicts.allowlist_list.
 type ConflictsAllowlistListInput = wire.ConflictsAllowlistListInput
@@ -697,6 +715,12 @@ type ConflictsAllowlistRemoveInput = wire.ConflictsAllowlistRemoveInput
 
 // ConflictsAllowlistRemoveOutput is the response from conflicts.allowlist_remove.
 type ConflictsAllowlistRemoveOutput = wire.ConflictsAllowlistRemoveOutput
+
+// ConflictsBulkAcceptInput is the request to conflicts.bulk_accept.
+type ConflictsBulkAcceptInput = wire.ConflictsBulkAcceptInput
+
+// ConflictsBulkAcceptOutput is the response from conflicts.bulk_accept.
+type ConflictsBulkAcceptOutput = wire.ConflictsBulkAcceptOutput
 
 // ConflictsListInput is the request to conflicts.list.
 type ConflictsListInput = wire.ConflictsListInput
@@ -715,6 +739,9 @@ type ConflictsResolveInput = wire.ConflictsResolveInput
 
 // ConflictsResolveOutput is the response from conflicts.resolve.
 type ConflictsResolveOutput = wire.ConflictsResolveOutput
+
+// ConflictsResolverAcceptItem is a model used by Loom operations.
+type ConflictsResolverAcceptItem = wire.ConflictsResolverAcceptItem
 
 // ConnectedAgent is a model used by Loom operations.
 type ConnectedAgent = wire.ConnectedAgent
@@ -1019,6 +1046,9 @@ type CuratorFinding = wire.CuratorFinding
 // CuratorFindings is a model used by Loom operations.
 type CuratorFindings = wire.CuratorFindings
 
+// CuratorFlagged is a model used by Loom operations.
+type CuratorFlagged = wire.CuratorFlagged
+
 // CuratorLastPass is a model used by Loom operations.
 type CuratorLastPass = wire.CuratorLastPass
 
@@ -1048,6 +1078,12 @@ type CuratorProposals = wire.CuratorProposals
 
 // CuratorQuestionCount is a model used by Loom operations.
 type CuratorQuestionCount = wire.CuratorQuestionCount
+
+// CuratorReportedDocument is a model used by Loom operations.
+type CuratorReportedDocument = wire.CuratorReportedDocument
+
+// CuratorReports is a model used by Loom operations.
+type CuratorReports = wire.CuratorReports
 
 // CuratorRequest is a model used by Loom operations.
 type CuratorRequest = wire.CuratorRequest
@@ -3530,6 +3566,30 @@ type RunBeginInput = wire.RunBeginInput
 // RunBeginOutput is the response from run.begin.
 type RunBeginOutput = wire.RunBeginOutput
 
+// RunCompareRevisionsInput is the request to run.compare_revisions.
+type RunCompareRevisionsInput = wire.RunCompareRevisionsInput
+
+// RunCompareRevisionsInterval is a model used by Loom operations.
+type RunCompareRevisionsInterval = wire.RunCompareRevisionsInterval
+
+// RunCompareRevisionsOutput is the response from run.compare_revisions.
+type RunCompareRevisionsOutput = wire.RunCompareRevisionsOutput
+
+// RunCompareRevisionsSide is a model used by Loom operations.
+type RunCompareRevisionsSide = wire.RunCompareRevisionsSide
+
+// RunCompareRevisionsSideValues is a model used by Loom operations.
+type RunCompareRevisionsSideValues = wire.RunCompareRevisionsSideValues
+
+// RunCompareRevisionsTaskSet is a model used by Loom operations.
+type RunCompareRevisionsTaskSet = wire.RunCompareRevisionsTaskSet
+
+// RunCompareRevisionsValue is a model used by Loom operations.
+type RunCompareRevisionsValue = wire.RunCompareRevisionsValue
+
+// RunCompareRevisionsValues is a model used by Loom operations.
+type RunCompareRevisionsValues = wire.RunCompareRevisionsValues
+
 // RunCompleteInput is the request to run.complete.
 type RunCompleteInput = wire.RunCompleteInput
 
@@ -3755,6 +3815,9 @@ type SkillDeleteInput = wire.SkillDeleteInput
 // SkillDeleteOutput is the response from skill.delete.
 type SkillDeleteOutput = wire.SkillDeleteOutput
 
+// SkillDraftEvidence is a model used by Loom operations.
+type SkillDraftEvidence = wire.SkillDraftEvidence
+
 // SkillEvidence is a model used by Loom operations.
 type SkillEvidence = wire.SkillEvidence
 
@@ -3796,6 +3859,9 @@ type SkillListInput = wire.SkillListInput
 
 // SkillListOutput is the response from skill.list.
 type SkillListOutput = wire.SkillListOutput
+
+// SkillMemoryRef is a model used by Loom operations.
+type SkillMemoryRef = wire.SkillMemoryRef
 
 // SkillNote is a model used by Loom operations.
 type SkillNote = wire.SkillNote
@@ -5397,6 +5463,20 @@ func (s CodeService) RepoSetAccess(ctx context.Context, in CodeRepoSetAccessInpu
 	return callOperation[CodeRepoSetAccessOutput](s.client, ctx, "code.repo.set_access", in)
 }
 
+// RepoSetDocuments calls code.repo.set_documents.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoSetDocuments(ctx context.Context, enabled bool, opts ...Option[CodeRepoSetDocumentsInput]) (*CodeRepoSetDocumentsOutput, error) {
+	in := applyOptions(opts)
+	in.Enabled = enabled
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CodeRepoSetDocumentsOutput](s.client, ctx, "code.repo.set_documents", in)
+}
+
 // RepoSetSource calls code.repo.set_source.
 func (s CodeService) RepoSetSource(ctx context.Context, in CodeRepoSetSourceInput) (*CodeRepoSetSourceOutput, error) {
 	if in.Namespace == "" {
@@ -5721,6 +5801,17 @@ func (s ConflictsService) AllowlistRemove(ctx context.Context, in ConflictsAllow
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[ConflictsAllowlistRemoveOutput](s.client, ctx, "conflicts.allowlist_remove", in)
+}
+
+// BulkAccept calls conflicts.bulk_accept.
+func (s ConflictsService) BulkAccept(ctx context.Context, in ConflictsBulkAcceptInput) (*ConflictsBulkAcceptOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ConflictsBulkAcceptOutput](s.client, ctx, "conflicts.bulk_accept", in)
 }
 
 // List calls conflicts.list.
@@ -10015,6 +10106,17 @@ func (s RunService) Begin(ctx context.Context, goal string, opts ...Option[RunBe
 	return callOperation[RunBeginOutput](s.client, ctx, "run.begin", in)
 }
 
+// CompareRevisions calls run.compare_revisions.
+func (s RunService) CompareRevisions(ctx context.Context, in RunCompareRevisionsInput) (*RunCompareRevisionsOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunCompareRevisionsOutput](s.client, ctx, "run.compare_revisions", in)
+}
+
 // Complete calls run.complete.
 func (s RunService) Complete(ctx context.Context, in RunCompleteInput) (*RunCompleteOutput, error) {
 	if in.Namespace == "" {
@@ -11124,6 +11226,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.repo.remote_branches":          {idempotent: true, readOnly: true},
 	"code.repo.remove":                   {idempotent: true, readOnly: false},
 	"code.repo.set_access":               {idempotent: true, readOnly: false},
+	"code.repo.set_documents":            {idempotent: true, readOnly: false},
 	"code.repo.set_source":               {idempotent: true, readOnly: false},
 	"code.repos":                         {idempotent: true, readOnly: true},
 	"code.review_brief":                  {idempotent: true, readOnly: true},
@@ -11146,6 +11249,7 @@ var operationPolicies = map[string]operationPolicy{
 	"collection.move":                    {idempotent: true, readOnly: false},
 	"conflicts.allowlist_list":           {idempotent: true, readOnly: true},
 	"conflicts.allowlist_remove":         {idempotent: true, readOnly: false},
+	"conflicts.bulk_accept":              {idempotent: true, readOnly: false},
 	"conflicts.list":                     {idempotent: true, readOnly: true},
 	"conflicts.propose_revision":         {idempotent: true, readOnly: true},
 	"conflicts.resolve":                  {idempotent: true, readOnly: false},
@@ -11469,6 +11573,7 @@ var operationPolicies = map[string]operationPolicy{
 	"profile_schema.get":                 {idempotent: true, readOnly: true},
 	"profile_schema.set":                 {idempotent: true, readOnly: false},
 	"run.begin":                          {idempotent: true, readOnly: false},
+	"run.compare_revisions":              {idempotent: true, readOnly: true},
 	"run.complete":                       {idempotent: false, readOnly: false},
 	"run.get":                            {idempotent: true, readOnly: true},
 	"run.grade":                          {idempotent: true, readOnly: false},

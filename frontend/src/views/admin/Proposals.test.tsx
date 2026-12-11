@@ -2,10 +2,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
-import { curatorOpinionsRequest, curatorStatus, type CuratorOpinion } from "../../api/curator";
+import { curatorOpinionsRequest, curatorStatus, type CuratorOpinion, type CuratorRequest } from "../../api/curator";
 import { toast, toastError } from "../../components/Toast";
 import type { MemoryById, MemoryProposal, ProposalCitationCheck, SuiteChecks } from "../../api";
 import { FOUND_NOTE } from "../../lib/citationReasons";
+import { errorLine } from "../../lib/errorWords";
+import { ApiError } from "../../lib/errors";
 import { useStore } from "../../lib/state";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { axeViolations } from "../../test/axe";
@@ -629,15 +631,41 @@ describe("ProposalsPanel", () => {
     expect(within(dialog).queryByText(/not evidence/)).toBeNull();
   });
 
-  it("leaves the rows as they are when the opinions cannot be read", async () => {
+  it("leaves the rows as they are when the opinions cannot be read, and offers Retry", async () => {
+    // Fails when the failure draws an alert or a toast over a list that is whole without
+    // the opinions, names a request the tab never read, or leaves no way to read again.
     vi.mocked(curatorStatus).mockRejectedValue(new Error("no answer"));
     await show([P]);
-    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    const state = screen.getByTestId("opinions-request-state");
+    await waitFor(() => expect(state).toHaveTextContent(/^Couldn't load the model's opinions: no answer$/));
+    expect(curatorStatus).toHaveBeenCalledTimes(1);
     expect(opinionLine("deploy_window")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(2));
     const dialog = await open();
     expect(within(dialog).queryByText("Model opinion")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("a list that cannot be read shows its own Retry alone", async () => {
+    // Fails when the tab draws two buttons named Retry, the opinions' above the list's.
+    vi.mocked(curatorStatus).mockRejectedValue(new Error("no answer"));
+    await show([P]);
+    const state = screen.getByTestId("opinions-request-state");
+    await waitFor(() => expect(state).toHaveTextContent("Couldn't load the model's opinions: no answer"));
+    vi.mocked(api.listProposals).mockRejectedValueOnce(new Error("down"));
+    await userEvent.click(screen.getByRole("button", { name: "Oldest first" }));
+    await screen.findByText("Couldn't load proposals");
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    expect(state).toBeEmptyDOMElement();
+
+    // The list read again has rows whose opinions the tab reads, and says so when it cannot.
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [P], total: 1 });
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(state).toHaveTextContent("Couldn't load the model's opinions: no answer"));
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
   });
 
   it("keeps the opinion lines while the list is read again", async () => {
@@ -666,13 +694,17 @@ describe("ProposalsPanel", () => {
     expect(opinionLine("deploy_window")).toBeNull();
     expect(opinionLine("standup_time")).not.toBeNull();
 
-    // A read that fails leaves the rows without the line.
+    // A read that fails is no word that the opinions are gone: the rows keep their lines,
+    // and the tab offers to read again.
     await userEvent.click(screen.getByRole("button", { name: "Newest first" }));
     await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(3));
     await act(async () => {});
     expect(opinionLine("standup_time")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     await act(async () => fail(new Error("no answer")));
-    expect(opinionLine("standup_time")).toBeNull();
+    expect(opinionLine("standup_time")).not.toBeNull();
+    expect(opinionLine("deploy_window")).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 
   it("shows no advice for an answer without the fields", async () => {
@@ -746,10 +778,46 @@ describe("ProposalsPanel", () => {
       "2000-01-01T00:00:00.000Z",
     );
     expect(fact(dialog, "Graded runs")).toHaveTextContent("4 passed · 1 failed");
-    expect(fact(dialog, "Graded runs")).toHaveTextContent("Graded runs relied on this key, not on this exact text.");
     const text = within(dialog).getByText("The complete proposal text");
     const facts = fact(dialog, "Graded runs").closest("dl") as HTMLElement;
     expect(facts.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("the review says the runs started after this text was written", async () => {
+    await show([{ ...P, graded_passes: 4, graded_fails: 1, graded_set_aside: 0 }]);
+    const runs = fact(await open(), "Graded runs");
+    expect(runs).toHaveTextContent("4 passed · 1 failed");
+    expect(runs).toHaveTextContent("Graded runs that started after this text was written.");
+    expect(runs).not.toHaveTextContent("this key");
+    expect(runs).not.toHaveTextContent("set aside");
+  });
+
+  it("the review says no graded run started after this text was written when none did", async () => {
+    await show([{ ...P, graded_passes: 0, graded_fails: 0, graded_set_aside: 0, ready: "" }]);
+    const runs = fact(await open(), "Graded runs");
+    expect(runs).toHaveTextContent("No graded run started after this text was written.");
+    expect(runs).not.toHaveTextContent("passed");
+    expect(runs).not.toHaveTextContent("this key");
+    expect(runs).not.toHaveTextContent("set aside");
+  });
+
+  it.each([
+    [1, "1 earlier run was set aside."],
+    [3, "3 earlier runs were set aside."],
+  ])("runs set aside are counted in the review (%i)", async (setAside, sentence) => {
+    await show([{ ...P, graded_passes: 0, graded_fails: 0, graded_set_aside: setAside, ready: "" }]);
+    const runs = fact(await open(), "Graded runs");
+    expect(runs).toHaveTextContent("No graded run started after this text was written.");
+    expect(runs).toHaveTextContent(sentence);
+    expect(runs).not.toHaveTextContent("passed");
+  });
+
+  it("an answer without the field keeps the old sentence", async () => {
+    await show([{ ...P, graded_passes: 4, graded_fails: 1 }]);
+    const runs = fact(await open(), "Graded runs");
+    expect(runs).toHaveTextContent("Graded runs relied on this key, not on this exact text.");
+    expect(runs).not.toHaveTextContent("this text was written");
+    expect(runs).not.toHaveTextContent("set aside");
   });
 
   it("says no graded run has used the key when none has", async () => {
@@ -2590,6 +2658,92 @@ describe("more pages of proposals", () => {
     expect(line("key_4")).toBeNull();
   });
 
+  it("a second page's opinions read that fails offers Retry, which reads the rows listed", async () => {
+    // Fails when the read after Load more fails in silence, its rows left without their
+    // opinions until the tab is opened again, or when the line names a request: none is
+    // known here.
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [opinion("m1")] } })
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockResolvedValue({ opinions: { items: [opinion("m1"), opinion("m3")] } });
+    await firstPage([row(1), row(2)], 3, "c1");
+    await waitFor(() => expect(line("key_1")).not.toBeNull());
+    nextPage([row(3)]);
+    await userEvent.click(more());
+    const state = screen.getByTestId("opinions-request-state");
+    await waitFor(() => expect(state).toHaveTextContent(/^Couldn't load the model's opinions: no answer$/));
+    expect(line("key_1")).not.toBeNull();
+    expect(line("key_3")).toBeNull();
+
+    // Retry leaves when the read answers: the panel has taken the focus it held.
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(state.closest("[tabindex='-1']")).toHaveFocus();
+    await waitFor(() => expect(line("key_3")).not.toBeNull());
+    expect(curatorStatus).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(curatorStatus).mock.calls[2][1]).toMatchObject({ memoryIds: ["m1", "m2", "m3"] });
+    expect(state).toBeEmptyDOMElement();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(state.closest("[tabindex='-1']")).toHaveFocus();
+  });
+
+  it("a first page's opinions read that answers after a second page's failed keeps the failure on the line", async () => {
+    // Fails when a read that was out while another failed takes the failure off the line:
+    // its answer names none of the rows the failed read named, and nothing reads them.
+    type Answer = Awaited<ReturnType<typeof curatorStatus>>;
+    let answer: (said: Answer) => void = () => {};
+    vi.mocked(curatorStatus)
+      .mockImplementationOnce(() => new Promise<Answer>((resolve) => (answer = resolve)))
+      .mockRejectedValueOnce(new Error("no answer"));
+    await firstPage([row(1), row(2)], 3, "c1");
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    nextPage([row(3)]);
+    await userEvent.click(more());
+    const state = screen.getByTestId("opinions-request-state");
+    await waitFor(() => expect(state).toHaveTextContent(/^Couldn't load the model's opinions: no answer$/));
+    const retry = screen.getByRole("button", { name: "Retry" });
+
+    await act(async () => answer({ opinions: { items: [opinion("m1")] } }));
+    expect(line("key_1")).not.toBeNull();
+    expect(state).toHaveTextContent(/^Couldn't load the model's opinions: no answer$/);
+    expect(screen.getByRole("button", { name: "Retry" })).toBe(retry);
+  });
+
+  it("a Retry that answers after the read of a later page failed keeps the failure on the line", async () => {
+    // Fails when a Retry that was out while the read after Load more failed takes the
+    // failure off the line: the rows that page added stay without their opinions, and
+    // nothing on the tab reads them.
+    type Answer = Awaited<ReturnType<typeof curatorStatus>>;
+    let answer: (said: Answer) => void = () => {};
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [opinion("m1")] } })
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockImplementationOnce(() => new Promise<Answer>((resolve) => (answer = resolve)))
+      .mockRejectedValueOnce(new Error("still none"))
+      .mockResolvedValue({ opinions: { items: [opinion("m1"), opinion("m3"), opinion("m4")] } });
+    await firstPage([row(1), row(2)], 4, "c1");
+    await waitFor(() => expect(line("key_1")).not.toBeNull());
+    nextPage([row(3)], "c2");
+    await userEvent.click(more());
+    const state = screen.getByTestId("opinions-request-state");
+    await waitFor(() => expect(state).toHaveTextContent(/^Couldn't load the model's opinions: no answer$/));
+
+    // Retry is out with the three rows listed when the next page's read fails.
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(3));
+    nextPage([row(4)]);
+    await userEvent.click(more());
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(4));
+    await act(async () => answer({ opinions: { items: [opinion("m1"), opinion("m3")] } }));
+    expect(line("key_3")).not.toBeNull();
+    expect(line("key_4")).toBeNull();
+    expect(state).toHaveTextContent(/^Couldn't load the model's opinions: no answer$/);
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(line("key_4")).not.toBeNull());
+    expect(vi.mocked(curatorStatus).mock.lastCall?.[1]).toMatchObject({ memoryIds: ["m1", "m2", "m3", "m4"] });
+    expect(state).toBeEmptyDOMElement();
+  });
+
   it.each<[string, Listed | Error]>([
     ["fails", new Error("no answer")],
     ["answers", { proposals: [row(3)], total: 1 }],
@@ -2650,5 +2804,436 @@ describe("more pages of proposals", () => {
       await second.catch(() => {});
     });
     expect(line("key_3")).toHaveTextContent(/^Model opinion: Does not fit, the server says$/);
+  });
+});
+
+describe("a request for opinions on the Proposals tab", () => {
+  const POLL_MS = 15_000;
+  const request = (over: Partial<CuratorRequest> = {}): CuratorRequest => ({
+    request_id: "curq-1700000000",
+    state: "queued",
+    filed_at: new Date(Date.now() - 60_000).toISOString(),
+    asked: 1,
+    answered: 0,
+    calls: 0,
+    usd: 0,
+    model: "",
+    model_title: "",
+    ...over,
+  });
+  const opinion: CuratorOpinion = {
+    memory_id: "m1",
+    verdict: { code: "fits", title: "Fits, the server says" },
+    reason: { code: "in_scope", title: "In the guide's scope" },
+  };
+  const stateLine = () => screen.getByTestId("opinions-request-state");
+  const rowLine = () =>
+    within(screen.getByRole("button", { name: P.memory_key }).closest("tr") as HTMLElement).queryByTestId(
+      "proposal-opinion",
+    );
+  /** Lets `ms` of the tab's clock pass, and what the timers then started settle. */
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const PLAN = {
+    dry_run: true,
+    asked: [{ memory_id: "m1", memory_key: P.memory_key }],
+    passed_over: [],
+    estimate: { calls: 1, usd: 0.0014, priced: true },
+    starts_within_s: 300,
+    request_id: "",
+    state: "",
+  };
+
+  afterEach(() => vi.useRealTimers());
+
+  it("the opinions appear when the request is done, and the tab then reads no more", async () => {
+    // Fails when the tab waits for a reload to show a request's opinions, reads them in a
+    // call of its own, or keeps reading once the request ended.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [], request: request() } })
+      .mockResolvedValueOnce({ opinions: { items: [], request: request({ state: "running" }) } })
+      .mockResolvedValue({
+        opinions: { items: [opinion], request: request({ state: "done", answered: 1, calls: 1 }) },
+      });
+    await show([P]);
+    await waitFor(() => expect(stateLine()).toHaveTextContent("Opinions requested at"));
+    expect(stateLine()).toHaveAttribute("role", "status");
+    expect(rowLine()).toBeNull();
+
+    await pass(POLL_MS);
+    expect(curatorStatus).toHaveBeenCalledTimes(2);
+    expect(stateLine()).toHaveTextContent("The model is reading 1 proposal.");
+    await pass(POLL_MS);
+    expect(curatorStatus).toHaveBeenCalledTimes(3);
+    // The read that says done is the one that brings the opinions.
+    expect(vi.mocked(curatorStatus).mock.calls[2][1]).toMatchObject({ sections: ["opinions"], memoryIds: ["m1"] });
+    expect(stateLine()).toHaveTextContent("1 of 1 proposal got an opinion.");
+    expect(rowLine()).toHaveTextContent("Model opinion: Fits, the server says");
+    await pass(POLL_MS * 8);
+    expect(curatorStatus).toHaveBeenCalledTimes(3);
+  });
+
+  describe("with a second page listed", () => {
+    const row = (n: number): MemoryProposal => ({ ...P, memory_id: `m${n}`, memory_key: `key_${n}` });
+    const lineAt = (key: string) =>
+      within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement).queryByTestId("proposal-opinion");
+    const idsOf = (call: number) => vi.mocked(curatorStatus).mock.calls[call][1].memoryIds;
+
+    /** Renders the panel over `first`, then appends `second` with Load more. */
+    async function twoPages(first: MemoryProposal[], second: MemoryProposal[]) {
+      listed = [...first, ...second];
+      vi.mocked(api.listProposals)
+        .mockResolvedValueOnce({ proposals: first, total: listed.length, next_cursor: "c1" })
+        .mockResolvedValueOnce({ proposals: second, total: second.length });
+      render(<ProposalsPanel />);
+      await screen.findByText(first[0].memory_key);
+      await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+      await screen.findByText(second[0].memory_key);
+    }
+
+    it("an open request is polled with one read, and the read that ends it reads every other page", async () => {
+      // Fails when a tick reads the opinions of every listed row while the request is open,
+      // or when the rows past the first read's 100 never get the opinions of a request that
+      // ended.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let state: CuratorRequest["state"] = "running";
+      vi.mocked(curatorStatus).mockImplementation(async (_scope, asked) => ({
+        opinions: {
+          items:
+            state === "done"
+              ? ["m1", "m101"]
+                  .filter((id) => asked.memoryIds?.includes(id))
+                  .map((id) => ({ ...opinion, memory_id: id }))
+              : [],
+          request: request({ state, asked: 2, answered: state === "done" ? 2 : 0 }),
+        },
+      }));
+      const first = Array.from({ length: 100 }, (_, n) => row(n + 1));
+      await twoPages(first, [row(101)]);
+      await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(2));
+      expect(stateLine()).toHaveTextContent("The model is reading 2 proposals.");
+
+      // A tick while the request runs: one read, of the first 100 rows.
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(3);
+      expect(idsOf(2)).toHaveLength(100);
+      expect(idsOf(2)?.[0]).toBe("m1");
+
+      // The read that says done is followed by one read for the rows after it.
+      state = "done";
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(5);
+      expect(idsOf(3)).toHaveLength(100);
+      expect(idsOf(4)).toEqual(["m101"]);
+      expect(stateLine()).toHaveTextContent("2 of 2 proposals got an opinion.");
+      expect(lineAt("key_1")).toHaveTextContent("Model opinion: Fits, the server says");
+      expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server says");
+      await pass(POLL_MS * 8);
+      expect(curatorStatus).toHaveBeenCalledTimes(5);
+      // 101 rows are drawn: more than the default time on a loaded machine.
+    }, 60_000);
+
+    it("a read past the first 100 rows that fails keeps their opinions and offers Retry, which reads every page", async () => {
+      // Fails when a failed read after a request ended deletes the opinions its rows held,
+      // leaves the tab without Retry, or when Retry reads the first 100 rows alone.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let state: CuratorRequest["state"] = "running";
+      let fails = false;
+      let title = "Fits, the server said before";
+      vi.mocked(curatorStatus).mockImplementation(async (_scope, asked) => {
+        const later = asked.memoryIds?.[0] === "m101";
+        if (later && fails) throw new Error("no answer");
+        return {
+          opinions: {
+            items: later ? [{ ...opinion, memory_id: "m101", verdict: { code: "fits", title } }] : [],
+            request: request({ state, asked: 2, answered: state === "done" ? 2 : 0 }),
+          },
+        };
+      });
+      const first = Array.from({ length: 100 }, (_, n) => row(n + 1));
+      await twoPages(first, [row(101)]);
+      // Row 101 holds the opinion of an earlier pass.
+      await waitFor(() => expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server said before"));
+      expect(curatorStatus).toHaveBeenCalledTimes(2);
+
+      // The request ends, and the read for the row after the first 100 fails.
+      state = "done";
+      fails = true;
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(4);
+      expect(idsOf(3)).toEqual(["m101"]);
+      expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server said before");
+      expect(stateLine().textContent).toBe(
+        "2 of 2 proposals got an opinion. Couldn't load the model's opinions: no answer",
+      );
+
+      // Retry reads the first 100 rows and the row after them, whose answer lands.
+      fails = false;
+      title = "Fits, the server says";
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server says"));
+      expect(curatorStatus).toHaveBeenCalledTimes(6);
+      expect(idsOf(4)).toHaveLength(100);
+      expect(idsOf(5)).toEqual(["m101"]);
+      expect(stateLine().textContent).toBe("2 of 2 proposals got an opinion.");
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      // 101 rows are drawn: more than the default time on a loaded machine.
+    }, 60_000);
+
+    it("Retry reads a page past the first 100 rows again while a request is open", async () => {
+      // Fails when Retry, under a request that is queued or running, reads the first 100
+      // rows alone and takes the failure off the line with the page's rows still unread.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let fails = true;
+      vi.mocked(curatorStatus).mockImplementation(async (_scope, asked) => {
+        const later = asked.memoryIds?.[0] === "m101";
+        if (later && fails) throw new Error("no answer");
+        return {
+          opinions: {
+            items: later ? [{ ...opinion, memory_id: "m101" }] : [],
+            request: request({ state: "running", asked: 2 }),
+          },
+        };
+      });
+      const first = Array.from({ length: 100 }, (_, n) => row(n + 1));
+      await twoPages(first, [row(101)]);
+      await waitFor(() =>
+        expect(stateLine().textContent).toBe(
+          "The model is reading 2 proposals. Couldn't load the model's opinions: no answer",
+        ),
+      );
+      expect(curatorStatus).toHaveBeenCalledTimes(2);
+      expect(lineAt("key_101")).toBeNull();
+
+      fails = false;
+      await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server says"));
+      expect(curatorStatus).toHaveBeenCalledTimes(4);
+      expect(idsOf(2)).toHaveLength(100);
+      expect(idsOf(3)).toEqual(["m101"]);
+      expect(stateLine().textContent).toBe("The model is reading 2 proposals.");
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+      // With no failure on the line, a tick reads the first 100 rows alone again.
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(5);
+      expect(idsOf(4)).toHaveLength(100);
+      // 101 rows are drawn: more than the default time on a loaded machine.
+    }, 60_000);
+
+    it("after a failure a tick under an open request reads every page, and a page that keeps failing keeps the line in place", async () => {
+      // Fails when a tick after a failed read names the first 100 rows alone, or when their
+      // answer takes the failure off the line before the page that failed is read again:
+      // the failure and Retry leave and come back at every tick.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let fails = true;
+      // Each failure the server answers carries its own request id.
+      let answers = 0;
+      // The reads of row 101 that are out: each answers, or fails, when the test settles it.
+      const out: (() => void)[] = [];
+      const settle = () => act(async () => out.shift()?.());
+      vi.mocked(curatorStatus).mockImplementation(async (_scope, asked) => {
+        const later = asked.memoryIds?.[0] === "m101";
+        if (later) await new Promise<void>((done) => void out.push(done));
+        if (later && fails) throw new ApiError({ status: 503, message: "no answer", requestId: `r${++answers}` });
+        return {
+          opinions: {
+            items: later ? [{ ...opinion, memory_id: "m101" }] : [],
+            request: request({ state: "running", asked: 2 }),
+          },
+        };
+      });
+      const first = Array.from({ length: 100 }, (_, n) => row(n + 1));
+      await twoPages(first, [row(101)]);
+      await waitFor(() => expect(out).toHaveLength(1));
+      await settle();
+      const refused = new ApiError({ status: 503, message: "no answer", requestId: "r1" });
+      const unread = `The model is reading 2 proposals. Couldn't load the model's opinions: ${errorLine(refused, { read: true })}`;
+      expect(unread).toContain("Request id r1.");
+      expect(stateLine().textContent).toBe(unread);
+      const retry = screen.getByRole("button", { name: "Retry" });
+      expect(curatorStatus).toHaveBeenCalledTimes(2);
+
+      // A tick reads both slices. The first rows answer while the page is still out, and
+      // the page then fails again, under another request id: the same words, which a
+      // screen reader is not told again, and the same button throughout.
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(4);
+      expect(idsOf(2)).toHaveLength(100);
+      expect(idsOf(3)).toEqual(["m101"]);
+      expect(stateLine().textContent).toBe(unread);
+      expect(screen.getByRole("button", { name: "Retry" })).toBe(retry);
+      await settle();
+      expect(answers).toBe(2);
+      expect(stateLine().textContent).toBe(unread);
+      expect(screen.getByRole("button", { name: "Retry" })).toBe(retry);
+
+      // The failure leaves the line when the page answers too, not with the first rows,
+      // and the tick after that reads the first 100 rows alone.
+      fails = false;
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(6);
+      expect(screen.getByRole("button", { name: "Retry" })).toBe(retry);
+      await settle();
+      expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server says");
+      expect(stateLine().textContent).toBe("The model is reading 2 proposals.");
+      expect(retry).not.toBeInTheDocument();
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(7);
+      expect(idsOf(6)).toHaveLength(100);
+      // 101 rows are drawn: more than the default time on a loaded machine.
+    }, 60_000);
+
+    it("the read for a page Load more added leaves the request line to the poll", async () => {
+      // Fails when a request that ended between two ticks is read as done from the appended
+      // page's read: the poll stops there, and the rows listed before it never get their
+      // opinions.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const done = request({ state: "done", asked: 2, answered: 2, calls: 2 });
+      vi.mocked(curatorStatus)
+        .mockResolvedValueOnce({ opinions: { items: [], request: request({ state: "running", asked: 2 }) } })
+        .mockResolvedValueOnce({ opinions: { items: [{ ...opinion, memory_id: "m3" }], request: done } })
+        .mockResolvedValue({ opinions: { items: [opinion, { ...opinion, memory_id: "m3" }], request: done } });
+      await twoPages([row(1), row(2)], [row(3)]);
+      await waitFor(() => expect(lineAt("key_3")).not.toBeNull());
+      expect(stateLine()).toHaveTextContent("The model is reading 2 proposals.");
+      expect(lineAt("key_1")).toBeNull();
+
+      await pass(POLL_MS);
+      expect(curatorStatus).toHaveBeenCalledTimes(3);
+      expect(idsOf(2)).toEqual(["m1", "m2", "m3"]);
+      expect(stateLine()).toHaveTextContent("2 of 2 proposals got an opinion.");
+      expect(lineAt("key_1")).not.toBeNull();
+    });
+  });
+
+  it("a read that fails keeps the line, and Retry reads again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [], request: request({ state: "running" }) } })
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockResolvedValue({ opinions: { items: [], request: request({ state: "abandoned" }) } });
+    await show([P]);
+    await waitFor(() => expect(stateLine()).toHaveTextContent("The model is reading 1 proposal."));
+    await pass(POLL_MS);
+    expect(stateLine().textContent).toBe(
+      "The model is reading 1 proposal. Couldn't load the model's opinions: no answer",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(stateLine()).toHaveTextContent("The request stopped before it finished."));
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(stateLine().closest("[tabindex='-1']")).toHaveFocus();
+    expect(curatorStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it("Retry that leaves at a tick hands a focus it held to the panel, and takes none from a row", async () => {
+    // Fails when the reads of a tick answer and Retry, which held the focus, leaves it on
+    // the page, or when the line clearing moves a focus that was on a row.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const running = { opinions: { items: [], request: request({ state: "running" }) } };
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce(running)
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockResolvedValueOnce(running)
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockResolvedValue(running);
+    await show([P]);
+    await waitFor(() => expect(stateLine()).toHaveTextContent("The model is reading 1 proposal."));
+    const panel = stateLine().closest("[tabindex='-1']");
+    await pass(POLL_MS);
+    act(() => screen.getByRole("button", { name: "Retry" }).focus());
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    await pass(POLL_MS);
+    expect(curatorStatus).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(panel).toHaveFocus();
+
+    // The next failure, with the focus on the row's key: it stays there when Retry leaves.
+    await pass(POLL_MS);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    const key = screen.getByRole("button", { name: P.memory_key });
+    act(() => key.focus());
+    await pass(POLL_MS);
+    expect(curatorStatus).toHaveBeenCalledTimes(5);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(key).toHaveFocus();
+  });
+
+  it("a sent request shows as queued at once", async () => {
+    // Fails when the line waits for the next poll after "Ask the model".
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [], request: null } })
+      .mockResolvedValue({ opinions: { items: [], request: request() } });
+    vi.mocked(curatorOpinionsRequest)
+      .mockResolvedValueOnce(PLAN)
+      .mockResolvedValueOnce({ ...PLAN, dry_run: false, request_id: "curq-1700000000", state: "queued" });
+    await show([P]);
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    expect(stateLine()).toBeEmptyDOMElement();
+    await userEvent.click(screen.getByRole("checkbox", { name: `Select ${P.memory_key}` }));
+    await userEvent.click(screen.getByRole("button", { name: "Get opinions…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Get opinions" });
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Ask the model" }));
+    await waitFor(() => expect(stateLine()).toHaveTextContent("Opinions requested at"));
+    expect(curatorStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("a server that sends no request draws no line, and a role without the report reads nothing", async () => {
+    // Fails when the tab polls with no request open, or calls an op the role cannot.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await show([P]);
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    await pass(POLL_MS * 4);
+    expect(stateLine()).toBeEmptyDOMElement();
+    expect(curatorStatus).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+    signIn("writer");
+    await show([P]);
+    await pass(POLL_MS * 4);
+    expect(stateLine()).toBeEmptyDOMElement();
+    expect(curatorStatus).not.toHaveBeenCalled();
+  });
+
+  it("the review dialog asks about the proposal under review", async () => {
+    // Fails when a row with no checkbox cannot be asked about, when the request names
+    // another row, or when asking closes the review.
+    vi.mocked(curatorOpinionsRequest).mockResolvedValue(PLAN);
+    const twin: MemoryProposal = { ...P, memory_id: "m9", content_sha256: "b".repeat(64) };
+    await show([P, twin]);
+    expect(screen.queryByRole("checkbox", { name: `Select ${P.memory_key}` })).toBeNull();
+    const review = await open();
+    await userEvent.click(within(review).getByRole("button", { name: "Get an opinion" }));
+    const dialog = await screen.findByRole("dialog", { name: "Get opinions" });
+    await waitFor(() => expect(curatorOpinionsRequest).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(curatorOpinionsRequest).mock.calls[0][0]).toEqual(SCOPE);
+    expect(vi.mocked(curatorOpinionsRequest).mock.calls[0][1]).toMatchObject({ memoryIds: ["m1"], dryRun: true });
+    // Cancel closes the request alone: the review is open under it, with its text.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(review).toBeInTheDocument();
+    expect(within(review).getByText("The complete proposal text")).toBeInTheDocument();
+    expect(curatorOpinionsRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("Get an opinion is unavailable for a sensitive row, and for a role that cannot ask", async () => {
+    // Fails when the review opens a request the server passes over or refuses.
+    const high: MemoryProposal = { ...P, value_preview: "", sensitivity: "high" };
+    await show([high]);
+    let ask = within(await open()).getByRole("button", { name: "Get an opinion" });
+    expect(ask).toHaveAttribute("aria-disabled", "true");
+    expect(ask).toHaveAccessibleDescription("A sensitive proposal is not sent to a model.");
+    await userEvent.click(ask);
+
+    cleanup();
+    signIn("viewer");
+    await show([P]);
+    ask = within(await open()).getByRole("button", { name: "Get an opinion" });
+    expect(ask).toHaveAttribute("aria-disabled", "true");
+    expect(ask).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
+    await userEvent.click(ask);
+    expect(screen.queryByRole("dialog", { name: "Get opinions" })).toBeNull();
+    expect(curatorOpinionsRequest).not.toHaveBeenCalled();
   });
 });

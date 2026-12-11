@@ -70,9 +70,7 @@ def _count(row: dict[str, Any]) -> None:
     try:
         from server.observability.metrics import record_memory_drop
 
-        record_memory_drop(
-            namespace=row["namespace"], stage=row["stage"], reason=row["reason"], n=row["n"]
-        )
+        record_memory_drop(stage=row["stage"], reason=row["reason"], n=row["n"])
     except Exception as e:  # noqa: BLE001 — the metric must not lose the drop row
         log.debug("drops: metric emit failed: %s", e)
 

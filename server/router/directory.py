@@ -119,10 +119,12 @@ REMOVE_MAX_S = _bound_s(REMOVE_STATEMENTS)  # not a setting: derived
 # Every directory connection commits through the synchronous standby and reads what
 # committed before each statement, whatever the database's defaults: a placement the
 # router answered survives a failover, and a later placement of one org sees the earlier.
+# Like a cell's sessions, it ends when its process dies, freeing its locks and connection.
 _SESSION = {
     "application_name": "loom-router",
     "synchronous_commit": "on",
     "default_transaction_isolation": "read committed",
+    **pg.DEAD_CLIENT_CHECKS,
 }
 
 
@@ -1911,7 +1913,8 @@ def reserved_for(hosts: Iterable[str]) -> frozenset[str]:
 
 
 async def reserved_names(conn: Any) -> frozenset[str]:
-    """`reserved_for` every cell's host, read."""
+    """`reserved_for` every cell's host, read: the reserved names with the first label of
+    every cell's host and of the shared host."""
     return reserved_for(str(r["host"]) for r in await conn.fetch(_HOSTS))
 
 

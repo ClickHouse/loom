@@ -329,3 +329,131 @@ def test_an_ignored_reviewed_only_prints_no_hit_and_exits_1(
         assert envelope["results"] == []
     else:
         assert printed.out == ""
+
+
+def _disputed_hit() -> dict[str, Any]:
+    """A definition hit as `memory.search` serves it with another claim of its name."""
+    return {
+        "memory_key": "definition/a",
+        "content_excerpt": "thirty days",
+        "similarity": 0.9,
+        "use_guidance": {
+            "next_step": "clarify_dispute",
+            "dispute": "unresolved",
+            "definition_dispute": {
+                "state": "suspected",
+                "names": ["active user"],
+                "applies_to": {},
+                "others": [
+                    {
+                        "memory_key": "definition/b",
+                        "memory_id": "m-2",
+                        "version": 3,
+                        "content_sha256": "b" * 64,
+                        "actor": "agent:b",
+                        "term": "Active User",
+                        "applies_to": {},
+                        "body": "ninety\ndays\x1b[2J " + "x" * 300,
+                    },
+                    {
+                        "memory_key": "definition/c",
+                        "memory_id": "m-3",
+                        "version": 1,
+                        "content_sha256": "c" * 64,
+                        "actor": "",
+                        "term": "active user",
+                        "applies_to": {},
+                        "body": None,
+                    },
+                ],
+                "incomplete": False,
+            },
+        },
+    }
+
+
+def test_the_human_output_prints_the_dispute_items(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a disputed definition is printed alone, when another claim is printed
+    without its writer or the lead, when its body spans lines, passes 160 characters or
+    carries a control character to the terminal, or when the read that lists every
+    claim is named on no item or on more than the first."""
+    lead = (
+        'DISPUTED with definition/a (name "active%20user"): none is preferred, so show '
+        "both or ask which applies."
+    )
+    _answering(monkeypatch, {"results": [_disputed_hit()]})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    body = ("ninety days [2J " + "x" * 300)[:160]
+    assert capsys.readouterr().out.splitlines() == [
+        "  1 hit(s) for 'secret query text':",
+        "   1. definition/a  (sim=0.900)",
+        "      thirty days",
+        f"      - [definition/b by=agent:b] {lead} {body}"
+        " (every claim: memory.definitions.disputes)",
+        f"      - [definition/c by=unknown] {lead} (text not shown)",
+    ]
+    # A claim that is itself a hit is printed once: its excerpt starts with the lead.
+    other = {"memory_key": "definition/b", "content_excerpt": "ninety days", "similarity": 0.8}
+    _answering(monkeypatch, {"results": [_disputed_hit(), other]})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[3:] == [
+        f"      - [definition/c by=unknown] {lead} (text not shown)"
+        " (every claim: memory.definitions.disputes)",
+        "   2. definition/b  (sim=0.800)",
+        f"      {lead} ninety days",
+    ]
+
+
+def test_the_human_output_says_when_a_dispute_may_not_show_every_definition(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an incomplete dispute object prints its listed definitions and
+    nothing says that it may not show them all, when the note is printed more than
+    once for the definitions that share a key or anywhere but after the last of them
+    printed, when it is printed and no line names the read that lists every claim, and
+    when a complete dispute prints it."""
+    note = " (disputed: the definitions of this name may not all be shown in full)"
+
+    def printed(results: list[dict[str, Any]]) -> list[str]:
+        _answering(monkeypatch, {"results": results})
+        assert shell._cmd_memory_search(_search_args()) == 0
+        return capsys.readouterr().out.splitlines()
+
+    def cut_hit() -> dict[str, Any]:
+        hit = _disputed_hit()
+        hit["use_guidance"]["definition_dispute"]["incomplete"] = True
+        return hit
+
+    whole = printed([_disputed_hit()])
+    assert note not in "\n".join(whole)
+    # The last item is the name's last printed definition.
+    assert printed([cut_hit()]) == [*whole[:-1], whole[-1] + note]
+    # A claim that is a hit after the definition is the last printed one.
+    other = {"memory_key": "definition/b", "content_excerpt": "ninety days", "similarity": 0.8}
+    whole = printed([_disputed_hit(), other])
+    assert whole[-1].endswith(" ninety days")
+    assert printed([cut_hit(), other]) == [*whole[:-1], whole[-1] + note]
+    # Every listed definition is a hit: no item is printed, so the last hit's excerpt
+    # ends with the read no line named yet, then the note.
+    third = {"memory_key": "definition/c", "content_excerpt": "sixty days", "similarity": 0.7}
+    whole = printed([_disputed_hit(), other, third])
+    read = " (every claim: memory.definitions.disputes)"
+    assert read not in "\n".join(whole) and whole[-1].endswith(" sixty days")
+    assert printed([cut_hit(), other, third]) == [*whole[:-1], whole[-1] + read + note]
+
+
+def test_json_agent_carries_use_guidance(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the envelope drops a hit's use guidance or changes it, or adds the
+    key to a hit that was served none."""
+    hit = _disputed_hit()
+    plain = {"memory_key": "mine", "content_excerpt": "my note", "similarity": 0.5}
+    _answering(monkeypatch, {"results": [hit, plain]})
+    assert shell._cmd_memory_search(_search_args(json_agent=True)) == 0
+    first, second = json.loads(capsys.readouterr().out)["results"]
+    assert first["use_guidance"] == hit["use_guidance"]
+    assert "use_guidance" not in second

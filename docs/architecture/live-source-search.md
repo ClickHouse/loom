@@ -77,7 +77,8 @@ of `namespaces`, or a namespace the fan-out covers. `@me` names the end user's p
 collection, and an outcome repeats the namespace as the request wrote it. The request is
 refused with 422 `VALIDATION_FAILED` when its query is over 1,000 characters, or when it
 sets a filter on stored chunks (`tags`, `since_seconds`, `since`, `until`, `uri_prefix`,
-`session_ids`, `source_classes`, `formats`, `block_types`): a live source honours
+`session_ids`, `source_classes`, `formats`, `block_types`, `match: "all"`,
+`contains`): a live source honours
 neither. It is refused the same way when it names one source twice, an end user's `@me`
 and the personal collection's own name included.
 

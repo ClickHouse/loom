@@ -523,10 +523,27 @@ async def test_a_document_whose_row_was_copied_is_sent_onto_the_copy(
     of its own: the writer's vector is sent with the copy's columns and version, and the
     writer's delivery is done, so nothing embeds the text again. A same-content revision
     that owes its own document keeps it: the writer's is not sent over it."""
+    batch = _Batching(monkeypatch)
+    row, doc = _embedded_row()
+    batch.heads["k"] = row | {"version": 2, "status": "conflicted"}
+    batch.head_owes = head_owes
+    committed = batch.committed("k", 1)
+    committed.rows[0].update(row)
+    await pg_batch.submit(committed, documents=[doc], ch=batch.ch)
+    if head_owes:
+        assert batch.document_rows == [] and batch.handed_over == [("o", "n", 1)]
+        return
+    (sent,) = batch.document_rows
+    assert (sent["version"], sent["status"]) == (2, "conflicted")
+    assert (sent["embedding"], sent["memory_key_embedding"]) == ([0.5, 0.5], [0.1, 0.9])
+    assert batch.landed == [(("o", "n", 1), _FULL)] and batch.handed_over == []
+
+
+def _embedded_row() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Key `k`'s first revision, of an embedded type, and the search document its writer
+    built for it."""
     from server.memory.store.rows import search_document_row
 
-    batch = _Batching(monkeypatch)
-    sha = "a" * 64
     row = _row("o", "n", "k") | {
         "run_id": "",
         "memory_type": "fact",
@@ -540,7 +557,7 @@ async def test_a_document_whose_row_was_copied_is_sent_onto_the_copy(
         "reinforcement_count": 0,
         "last_reinforced_at": None,
         "status": "active",
-        "content_sha256": sha,
+        "content_sha256": "a" * 64,
         "tombstoned_at": None,
         "redacted_at": None,
     }
@@ -552,17 +569,183 @@ async def test_a_document_whose_row_was_copied_is_sent_onto_the_copy(
         key_text="k",
         excerpt="a fact",
     )
-    batch.heads["k"] = row | {"version": 2, "status": "conflicted"}
-    batch.head_owes = head_owes
-    committed = batch.committed("k", 1)
-    committed.rows[0].update(row)
-    await pg_batch.submit(committed, documents=[doc], ch=batch.ch)
-    if head_owes:
-        assert batch.document_rows == [] and batch.handed_over == [("o", "n", 1)]
-        return
+    return row, doc
+
+
+class _MovingHead:
+    """The flush's read of key `k`'s head and its send of the documents, as seams: the
+    head is `moves`' next row by the time each send is admitted, and a send lands only a
+    document of the head's version: a stand-in for the publication's admission, which
+    refuses a document whose status or content hash is not the head's. Another key's head
+    stands, and its document lands."""
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, batch: _Batching, moves: list[dict[str, Any]]
+    ) -> None:
+        self.row, self.doc = _embedded_row()
+        self.head = self.row
+        self.moves = list(moves)
+        self.reads: list[bool] = []  # each heads read: whether it was durable
+        self.sends: list[list[int]] = []  # each send's document versions
+        self.batch = batch
+        self.durable_read_fails = False
+        self.second_send_raises: BaseException | None = None
+
+        async def heads(keys: Any, *, durable: bool = False) -> dict[Any, Any]:
+            self.reads.append(durable)
+            if durable and self.durable_read_fails:
+                raise pg.PostgresUnavailableError("the standby wait was cancelled")
+            return {k: (self.head if k[-1] == "k" else {"version": 1}, 0) for k in keys}
+
+        async def send(rows: Any, *, ch: Any) -> list[dict[str, Any]]:
+            if self.moves:
+                self.head = self.moves.pop(0)
+            self.sends.append([int(r["version"]) for r in rows])
+            if self.second_send_raises is not None and len(self.sends) == 2:
+                raise self.second_send_raises
+            admitted = [
+                r
+                for r in rows
+                if r["memory_key"] != "k" or int(r["version"]) == int(self.head["version"])
+            ]
+            batch.document_rows += admitted
+            return admitted
+
+        def embed_again() -> Any:
+            raise AssertionError("the flush embeds nothing")
+
+        monkeypatch.setattr(pg_memory, "heads_owing", heads)
+        monkeypatch.setattr("server.memory.store.inserts.insert_embedding_rows", send)
+        monkeypatch.setattr("server.embedding.get_embedder", embed_again)
+
+    async def flush(self, *, targets: int = _FULL) -> None:
+        committed = self.batch.committed("k", 1, targets=targets)
+        committed.rows[0].update(self.row)
+        await pg_batch.submit(committed, documents=[self.doc], ch=self.batch.ch)
+
+
+async def test_a_head_copied_between_the_read_and_the_send_gets_the_writers_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A conflict mark committed after the flush read the key's head and before its send
+    was admitted refuses the document at the revision's version. The flush reads the head
+    again, durably, and sends the writer's vectors once more with the copy's columns and
+    version: the delivery is done and not handed over, so no worker embeds the text again."""
+    batch = _Batching(monkeypatch)
+    row, _ = _embedded_row()
+    moved = _MovingHead(monkeypatch, batch, [row | {"version": 2, "status": "conflicted"}])
+    await moved.flush()
+    assert (moved.reads, moved.sends) == ([False, True], [[1], [2]])
     (sent,) = batch.document_rows
     assert (sent["version"], sent["status"]) == (2, "conflicted")
     assert (sent["embedding"], sent["memory_key_embedding"]) == ([0.5, 0.5], [0.1, 0.9])
+    assert batch.landed == [(("o", "n", 1), _FULL)] and batch.handed_over == []
+
+
+async def test_a_head_rewritten_between_the_read_and_the_send_is_handed_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A revision of other content committed between the flush's read and its send owes
+    its own document: the second read sends nothing, and the delivery is handed over."""
+    batch = _Batching(monkeypatch)
+    row, _ = _embedded_row()
+    moved = _MovingHead(monkeypatch, batch, [row | {"version": 2, "content_sha256": "b" * 64}])
+    await moved.flush()
+    assert (moved.reads, moved.sends) == ([False, True], [[1]])
+    assert batch.document_rows == []
+    assert batch.landed == [(("o", "n", 1), MEMORY_ROW | AUDIT_ROW)]
+    assert batch.handed_over == [("o", "n", 1)]
+
+
+async def test_a_head_copied_twice_is_read_again_once_then_handed_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second copy committed before the second send is admitted refuses that one too:
+    the flush reads and sends no third time, and hands the delivery over."""
+    batch = _Batching(monkeypatch)
+    row, _ = _embedded_row()
+    copies = [row | {"version": 2, "status": "conflicted"}, row | {"version": 3, "pinned": 1}]
+    moved = _MovingHead(monkeypatch, batch, copies)
+    await moved.flush()
+    assert (moved.reads, moved.sends) == ([False, True], [[1], [2]])
+    assert batch.document_rows == []
+    assert batch.landed == [(("o", "n", 1), MEMORY_ROW | AUDIT_ROW)]
+    assert batch.handed_over == [("o", "n", 1)]
+
+
+async def test_a_second_read_that_fails_hands_over_and_clears_what_landed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The durable read of a moved head that Postgres does not answer sends nothing more:
+    the refused document's delivery is handed over, and the flush's rows that landed are
+    cleared all the same."""
+    batch = _Batching(monkeypatch)
+    row, _ = _embedded_row()
+    moved = _MovingHead(monkeypatch, batch, [row | {"version": 2, "status": "conflicted"}])
+    moved.durable_read_fails = True
+    await moved.flush()
+    assert (moved.reads, moved.sends) == ([False, True], [[1]])
+    assert batch.landed == [(("o", "n", 1), MEMORY_ROW | AUDIT_ROW)]
+    assert batch.handed_over == [("o", "n", 1)]
+
+
+@pytest.mark.parametrize(
+    ("error", "handed_over"),
+    [
+        (TimeoutError("the class deadline"), []),
+        (ValueError("a vector of the wrong width"), [("o", "n", 1)]),
+    ],
+)
+async def test_a_second_send_that_fails_leaves_what_the_first_send_landed_cleared(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException, handed_over: list[Any]
+) -> None:
+    """The second send's error holds back only the commits whose document it carried: the
+    document the first send landed is cleared and its writer answered. A second send
+    ClickHouse did not answer may still be running, so its commit keeps its lease; one it
+    refused is handed over. The held commit's old vectors are not retired by the flush:
+    that is the delivery worker's, with the rest of the commit."""
+    batch = _Batching(monkeypatch)
+    row, _ = _embedded_row()
+    moved = _MovingHead(monkeypatch, batch, [row | {"version": 2, "status": "conflicted"}])
+    moved.second_send_raises = error
+    copied, standing = await asyncio.gather(
+        moved.flush(targets=_FULL | OLD_VECTORS), batch.submit("k2", 2), return_exceptions=True
+    )
+    assert isinstance(copied, pg_lease.PublicationPending) and standing is None
+    assert (moved.reads, moved.sends) == ([False, True], [[1, 1], [2]])
+    assert sorted(batch.landed) == [
+        (("o", "n", 1), MEMORY_ROW | AUDIT_ROW),
+        (("o", "n", 2), _FULL),
+    ]
+    assert batch.handed_over == handed_over
+    assert batch.retired == []
+
+
+async def test_a_refused_second_send_ends_no_lease_while_the_rows_are_unanswered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An insert of the rows that got no answer may still be running: the commit whose
+    document the second send refused keeps its lease, as the rest of the flush does."""
+    batch = _Batching(monkeypatch)
+    batch.refuse_rows = TimeoutError("the class deadline")
+    row, _ = _embedded_row()
+    moved = _MovingHead(monkeypatch, batch, [row | {"version": 2, "status": "conflicted"}])
+    moved.second_send_raises = ValueError("a vector of the wrong width")
+    done = await asyncio.gather(moved.flush(), batch.submit("k2", 2), return_exceptions=True)
+    assert all(isinstance(d, pg_lease.PublicationPending) for d in done)
+    assert sorted(batch.landed) == [
+        (("o", "n", 1), AUDIT_ROW),
+        (("o", "n", 2), AUDIT_ROW | SEARCH_DOC),
+    ]
+    assert batch.handed_over == []
+
+
+async def test_a_flush_whose_head_stands_reads_it_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no document refused, the flush makes its one read of the heads and one send."""
+    batch = _Batching(monkeypatch)
+    moved = _MovingHead(monkeypatch, batch, [])
+    await moved.flush()
+    assert (moved.reads, moved.sends) == ([False], [[1]])
     assert batch.landed == [(("o", "n", 1), _FULL)] and batch.handed_over == []
 
 

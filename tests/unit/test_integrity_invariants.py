@@ -32,7 +32,6 @@ INVARIANT_GAUGES = {
     "loom.integrity.divergent_entities": "divergent_entities",
     "loom.integrity.orphan_vectors": "orphan_vectors",
     # Erasure residue outside the saga census.
-    "loom.integrity.orphan_entity_vectors": "orphan_entity_vectors",
     "loom.integrity.orphan_graph_namespaces": "orphan_graph_namespaces",
     # Live memory with no registry row (owner, kind, policy).
     "loom.integrity.live_ns_unregistered": "live_ns_unregistered",
@@ -48,20 +47,23 @@ INVARIANT_GAUGES = {
 
 
 def test_probe_returns_every_invariant_key() -> None:
-    """`_probe_state` must return the keys the gauges read, or the gauges emit
-    nothing at all — silently, because a missing key yields no Observation."""
-    from server.observability import otel_probes
+    """The census must return the keys the gauges read, or the gauges emit nothing at
+    all — silently, because a missing key yields no Observation."""
+    from server.observability import integrity_census, otel_probes
 
-    columns = otel_probes._CENSUS_COLUMNS
+    columns = (*integrity_census.COUNTS, "mutations_pending", "graph_facts_unlinked")
     for key in INVARIANT_GAUGES.values():
         assert key in columns, (
-            f"_probe_state does not return {key!r}; the gauge reading it will "
+            f"the census does not return {key!r}; the gauge reading it will "
             "emit no observations and the dashboard will look healthy"
         )
-    # The readings are named by position: the statement computes them in this order.
-    sql = _census_sql()
-    at = [sql.index(f" AS {key}") for key in columns]
-    assert at == sorted(at)
+    # The readings are named by position: each statement computes them in this order.
+    for names, sql in (
+        ((*integrity_census.SLICE_COUNTS, "emptied", "open_live"), _census_sql()),
+        (("mutations_pending", "graph_facts_unlinked"), otel_probes._LEVELS_SQL),
+    ):
+        at = [sql.index(f" AS {key}") for key in names]
+        assert at == sorted(at)
 
 
 def test_gauges_are_registered_against_those_keys() -> None:
@@ -72,9 +74,11 @@ def test_gauges_are_registered_against_those_keys() -> None:
 
 
 def _census_sql() -> str:
-    from server.observability import otel_probes
+    from server.observability import integrity_census
 
-    return otel_probes._invariants_sql(bounded=False)
+    return integrity_census.slice_sql(
+        " AND org = {slice_org:String}", bounded_below=False, bounded_above=False
+    )
 
 
 def test_invariant_queries_scope_to_live_rows() -> None:
@@ -82,14 +86,13 @@ def test_invariant_queries_scope_to_live_rows() -> None:
     legitimately has no memory. Counting those would make both gauges read
     non-zero permanently, and a gauge that is always red gets ignored."""
     sql = _census_sql()
-    # The vector and entity-vector sides read live rows only; the memory side
-    # reads every FINAL row (the drift count needs the tombstoned ones) and
-    # carries liveness as a flag every join-shaped count is gated on.
-    assert sql.count("WHERE org >= {start:String} AND tombstoned_at IS NULL") == 2
+    # The vector side reads live rows only; the memory side reads every FINAL row (the
+    # drift count needs the tombstoned ones) and carries liveness as a flag every
+    # join-shaped count is gated on.
+    assert sql.count("WHERE tombstoned_at IS NULL AND org = {slice_org:String}") == 1
     assert "tombstoned_at IS NULL AS live" in sql
     assert "sum(is_m AND live) AS m_live" in sql
     assert "if(m_live = 0, e_vec, 0) AS orphan_vec" in sql
-    assert "if(live5 = 0, sum(ev_rows), 0) AS orphan_ev5" in sql
 
 
 def test_embed_pending_counts_only_memories_that_get_a_vector() -> None:
@@ -97,14 +100,14 @@ def test_embed_pending_counts_only_memories_that_get_a_vector() -> None:
     ones grow with every session. Counting them would keep the backlog gauge
     rising on a healthy deployment, and a backlog alert on it would never clear."""
     from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
-    from server.observability import otel_probes
+    from server.observability.state_inputs import state_inputs
 
     sql = _census_sql()
     assert "memory_type NOT IN {unembedded:Array(String)}" in sql
     assert "AND sensitivity != 'high' AS embeds" in sql
     assert "if(e_vec = 0, sum(is_m AND live AND embeds), 0) AS pending" in sql
-    assert "sumMapIf(map(org, s.pending), s.pending > 0) AS embed_pending" in sql
-    assert otel_probes._invariants_parameters() == {"unembedded": sorted(NON_SEARCHABLE_TYPES)}
+    assert "sum(pending) AS n_pending" in sql and "sum(n_pending) AS embed_pending" in sql
+    assert list(state_inputs().unembedded_memory_types) == sorted(NON_SEARCHABLE_TYPES)
 
 
 def test_divergence_compares_sorted_arrays() -> None:
@@ -124,10 +127,8 @@ def test_joins_use_the_full_tenancy_identity() -> None:
     A correctness signal that exaggerates is worse than none: the first person to
     check one of its findings by hand stops trusting the rest."""
     sql = _census_sql()
-    # memory <-> vector counts group on the full identity; the entity-vector
-    # anti join on its own identity (the table has no session_id).
+    # memory <-> vector counts group on the full identity.
     assert "GROUP BY org, namespace, agent, user_id, session_id, memory_key" in sql
-    assert "GROUP BY org, namespace, agent, user_id, memory_key" in sql
 
 
 def test_descriptions_say_the_expected_value_is_zero() -> None:

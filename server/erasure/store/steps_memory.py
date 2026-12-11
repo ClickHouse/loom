@@ -19,6 +19,7 @@ from server.core.ch_errors import error_code
 from server.core.ch_params import chunks, chunks_multi, fits, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
+from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store.mutations import (
     count_then_mutate,
@@ -201,12 +202,21 @@ _USER_SPEND = "org = {org:String} AND scope = 'u' AND user_id = {uid:String}"
 _REFRESH_FAILED = 730
 
 
+class RefreshGrantMissing(Exception):
+    """The ClickHouse user lost SYSTEM REFRESH VIEW after boot."""
+
+
 async def _delete_user_spend(org: str, user_id: str, ch: _CHClient) -> int:
     """Delete the user's spend rollup rows once every refresh that read the user's events
     before the scrub has finished (docs/architecture/cost-budgets.md, "Erasure")."""
     try:
         await ch.execute("SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh")
     except DatabaseError as e:
+        if error_code(e) == ACCESS_DENIED:
+            # Boot checks the grant, so it was revoked since. The message names the
+            # GRANT, not the erased user or org; the ledger keeps only the class name.
+            reason = lacks(settings.ch_user, "SYSTEM REFRESH VIEW").reason
+            raise RefreshGrantMissing(reason) from e
         if error_code(e) != _REFRESH_FAILED:
             raise
     # The refresh may have committed on another replica: count with sequential

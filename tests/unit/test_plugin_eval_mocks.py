@@ -68,7 +68,7 @@ _HELP = "help"
 _WORKING_MEMORY_WRITES = ("working_memory.set", "working_memory.append")
 _FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 # How a session names a tool of the plugin's `loom` MCP server.
-_MCP_PREFIX = "mcp__plugin_loom_loom__"
+_MCP_PREFIX = "mcp__plugin_clickhouse-loom_loom__"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 # The case whose fact the stand-in holds before a session's first call, the section

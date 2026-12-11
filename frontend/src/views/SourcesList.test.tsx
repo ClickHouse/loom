@@ -639,6 +639,49 @@ describe("SourcesList", () => {
       expect(screen.getByRole("button", { name }).closest("li")).not.toHaveTextContent(/withheld/i);
   });
 
+  // Fails when a source whose turns arrive less often than a bound says nothing under its
+  // row, says it above the withheld line, or a source that is not assigned says it.
+  it("a flagged source shows its sentence under its row", async () => {
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...ASSIGNED, name: "weekly-notes", sync: { ...WITHHELD, outside_bound: "withhold" } },
+        { ...ASSIGNED, name: "rare-notes", sync: { ...ASSIGNED.sync, outside_bound: "delete" } },
+        { ...LISTED.sources[0]!, name: "shared-docs", sync: { ...WITHHELD, outside_bound: "delete" } },
+      ],
+      copy_counts: { ...NO_COUNTS, withheld_sources: 1 },
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const row = (await screen.findByRole("button", { name: "weekly-notes" })).closest("li")!;
+    const sentence = within(row).getByText(
+      "Turns arrive less often than the bound: its copies will be withheld between turns.",
+    );
+    const withheld = within(row).getByText(/42 copies withheld: not verified since/);
+    expect(withheld.compareDocumentPosition(sentence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("button", { name: "rare-notes" }).closest("li")).toHaveTextContent(
+      "Turns arrive less often than the bound: its copies will be deleted between turns.",
+    );
+    expect(screen.getByRole("button", { name: "shared-docs" }).closest("li")).not.toHaveTextContent(/Turns arrive/);
+  });
+
+  // Fails when a source inside both bounds, or one from a server that sends no flag, or
+  // one flagged with a word this build does not know, says its turns are too far apart.
+  it("a source without a flag shows none", async () => {
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...ASSIGNED, name: "inside-notes", sync: { ...ASSIGNED.sync, outside_bound: "", verified_gap_seconds: 900 } },
+        { ...ASSIGNED, name: "older-notes" },
+        { ...ASSIGNED, name: "newer-notes", sync: { ...ASSIGNED.sync, outside_bound: "archive" } },
+      ],
+      copy_counts: NO_COUNTS,
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    await screen.findByRole("button", { name: "inside-notes" });
+    for (const name of ["inside-notes", "older-notes", "newer-notes"])
+      expect(screen.getByRole("button", { name }).closest("li")).not.toHaveTextContent(/Turns arrive/);
+  });
+
   // Fails when the Library's Sources button says nothing while a source's copies are
   // withheld, or carries the mark when none is.
   it("the toggle is marked when a source's copies are withheld", async () => {

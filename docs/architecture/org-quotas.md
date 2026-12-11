@@ -85,7 +85,11 @@ processes admitted since the last count they all read: at most one
 that restarts loses its tally, so the writes it admitted since the last count are invisible
 for the same window. Usage drifts the other way where a delete is not counted by the process
 that made it (a namespace delete, a retention sweep, an erasure): the org is refused early
-until the next count.
+until the next count. A write its own op takes back (a move's copy, a restore under a purge)
+is counted off once its row is deleted, unless another write has since made the source live
+or counted its delete. A take-back whose row may still land keeps the count: an early refusal
+until the next count. A write or delete that lands over it after that check, or a limit set
+while the op ran, can leave usage one source low until the next count.
 
 When the measure stops, the counts age and the overshoot window grows with them, which is
 what `loom.org_usage.measure_age_s` reports ([monitoring](../operations/monitoring.md#org-usage-measure-behind)).
@@ -110,22 +114,22 @@ whose rows were never counted is admitted and its changes applied, with no check
 The `org_usage_recount` worker counts an org's live heads and the sum of its rows at one
 snapshot and adds the difference to shard 0, which marks the org counted; its limit holds
 from then on. It waits until no process of a build that keeps no counts is live or stopped
-within the margin below, then counts first every org whose rows were never counted (one that
-changed what it holds since the upgrade or the authority migration), then each org every
-`LOOM_ORG_USAGE_RECOUNT_INTERVAL_S` (a week), oldest first. An org's first commit writes its
-shard-0 row, so the worker finds what is due from an index on that row. An older build (a
-rolling upgrade, a rollback) changes heads uncounted, so each pass marks not counted every
-org counted before a process of such a build last beat plus a margin of the live window and
-the shutdown drain budget (40 s), since a stopping process still commits as it drains after
-its stop beat: while one is live that is every org, and after a rollback whose older
-processes all stopped before a newer one started (one replica, a `Recreate` rollout) it is
-every org counted before the rollback ended. ClickHouse keeps the newest beat of each schema
-version for good, so the pass finds it however long ago that was. No limit is checked
-against a sum the older build left off, and each org is counted again. A difference after an
-org's first count means a commit skipped its count; it is corrected and counted in
-`loom.org_usage.recount_drift`. One org's count runs at most
-`LOOM_ORG_USAGE_RECOUNT_TIMEOUT_S` (120 s, at most 300), since its snapshot holds back the
-Postgres vacuum horizon; a count stopped there is counted in
+within a margin of the live window and the shutdown drain budget (40 s), since a process
+whose beats fail may commit for a live window after its last one, and a stopping one commits
+as it drains after its stop beat. Then it counts first every org whose rows were never
+counted (one that changed what it holds since the upgrade or the authority migration), then
+each org every `LOOM_ORG_USAGE_RECOUNT_INTERVAL_S` (a week), oldest first. An org's first
+commit writes its shard-0 row, so the worker finds what is due from an index on that row. An
+older build (a rolling upgrade, a rollback) changes heads uncounted, so each pass marks not
+counted every org counted before a process of such a build last beat plus that margin: while
+one is live that is every org, and after a rollback whose older processes all stopped before
+a newer one started (one replica, a `Recreate` rollout) it is every org counted before the
+rollback ended. ClickHouse keeps the newest beat of each schema version for good, so the
+pass finds it however long ago that was. No limit is checked against a sum the older build
+left off, and each org is counted again. A difference after an org's first count means a
+commit skipped its count; it is corrected and counted in `loom.org_usage.recount_drift`. One
+org's count runs at most `LOOM_ORG_USAGE_RECOUNT_TIMEOUT_S` (120 s, at most 300), since its
+snapshot holds back the Postgres vacuum horizon; a count stopped there is counted in
 `loom.org_usage.recount_timeouts`, the org keeps its counters (an org never counted stays
 unchecked), the worker passes it over for `LOOM_ORG_USAGE_RECOUNT_INTERVAL_S` and goes on
 with the other orgs, and `loom org-usage recount --org <org>` counts it with no bound, run
@@ -161,9 +165,10 @@ signed-up org is held to a limit ([cells](cells.md#self-service-sign-up)).
 to remove in them ([storage layout](storage-layout.md)). A build that predates the limits
 skips the `tenant.quota` overrides and checks nothing. Under the ClickHouse authority the
 next count includes what it wrote; under the Postgres authority its commits change heads
-uncounted, so the recount counts an org only while no live process runs a schema below
-ClickHouse migration `182_org_usage_counts_gate.sql`, and unmarks every count taken before
-such a process last beat.
+uncounted, so the recount counts an org only once no process that runs a schema below
+ClickHouse migration `182_org_usage_counts_gate.sql` is live or stopped within the margin
+[above](#usage-under-the-postgres-authority), and unmarks every count taken before such a
+process last beat plus that margin.
 
 `loom authority migrate` copies no counter row: after the switch every org starts uncounted,
 and its limit holds once the recount has counted it. A Postgres deployment with no router

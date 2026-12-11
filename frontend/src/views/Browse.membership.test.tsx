@@ -1,7 +1,13 @@
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { browseNamespaces, type BrowseEntry, type JoinResponse, type MyNamespaceEntry } from "../api";
+import {
+  browseNamespaces,
+  type BrowseEntry,
+  type JoinResponse,
+  type MyNamespaceEntry,
+  type joinNamespace as JoinNamespace,
+} from "../api";
 import { useStore } from "../lib/state";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { toast } from "../components/Toast";
@@ -28,7 +34,7 @@ const entry = (status: "active" | "pending"): MyNamespaceEntry => ({
 const listMine = vi.fn<() => Promise<MyNamespaceEntry[]>>();
 const cancelNamespaceRequest = vi.fn(async () => ({}));
 const leaveNamespace = vi.fn(async () => ({}));
-const joinNamespace = vi.fn<() => Promise<JoinResponse>>(async () => ({
+const joinNamespace = vi.fn<typeof JoinNamespace>(async () => ({
   joined: true,
   namespace: "alpha",
   role: "viewer",
@@ -43,7 +49,7 @@ vi.mock("../api", async (importOriginal) => {
     listMine: () => listMine(),
     cancelNamespaceRequest: () => cancelNamespaceRequest(),
     leaveNamespace: () => leaveNamespace(),
-    joinNamespace: () => joinNamespace(),
+    joinNamespace: (...args: Parameters<typeof JoinNamespace>) => joinNamespace(...args),
   };
 });
 vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
@@ -55,6 +61,7 @@ beforeEach(() => {
   invalidateShared();
   delete browse[0].requires_approval;
   vi.mocked(toast).mockClear();
+  cancelNamespaceRequest.mockClear();
   listMine.mockReset();
   // A reply queued by a test that stopped early must not answer the next one.
   joinNamespace.mockReset();
@@ -248,6 +255,7 @@ describe("Namespaces in your org: a join that waits says what the caller holds m
     await user.click(await screen.findByRole("radio", { name: pick }));
     expect(screen.getByRole("dialog")).toHaveTextContent(warning);
     await user.click(screen.getByRole("button", { name: `Request ${pick.toLowerCase()}` }));
+    expect(joinNamespace).toHaveBeenCalledWith("acme", "alpha", { role: pick.toLowerCase() });
     await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok"));
   });
 
@@ -586,5 +594,73 @@ describe("Namespaces in your org: a row shows the standing a change leaves", () 
     render(<Browse />);
     await user.click(await screen.findByRole("button", { name: "Withdraw request" }));
     expect(vi.mocked(confirmAction).mock.lastCall?.[0].message).toBe(said);
+  });
+});
+
+describe("Browse: delegated token directory actions", () => {
+  const delegated = () =>
+    useStore.setState({ whoami: { authenticated: true, subject: "token", org: "acme", delegated: true } });
+  const hint = "Not joinable with this token — the account that created it joins";
+
+  it.each([false, true])("does not offer a delegated token a join (approval: %s)", async (approval) => {
+    delegated();
+    browse[0].requires_approval = approval;
+    listMine.mockResolvedValue([]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    const name = await screen.findByRole("button", { name: "alpha" });
+    expect(await screen.findByText(hint)).toBeInTheDocument();
+    expect(within(row()).queryByRole("button", { name: "Join" })).toBeNull();
+    expect(name).toHaveAttribute("aria-disabled", "true");
+    expect(name).toHaveAccessibleDescription(hint);
+    name.focus();
+    expect(name).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.keyboard(" ");
+    await user.click(name);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(joinNamespace).not.toHaveBeenCalled();
+  });
+
+  it("keeps membership and Leave but does not offer an upgrade", async () => {
+    delegated();
+    listMine.mockResolvedValue([entry("active")]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    expect(await screen.findByText(hint)).toBeInTheDocument();
+    expect(within(row()).queryByRole("button", { name: "Request upgrade" })).toBeNull();
+    await user.click(within(row()).getByRole("button", { name: "Actions for alpha" }));
+    expect(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Leave" })).toBeInTheDocument();
+  });
+
+  it("preserves pending request withdrawal", async () => {
+    delegated();
+    listMine.mockResolvedValueOnce([entry("pending")]).mockResolvedValue([]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Withdraw request" }));
+    expect(cancelNamespaceRequest).toHaveBeenCalled();
+    expect(await screen.findByText(hint)).toBeInTheDocument();
+  });
+
+  it("preserves withdrawal of a pending upgrade alongside a held role", async () => {
+    delegated();
+    listMine.mockResolvedValue([{ ...entry("active"), pending_role: "writer" }]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Withdraw request" }));
+    expect(cancelNamespaceRequest).toHaveBeenCalled();
+  });
+
+  it("keeps Join when delegated is absent and upgrade for an ordinary member", async () => {
+    listMine.mockResolvedValueOnce([]).mockResolvedValue([entry("active")]);
+    const user = userEvent.setup();
+    render(<Browse />);
+    await user.click(await screen.findByRole("button", { name: "Join" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    invalidateShared();
+    act(() => useStore.setState({ identity: { org: "beta", namespace: "team", agent: "loom-ui" } }));
+    expect(await screen.findByRole("button", { name: "Request upgrade" })).toBeInTheDocument();
   });
 });

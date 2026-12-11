@@ -108,7 +108,8 @@ are on `agent.account` and `agent.deployment`.
 | Activity, audit log               | `profile.activity`, `audit.list`, `agents.connected`, `mentor.brief`, `memory.exposure_summary`, `memory.owner_report`                                                                                                           | `agent.audit.list(...)`, `agent.profile.*`                                                                                                               |
 | Cost and budgets                  | `cost.summary`, `cost.budget_status`                                                                                                                                                                                             | `agent.cost.summary(...)`                                                                                                                                |
 | Runs                              | `run.list`, `run.get`, `loom call run.reliance run_id=<id> namespaces:='["<other>"]'`, `loom call run.revision_runs key=<key> run_namespaces:='["<other>"]'`                                                                     | `agent.run.*`                                                                                                                                            |
-| Runs: from a problem report       | `loom call run.revision_runs namespace=<ns> report_id=<id>` ([problem reports on a revision](../features/runs.md#problem-reports-on-a-revision))                                                                                 | `agent.run.revision_runs(report_id=...)`                                                                                                                 |
+| Runs: from a problem report       | `loom call run.revision_runs namespace=<ns> report_id=<report>` ([problem reports on a revision](../features/runs.md#problem-reports-on-a-revision))                                                                             | `agent.run.revision_runs(report_id=...)`                                                                                                                 |
+| Runs: compare two revisions       | `loom call run.compare_revisions namespace=<ns> key=<key> baseline=<baseline> compared=<compared> task_set:='{"model":["<model>"]}'` ([comparing two revisions](../features/runs.md#comparing-two-revisions))                    | `agent.run.compare_revisions(key, baseline, compared, task_set={"model": [...]})`, each version copied from `run.revision_runs`                          |
 | Skills: list, read, check         | `loom skill list`, `loom skill show <name> --builtin`, `loom skill check <dir>` ([skills](../features/skills.md))                                                                                                                | `agent.client.skill.list(...)`, `.get(...)`, `.check(...)`                                                                                               |
 | Skills: save a draft, delete      | `loom skill save <dir>`, `loom skill delete <namespace>/<name>` ([skills](../features/skills.md))                                                                                                                                | `agent.client.skill.save(...)`, `.delete(...)`                                                                                                           |
 | Skills: fork another namespace's  | `loom skill fork <namespace>/<name> --namespace <ns>` ([skills](../features/skills.md#fork-a-skill-to-another-namespace))                                                                                                        | `agent.client.skill.fork(...)`                                                                                                                           |
@@ -133,7 +134,7 @@ are on `agent.account` and `agent.deployment`.
 | Sharing summary                   | `/v1/me/sharing-summary`                                                                                                                                                                                                         | `agent.account.sharing_summary()`                                                                                                                        |
 | Admin: health                     | `/v1/health`, `ops.health`                                                                                                                                                                                                       | `agent.deployment.health()`                                                                                                                              |
 | Admin: background workers         | `/v1/admin/workers.status`, `loom workers status`                                                                                                                                                                                | `agent.deployment.workers_status()`                                                                                                                      |
-| Admin: models and providers       | `/v1/admin/models`, `/v1/admin/models/validate`, `/v1/admin/models` (POST), `/v1/admin/models/reset`, `/v1/admin/models/retry`                                                                                                   | `agent.deployment.models()`, `.validate_models(...)`, `.save_models(...)`, `.reset_models(...)`, `.retry_models(...)`                                    |
+| Admin: models and providers       | `/v1/admin/models`, `/v1/admin/models/validate`, `/v1/admin/models` (POST), `/v1/admin/models/reset`, `/v1/admin/models/retry`, `/v1/admin/models/discard`                                                                       | `agent.deployment.models()`, `.validate_models(...)`, `.save_models(...)`, `.reset_models(...)`, `.retry_models(...)`, `.discard_models(...)`            |
 | Admin: users, release a claim     | `admin.users`, `/v1/admin/claim_release`                                                                                                                                                                                         | `agent.client.admin.users()`, `agent.deployment.release_claim(...)`                                                                                      |
 
 The same roles apply as in the dashboard. Approving a join needs admin on
@@ -350,10 +351,13 @@ dashboard shows the same report on the **Review queue**'s **Curator** tab.
 ```console
 $ loom curator status --namespace support
 curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 1, stale 1, pin 1, primer 1, unpin 1
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 2, stale 1, pin 1, primer 1, unpin 1
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
-flagged: 1
+flagged: 2
+  Reported incorrect or outdated (2): returns-policy (report 7f3c2a9e5b1d4c60)  fix with memory.update_by_id
   Reported harmful (4): refund-window  fix with memory.update_by_id
+  Reported document (1): handbook/returns.md (report 2b8e6d1f0a4c7359)
+reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest 12 days
 stale: 1
   Linked code changed: upload-backoff (src/uploads/retry.py::retry_upload)  fix with memory.update_by_id
 primer: guide 120 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget
@@ -374,7 +378,14 @@ is due. The next is the namespace's newest pass, when it has one: its run id, it
 start, how it ended and what it counted. Against a server on a build without the state,
 neither line is printed.
 
-Between the two the command prints one line for each thing the namespace's mode needs
+A fact with an open report that it is incorrect or outdated leads the flagged facts,
+with the id of its newest report. Under them the command prints a line for each reported
+document the namespace holds, then the namespace's open reports of each kind with the
+age of the oldest, and a line `reports: 3 reported items are not listed` when some are
+not. Reports the server could not read print `reports: not computed (unreadable)` and no
+count ([the `flagged` section](../architecture/curator.md#flagged)).
+
+Between the state and the newest pass the command prints one line for each thing the namespace's mode needs
 that is not met, with who can change it
 ([what the curator needs](../architecture/curator.md#what-the-curator-needs)). A
 namespace whose mode is `off` prints none, and what model opinions and a draftable
@@ -442,20 +453,55 @@ In Python the report is `await agent.client.curator.status()`.
 [Curator status](../architecture/curator.md) describes what each section reads.
 
 In `assist` mode a namespace admin asks for the model's opinion on chosen proposals
-without waiting for the next pass. The first call prints the plan and sends nothing: the
-proposals that would be asked about, the ids passed over with why, and the estimated
-cost. The same call with `dry_run:=false` files the request, which cannot be withdrawn:
+without waiting for the next pass. `loom curator opinions` names at most 20 proposals by
+key, as `loom proposals list` prints them, and prints the plan: the proposals that would
+be asked about, the ones passed over with why, and the estimated cost. It sends nothing
+to a model:
 
 ```console
-$ loom call curator.opinions_request namespace=support memory_ids:='["<memory_id>"]'
-$ loom call curator.opinions_request namespace=support memory_ids:='["<memory_id>"]' dry_run:=false
+$ loom curator opinions --namespace support deploy-window refund-window payroll-note
+would ask the model about 2 proposals:
+  deploy-window  019a0000-0000-7000-8000-000000000001
+  refund-window  019a0000-0000-7000-8000-000000000002
+passed over 1:
+  payroll-note: Marked or read as sensitive
+estimated cost: $0.0028 for 2 calls
+starts at the curator's next check, within 5 minutes; a sent request cannot be withdrawn
+dry run: nothing was sent; re-run with --apply to send it
 ```
 
-To file no more than the plan listed, send the ids it answered under `asked`.
+The cost reads "unknown (the model has no listed price)" for a model the price table
+does not hold. A key that several pending proposals hold stops the command, which lists
+their ids: name one with `--id <memory_id>`. `--id` alone names a proposal without its
+key. With `--apply` the command files the request, which cannot be withdrawn, and names
+the command that shows its state:
 
-The curator's worker serves the request at its next check, within 5 minutes, and
-`loom curator status --json` then reports it under `opinions.request` beside the
-opinions ([filing a request](../architecture/curator.md#filing-a-request)).
+```console
+$ loom curator opinions --namespace support deploy-window refund-window --apply
+asks the model about 2 proposals:
+  deploy-window  019a0000-0000-7000-8000-000000000001
+  refund-window  019a0000-0000-7000-8000-000000000002
+estimated cost: $0.0028 for 2 calls
+starts at the curator's next check, within 5 minutes; a sent request cannot be withdrawn
+sent: request curq-1799999940 is queued
+`loom curator status --namespace support` shows its state and the opinions
+```
+
+A request that cannot be filed says why before it ends with the server's refusal: the
+prerequisite that is not met and who can change it, or the request that is already
+queued or running in the namespace. For a namespace outside `assist` mode the server's
+refusal says so itself. `--json` prints the answer of
+`curator.opinions_request` ([filing a request](../architecture/curator.md#filing-a-request)).
+
+The curator's worker serves the request at its next check, within 5 minutes.
+`loom curator status` prints the namespace's newest request after the opinions: its id,
+its [state](../features/memory/writing.md#a-models-opinion-on-a-proposal), how many of
+the proposals it names were answered and what its calls cost, with why when the model
+work stopped early. `--json` holds it under `opinions.request`.
+
+```console
+request curq-1799999940: done, 2 of 2 answered, $0.0026
+```
 
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you
 administer: `off`, `findings`, under which the pass reports what `loom curator status`

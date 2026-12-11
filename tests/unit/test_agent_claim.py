@@ -75,6 +75,7 @@ def world(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any, tmp_path: Path) -
             for t in (
                 "namespaces",
                 "namespace_grants",
+                "org_admins",
                 "service_accounts",
                 "task_inboxes",
                 "task_poster_policies",

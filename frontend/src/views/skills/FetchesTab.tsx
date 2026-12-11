@@ -2,7 +2,7 @@
 // sentences, one row a revision that was fetched and, for an administrator of the
 // namespace, who fetched it. A fetch is an answered read of the skill's text: the tab
 // says "fetched", and nothing about what a session did with it.
-import { useId, useState } from "react";
+import { lazy, Suspense, useId, useState } from "react";
 import { skillUsage, type SkillFetchSubject, type SkillUsageResponse } from "../../api";
 import { ListTime, Loading, SectionHeading } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
@@ -10,6 +10,11 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { useIdentity } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
+
+// Loaded with the tab's answer: the section reads only once it is unfolded.
+const ServedRevisionsSection = lazy(() =>
+  import("../../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisionsSection })),
+);
 
 /** The page's read of one skill's usage: the answer, or the failure. */
 export interface UsageRead {
@@ -85,6 +90,10 @@ export function FetchesTab({
       )}
       <p className="m-0 text-xs text-text-muted wrap-anywhere">{usage.answer.statement}</p>
       {skill && <WhoFetched namespace={namespace} name={name} />}
+      {/* The runs that read each revision and their grades, from the read record. */}
+      <Suspense fallback={null}>
+        <ServedRevisionsSection key={`${namespace}/${name}`} namespace={namespace} kind="skill" itemKey={name} />
+      </Suspense>
     </div>
   );
 }

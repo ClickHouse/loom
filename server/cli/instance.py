@@ -90,6 +90,7 @@ def _cmd_import(args: argparse.Namespace) -> int:
     from server.core.ch import sequential_reads
     from server.identity.domain.instance_map import MapError, load_map
     from server.memory.app.blacklist_guard import whole_checks
+    from server.settings import settings
 
     try:  # the bundle's messages name its files; the operator's path names the bundle
         bundle = Bundle.open(args.bundle)
@@ -136,7 +137,10 @@ def _cmd_import(args: argparse.Namespace) -> int:
         # reviewed plan.
         await check_acceptance(orgs=planned.orgs)
         try:
-            receipt = await apply(ch, bundle, p, planned.targets)
+            # On chDB the command is the only process on the store: no server runs.
+            receipt = await apply(
+                ch, bundle, p, planned.targets, owns_store=settings.storage == "chdb"
+            )
         except BundleError as e:  # a file changed since the dry run read it
             raise SystemExit(f"{e}: the import stopped part way; run it again") from None
         except TransferRefused as e:

@@ -1,7 +1,8 @@
 """An org's limits under the Postgres authority: each commit applies its change of live
 heads to the org's counter rows and is refused there past the limit
 (server/core/usage_counts.py); a process refuses early only an org it saw at its limit,
-and the recount corrects the counters once every replica keeps them."""
+and the recount corrects the counters once no process of an older build may still
+commit."""
 
 from __future__ import annotations
 
@@ -13,10 +14,11 @@ import pytest
 
 from server.core import instances, org_quota, pg, usage_counts
 from server.core.errors import QuotaExceededError
-from server.identity.workers import org_usage_measure, org_usage_recount
+from server.identity.workers import org_usage_recount
 from server.memory.store import pg_memory
 from server.observability import metrics
 from server.settings import settings
+from server.workers import registry
 
 AT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -186,10 +188,10 @@ def test_the_hints_keep_within_their_cap(monkeypatch: pytest.MonkeyPatch) -> Non
     ]
 
 
-@pytest.mark.asyncio
-async def test_the_clickhouse_measure_runs_nothing_here() -> None:
+def test_the_clickhouse_measure_runs_nothing_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     org_quota.set_limit("o", org_quota.MEMORIES, 1)
-    assert await org_usage_measure.run_pass() == 0
+    assert "org_usage_measure" not in registry.enabled_worker_names()
     assert org_quota.headroom("o", org_quota.MEMORIES) is None
 
 
@@ -296,7 +298,7 @@ def _timeout() -> Exception:
 
 
 @pytest.mark.asyncio
-async def test_the_recount_waits_for_every_replica_and_counts_drift_only_after_a_count(
+async def test_the_recount_waits_while_an_older_build_is_live_and_counts_drift_only_after_a_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stores = _Recount(monkeypatch, {"new": 7, "old": -2, "busy": None})
@@ -400,7 +402,6 @@ async def test_a_pass_starts_no_recount_past_its_budget(monkeypatch: pytest.Monk
 
 def test_the_pass_deadline_allows_two_timeouts_and_the_budget() -> None:
     from server.settings import Settings
-    from server.workers import registry
 
     [row] = [r for r in registry._WORKERS if r.name == "org_usage_recount"]
     assert row.max_pass_setting == "org_usage_recount_timeout_s"
@@ -412,21 +413,6 @@ def test_the_pass_deadline_allows_two_timeouts_and_the_budget() -> None:
     # Worst pass: a timed-out recount, the budget, a second recount at the bound, and a
     # minute for connects and locks, against a deadline of the timeout plus the headroom.
     assert row.max_pass_headroom >= bound + org_usage_recount.PASS_BUDGET_S + 60
-
-
-@pytest.mark.asyncio
-async def test_the_recount_runs_nothing_under_the_clickhouse_authority(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-
-    async def _never(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("no statement under the ClickHouse authority")
-
-    monkeypatch.setattr(usage_counts, "due", _never)
-    monkeypatch.setattr(usage_counts, "uncount", _never)
-    monkeypatch.setattr(instances, "read_below", _never)
-    assert await org_usage_recount.run_pass() == 0
 
 
 def test_the_recount_timeout_is_bounded() -> None:

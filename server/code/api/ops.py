@@ -76,6 +76,8 @@ from server.code.api.models_repos import (
     CodeRepoRemoveOutput,
     CodeRepoSetAccessInput,
     CodeRepoSetAccessOutput,
+    CodeRepoSetDocumentsInput,
+    CodeRepoSetDocumentsOutput,
     CodeRepoSetSourceInput,
     CodeRepoSetSourceOutput,
     CodeReposInput,
@@ -174,6 +176,7 @@ from server.code.app.repo_admin import (
     handle_code_repo_remote_branches,
     handle_code_repo_remove,
     handle_code_repo_set_access,
+    handle_code_repo_set_documents,
     handle_code_repo_set_source,
     repo_add_audit_subject,
 )
@@ -607,6 +610,17 @@ OPERATIONS: list[Operation] = [
         output_model=CodeRepoSetSourceOutput,
         handler=handle_code_repo_set_source,
         # One state write and one cache refresh
+        idempotent=True,
+        required_role=Role.ADMIN,
+        audit=True,
+        maturity="experimental",
+    ),
+    Operation(
+        name="code.repo.set_documents",
+        input_model=CodeRepoSetDocumentsInput,
+        output_model=CodeRepoSetDocumentsOutput,
+        handler=handle_code_repo_set_documents,
+        # One state read and one state write
         idempotent=True,
         required_role=Role.ADMIN,
         audit=True,

@@ -24,10 +24,25 @@ move a whole deployment onto new hosts, see
 
 A namespace's settings move except those naming the source's services or rows:
 `rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox`, `reminder_inbox` and
-`released_aliases` are cleared for the target's owners to set again. Imported memories
-and documents carry `source_class=imported` and the importing command
-(`process:cli:instance`), or the platform admin who asked the server for the import, as
-`actor`. A
+`released_aliases` are cleared for the target's owners to set again. A created
+namespace's own `retention_days` and `warm_days` land as `namespace.register` writes
+them; their change times are the landing's time. A `warm_days` is cleared, and counted
+as `warm_days_cleared` in the receipt, where no table of the target has the warm volume,
+as on ClickHouse Cloud: a warm tier only moves rows between disks. On a ClickHouse-only
+deployment (a server or chDB), where each namespace's value is a case of every table's
+TTL, the plan refuses values that would render a TTL past the target's `max_query_size`.
+A created namespace's memories, their search documents and vectors keep the source's
+`created_at`, so they are written only once the installed TTL gives the namespace its
+value where it is longer than the memory default (`LOOM_RETENTION_MEMORY_DAYS`) or the
+search documents' default (`LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS`). The server's
+reconcile pass installs it, so the target's server must be running with
+`retention_reconcile_enabled`; an import that waits three reconcile intervals stops with
+nothing of the content written, and a rerun resumes. The CLI on chDB, the only process
+on its store, installs it itself, and stops unless its retention settings are the ones
+the server last installed: run it with the server's settings file (for Loom Lite,
+`LOOM_ENV_FILE=<data>/loom.env`). Imported memories and documents carry
+`source_class=imported` and the importing command (`process:cli:instance`), or the
+platform admin who asked the server for the import, as `actor`. A
 document lands with its text and original, and its `ingested_at` is the import's time;
 the source's record of how it extracted them (`format`, `parser`, `coverage`,
 `artifact_sha256` and its ingestion) stays behind. `memory.bulk_set` embeds a merged
@@ -96,6 +111,9 @@ vector search once the worker's walk over every memory reaches them, one slice o
    and a source retiring its documents takes them with it. A recording source lists only
    its last weeks of meetings, so its transcripts move with the bundle instead: they
    never change once written, and the source leaves each address it finds held as it is.
+
+Imported memories do not retain capture provenance. Capture credentials are issued by
+the destination deployment and apply to new writes there.
 
 ## From the dashboard, the API or the SDK
 

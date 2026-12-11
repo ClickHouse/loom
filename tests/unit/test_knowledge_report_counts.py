@@ -164,7 +164,88 @@ def test_a_mirrored_copy_is_answered_without_its_address() -> None:
         "reports",
         "newest_report_id",
         "mirrored",
+        "held",
     }
+
+
+def _document_row(n: int, address: str, *, mirrored: bool = False) -> dict[str, Any]:
+    """A reported document as the statement answers it: a mirrored copy has no address."""
+    return _target_row(
+        n,
+        target_kind="document",
+        shown_key="" if mirrored else address,
+        mirrored=int(mirrored),
+        at_agent="",
+        at_user="",
+        at_session="",
+    )
+
+
+def test_reported_targets_mark_only_a_held_own_document(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a mirrored copy, an address the namespace holds no document at or a
+    memory is `held`, when a document the namespace holds, deleted or not, is not, when
+    an address is looked up outside the caller's namespace, or when a namespace with no
+    reported own document reads the document store."""
+    rows = [
+        _target_row(0, shown_key="kb://held.md"),
+        _document_row(1, "kb://held.md"),
+        _document_row(2, "kb://deleted.md"),
+        _document_row(3, "kb://gone.md"),
+        _document_row(4, "kb://held.md", mirrored=True),
+    ]
+    monkeypatch.setattr(reports_store, "open_on_targets", AsyncMock(return_value=rows))
+    # The store answers the addresses that have a document, deleted ones included.
+    known = AsyncMock(return_value={"kb://held.md", "kb://deleted.md"})
+    monkeypatch.setattr(report_counts.documents_store, "known_uris", known)
+    got = asyncio.run(report_counts.reported_targets("o", "ns", 5))
+    assert [(t.kind, t.key, t.mirrored, t.held) for t in got.targets] == [
+        ("memory", "kb://held.md", False, False),
+        ("document", "kb://held.md", False, True),
+        ("document", "kb://deleted.md", False, True),
+        ("document", "kb://gone.md", False, False),
+        ("document", "", True, False),
+    ]
+    # One lookup, of the own documents alone, in the namespace asked.
+    known.assert_awaited_once_with("o", "ns", ["kb://held.md", "kb://deleted.md", "kb://gone.md"])
+
+    # A row over the cap is not looked up, and no own document sends no lookup.
+    known.reset_mock()
+    assert asyncio.run(report_counts.reported_targets("o", "ns", 1)).targets[0].held is False
+    known.assert_not_awaited()
+
+
+def test_the_held_documents_are_looked_up_a_slice_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the addresses of many reported documents are bound in one parameter,
+    which a form field of the client cannot carry."""
+    from server.core.ch_params import FIELD_BYTES
+
+    address = "kb://" + "a" * 4000
+    rows = [_document_row(n % 9, f"{address}/{n}") for n in range(600)]
+    assert sum(len(r["shown_key"]) for r in rows) > FIELD_BYTES
+    monkeypatch.setattr(reports_store, "open_on_targets", AsyncMock(return_value=rows))
+    asked: list[list[str]] = []
+
+    async def known_uris(org: str, namespace: str, source_uris: list[str]) -> set[str]:
+        asked.append(source_uris)
+        return set(source_uris[:1])
+
+    monkeypatch.setattr(report_counts.documents_store, "known_uris", known_uris)
+    got = asyncio.run(report_counts.reported_targets("o", "ns", 600))
+    assert len(asked) > 1 and [u for part in asked for u in part] == [r["shown_key"] for r in rows]
+    assert sum(t.held for t in got.targets) == len(asked)
+
+
+def test_a_failed_held_document_read_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a document store that did not answer reads as "the namespace holds
+    none of them": the caller would count each reported document as not listed."""
+    rows = [_document_row(1, "kb://held.md")]
+    monkeypatch.setattr(reports_store, "open_on_targets", AsyncMock(return_value=rows))
+    failed = AsyncMock(side_effect=ConnectionError("no replica answered"))
+    monkeypatch.setattr(report_counts.documents_store, "known_uris", failed)
+    with pytest.raises(ConnectionError):
+        asyncio.run(report_counts.reported_targets("o", "ns", 5))
 
 
 def test_a_read_that_filled_says_so_and_answers_cap_targets(

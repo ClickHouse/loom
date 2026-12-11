@@ -265,6 +265,12 @@ def registry_row(
         "default_conflict_policy": _set_or_stored(
             input.default_conflict_policy, existing, "default_conflict_policy", "auto_reinforce"
         ),
+        "captured_conflict_policy": _form_value_or_stored(
+            input, existing, "captured_conflict_policy", "manual_review"
+        ),
+        "captured_conflict_confidence": _form_value_or_stored(
+            input, existing, "captured_conflict_confidence", 0.98
+        ),
         "auto_promote_gate": str((existing or {}).get("auto_promote_gate") or "k_supporters"),
         "evidence_threshold": int((existing or {}).get("evidence_threshold") or 5),
         # Preserved unless the form set it.
@@ -297,25 +303,40 @@ def _retention_change(
     retention_lowered: bool,
     retention_lengthened: bool = False,
 ) -> dict[str, Any]:
-    """When the namespace's own retention or tiering last changed, and when a change last
-    shortened (`retention_lowered`) or lengthened (`retention_lengthened`) what its rows
-    keep, both judged by the caller: the `retention_recalc` worker follows a lowering,
-    and the TTL clauses hold a lengthening until its restamp. Carried forward when the
-    call changes neither."""
     old = existing or {}
     before = (int(old.get("retention_days") or 0), int(old.get("warm_days") or 0))
     after = (
         before[0] if input.retention_days is None else int(input.retention_days),
         before[1] if input.warm_days is None else int(input.warm_days),
     )
+    return retention_change(
+        existing, after, now, lowered=retention_lowered, lengthened=retention_lengthened
+    )
+
+
+def retention_change(
+    existing: dict[str, Any] | None,
+    after: tuple[int, int],
+    now: datetime,
+    *,
+    lowered: bool,
+    lengthened: bool,
+) -> dict[str, Any]:
+    """When the namespace's own retention or tiering last changed, and when a change last
+    shortened (`lowered`) or lengthened (`lengthened`) what its rows keep, both judged by
+    the caller: the `retention_recalc` worker follows a lowering, and the TTL clauses hold
+    a lengthening until its restamp. Carried forward when `after`, the new
+    (retention_days, warm_days), is what `existing` holds."""
+    old = existing or {}
+    before = (int(old.get("retention_days") or 0), int(old.get("warm_days") or 0))
     changed = old.get("retention_changed_at") or EPOCH
     lowered_at = old.get("retention_lowered_at") or EPOCH
     lengthened_at = old.get("retention_lengthened_at") or EPOCH
     if after != before:
         changed = now
-        if retention_lowered:
+        if lowered:
             lowered_at = now
-        if retention_lengthened:
+        if lengthened:
             lengthened_at = now
     return {
         "retention_changed_at": changed,
@@ -340,6 +361,17 @@ def _sent_or_stored(
     if field in input.model_fields_set:
         return getattr(input, field)
     return (existing or {}).get(field)
+
+
+def _form_value_or_stored(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, field: str, fresh: Any
+) -> Any:
+    """An omitted settings field keeps the row read under account_change; an explicit
+    field value is the administrator's edit. Fresh rows use the field's default."""
+    if field in input.model_fields_set:
+        return getattr(input, field)
+    stored = (existing or {}).get(field)
+    return fresh if stored is None else stored
 
 
 def _serialize_proposal_policy(policy: Any) -> str:
@@ -515,7 +547,7 @@ async def _judge_retention(
 
 
 @asynccontextmanager
-async def _retention_admitted(
+async def retention_admitted(
     row: dict[str, Any], existing: dict[str, Any] | None, lengthens: bool, ch: Any
 ) -> AsyncIterator[None]:
     """Hold the write of `row` under the retention admission its change needs. Under the
@@ -599,7 +631,7 @@ async def handle_namespace_register(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
         refuse_curator_mode(row)
-        async with _retention_admitted(row, existing, lengthens, ch):
+        async with retention_admitted(row, existing, lengthens, ch):
             with identity_write(input.org):
                 await ch.insert("loom.namespaces", [row])
     retention_stamp.forget(input.org, input.namespace)
@@ -766,6 +798,8 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
                ifNull(rerank_endpoint, '') AS rerank_endpoint,
                ifNull(classify_endpoint, '') AS classify_endpoint,
                ifNull(default_conflict_policy, '') AS default_conflict_policy,
+               ifNull(captured_conflict_policy, 'manual_review') AS captured_conflict_policy,
+               ifNull(captured_conflict_confidence, 0.98) AS captured_conflict_confidence,
                proposal_policy,
                code_change_policy,
                curator_mode,
@@ -844,6 +878,8 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         rerank_endpoint=row.get("rerank_endpoint") or "",
         classify_endpoint=row.get("classify_endpoint") or "",
         default_conflict_policy=row.get("default_conflict_policy") or "auto_reinforce",
+        captured_conflict_policy=row.get("captured_conflict_policy") or "manual_review",
+        captured_conflict_confidence=float(row.get("captured_conflict_confidence") or 0.98),
         proposal_policy=_parse_proposal_policy(row.get("proposal_policy")),
         code_change_policy=code_change.policy_of(str(row.get("code_change_policy") or "")),
         curator_mode=curator.stored_mode(row.get("curator_mode")),

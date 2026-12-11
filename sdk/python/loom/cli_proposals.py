@@ -179,6 +179,22 @@ def _graded(row: Mapping[str, Any]) -> str:
     return f"{row.get('graded_passes', 0)} pass, {row.get('graded_fails', 0)} fail"
 
 
+def _graded_lines(row: Mapping[str, Any]) -> list[str]:
+    """The graded runs of one proposal, with which runs they are. An answer that carries
+    `graded_set_aside` counts the runs of the proposal's current text, and names the
+    earlier ones when there are any; one without it, from a server a release behind,
+    counts every run that named the key."""
+    set_aside = row.get("graded_set_aside")
+    if not isinstance(set_aside, int):
+        which = "runs that relied on this key, not on this exact text"
+        return [f"  graded runs     {_graded(row)} ({which})"]
+    lines = [f"  graded runs     {_graded(row)} (runs that started after this text was written)"]
+    if set_aside > 0:
+        runs = "graded run" if set_aside == 1 else "graded runs"
+        lines.append(f"  set aside       {set_aside} {runs} that started before this text")
+    return lines
+
+
 def _mapping(value: object) -> Mapping[str, Any]:
     """`value` when the answer holds an object there, else an empty one."""
     return value if isinstance(value, Mapping) else {}
@@ -361,9 +377,9 @@ def render_list(answer: Mapping[str, Any]) -> str:
 
 def render_show(row: Mapping[str, Any], read: Mapping[str, Any]) -> str:
     """One proposal: who proposed it and when, the source its writer stated, the other
-    keys that hold its text, its graded runs, the server's advice, citation check,
-    contradictions and checks, and the hash of this read, then the value whole. A value
-    that is not text is printed as JSON."""
+    keys that hold its text, its graded runs and which runs they are, the server's
+    advice, citation check, contradictions and checks, and the hash of this read, then
+    the value whole. A value that is not text is printed as JSON."""
     value = read.get("value")
     text = value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=False)
     head = [
@@ -372,7 +388,7 @@ def render_show(row: Mapping[str, Any], read: Mapping[str, Any]) -> str:
         f"  proposed        {_line(row.get('created_at'))} ({_age(row.get('created_at'))} ago)",
         *_source(row),
         *_same_text(row),
-        f"  graded runs     {_graded(row)}",
+        *_graded_lines(row),
         *_evidence(row, read.get("namespace")),
         f"  content_sha256  {_line(read.get('content_sha256') or '-')}",
         "",

@@ -48,6 +48,7 @@ from server.knowledge.app import chunk_writes
 from server.knowledge.domain import access_list, source_fields
 from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
 from server.knowledge.domain.sources import (
+    SOURCE_METADATA_OWNERS,
     SYNC_WORKER_ACTOR,
     json_object,
     source_metadata,
@@ -300,15 +301,16 @@ def _require_source_tags_kept(
 def _require_source_metadata_kept(
     prior: DocumentRow | None, writer: str, author_actor: str, metadata: dict[str, Any]
 ) -> None:
-    """Refuse a change to the `source_*` metadata of a sync-written document by another
-    writer that keeps the worker as its author: a search hit says where a copy came
-    from out of those keys of the sync's row, and the sync reads its revision there."""
-    if prior is None or author_actor != SYNC_WORKER_ACTOR or writer == SYNC_WORKER_ACTOR:
+    """Refuse a change to the `source_*` metadata of a document a sync or the code
+    pass's documents leg wrote, by another writer that keeps that actor as its author:
+    a search hit says where a copy came from out of those keys of the row, and its
+    writer reads the revision and the link it compares there."""
+    if prior is None or author_actor not in SOURCE_METADATA_OWNERS or writer == author_actor:
         return
     if source_metadata(metadata) != source_metadata(json_object(prior.metadata)):
         raise ValidationError(
-            f"{prior.source_uri!r} was written by a document source's sync; its source_* "
-            "metadata belongs to the sync and cannot be changed here",
+            f"{prior.source_uri!r} was written by {SOURCE_METADATA_OWNERS[author_actor]}; its "
+            "source_* metadata belongs to that writer and cannot be changed here",
             code="SOURCE_METADATA_LOCKED",
         )
 

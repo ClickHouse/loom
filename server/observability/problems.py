@@ -934,8 +934,9 @@ def _git_proxy_problems(settings: Any, state: HealthState) -> list[Problem]:
 
 def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
     """The caller-shaped reads (code.grep, code.search with a pattern or globs,
-    memory.aggregate, memory.record.query, run.reliance, run.revision_runs) run as the
-    reader user, so they all fail while ClickHouse refuses it."""
+    memory.aggregate, memory.record.query, run.reliance, run.revision_runs,
+    run.compare_revisions) run as the reader user, so they all fail while ClickHouse
+    refuses it."""
     if state.ch_reader_ok is not False:
         return []
     user = settings.ch_reader_user
@@ -957,7 +958,8 @@ def _reader_user_problems(settings: Any, state: HealthState) -> list[Problem]:
             "error",
             f"A read as LOOM_CH_READER_USER={user} failed (the boot probe, or `loom doctor`): "
             "code.grep, code.search with a pattern or globs, memory.aggregate, "
-            "memory.record.query, run.reliance and run.revision_runs fail while it does.",
+            "memory.record.query, run.reliance, run.revision_runs and run.compare_revisions "
+            "fail while it does.",
             fix,
             source="runtime",
         )
@@ -1170,8 +1172,7 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
             "Read the memory_code_links worker's last passes in /v1/admin/workers.status: "
             "a failed leg names the repository, `skipped` names one whose git mirror is "
             "not on the worker's host and why, and a pass cut at its deadline needs a "
-            "longer LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS "
-            "(loom.memory.code_link_lag_commits says how far each repository trails).",
+            "longer LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS.",
             source="workers",
         )
     ]

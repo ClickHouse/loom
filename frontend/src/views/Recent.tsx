@@ -26,6 +26,7 @@ import { useStore, useIdentity } from "../lib/state";
 import { loadDockRuntime, useDock } from "../lib/assistantDock";
 import { STARTERS_WAIT } from "./assistant/startersWait";
 import { MemoryCard } from "../components/MemoryCard";
+import { DisputeChip } from "../components/DisputeChip";
 import { SearchScores, SearchWhy } from "../components/SearchWhy";
 import { IconButton } from "../components/IconButton";
 import { Alert, ListRow, LoadingSkeleton, PageHeader, SectionHeading } from "../components/ui";
@@ -490,7 +491,13 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
       const hit = searchWhy.get(id);
       const at = rank.get(id);
       if (hit && at && hit.version_text && hit.version_text === row.version_text) {
-        scores.set(id, <SearchScores hit={hit} />);
+        // A disputed definition says so on its row, not only inside "Why this result".
+        scores.set(
+          id,
+          <>
+            <SearchScores hit={hit} /> <DisputeChip hit={hit} />
+          </>,
+        );
         asides.set(id, <SearchWhy hit={hit} rank={at} />);
       } else if (keywordKeys.has(id)) asides.set(id, <SearchWhy contains={keywordFor} />);
     }

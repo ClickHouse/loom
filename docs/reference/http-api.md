@@ -131,6 +131,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window, over the orgs the caller may read. |
 | `GET /v1/admin/models` | `platform_admin` | The LLM and embedding settings in force and any change pending, without the saved credentials. |
 | `POST /v1/admin/models` | `platform_admin` | Save the LLM and embedding setup as the next configuration; an embedding change queues a rebuild of the vector tables. |
+| `POST /v1/admin/models/discard` | `platform_admin` | Give up a failed model transition that never replaced a live table, keeping the settings in force. |
 | `POST /v1/admin/models/reset` | `platform_admin` | Go back to the model settings the environment gives. |
 | `POST /v1/admin/models/retry` | `platform_admin` | Run a failed model transition again. |
 | `POST /v1/admin/models/validate` | `platform_admin` | Check a model setup against the providers before saving it. |
@@ -271,7 +272,7 @@ each gate and the handler do.
 | response  | `X-Request-Id`                                        | Quote it in a bug report; the SDK errors carry it as `request_id` / `requestId`.                                                                                                                                                                                                             |
 | response  | `X-Schema-Version`                                    | The data-plane schema version.                                                                                                                                                                                                                                                               |
 | response  | `Server-Timing`                                       | Handler time (`app`), plus ClickHouse time, statement count and bytes read (`ch`), and pooled Postgres time and statement count ([`pg`](../architecture/storage-authority.md#pooled-connections)).                                                                                           |
-| response  | `X-RateLimit-Limit` / `-Remaining` / `-Reset`         | Token-bucket state for the call's namespace and op class.                                                                                                                                                                                                                                    |
+| response  | `X-RateLimit-Limit` / `-Remaining` / `-Reset`         | Token-bucket state for the call's op class: of the [tiers](#rate-limits) the call drew, the bucket with the smallest share of its limit left, or on a 429 the one that refused.                                                                                                              |
 | response  | `Retry-After`                                         | Seconds to wait, on `429 RATE_LIMITED`, `503 OVERLOADED` and `503 AUTH_UNAVAILABLE`.                                                                                                                                                                                                         |
 | response  | `X-Loom-Traffic-Class`                                | The traffic class the call ran as and where it came from, `<class>;source=<source>`.                                                                                                                                                                                                         |
 | response  | `X-Idempotent-Replay: true`                           | The body is a stored replay, not a fresh execution.                                                                                                                                                                                                                                          |
@@ -487,7 +488,7 @@ server does not read them, so attribute calls with the [consumer tag](#the-consu
 An op an SDK has no method for is still reachable by name (`call` in Python, `callRaw` in
 TypeScript). The Claude Code and Codex plugins run on the client machine, so a server deploy
 does not change them; update them through the client's plugin manager
-(`claude plugin update loom@loom`).
+(`claude plugin update clickhouse-loom@loom`).
 
 ## Idempotency
 
@@ -538,24 +539,26 @@ reads `knowledge.suites.get`, `knowledge.suites.list` and
 `source.worker.poll` (`knowledge.source.worker.claim` and
 `knowledge.source.worker.stored`), `source.worker.write`
 (`knowledge.source.worker.commit` and `knowledge.source.worker.put`) and `default` (`server/core/ratelimit.py`,
-`DEFAULT_LIMITS`). Every tier must admit it:
+`DEFAULT_LIMITS`). Every tier that applies to the call must admit it:
 
-| Tier      | Key                                        | Default (burst / per second)                                                                                                                                                                                                                                                                                                                                                                  |
-| --------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| namespace | (namespace, op class)                      | `memory` 100 / 17, `memory.read` 300 / 50, `memory.import` 10 / 2, `knowledge.search` 20 / 3, `knowledge.query` 20 / 3, `knowledge.read` 50 / 10, `knowledge.citations.check` 10 / 1, `knowledge.add` 10 / 2, `code` 60 / 10, `insights.query` 20 / 3, `assistant.ask` 10 / 1, `skill.delete` 10 / 1 a minute, `source.worker.poll` 20 / 2, `source.worker.write` 40 / 0.5, `default` 50 / 10 |
-| org       | (verified token org, op class)             | 3 × the namespace limit, so a tenant with many namespaces cannot sustain many times one namespace's budget; `source.worker.poll` 200 / 40 and `source.worker.write` 200 / 20, since each agent polls its own namespace                                                                                                                                                                        |
-| actor     | (namespace, token subject)                 | `LOOM_RATELIMIT_ACTOR_FRACTION` × the namespace limit; the default 1.0 creates no actor bucket                                                                                                                                                                                                                                                                                                |
-| subject   | (verified token org, credential, op class) | `LOOM_RATELIMIT_SUBJECT_FRACTION` × the org limit (default 1.0); the credential is the token's issuer for an end user's token, and a trusted caller has no subject bucket                                                                                                                                                                                                                     |
+| Tier         | Key                                                         | Default (burst / per second)                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------ | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| namespace    | (namespace, op class)                                       | `memory` 100 / 17, `memory.read` 300 / 50, `memory.import` 10 / 2, `knowledge.search` 20 / 3, `knowledge.query` 20 / 3, `knowledge.read` 50 / 10, `knowledge.citations.check` 10 / 1, `knowledge.add` 10 / 2, `code` 60 / 10, `insights.query` 20 / 3, `assistant.ask` 10 / 1, `skill.delete` 10 / 1 a minute, `source.worker.poll` 20 / 2, `source.worker.write` 40 / 0.5, `default` 50 / 10 |
+| org          | (verified token org, op class)                              | 3 × the namespace limit, so a tenant with many namespaces cannot sustain many times one namespace's budget; `source.worker.poll` 200 / 40 and `source.worker.write` 200 / 20, since each agent polls its own namespace                                                                                                                                                                        |
+| actor        | (namespace, token subject)                                  | `LOOM_RATELIMIT_ACTOR_FRACTION` × the namespace limit; the default 1.0 creates no actor bucket                                                                                                                                                                                                                                                                                                |
+| subject      | (verified token org, credential, op class)                  | `LOOM_RATELIMIT_SUBJECT_FRACTION` × the org limit (default 1.0); the credential is the token's issuer for an end user's token, and a trusted caller has no subject bucket                                                                                                                                                                                                                     |
+| trust domain | (verified token org, trust of an agent's subject, op class) | `source.worker.poll` and `source.worker.write` only, for a service account's token whose subject is `sa:<trust>:<agent>`: the org limit divided by the trust domains of the org that made an attempt in that class in the last minute, never under one token of burst. One active domain has the whole org limit; no setting and no override, the share follows the org limit                 |
 
 - The limits are deployment-wide targets: each process holds the limit divided by
   the live serving replicas in `loom.instances` (at least `LOOM_REPLICA_COUNT`, which
   is also the count while those rows cannot be read), further divided by
   `LOOM_WEB_WORKERS` unless the web workers share one bucket file (`LOOM_RATELIMIT_SHARED`).
-- The org and subject buckets are drawn as soon as the token is verified and the body
-  parsed, before authorization reads anything; the namespace and actor buckets after
-  authorization. A call refused before its handler starts gets its org token back, never
-  its subject token; a trusted caller, which has no subject bucket, keeps the org token
-  spent ([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
+- The org, subject and trust-domain buckets are drawn as soon as the token is verified
+  and the body parsed, before authorization reads anything; the namespace and actor
+  buckets after authorization. A call refused before its handler starts gets its org
+  token and its trust domain's back, never its subject token; a trusted caller, which
+  has no subject bucket, keeps both spent
+  ([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
 - Traffic class `bench` draws from its own bucket sized by
   `LOOM_RATELIMIT_CLASS_FRACTIONS` (default `{"bench": 0.5}`), so a benchmark
   never spends production's budget.

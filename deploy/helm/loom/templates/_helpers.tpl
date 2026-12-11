@@ -139,6 +139,13 @@ settings-file name> "root" $). */}}
 {{- end -}}
 {{- end -}}
 
+{{- /* The OTel service.name of the release's pods: otelServiceName, or
+<fullname>.<release namespace> so two releases of one name in two namespaces differ.
+Prometheus's OTLP receiver turns it into the job loom/<name>. */}}
+{{- define "loom.otelServiceName" -}}
+{{- .Values.otelServiceName | default (printf "%s.%s" (include "loom.fullname" .) .Release.Namespace) -}}
+{{- end -}}
+
 {{/* The env every Loom process of the release shares. It is written into each
 pod template rather than a ConfigMap, so a pod of the previous ReplicaSet that
 restarts mid-rollout keeps its own config instead of booting with the new one. */}}
@@ -231,6 +238,17 @@ too, and an extraEnv entry, appended last, would also win over the web pods' ent
 {{- if has (printf "LOOM_%s" (upper $k)) $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not settingsFile" $k) }}{{ end }}
 {{- end }}
 {{- end }}
+{{- /* The OTel service name, which gives the Prometheus job the alert rules select
+(prometheusrule.yaml): set anywhere else, the pods would export under another job. */}}
+{{- $otelName := "LOOM_OTEL_SERVICE_NAME" }}
+{{- if hasKey .Values.env $otelName }}{{ fail (printf "set %s through otelServiceName, not env" $otelName) }}{{ end }}
+{{- if hasKey .Values.secrets.extra $otelName }}{{ fail (printf "set %s through otelServiceName, not secrets.extra" $otelName) }}{{ end }}
+{{- range .Values.extraEnv }}
+{{- if eq .name $otelName }}{{ fail (printf "set %s through otelServiceName, not extraEnv" $otelName) }}{{ end }}
+{{- end }}
+{{- if hasKey (.Values.settingsFile | default dict) "otel_service_name" }}
+{{- fail "set otel_service_name through otelServiceName, not settingsFile" }}
+{{- end }}
 {{- /* The names the tls block renders (loom.tlsEnv), with the mount and the HTTPS probes
 they need: set anywhere else, the probes would still use HTTP. */}}
 {{- $_ := include "loom.tls" . }}
@@ -246,6 +264,7 @@ they need: set anywhere else, the probes would still use HTTP. */}}
 {{- if has (printf "LOOM_%s" (upper $k)) $tlsNames }}{{ fail (printf "set %s through tls.*, not settingsFile" $k) }}{{ end }}
 {{- end }}
 LOOM_DEPLOYMENT: "1"
+LOOM_OTEL_SERVICE_NAME: {{ include "loom.otelServiceName" . | quote }}
 LOOM_CELL_PROBE_PORT: {{ include "loom.cellProbePort" . | quote }}
 LOOM_PUBLIC_BASE_URL: {{ required "publicBaseUrl is required" .Values.publicBaseUrl | quote }}
 {{- if not (hasKey .Values.env "LOOM_OAUTH_ISSUER") }}

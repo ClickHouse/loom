@@ -367,7 +367,8 @@ def test_claude_code_wiring_is_read_from_the_files_claude_code_reads(tmp_path: P
     assert g["client:claude-code:mcp"] == "PASS"
     assert g["client:claude-code:plugin"] == "WARN"
     assert (
-        'claude plugin install loom@loom --config "server_url=https://loom.test/mcp?toolset=coding'
+        "claude plugin marketplace update loom && "
+        'claude plugin install clickhouse-loom@loom --config "server_url=https://loom.test/mcp?toolset=coding'
         '&schema_profile=plugin"' in _detail(checks, "client:claude-code:plugin")
     )
     # a trailing slash on the base gives no empty path segment
@@ -383,6 +384,88 @@ def test_claude_code_wiring_is_read_from_the_files_claude_code_reads(tmp_path: P
         _grades(dc.claude_code_checks(tmp_path, "https://loom.test"))["client:claude-code:plugin"]
         == "PASS"
     )
+
+
+@pytest.mark.parametrize(
+    "ids", [["loom@loom"], ["clickhouse-loom@loom", "loom@loom"]], ids=["alone", "both"]
+)
+def test_a_loom_at_loom_install_is_told_to_reinstall(tmp_path: Path, ids: list[str]) -> None:
+    record = tmp_path / ".claude" / "plugins" / "installed_plugins.json"
+    record.parent.mkdir(parents=True)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    record.write_text(json.dumps({"version": 2, "plugins": dict.fromkeys(ids, install)}))
+    checks = dc.claude_code_checks(tmp_path, "https://loom.test")
+    assert _grades(checks)["client:claude-code:plugin"] == "WARN"
+    assert _detail(checks, "client:claude-code:plugin").endswith(
+        "Fix: `claude plugin marketplace update loom && claude plugin uninstall loom@loom "
+        "&& claude plugin install clickhouse-loom@loom "
+        '--config "server_url=https://loom.test/mcp?toolset=coding&schema_profile=plugin"`.'
+    )
+    # A disabled loom@loom does not load. With nothing else installed the
+    # doctor says so; clickhouse-loom@loom beside it still counts.
+    (tmp_path / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"loom@loom": False}})
+    )
+    disabled = dc.claude_code_checks(tmp_path, "https://loom.test")
+    if ids == ["loom@loom"]:
+        assert _grades(disabled)["client:claude-code:plugin"] == "WARN"
+        assert "not installed" in _detail(disabled, "client:claude-code:plugin")
+        assert _grades(disabled)["client:claude-code:mcp"] == "WARN"
+    else:
+        assert _grades(disabled)["client:claude-code:plugin"] == "PASS"
+        # every recorded id disabled: installed, not missing
+        settings = {"enabledPlugins": {"loom@loom": False, "clickhouse-loom@loom": False}}
+        (tmp_path / ".claude" / "settings.json").write_text(json.dumps(settings))
+        off = dc.claude_code_checks(tmp_path, "https://loom.test")
+        assert _grades(off)["client:claude-code:plugin"] == "WARN"
+        assert "installed but disabled" in _detail(off, "client:claude-code:plugin")
+        assert "`claude plugin enable clickhouse-loom@loom`" in _detail(
+            off, "client:claude-code:plugin"
+        )
+        # the MCP check does not contradict it with "not installed"
+        assert "not installed" not in _detail(off, "client:claude-code:mcp")
+        assert "is disabled" in _detail(off, "client:claude-code:mcp")
+    (tmp_path / ".claude" / "settings.json").unlink()
+    record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
+    assert (
+        _grades(dc.claude_code_checks(tmp_path, "https://loom.test"))["client:claude-code:plugin"]
+        == "PASS"
+    )
+
+
+def test_the_project_settings_decide_whether_the_plugin_loads(tmp_path: Path) -> None:
+    """Claude Code applies the user's enabledPlugins, then the project's
+    settings.json, then its settings.local.json."""
+    home, project = tmp_path / "home", tmp_path / "repo"
+    record = home / ".claude" / "plugins" / "installed_plugins.json"
+    record.parent.mkdir(parents=True)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
+    off = {"enabledPlugins": {"clickhouse-loom@loom": False}}
+    on = {"enabledPlugins": {"clickhouse-loom@loom": True}}
+    (home / ".claude" / "settings.json").write_text(json.dumps(off))
+    (project / ".claude").mkdir(parents=True)
+
+    def grade() -> str:
+        checks = dc.claude_code_checks(home, "https://loom.test", project=project)
+        return _grades(checks)["client:claude-code:plugin"]
+
+    assert grade() == "WARN"  # disabled for the user, nothing in the project
+    (project / ".claude" / "settings.json").write_text(json.dumps(on))
+    assert grade() == "PASS"
+    (project / ".claude" / "settings.local.json").write_text(json.dumps(off))
+    assert grade() == "WARN"
+    # another directory does not see this project's settings
+    elsewhere = dc.claude_code_checks(home, "https://loom.test", project=tmp_path / "other")
+    assert _grades(elsewhere)["client:claude-code:plugin"] == "WARN"
+    # `loom doctor` passes the directory it runs in (PWD)
+    (project / ".claude" / "settings.local.json").unlink()
+    get_json, post_json, _ = _http()
+    env = {"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": TOKEN, "PWD": str(project)}
+    checks = dc.client_checks(
+        _args(), get_json=get_json, post_json=post_json, home=home, env=env, tmp=tmp_path, now=NOW
+    )
+    assert _grades(checks)["client:claude-code:plugin"] == "PASS"
 
 
 def test_codex_wiring_is_read_from_config_toml_and_the_plugin_cache(tmp_path: Path) -> None:

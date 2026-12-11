@@ -1,5 +1,6 @@
 """The reads behind `curator.status`: a namespace's proposal queue in counts, its facts
-with a harm report, the keys its failed graded runs relied on, its facts under a tag,
+with a harm report, the keys its failed graded runs relied on, the rows at the
+identities its open problem reports name, its facts under a tag,
 its pinned facts, the facts served on several days and the `used` labels of its pins.
 Every statement of a section names one (org, namespace) and returns no value and no
 content hash. One reads the value column, of the pinned rows alone, and returns the
@@ -16,10 +17,11 @@ the mark and the scope that pass one over."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date, timedelta
 from typing import Any
 
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -284,6 +286,37 @@ async def rows_by_key(
     )
 
 
+async def rows_by_identity(
+    org: str,
+    namespace: str,
+    identities: Sequence[tuple[str, str, str, str]],
+    *,
+    statuses: Sequence[str],
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The namespace's live rows at `identities`, each an exact `(agent, user_id,
+    session_id, memory_key)`, whose status is one of `statuses`: each with its `id` and
+    the four columns that name it. An identity with no such row is absent, and another
+    holder of its key is never returned. The identities are bound a slice at a time."""
+    named = sorted(set(identities))
+    if not named:
+        return []
+    return await query_all_sliced(
+        ch or _default_client(),
+        f"SELECT {_ROW}, agent, user_id, session_id {_LIVE} "
+        "AND (agent, user_id, session_id, memory_key) "
+        "IN {identities:Array(Tuple(String, String, String, String))} LIMIT {lim:UInt32}",
+        {
+            "org": org,
+            "ns": namespace,
+            "statuses": list(statuses),
+            "identities": named,
+            "lim": len(named),
+        },
+        "identities",
+    )
+
+
 async def rows_tagged(
     org: str,
     namespace: str,
@@ -519,14 +552,6 @@ async def used_since(
 # set and not `off`.
 _OPTED_IN = "active AND kind = 'memory' AND curator_mode NOT IN ('', 'off')"
 
-_OPTED_IN_SQL = f"""
-    SELECT org, namespace, toString(curator_mode) AS mode
-    FROM loom.namespaces FINAL
-    WHERE {_OPTED_IN}
-    ORDER BY org, namespace
-    LIMIT {{lim:UInt32}}
-"""
-
 _PASS_MODE_SQL = f"""
     SELECT toString(curator_mode) AS mode
     FROM loom.namespaces FINAL
@@ -535,11 +560,25 @@ _PASS_MODE_SQL = f"""
 """
 
 
-async def opted_in(*, limit: int, ch: _CHClient | None = None) -> list[dict[str, str]]:
+async def opted_in(
+    *, limit: int, refused: Collection[str], ch: _CHClient | None = None
+) -> list[dict[str, str]]:
     """Up to `limit` of the namespaces a scheduled pass may read, in every org, by org
     and name: each with its `org`, its `namespace` and the `mode` its registry row
-    holds. It is the worker's selection, the one statement here that names no org."""
-    rows = await (ch or _default_client()).query_all(_OPTED_IN_SQL, params={"lim": limit})
+    holds. It is the worker's selection, the one statement here that names no org. The
+    `refused` orgs' namespaces wait and take no slot."""
+    params: dict[str, Any] = {"lim": limit}
+    left_out = org_registry.ch_refused_sql("org", refused, params)
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT org, namespace, toString(curator_mode) AS mode
+        FROM loom.namespaces FINAL
+        WHERE {_OPTED_IN}{left_out}
+        ORDER BY org, namespace
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
     return [{k: str(r[k]) for k in ("org", "namespace", "mode")} for r in rows]
 
 

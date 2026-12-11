@@ -18,7 +18,6 @@ from server.knowledge.app import pg_delivery
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import pg_documents
-from server.knowledge.workers import pg_delivery as worker
 from server.settings import settings
 from server.workers.registry import _WORKERS
 from tests.unit.ch_fake import server_error
@@ -194,16 +193,6 @@ def test_a_send_the_leases_end_cut_off_counts_an_attempt(
     assert asyncio.run(pg_delivery.publish_due(10)) == (2, 1, 1)
     assert store["failed"] == [("outlasts", True)]
     assert [u for u, _ in store["published"]] == ["b"] and store["released"] == []
-
-
-def test_the_worker_is_idle_under_the_clickhouse_authority(
-    store: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    store["due"].append(_delivery("a", targets=pg_documents.DOCUMENT_ROW))
-    assert asyncio.run(worker.run_pass()) == worker.KnowledgeDeliveryResult()
-    assert store["published"] == []
 
 
 def test_the_worker_runs_on_the_postgres_delivery_cadence() -> None:

@@ -14,6 +14,7 @@ import asyncio
 import json
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceAuditInput,
     NamespaceValidateInput,
 )
+from server.memory.api.models_curator import CuratorReportedDocument, CuratorReports
 from server.memory.app import curator_gates as gates
 from server.memory.app import curator_opinions, curator_status, finding_counts
 from server.memory.domain import curator as codes
@@ -182,6 +184,8 @@ class _World:
         self.clock = ManualClock(float(NOW))
         self.ledger = _Ledger()
         self.fleet = True
+        # The refused orgs each selection read was given, in order.
+        self.selections: list[list[str]] = []
         # namespace -> the mode its registry row holds
         self.modes: dict[str, str] = {}
         self.unreadable: set[str] = set()
@@ -284,12 +288,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
                 raise RuntimeError("the insert failed")
             w.stored += [dict(r) for r in rows]
 
-    async def opted_in(*, limit: int, **_: Any) -> list[dict[str, str]]:
+    async def opted_in(*, limit: int, refused: list[str], **_: Any) -> list[dict[str, str]]:
         assert w.fleet, "a namespace was read before the fleet was ready"
+        # Off a cell nothing is refused, so the selection binds no list.
+        assert settings.cell or refused == []
+        w.selections.append(list(refused))
         rows = [
             {"org": ORG, "namespace": ns, "mode": mode}
             for ns, mode in sorted(w.modes.items())
-            if mode != codes.MODE_OFF
+            if mode != codes.MODE_OFF and ORG not in refused
         ]
         return rows[:limit]
 
@@ -411,6 +418,23 @@ async def test_a_tick_with_no_namespace_opted_in_reads_no_pass(
     world.modes = {"quiet": "off"}
     monkeypatch.setattr(runs_store, "pass_rows", no_read)
     assert (await worker.run_pass())["due"] == 0
+
+
+@pytest.mark.asyncio
+async def test_the_selection_leaves_out_the_refused_orgs_before_its_limit() -> None:
+    """Off a cell the list is empty and the statement has no term for refused orgs."""
+    ch = RecordingCH(strict=False)
+    await store.opted_in(limit=5001, refused=["x", "held"], ch=ch)
+    await store.opted_in(limit=5001, refused=[], ch=ch)
+    cut, plain = ch.calls
+    assert cut.params == {"lim": 5001, "refused": ["held", "x"]}
+    assert "AND org NOT IN {refused:Array(String)} ORDER BY org" in " ".join(cut.sql.split())
+    assert plain.params == {"lim": 5001}
+    assert " ".join(plain.sql.split()) == (
+        "SELECT org, namespace, toString(curator_mode) AS mode FROM loom.namespaces FINAL"
+        " WHERE active AND kind = 'memory' AND curator_mode NOT IN ('', 'off')"
+        " ORDER BY org, namespace LIMIT {lim:UInt32}"
+    )
 
 
 @pytest.mark.asyncio
@@ -586,7 +610,9 @@ async def test_a_section_that_cannot_be_computed_stores_its_code_and_no_count(
 async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) -> None:
     """The row is readable by every viewer of the namespace through `run.get`: a key,
     an id or a link of a finding in it would show a viewer what the admin's report
-    holds. It stays small, counts and codes only, however many findings there are."""
+    holds, and a count of the open problem reports would show what the worklist lists
+    to an admin only. It stays small, counts and codes of its sections only, however
+    many findings and open reports there are."""
     limit = 50  # the most a section lists
     secret = "customer-key-1"
     listed = tuple(
@@ -614,9 +640,23 @@ async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) ->
         )
         return (over if primer else None), (curator_status._Section(listed) if unpin else None)
 
+    async def flagged(org: str, ns: str, limit: int) -> curator_status._Section:
+        # Every fact it lists is a reported one, and the open reports are at their most.
+        reported = tuple(replace(f, code=codes.PROBLEM_REPORTED) for f in listed)
+        document = CuratorReportedDocument(source_uri=f"kb://{secret}", count=2**32, ref=secret)
+        reports = CuratorReports(
+            missing=2**32,
+            incorrect=2**32,
+            outdated=2**32,
+            oldest_at="2026-01-05T09:30:00.123Z",
+            documents=[document] * limit,
+            not_listed=2**32,
+        )
+        return curator_status._Section(reported, reports=reports)
+
     monkeypatch.setattr(curator_status, "_proposals", proposals)
-    for name in ("_flagged", "_pin"):
-        monkeypatch.setattr(curator_status, name, section)
+    monkeypatch.setattr(curator_status, "_flagged", flagged)
+    monkeypatch.setattr(curator_status, "_pin", section)
     monkeypatch.setattr(curator_status, "_stale", too_large)
     monkeypatch.setattr(curator_status, "_pinned", pinned)
 
@@ -625,6 +665,8 @@ async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) ->
         counted |= await curator_status.count_sections(ORG, "team", sections, limit)
     assert counted == {
         "proposals": (2**32, ""),
+        # The reported facts are findings of the section, and nothing says how many of
+        # its findings they are or how many reports are open.
         "flagged": (limit, ""),
         # A section that cannot be computed answers its code, which the pass stores.
         "stale": (0, codes.TOO_LARGE),
@@ -1489,11 +1531,10 @@ def served(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, st
     served: list[tuple[str, str]] = []
     opted_in = worker.store.opted_in
 
-    async def both(*, limit: int, **_: Any) -> list[dict[str, str]]:
-        return [
-            {"org": "held", "namespace": "kept", "mode": "assist"},
-            *await opted_in(limit=limit),
-        ]
+    async def both(*, limit: int, refused: list[str], **_: Any) -> list[dict[str, str]]:
+        # As the statement answers: the refused orgs left out, then the limit.
+        held = [] if "held" in refused else [{"org": "held", "namespace": "kept", "mode": "assist"}]
+        return [*held, *await opted_in(limit=limit, refused=refused)][:limit]
 
     async def request(org: str, namespace: str) -> tuple[int, int]:
         served.append((org, namespace))
@@ -1540,6 +1581,29 @@ async def test_a_shut_cell_gate_serves_no_request_and_runs_no_pass(
     assert served == []
     assert (done["requests"], done["passes"], done["due"]) == (0, 0, 0)
     assert world.started() == []
+    # The gate is read before the selection, which a shut gate does not send.
+    assert world.selections == []
+
+
+@pytest.mark.asyncio
+async def test_a_suspended_orgs_namespaces_take_no_slot_under_the_selection_cap(
+    world: _World, served: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`held/kept` sorts before every namespace of ORG: read under the cap and dropped
+    after it, it would fill the slots and leave the active org's namespaces unpassed."""
+    noted: list[str] = []
+
+    async def refused() -> list[str]:
+        return ["held"]
+
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
+    monkeypatch.setattr(worker, "_OPTED_IN_CAP", 1)
+    world.modes = {"asked": "assist"}
+    done = await worker.run_pass()
+    assert world.selections == [["held"]]
+    assert world.started() == ["asked"]
+    assert (done["passes"], done["failed"], noted) == (1, 0, [])
 
 
 @pytest.mark.asyncio

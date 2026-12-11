@@ -23,6 +23,7 @@
 <p align="center">
   <a href="#try-it">Try it</a> ·
   <a href="#how-it-works">How it works</a> ·
+  <a href="#what-happens-when-code-moves">When code moves</a> ·
   <a href="#what-loom-is-for">What Loom is for</a> ·
   <a href="#measured-results">Benchmarks</a> ·
   <a href="#get-started">Get started</a> ·
@@ -66,6 +67,46 @@ Self-host with Docker or [on Kubernetes with the Helm chart](./docs/operations/k
 A deployment can choose [Postgres at first boot](./docs/operations/postgres.md) for live
 memory and knowledge state. The dashboard brings memories, repositories, tasks and runs
 into one place.
+
+## What happens when code moves
+
+A memory is linked to a definition only when a name matches one. On a later
+indexed commit the link follows that definition when one successor is clearly
+it: the same name after a file move, or a rename whose text is the same or
+close. Unchanged tokens read `moved`, and a read whose text still uses the old
+name says where the code is now. If it cannot be placed, the link reads
+`unresolved` when the worker is unsure and `missing` when it is not found.
+The old name or path is rewritten in the text only in the repository's code
+namespace, when the swap is certain, the memory is not pinned, locked,
+verified or attested, the repository is indexed on one branch, and model
+calls are on.
+Every other memory keeps its text; `namespace.validate` lists those edits as
+`code_rename_edits`.
+[Linking](./docs/concepts/memory.md#memories-linked-to-code) ·
+[a rename's text](./docs/use-cases/memory-linked-to-code.md#bring-a-lessons-text-up-to-a-rename)
+
+A token change, or a method whose class was renamed, reads `changed` and names
+the commit. Whitespace, comments and most formatter changes stay `fresh`. The
+claim stays as written. `retire_removed` (the default) leaves a memory whose
+code is all gone out of search; `flag` only flags; `revise` re-anchors a claim
+that still holds and stores a `suggestion` when it does not. Search usually
+ranks a `changed`, `unresolved` or `missing` memory below the next three
+results on the first page. A pinned, locked or verified memory stays in
+search. `namespace.validate` lists `changed`, `unresolved` and `missing`
+links as `code_links_stale`. The check runs after the commit is indexed.
+[Policies](./docs/use-cases/memory-linked-to-code.md#what-you-get)
+
+A fact that names no indexed definition is not rechecked when the repository
+does not change. A price that was true on Monday is still served on Friday. A
+default read drops a row past `valid_to`, and past `expires_at` when a writer
+or the namespace set an expiry; with neither, the row stays served. Extraction
+sets `valid_to` only when the text states an end. A read can ask `as_of` for
+what held on a date. On main, not yet in a release, the same reads also take
+`known_as_of` for what was recorded by then, and `memory.amend` records a
+correction for a closed past period without changing the current text.
+[Validity](./docs/features/memory/writing.md#validity-time-valid_at-and-valid_to) ·
+[past-time reads](./docs/features/memory/past-time-reads.md) ·
+[expiry](./docs/features/memory/retention-and-erasure.md#writer-set-expiry)
 
 ## Try it
 
@@ -261,7 +302,8 @@ personal installation, the plugins need no token:
 ```bash
 # Claude Code
 claude plugin marketplace add ClickHouse/loom
-claude plugin install loom@loom
+claude plugin marketplace update loom
+claude plugin install clickhouse-loom@loom
 
 # Codex
 codex plugin marketplace add ClickHouse/loom

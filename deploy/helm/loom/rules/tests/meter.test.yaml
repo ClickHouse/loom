@@ -1,17 +1,7 @@
-# promtool test rules for the usage meter's alerts: one firing and one quiet case each. The
-# rules are the `loom-meter` PrometheusRule of templates/prometheusrule.yaml; its `spec`,
-# rendered into ../meter.rules.yaml (not committed), is what promtool loads. From the
-# repository root:
-#
-#   helm template loom deploy/helm/loom -f deploy/helm/loom/values-kind.yaml \
-#     --set secrets.existingSecret=loom --set alerts.prometheusRule.enabled=true \
-#     --show-only templates/prometheusrule.yaml \
-#   | python3 -c 'import sys, yaml; d = [x for x in yaml.safe_load_all(sys.stdin)
-#     if x["metadata"]["name"] == "loom-meter"]; yaml.safe_dump(d[0]["spec"], sys.stdout)' \
-#     > deploy/helm/loom/rules/meter.rules.yaml
-#   promtool test rules deploy/helm/loom/rules/tests/meter.test.yaml
+# promtool tests for rules/meter.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py): one firing and one quiet case each.
 rule_files:
-  - ../meter.rules.yaml
+  - alerts.rules.yaml
 
 evaluation_interval: 1m
 
@@ -19,9 +9,9 @@ tests:
   # LoomMeterUnlanded: one instance holds 900 s for 5 m; another holds 300 s.
   - interval: 1m
     input_series:
-      - series: 'loom_meter_unlanded_s{instance="web-1"}'
+      - series: 'loom_meter_unlanded_s{job="loom/loom.loom",instance="web-1"}'
         values: "900x10"
-      - series: 'loom_meter_unlanded_s{instance="web-2"}'
+      - series: 'loom_meter_unlanded_s{job="loom/loom.loom",instance="web-2"}'
         values: "300x10"
     alert_rule_test:
       - eval_time: 3m
@@ -32,6 +22,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: high
+              job: loom/loom.loom
               instance: web-1
             exp_annotations:
               summary: "web-1: usage-meter totals have not landed for 900 s"
@@ -41,11 +32,11 @@ tests:
   # LoomMeterLost: one lost increment fires; a flat counter does not.
   - interval: 1m
     input_series:
-      - series: 'loom_meter_lost_total{instance="web-1",reason="final_flush"}'
+      - series: 'loom_meter_lost_total{job="loom/loom.loom",instance="web-1",reason="final_flush"}'
         values: "0 0 0 1 1 1 1 1"
-      - series: 'loom_meter_lost_total{instance="web-2",reason="final_flush"}'
+      - series: 'loom_meter_lost_total{job="loom/loom.loom",instance="web-2",reason="final_flush"}'
         values: "0x7"
-      - series: 'loom_meter_lost_total{instance="web-2",reason="dropped_day"}'
+      - series: 'loom_meter_lost_total{job="loom/loom.loom",instance="web-2",reason="dropped_day"}'
         values: "0x7"
     alert_rule_test:
       - eval_time: 2m
@@ -56,6 +47,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: critical
+              job: loom/loom.loom
               instance: web-1
               reason: final_flush
             exp_annotations:
@@ -66,9 +58,9 @@ tests:
   # LoomMeterNoOrgSpend: no_org spend fires; the deployment's own (system) does not.
   - interval: 1m
     input_series:
-      - series: 'loom_meter_unattributed_cost_nano_usd_total{instance="web-1",reason="no_org"}'
+      - series: 'loom_meter_unattributed_cost_nano_usd_total{job="loom/loom.loom",instance="web-1",reason="no_org"}'
         values: "0 0 5000 5000 5000"
-      - series: 'loom_meter_unattributed_cost_nano_usd_total{instance="web-2",reason="system"}'
+      - series: 'loom_meter_unattributed_cost_nano_usd_total{job="loom/loom.loom",instance="web-2",reason="system"}'
         values: "0 1000 2000 3000 4000"
     alert_rule_test:
       - eval_time: 1m
@@ -79,6 +71,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
+              job: loom/loom.loom
               instance: web-1
             exp_annotations:
               summary: "web-1: model spend made for no org"
@@ -88,11 +81,11 @@ tests:
   # LoomMeterUnadmittedRequests: no_admission fires; other_org and answer_token do not.
   - interval: 1m
     input_series:
-      - series: 'loom_meter_unmetered_requests_total{instance="web-1",reason="no_admission"}'
+      - series: 'loom_meter_unmetered_requests_total{job="loom/loom.loom",instance="web-1",reason="no_admission"}'
         values: "0 0 1 1 1"
-      - series: 'loom_meter_unmetered_requests_total{instance="web-2",reason="other_org"}'
+      - series: 'loom_meter_unmetered_requests_total{job="loom/loom.loom",instance="web-2",reason="other_org"}'
         values: "0 5 10 15 20"
-      - series: 'loom_meter_unmetered_requests_total{instance="web-2",reason="answer_token"}'
+      - series: 'loom_meter_unmetered_requests_total{job="loom/loom.loom",instance="web-2",reason="answer_token"}'
         values: "0 5 10 15 20"
     alert_rule_test:
       - eval_time: 1m
@@ -103,6 +96,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: high
+              job: loom/loom.loom
               instance: web-1
             exp_annotations:
               summary: "web-1: requests answered ok without an admission"

@@ -144,7 +144,7 @@ test("unqualified prompts leave the first recall available", async (t) => {
   const { requests, run } = await fixture(t, PACK);
   for (const prompt of [
     "yes",
-    "/loom:loom-status",
+    "/clickhouse-loom:loom-status",
     "Use only the supplied excerpt. What does it return?",
     "Review my uncommitted changes in parser.py.",
   ]) {

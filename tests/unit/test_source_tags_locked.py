@@ -19,7 +19,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeUpsertInput,
 )
 from server.knowledge.app import writes as kh
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.memory.domain.provenance import pipeline_actor
@@ -271,6 +271,70 @@ def test_a_bulk_resave_cannot_change_source_metadata(
         )
     assert e.value.to_detail()["code"] == "SOURCE_METADATA_LOCKED"
     assert rows == []
+
+
+# What the code pass's documents leg records on the document of a repository's file.
+FILE_RECORDED = {
+    "source_kind": "repo_file",
+    "source_revision": "0f3a",
+    "source_link": "https://code.example.com/acme/handbook/blob/9c1d/README.md",
+    "source_modified_at": "2031-02-03T04:05:06+00:00",
+}
+FILE_DOC = {
+    "actor": REPO_DOCUMENTS_ACTOR,
+    "source_class": "imported",
+    "tags": ["source-kind:repo_file", "repo:code.example.com/acme/handbook"],
+    "blob_path": "",
+    "metadata": json.dumps({**FILE_RECORDED, "repo_path": "README.md", "repo_commit": "9c1d"}),
+}
+
+
+@RESAVES
+@pytest.mark.parametrize(
+    "metadata",
+    [{**FILE_RECORDED, "source_link": "https://elsewhere.example.com/x"}, {}],
+    ids=["link", "all-dropped"],
+)
+def test_a_resave_cannot_change_the_source_metadata_of_a_repository_file_document(
+    monkeypatch: pytest.MonkeyPatch, model: Any, handler: Any, metadata: dict[str, Any]
+) -> None:
+    """Fails when a writer's re-save of the text of a repository file's document, which
+    keeps the code pass as its author, stores the writer's link or revision on that
+    row: the pass reads nothing until the next commit, so the link would stand."""
+    rows = _capture_inserts(monkeypatch)
+    _prior(monkeypatch, **FILE_DOC)
+    _stub_upsert_reads(monkeypatch)
+    body = model(org="o", namespace="n", **{**_copy_resave("body text", metadata), "tags": []})
+    with pytest.raises(ValidationError) as e:
+        asyncio.run(handler(body))
+    assert e.value.to_detail()["code"] == "SOURCE_METADATA_LOCKED"
+    assert "the code index" in str(e.value)
+    assert rows == []
+
+
+def test_the_code_pass_rewrites_the_source_metadata_of_its_own_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the lock refuses the documents leg itself: a changed link template
+    writes the same text again with another link."""
+    rows = _capture_inserts(monkeypatch)
+    _prior(monkeypatch, **FILE_DOC)
+    _stub_upsert_reads(monkeypatch)
+
+    async def _one(*a: Any, **kw: Any) -> int:
+        return 1
+
+    monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", _one)
+    monkeypatch.setattr(knowledge_repo, "count_matching_chunk_hashes", _one)
+    moved = {**FILE_RECORDED, "source_link": "https://code.example.com/acme/handbook/README.md"}
+    body = KnowledgeUpsertInput(
+        org="o", namespace="n", **{**_copy_resave("body text", moved), "tags": FILE_DOC["tags"]}
+    )
+    with pipeline_actor(REPO_DOCUMENTS_ACTOR):
+        asyncio.run(kh.handle_knowledge_upsert(body, duplicate_hints=False))
+    [row] = [r for r in rows if r["source_uri"] == "doc-a"]
+    assert row["actor"] == REPO_DOCUMENTS_ACTOR
+    assert json.loads(row["metadata"])["source_link"] == moved["source_link"]
 
 
 @RESAVES

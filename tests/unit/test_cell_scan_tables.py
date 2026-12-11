@@ -164,6 +164,7 @@ _DATA_TABLES = frozenset(
         "loom.org_directory",
         "loom.org_model_calls",
         "loom.org_retention",
+        "loom.org_usage",
         "loom.policy_decisions",
         "loom.principal_groups",
         "loom.procedure_runs",

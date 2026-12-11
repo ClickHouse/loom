@@ -174,10 +174,13 @@ def test_claude_code_capture_writes_env_preserving_settings(
     }
     assert d["theme"] == "dark"  # unrelated settings preserved
     # The plugin's hooks follow its `server_url`, so the printed install names the endpoint.
+    out = capsys.readouterr().out
     assert (
-        'claude plugin install loom@loom --config "server_url=https://hosted.example/mcp'
-        '?toolset=coding&schema_profile=plugin"' in capsys.readouterr().out
+        'claude plugin install clickhouse-loom@loom --config "server_url=https://hosted.example/mcp'
+        '?toolset=coding&schema_profile=plugin"' in out
     )
+    # a marketplace added before may not list clickhouse-loom until it is refreshed
+    assert out.index("claude plugin marketplace update loom") < out.index("plugin install")
 
 
 def test_install_one_toolset_rides_the_url(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
