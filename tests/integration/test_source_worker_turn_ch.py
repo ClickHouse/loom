@@ -331,7 +331,7 @@ def test_a_claim_by_another_subject_answers_as_missing(
 async def test_a_claim_reads_only_the_callers_home(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a claim's read of the registry or of the sync states is not bounded to
+    """Fails when a claim's read of the registry or of the sync-state table is not bounded to
     the caller's own `(org, namespace)` key range."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from server.auth.context import current_auth_var
@@ -372,9 +372,9 @@ async def test_a_claim_reads_only_the_callers_home(
         for r in reads
         if {"loom.knowledge_sources", "loom.code_index_state"} & set(r["tables"])
     ]
-    # The registry rows, their states, the retirement entry of the one due source, and
-    # that source's state once more under its turn lease.
-    assert len(scoped) == 4, scoped
+    # The registry rows, their states, the due source's retirement entry and, under its
+    # turn lease, its state once more and its exclusion list.
+    assert len(scoped) == 5, scoped
     for query in scoped:
         assert f"(org = '{org}') AND (namespace = '{HOME}')" in query, query
 
