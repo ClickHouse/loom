@@ -799,15 +799,16 @@ class _Seeds:
         return {key: {} for key in keys}
 
 
-async def _pass(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], Any]:
-    """One ingest pass over one entry; the list names the entries whose commits it ran."""
+async def _pass(monkeypatch: pytest.MonkeyPatch, repo: Any = _Seeds) -> tuple[list[str], Any]:
+    """One ingest pass over one entry, its seed rows read from `repo`; the list names the
+    entries whose commits it ran."""
     from server.code.app.index import ingest_pass
     from server.code.app.index import pass_budget as ingest_budget
     from tests.unit.test_code_ingest_pass_budget import _cfg as entry
     from tests.unit.test_code_ingest_pass_budget import _Clock, _wire_run
 
     store = importlib.import_module("server.code.store.index")
-    monkeypatch.setattr(store, "CodeRepo", _Seeds)
+    monkeypatch.setattr(store, "CodeRepo", repo)
     order = _wire_run(monkeypatch, [entry("code-feat")], {}, _Clock())
     result = ingest_budget.CodeIngestResult()
     await ingest_pass._run(result)
@@ -853,6 +854,61 @@ async def test_a_process_that_loaded_the_seeds_keeps_writing_after_a_failed_read
     assert not result.partial
     id_seed.reset()
     _Seeds.down = True
+
+
+def _seeds_whose_writes_fail(cursor: str) -> Any:
+    """A seed read that succeeds over one namespace another build finished (`cursor`), and a
+    store whose writes fail: the settling `refresh` does in the same call dies half way."""
+    from server.code.app.index import id_seed
+
+    class _WritesDown:
+        async def state_values_for_keys(self, keys: Any) -> Any:
+            key = (_ORG, "code-feat")
+            return {
+                id_seed.SEED_KEY: {key: "code-main"},
+                "git_head": {key: "c" * 40},
+                seed.CURSOR_KEY: {key: cursor},
+            }
+
+        async def set_state(self, *args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("ch down")
+
+    return _WritesDown
+
+
+@pytest.mark.parametrize("cursor", [seed.FINISH, "heal"])
+async def test_a_first_refresh_whose_write_fails_leaves_the_seeds_unknown(
+    monkeypatch: pytest.MonkeyPatch, cursor: str
+) -> None:
+    """The map is loaded only once every write of the refresh has finished: a first refresh
+    whose `set_state` or `clear` fails after the read succeeded leaves the process as a
+    failed read does, with the seeds unknown, and the pass writes no entry."""
+    from server.code.app.index import id_seed
+
+    id_seed.reset()
+    order, result = await _pass(monkeypatch, _seeds_whose_writes_fail(cursor))
+    assert id_seed.unknown()
+    assert order == []
+    assert result.partial and (_ORG, "code-feat") in result.unserved
+    id_seed.reset()
+
+
+async def test_a_loaded_process_whose_refresh_write_fails_keeps_its_map() -> None:
+    from server.code.app.index import id_seed
+
+    class _Up:
+        async def state_values_for_keys(self, keys: Any) -> Any:
+            return {
+                key: ({(_ORG, "code-a"): "base"} if key == id_seed.SEED_KEY else {}) for key in keys
+            }
+
+    id_seed.reset()
+    await id_seed.refresh(_Up())
+    await id_seed.refresh(_seeds_whose_writes_fail("heal")())
+    assert id_seed.seed_for(_ORG, "code-a") == "base"
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
+    assert not id_seed.unknown()
+    id_seed.reset()
 
 
 async def test_an_offer_records_only_the_candidates_it_offered() -> None:
