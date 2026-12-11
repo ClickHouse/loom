@@ -241,6 +241,12 @@ def test_the_noun_lexicon_is_sorted_and_spelled_as_names_are() -> None:
         # A facet row can hold the name lowered; a facet name has no other number.
         ("error:HTTPError(404)", ["error:httperror 404", "error:httperror(404)"]),
         ("commit:abc123", ["commit:abc123"]),
+        # An identifier names one thing exactly: a file path, a URL, an error name, a version.
+        ("src/app/utils", ["src/app/utils"]),
+        ("decisions.py", ["decisions.py"]),
+        ("https://example.com/repos", ["https://example.com/repos"]),
+        ("PaymentError", ["paymenterror"]),
+        ("v2.1", ["v2.1"]),
         (" ", []),
     ],
 )

@@ -146,7 +146,8 @@ can have for it, in the one statement the operation sends: its canonical form, t
 `commit:` or `error:` facet row can hold it), and the canonical form in the other number. That last one finds a plural
 that the noun lexicon keeps from its singular and back (`repos` and `repo`, `webhooks` and `webhook`), and a node an
 older version stored without its final "s" (`toma` for `Tomas`). A plural is offered only where a writer keeps it, so
-`kit` matches no `kits`, and a word without a vowel is no plural, so `HTTP` does not match `https`. Rows keep the
+`kit` matches no `kits`, and a word without a vowel is no plural, so `HTTP` does not match `https`. An identifier (a
+URL, a commit, an error name, a version, a file path) has no other number: it names one thing exactly. Rows keep the
 spelling they were stored in: `facts.list` shows `toma` until the triple is written again. `facts.traverse` walks
 from every spelling with edges at once and reports the first of them as `seed`; `facts.path` starts each end from all
 its spellings, and its `path` names the stored nodes. In `memory.search`, an `entity_filter` name also matches the

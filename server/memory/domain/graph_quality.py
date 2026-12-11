@@ -684,9 +684,10 @@ def _other_number(node: str) -> str:
     segment is an abbreviation of two letters at most and no vowel (`pr` -> `prs`, `vm`
     -> `vms`; not `io`, whose plural would read `ios`). A longer word without a vowel is
     no plural, so `http` and `https` are not paired; `kits` is stored as `kit`, so `kit`
-    has no other number. A `commit:` or `error:` name has none either. Empty when there
-    is none."""
-    if _CODE_FACET_NAME.match(node):
+    has no other number. An identifier (`identifier_kind`: a URL, a commit, an error name,
+    a version, a file path) has none either: it names one thing exactly, so
+    `src/app/utils` does not reach `src/app/util`. Empty when there is none."""
+    if identifier_kind(node):
         return ""
     singular = _settle(node, lexicon=False)
     if singular != node:
