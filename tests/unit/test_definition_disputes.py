@@ -108,9 +108,10 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     rows it read (a head rewritten before the claims are read), and `names` has no row
     for a key in `unnamed`; `asked` is each head read's keys and `order` the calls in the
     order they ran. `allowlist` holds the namespace's live allowed pairs and `excepted`
-    the keys each exception read named."""
+    the keys each exception read named. `requests` is what the report plane serves the
+    caller by claim key and `requested` the claims each read of it named."""
     state: dict[str, Any] = {"heads": {}, "located": None, "asked": [], "order": [], "limit": 0}
-    state.update(allowlist=[], excepted=[], unnamed=set())
+    state.update(allowlist=[], excepted=[], unnamed=set(), requests={}, requested=[])
 
     def rows() -> list[dict[str, Any]]:
         found = state["located"]
@@ -170,6 +171,13 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             if r["memory_key_a"] in held and r["memory_key_b"] in held
         ]
 
+    async def requests(org: str, ns: str, claims: list[tuple[str, str]]) -> dict[str, Any]:
+        assert (org, ns) == ("o", "n")
+        assert core_ch.sequential_reads_var.get(), "the requests read sequentially"
+        state["requested"].append(list(claims))
+        return state["requests"]
+
+    monkeypatch.setattr(disputes, "open_requests_on_claims", requests)
     monkeypatch.setattr(disputes, "definition_heads", located)
     monkeypatch.setattr(disputes, "definition_claims", names)
     monkeypatch.setattr(disputes, "_kept", OrderedDict())
@@ -1033,7 +1041,7 @@ async def test_the_read_takes_no_names_a_search_kept_and_keeps_none(
 
 
 async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The store functions themselves, on a recording client: four reads and no write."""
+    """The store functions themselves, on a recording client: five reads and no write."""
     heads = [_head("definition/a", THIRTY), _head("definition/b", NINETY)]
     ch = RecordingCH()
     ch.on(
@@ -1046,17 +1054,20 @@ async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.Mon
         [{**h.model_dump(), "value": json.dumps(h.value)} for h in heads],
     )
     ch.on("loom.conflict_allowlist", [])
+    ch.on("loom.knowledge_reports", [])
     ch.install(monkeypatch)
     monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
     out = await _read()
     assert len(out.disputes) == 1
-    # The located heads, their names, the claims and the allowed pairs of the
-    # dispute's keys.
-    assert [s.kind for s in ch.calls] == ["query_all"] * 4
+    # The located heads, their names, the claims, the allowed pairs of the dispute's
+    # keys and the open requests on its claims.
+    assert [s.kind for s in ch.calls] == ["query_all"] * 5
     assert ch.calls[1].params["heads"] == [(str(h.memory_id), 1) for h in heads]
     assert all(s.sql.lstrip().startswith(("SELECT", "WITH")) for s in ch.calls)
-    allowed = ch.calls[-1]
+    allowed = ch.calls[3]
     assert "FROM loom.conflict_allowlist FINAL" in allowed.sql
+    assert "FROM loom.knowledge_reports FINAL" in ch.calls[4].sql
+    assert not out.reports_unread
     assert allowed.params == {
         "org": "o",
         "ns": "n",

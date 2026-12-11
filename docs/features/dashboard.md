@@ -155,6 +155,27 @@ or part of its text is left out, and **Open in the Review queue**, which opens t
 marks no definition as the right one. In the Review queue's Definitions tab a name nobody
 decided reads **Disputed** too, and a name an admin allowed reads **Allowed**.
 
+On the Definitions tab each definition of a name that differs shows who wrote it and how
+it entered memory ("Written by …"), its source when it has one, as plain text, and one
+chip for each open problem report the server serves the reader about the text on screen,
+with the report's kind and state: every report for an admin, the reader's own for anyone
+else. **More reports** follows the chips when more exist than the twenty listed, and one
+line under the list says when the reports could not be read, with **Read them again**.
+**Report a problem…** on a definition opens the [report dialog](../architecture/knowledge-reports.md#dashboard)
+for the row saved for the whole namespace: it files nothing when the definition changed
+since the list was read, and the names are read again when it closes. It is unavailable,
+with the role it needs, below writer.
+
+A name of exactly two definitions that needs review offers an admin two decisions:
+**Allow both…** and **Confirm disagreement…**, which records with a reason that the two
+disagree as they read now and settles nothing. A confirmed name reads **Disagreement
+confirmed**, is listed after the names that need review and before the alternatives and
+the allowed ones, and still offers **Allow both…**. Its line says who confirmed it, when
+and why, and **Withdraw** asks first and then removes the record. Once either definition
+is edited the line reads **Changed since it was confirmed** and the name needs review
+again, with both decisions. Below admin the three controls stay in view, unavailable
+with the role they need.
+
 The drawer of a definition the whole namespace shares has **Definitions of this name**:
 the state's badge, then each other definition that holds the name with its term, its key
 (which opens that definition), what it applies to and the first 600 characters of its
@@ -1543,7 +1564,8 @@ exist, or that is not the caller's to read, shows one notice and no dialog.
 
 A person files a report with **Report a problem…**, which sits in a memory's **More**
 menu beside **This misled** and **Mark as wrong…**, on each hit of the Library's **Find a
-passage**, and on each memory and document row of a run's **What this run read**. Its
+passage**, on each memory and document row of a run's **What this run read**, and on each
+definition of a name that differs on the Review queue's Definitions tab. Its
 dialog says that it asks the namespace's administrators to correct the item and that
 nothing changes now. It takes the kind (**Incorrect** or **Out of date**), what is wrong
 and, optionally, what the item should say, and files one report about the revision on
