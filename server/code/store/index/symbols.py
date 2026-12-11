@@ -6,6 +6,7 @@ hash of a symbol.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime
 from typing import Any
 
 from clickhouse_connect.driver.binding import format_bind_value
@@ -659,14 +660,20 @@ class SymbolsMixin(CodeRepoBase):
         return set(asked) - fresh
 
     async def paths_written_after(
-        self, org: str, ns: str, watermark_key: str, suffixes: tuple[str, ...]
+        self,
+        org: str,
+        ns: str,
+        watermark_key: str,
+        suffixes: tuple[str, ...],
+        *,
+        since: datetime | None = None,
     ) -> list[str]:
         """The live paths ending in one of `suffixes` in any case (`owns_path`'s test)
         whose `code_files` row is newer than the time `watermark_key` holds to (its
         `updated_at`), all of them while it is unset or cleared: the files of a tier that
         `scip_stale_paths` reads stale against its watermark by their rows' age. The fast
         tier writes the row when the file changes, and when it indexes the file again (a
-        heal)."""
+        heal). With `since`, only the rows newer than it too."""
         rows = await self._ch.query_all(
             """
             SELECT path
@@ -675,13 +682,20 @@ class SymbolsMixin(CodeRepoBase):
               -- `lower` folds ASCII only; `owns_path`'s `str.lower` folds more, but no
               -- fold of another character makes a path end in one of the suffixes
               AND arrayExists(s -> endsWith(lower(path), s), {suffixes:Array(String)})
+              AND created_at > {since:DateTime}
               -- max() over no row is 1970, as the stale read takes a missing key
               AND created_at > (
                   SELECT max(updated_at) FROM loom.code_index_state FINAL
                   WHERE org = {org:String} AND namespace = {ns:String}
                     AND state_key = {key:String} AND state_value != '')
             """,
-            {"org": org, "ns": ns, "key": watermark_key, "suffixes": list(suffixes)},
+            {
+                "org": org,
+                "ns": ns,
+                "key": watermark_key,
+                "suffixes": list(suffixes),
+                "since": since or datetime(1970, 1, 1),
+            },
         )
         return [str(r["path"]) for r in rows]
 

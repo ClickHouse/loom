@@ -15,6 +15,7 @@ import pytest
 from server.code.store.index import CodeRepo
 from server.code.store.index import base as store_base
 from server.code.store.index.rows import build_row
+from server.core import rmt_carry
 
 BUILT, NOW = datetime(2026, 12, 1, 11, 0, 0), datetime(2026, 12, 1, 12, 0, 0)
 
@@ -42,7 +43,10 @@ class _CH:
             self.fenced = False
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
-        self.inserts.append((table, rows, (self.fenced, self.uncertain)))
+        """Sent and answered, as `ch.insert` notes a send under a fence."""
+        rmt_carry.note_send("q1")
+        self.inserts.append((table, rows, (self.fenced, rmt_carry.unanswered_claim_writes())))
+        rmt_carry.note_ended("q1")
 
 
 def _row(path: str, ns: str = "n") -> dict[str, Any]:
@@ -63,10 +67,10 @@ async def test_a_go_row_is_stamped_and_inserted_inside_its_namespaces_fence(ch: 
     await CodeRepo(ch).insert_rows("code_files", rows)  # type: ignore[arg-type]
     assert ch.fences == [[("o", "n")]]
     [(table, sent, state)] = ch.inserts
-    assert (table, state) == ("loom.code_files", (True, True))  # uncertain while it runs
+    assert (table, state) == ("loom.code_files", (True, True))  # a claimed send
     assert [r["created_at"] for r in sent] == [NOW, BUILT]  # the Go row only
     assert rows[0]["created_at"] == BUILT  # the caller's row is left as it was
-    assert not ch.uncertain  # the insert's outcome is known
+    assert not ch.uncertain  # the server answered
 
 
 @pytest.mark.asyncio
@@ -78,27 +82,53 @@ async def test_rows_of_two_namespaces_take_the_fence_of_each_with_a_go_row(ch: _
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("table", ["code_files", "code_symbols"])
-async def test_rows_without_a_go_file_row_take_no_fence(ch: _CH, table: str) -> None:
+async def test_rows_without_a_live_go_file_row_take_no_fence(ch: _CH, table: str) -> None:
+    """A tombstone never reads current, so its insert needs no fence, nor a new stamp."""
     rows = [build_row(table, org="o", namespace="n", path=p) for p in ("a.py", "b.go")]
     if table == "code_files":
-        rows = rows[:1]
+        rows[1] = CodeRepo.tombstone_of("code_files", {**rows[1], "created_at": BUILT})
     await CodeRepo(ch).insert_rows(table, rows)  # type: ignore[arg-type]
     assert ch.fences == []
     assert [state for *_, state in ch.inserts] == [(False, False)]
+    if table == "code_files":
+        assert ch.inserts[0][1][1]["created_at"] == BUILT
 
 
 @pytest.mark.asyncio
-async def test_a_failed_insert_leaves_the_fence_uncertain(ch: _CH) -> None:
-    """`lease_writes` then lets the fence expire instead of releasing it, so no batch
-    stamps its watermark while the insert could still land."""
+async def test_a_go_tombstone_beside_a_live_go_row_keeps_its_stamp(ch: _CH) -> None:
+    gone = CodeRepo.tombstone_of("code_files", _row("a/gone.go"))
+    await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go"), gone])  # type: ignore[arg-type]
+    [(_, sent, _)] = ch.inserts
+    assert [r["created_at"] for r in sent] == [NOW, BUILT]
 
-    async def timed_out(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
-        raise TimeoutError("insert timed out")
 
-    ch.insert = timed_out  # type: ignore[method-assign]
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sent", "answered", "uncertain"),
+    [
+        (True, False, True),  # cut off: the server may still run it
+        (True, True, False),  # the server refused it, and the query is over
+        (False, False, False),  # it failed before it was sent
+    ],
+)
+async def test_a_failed_insert_leaves_the_fence_uncertain_only_while_its_send_may_land(
+    ch: _CH, sent: bool, answered: bool, uncertain: bool
+) -> None:
+    """`lease_writes` lets an uncertain fence expire instead of releasing it, so no batch
+    stamps its watermark while the insert could still land; any other failure releases
+    it, and the namespace's next insert or batch takes it at once."""
+
+    async def failing(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        if sent:
+            rmt_carry.note_send("q1")
+        if answered:
+            rmt_carry.note_ended("q1")
+        raise TimeoutError("insert failed")
+
+    ch.insert = failing  # type: ignore[method-assign]
     with pytest.raises(TimeoutError):
         await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
-    assert ch.uncertain
+    assert ch.uncertain is uncertain
 
 
 def test_the_fence_is_a_lease_writes_fence_per_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -115,3 +145,6 @@ def test_the_fence_is_a_lease_writes_fence_per_namespace(monkeypatch: pytest.Mon
     assert taken == [
         (["code_go_rows:o%2Fx/n%20s", "code_go_rows:o/n"], store_base.GO_ROWS_FENCE_WAIT_S)
     ]
+    # a send under the fence ends before its holder can expire: the fence's TTL
+    ttl = lease_writes.lease_ttl_s(rmt_carry.send_bound_s())
+    assert store_base.go_row_lands_within().total_seconds() == pytest.approx(ttl)

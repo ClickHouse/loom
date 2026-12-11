@@ -337,9 +337,9 @@ async def test_a_go_upload_of_every_module_leaves_no_file_stale(
 async def test_a_go_file_the_fast_tier_writes_while_a_batch_applies_reads_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`b`'s batch reads which files to mark while `a` is current, and the fast tier then
-    writes `a`'s row before the batch moves the watermark: `a` reads stale, as the
-    watermark holds only to the time before that read."""
+    """`b`'s batch reads in its fence which files to mark while `a` is current, and `a`'s
+    row, stamped after that, lands before the batch moves the watermark: `a` reads stale,
+    as the watermark holds only to the second before the fence."""
     org, ns = unique_org("scip-go-upload-race"), "code-go-upload-race"
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(180))
@@ -350,9 +350,10 @@ async def test_a_go_file_the_fast_tier_writes_while_a_batch_applies_reads_stale(
     await _upload(repo, org, ns, C2, GO_B)
     read = CodeRepo.paths_written_after
 
-    async def then_a_changes(self: CodeRepo, *args: Any) -> list[str]:
-        written = await read(self, *args)
-        _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(0))
+    async def then_a_changes(self: CodeRepo, *args: Any, **kw: Any) -> list[str]:
+        written = await read(self, *args, **kw)
+        if kw.get("since") is not None:  # the read in the fence
+            _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(0))
         return written
 
     with monkeypatch.context() as patch:
@@ -408,16 +409,17 @@ async def test_a_go_file_row_insert_waits_for_the_batch_that_holds_its_fence(
     read = CodeRepo.paths_written_after
     inside, go_on = asyncio.Event(), asyncio.Event()
 
-    async def held(self: CodeRepo, *args: Any) -> list[str]:
-        written = await read(self, *args)
-        inside.set()
-        await go_on.wait()
+    async def held(self: CodeRepo, *args: Any, **kw: Any) -> list[str]:
+        written = await read(self, *args, **kw)
+        if kw.get("since") is not None:  # the read in the fence
+            inside.set()
+            await go_on.wait()
         return written
 
     with monkeypatch.context() as patch:
         patch.setattr(CodeRepo, "paths_written_after", held)
         applying = asyncio.create_task(_apply_uploads(org, monkeypatch, None))
-        await inside.wait()
+        await asyncio.wait_for(inside.wait(), 30)
         inserting = asyncio.create_task(repo.insert_rows("code_files", [row]))
         await asyncio.sleep(1.5)
         assert not inserting.done()
@@ -426,3 +428,27 @@ async def test_a_go_file_row_insert_waits_for_the_batch_that_holds_its_fence(
         await applying
     await inserting
     await _reads_after_its_insert(repo, org, ns)
+
+
+@pytest.mark.asyncio
+async def test_a_go_file_row_that_lands_after_a_batchs_first_read_is_marked_in_its_fence(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The batch's first read of the files to mark runs before its fence; a row stamped
+    before that read whose insert lands after it is read in the fence, and marked."""
+    org, ns = unique_org("scip-go-upload-second-read"), "code-go-upload-second-read"
+    repo, _ = await _a_changes_after_b_uploads(ch_client, monkeypatch, org, ns)
+    read = CodeRepo.paths_written_after
+
+    async def then_a_lands(self: CodeRepo, *args: Any, **kw: Any) -> list[str]:
+        written = await read(self, *args, **kw)
+        if kw.get("since") is None:
+            _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(0) - timedelta(seconds=30))
+        return written
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CodeRepo, "paths_written_after", then_a_lands)
+        await _apply_uploads(org, monkeypatch, None)
+    assert await repo.get_state(org, ns, "scip_commit_go") == C2
+    assert await repo.scip_stale_marks(org, ns, "go", value=C2) == {GO_A}
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}

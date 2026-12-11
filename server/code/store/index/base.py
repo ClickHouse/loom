@@ -5,9 +5,10 @@ tombstone / move mirrors of a live row.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
@@ -33,17 +34,27 @@ def go_rows_fence(
     namespaces: list[tuple[str, str]], *, ch: Any = None
 ) -> AbstractAsyncContextManager[Callable[[bool], None]]:
     """The Go-rows fence of each `(org, namespace)`: a `lease_writes` fence, so of the fast
-    tier's insert of a Go file row and a Go upload's batch between its watermark's stamp
-    and its write (`code_scip_apply`), one runs at a time, and an insert left uncertain
-    keeps the batch out until it can no longer land."""
+    tier's insert of a live Go file row and a Go upload's batch between its watermark's
+    stamp and its write (`code_scip_apply`), one runs at a time, and an insert the server
+    has not answered keeps the batch out until it can no longer land."""
     from server.core import lease_writes
 
     names = [f"code_go_rows:{quote(org, safe='')}/{quote(ns, safe='')}" for org, ns in namespaces]
     return lease_writes.fenced_many(names, ch=ch, wait_s=GO_ROWS_FENCE_WAIT_S)
 
 
-def _is_go(row: dict[str, Any]) -> bool:
-    return owns_path("go", str(row.get("path") or ""))
+def go_row_lands_within() -> timedelta:
+    """How long after its stamp a Go row inserted under its fence can still land: the
+    fence's TTL, since `lease_writes` ends every send under a fence before its holder can
+    expire."""
+    from server.core import lease_writes, rmt_carry
+
+    return timedelta(seconds=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()))
+
+
+def _is_live_go(row: dict[str, Any]) -> bool:
+    """A live Go file's row; a tombstone never reads current, so it needs no fence."""
+    return row.get("tombstoned_at") is None and owns_path("go", str(row.get("path") or ""))
 
 
 class CodeRepoBase:
@@ -83,26 +94,32 @@ class CodeRepoBase:
             for target, part in twin_rows(rows).items():
                 await self._ch.insert(target, part)
             return
-        if table == "code_files" and any(_is_go(r) for r in rows):
+        if table == "code_files" and any(_is_live_go(r) for r in rows):
             await self._insert_go_file_rows(rows)
             return
         await self._ch.insert(f"loom.{table}", rows)
 
     async def _insert_go_file_rows(self, rows: list[dict[str, Any]]) -> None:
-        """`rows` hold a Go file's row: each Go row is stamped, and the rows inserted,
-        inside the Go-rows fence of each namespace they name (`go_rows_fence`), which a
-        Go upload's batch holds from the second its watermark holds to until it moves the
-        watermark. So a Go row lands before the batch reads which files to mark, or is
-        stamped after that second, however long ago the fast tier built it. The insert is
-        uncertain while it runs: one whose outcome is unknown leaves the fence to expire,
-        after the time the insert could still land."""
-        go = {(str(r["org"]), str(r["namespace"])) for r in rows if _is_go(r)}
+        """`rows` hold a live Go file's row: each such row is stamped, and the rows
+        inserted, inside the Go-rows fence of each namespace they name (`go_rows_fence`),
+        which a Go upload's batch holds from the second its watermark holds to until it
+        moves the watermark. So a Go row lands before the batch's last read of the files to
+        mark, or is stamped after that second, however long ago the fast tier built it. An
+        insert the server has not answered (`claim_writes`: cut off, or cancelled) leaves
+        the fence to expire, after the time it could still land; one the server answered,
+        or that never left, releases it."""
+        from server.core import rmt_carry
+
+        go = {(str(r["org"]), str(r["namespace"])) for r in rows if _is_live_go(r)}
         async with go_rows_fence(sorted(go), ch=self._ch) as uncertain:
             now = _now()
-            rows = [{**r, "created_at": now} if _is_go(r) else r for r in rows]
-            uncertain(True)
-            await self._ch.insert("loom.code_files", rows)
-            uncertain(False)
+            rows = [{**r, "created_at": now} if _is_live_go(r) else r for r in rows]
+            # no deadline of its own: the fence's bounds the send
+            with rmt_carry.claim_writes(math.inf) as unanswered:
+                try:
+                    await self._ch.insert("loom.code_files", rows)
+                finally:
+                    uncertain(bool(unanswered))
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return await self.get_state_or_none(org, ns, key) or ""

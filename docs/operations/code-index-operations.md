@@ -1648,13 +1648,15 @@ each Go file that holds compiler rows and is not in the batch, if the fast tier 
 the file's row after the time the watermark holds to (it changed, or the fast tier
 indexed it again): a file of a module the producer could not build, or of one whose
 batch has not applied yet. Such a file already reads stale, and the mark keeps it so
-after the batch moves the watermark. The batch takes the namespace's Go-rows fence
-before that read and holds it until it has written the watermark, which holds to the
-second before the batch took the fence. The fast tier stamps a Go file's row and inserts
-it inside the same fence, so a row lands before the read or reads newer than the
-watermark, however long before its insert the fast tier built it. A batch that cannot
-take the fence within 30 seconds stays pending, and the next pass applies it again. A
-file an earlier batch of the upload applied, whose row the fast tier wrote again since
+after the batch moves the watermark. The fast tier stamps a live Go file's row and
+inserts it inside the namespace's Go-rows fence, however long before that it built the
+row. After that read the batch takes the same fence, reads again the rows stamped since
+a fence's lifetime (142 seconds at the default write timeout) before
+the first read, which holds every row that landed after it, and writes the watermark
+before it gives the fence up, holding to the second before it took the fence. So a row
+the batch's reads miss reads newer than the watermark. A batch that cannot take the
+fence within 30 seconds stays pending, with the namespace's later batches, and the next
+pass applies them again. A file an earlier batch of the upload applied, whose row the fast tier wrote again since
 (it indexed the upload's commit after that batch, or healed the file), is marked as well
 and reads stale until its module's next batch. So is a changed file that its module's
 batch leaves out, such as one a build constraint now excludes, which keeps its compiler

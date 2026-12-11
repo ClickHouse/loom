@@ -20,6 +20,7 @@ from server.code.store.index import base as store_base
 from server.code.workers import scip_apply
 from server.core.ch import sequential_reads_active
 from server.core.lease_writes import FenceUnavailableError
+from server.core.leases import LeaseUnavailable
 
 C = "c" * 40
 _WRITTEN = ["a/x.go", "a/new.go", "b/y.go", "b/gone.go", "b/bad.go", "web/app.ts"]
@@ -48,17 +49,18 @@ class _Uploads:
         self.writes: list[tuple[str, Any]] = []
         self.stamps: list[datetime | None] = []  # each watermark's `updated_at`
         self.statuses: list[str] = []
+        self.late: list[str] = []  # rows that landed after the first read
         self.fences: list[list[tuple[str, str]]] = []  # each Go-rows fence taken
         self.fenced = False  # one is held now
-        self.busy = False  # taking one fails, as when another holder keeps it
+        self.refusals: list[Exception] = []  # the next takes fail with these, in turn
         self.calls: list[tuple[str, bool]] = []  # each call, and whether a fence was held
 
     @asynccontextmanager
     async def fence(
         self, namespaces: list[tuple[str, str]], **kw: object
     ) -> AsyncIterator[Callable[[bool], None]]:
-        if self.busy:
-            raise FenceUnavailableError("a previous leased write is still settling", kind="busy")
+        if self.refusals:
+            raise self.refusals.pop(0)
         self.fences.append(namespaces)
         self.fenced = True
         try:
@@ -78,14 +80,22 @@ class _Uploads:
 
     async def upsert_scip_batch(self, org: str, ns: str, batch_id: str, **kw: object) -> None:
         self.calls.append((f"batch {kw['status']}", self.fenced))
-        self.statuses.append(str(kw["status"]))
+        self.statuses.append(f"{batch_id} {kw['status']}")
 
     async def paths_written_after(
-        self, org: str, ns: str, key: str, suffixes: tuple[str, ...]
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        suffixes: tuple[str, ...],
+        *,
+        since: datetime | None = None,
     ) -> list[str]:
         assert (key, suffixes) == ("scip_commit_go", SUFFIXES["go"])
-        self.calls.append(("read", self.fenced))
+        self.calls.append(("read since" if since else "read", self.fenced))
         written = self.written if sequential_reads_active() else self.written_before
+        if since is not None:
+            written = self.late
         return [p for p in written if p.lower().endswith(suffixes)]
 
     async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
@@ -145,7 +155,7 @@ async def test_a_go_batch_marks_the_changed_files_with_rows_it_does_not_hold(
         ("marks", {"scip_stale:go:a/x.go": C}),
         ("scip_commit_go", C),
     ]
-    assert repo.statuses == ["applied"]
+    assert repo.statuses == ["b0 applied"]
 
 
 @pytest.mark.asyncio
@@ -193,64 +203,88 @@ async def test_another_tiers_batch_marks_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_go_batch_stamps_the_watermark_with_the_second_before_its_reads(
+async def test_a_go_batch_stamps_the_watermark_with_the_second_before_its_fence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A Go row the fast tier stamps after the batch's fence, in the second the batch took
-    it too, reads newer than the watermark the batch moves, however long the reads and the
-    marks take."""
+    """The fast tier stamps a Go row it inserts after the batch took the fence in that
+    second or later (`insert_rows`), so the row reads newer than the watermark, however
+    long the reads and the marks in the fence take."""
     now = [datetime(2026, 12, 1, 12, 0, 5)]
     repo = _Uploads([_module_b()], rows={"a/x.go"})
 
     def clock() -> datetime:
-        repo.calls.append(("stamp", repo.fenced))
+        repo.calls.append(("clock", repo.fenced))
         return now[0]
 
     monkeypatch.setattr(scip_apply, "naive_utc_now_seconds", clock)
     read = repo.paths_written_after
 
-    async def slow_read(*args: Any) -> list[str]:
+    async def slow_read(*args: Any, **kw: Any) -> list[str]:
         now[0] += timedelta(seconds=3)
-        return await read(*args)
+        return await read(*args, **kw)
 
     repo.paths_written_after = slow_read  # type: ignore[method-assign]
     assert not (await _run(monkeypatch, repo)).errors
     assert repo.writes[-1] == ("scip_commit_go", C)
-    assert repo.stamps == [datetime(2026, 12, 1, 12, 0, 4)]
-    assert repo.calls[0] == ("stamp", True)
+    assert repo.stamps == [datetime(2026, 12, 1, 12, 0, 7)]  # the fence taken at 12:00:08
+    fenced = repo.calls.index(("clock", True))
+    assert repo.calls[fenced + 1] == ("read since", True)
 
 
 @pytest.mark.asyncio
-async def test_a_go_batch_holds_its_fence_from_the_stamp_to_the_watermark(
+async def test_a_go_batch_marks_in_its_fence_a_row_that_landed_after_its_first_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The fast tier inserts a Go row under the same fence (`insert_rows`), so it lands
-    before the marks read or is stamped after the watermark's second. The apply's own
-    mark (a skipped document) is written before the fence, with the batch's rows."""
-    repo = _Uploads([_module_b(skipped_files=["b/bad.go"])], rows={"a/x.go", "b/bad.go"})
+    """The first read runs outside the fence, so a Go row can land after it; the read in
+    the fence takes the rows stamped since a fence's TTL before the first read, and the
+    watermark moves only after it."""
+    ttl = store_base.go_row_lands_within()
+    repo = _Uploads([_module_b()], rows={"a/x.go", "a/late.go"}, written=["a/x.go"])
+    repo.late = ["a/late.go"]
+    since: list[datetime | None] = []
+    read = repo.paths_written_after
+
+    async def recording(*args: Any, **kw: Any) -> list[str]:
+        since.append(kw.get("since"))
+        return await read(*args, **kw)
+
+    repo.paths_written_after = recording  # type: ignore[method-assign]
+    started = datetime(2026, 12, 1, 12, 0, 5)
+    monkeypatch.setattr(scip_apply, "naive_utc_now_seconds", lambda: started)
     assert not (await _run(monkeypatch, repo)).errors
-    assert repo.fences == [[("o", "n")]]
-    assert repo.calls == [
-        ("marks", False),  # apply_delta's mark of `b/bad.go`
-        ("read", True),
-        ("marks", True),
-        ("batch applied", True),
-        ("scip_commit_go", True),
+    assert since == [None, started - ttl - timedelta(seconds=1)]
+    assert repo.writes == [
+        ("marks", {"scip_stale:go:a/x.go": C}),
+        ("marks", {"scip_stale:go:a/late.go": C}),
+        ("scip_commit_go", C),
     ]
+    in_fence = repo.calls[repo.calls.index(("read since", True)) :]
+    assert all(held for _, held in in_fence) and ("scip_commit_go", True) in in_fence
 
 
 @pytest.mark.asyncio
-async def test_a_go_batch_whose_fence_is_held_stays_pending(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        FenceUnavailableError("a previous leased write is still settling", kind="busy"),
+        LeaseUnavailable("the lease store did not answer"),
+    ],
+)
+async def test_a_go_batch_that_cannot_take_its_fence_stays_pending_and_holds_back_the_next(
+    monkeypatch: pytest.MonkeyPatch, refusal: Exception
 ) -> None:
-    """A fast-tier insert whose outcome is unknown keeps the fence until it can no longer
-    land: the batch neither fails nor moves the watermark, and the next pass applies it."""
-    repo = _Uploads([_module_b()], rows={"a/x.go"})
-    repo.busy = True
+    """A fast-tier insert the server has not answered keeps the fence until it can no
+    longer land. The batch neither fails nor moves the watermark, and the namespace's
+    later batch waits behind it: applied first, it would let the older one move the
+    watermark back past it on the next pass."""
+    later = ScipDelta(commit="d" * 40, files=[ScipFile(path="b/y.go")])
+    repo = _Uploads([_module_b(), later], rows={"a/x.go"})
+    repo.refusals = [refusal]
     result = await _run(monkeypatch, repo)
     assert not result.errors
-    assert (result.batches_applied, result.batches_failed) == (0, 0)
-    assert repo.statuses == [] and repo.writes == []
+    assert (result.batches_applied, result.batches_failed, result.batches_held) == (0, 0, 1)
+    assert repo.statuses == []
+    assert ("scip_commit_go", C) not in repo.writes
 
 
 @pytest.mark.asyncio
@@ -261,4 +295,4 @@ async def test_a_failed_mark_fails_the_batch_and_keeps_the_watermark(
     repo.set_states = AsyncMock(side_effect=TimeoutError("insert timed out"))  # type: ignore[method-assign]
     result = await _run(monkeypatch, repo)
     assert result.batches_failed == 1
-    assert repo.statuses == ["failed"] and repo.writes == []
+    assert repo.statuses == ["b0 failed"] and repo.writes == []
