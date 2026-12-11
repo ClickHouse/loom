@@ -263,3 +263,15 @@ export function documentProblem(doc: SuiteDocument, held: Held = {}): string | n
   const covers = selected || doc.memory_keys.length + doc.memory_key_prefixes.length > 0;
   return covers && doc.cases.length === 0 ? "A suite that covers a key or a document holds at least one case." : null;
 }
+
+/** Why `doc` cannot be published on `read`, the suite as the page read it, or null. A
+ *  document that states the document lists needs a read that served both: a server a
+ *  release behind serves neither, the lists built on its read hold the page's changes
+ *  alone, and a server that stores a selection would replace the suite's with them. */
+export function unreadDocuments(doc: SuiteDocument, read: Held): string | null {
+  const stated = doc.source_uris !== undefined || doc.source_uri_prefixes !== undefined;
+  const served = read.source_uris !== undefined && read.source_uri_prefixes !== undefined;
+  return stated && !served
+    ? "This server did not serve the suite's documents: it runs a release that does not hold a document selection. Remove the document changes, or reload the page once the server is upgraded."
+    : null;
+}

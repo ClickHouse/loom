@@ -277,7 +277,8 @@ add a case, open a case to change it, or remove one. The page sends the two docu
 lists only when one of them changed. A suite that is required cannot select documents:
 Publish is unavailable and says to turn the requirement off or remove the documents.
 When a server a release behind did not take a document selection, the page says so
-after the publish. A case
+after the publish. A suite that such a server served comes without its document lists,
+and Publish is unavailable for a document change made on it. A case
 made in the page has no origin, and an edited case keeps the origin it was stored with.
 The case form lists the origin the server served the reader as text, under **Origin
 runs** and **Origin reports**. The id of a case that a published revision holds cannot
@@ -321,9 +322,10 @@ own prompt.
 **Retire…** in a suite's menu publishes the suite's current cases with nothing covered,
 as [Retire a suite](#retire-a-suite) describes, on the revision the list showed. Its
 confirmation says that the results recorded for that revision stop counting. A suite
-published after the list was read is not retired, and the page reads the list again. A
-retired suite is edited like any other: adding a key, a prefix or a document address and
-publishing makes it cover again.
+published after the list was read is not retired, and the page reads the list again. When
+a server a release behind ignored the empty document lists, the page says that the suite
+still covers its documents. A retired suite is edited like any other: adding a key, a
+prefix or a document address and publishing makes it cover again.
 
 ## Record results from a runner
 

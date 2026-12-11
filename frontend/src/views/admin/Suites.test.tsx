@@ -1452,6 +1452,8 @@ describe("Suites", () => {
   const POLICY = "https://docs.example.com/policy/refunds";
   const PAGES = "https://docs.example.com/pages/";
   const SELECTING: SuiteDetail = { ...DETAIL, source_uris: [POLICY], source_uri_prefixes: [PAGES] };
+  // A suite with no document, as a server that holds a selection serves it: both lists, empty.
+  const SERVED: SuiteDetail = { ...DETAIL, source_uris: [], source_uri_prefixes: [] };
   const DOCUMENTS_ONLY: SuiteHead = {
     ...FINANCE,
     suite: "policies",
@@ -1580,7 +1582,7 @@ describe("Suites", () => {
   // Fails if the page offers the server a required suite with a document selection, which
   // the server refuses, or does not say which of the two to change.
   it("a required suite with documents is not published and says why", async () => {
-    vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, required: true });
+    vi.mocked(getSuite).mockResolvedValue({ ...SERVED, required: true });
     const user = userEvent.setup();
     await openSuite(user);
     await user.type(screen.getByRole("textbox", { name: "Add a document address" }), `${POLICY}{Enter}`);
@@ -1602,7 +1604,9 @@ describe("Suites", () => {
   // Fails if a server that named the document lists as ignored leaves the page showing
   // the addresses as the suite's, or says nothing about the selection it did not take.
   it("a selection an older server ignored is reported", async () => {
-    // A server a release behind: it wrote the revision without the lists and named them.
+    // The suite was read from a server that holds a selection. A server a release behind
+    // took the publish: it wrote the revision without the lists and named them.
+    vi.mocked(getSuite).mockResolvedValue(SERVED);
     vi.mocked(publishSuite).mockResolvedValue({
       written: true,
       conflict: false,
@@ -1619,5 +1623,46 @@ describe("Suites", () => {
     );
     expect(screen.queryByRole("list", { name: "Documents" })).toBeNull();
     expect(screen.queryByText(POLICY)).toBeNull();
+  });
+
+  // Fails if a document change made on a read that served no document list is offered to
+  // the server: the lists hold the change alone, and a server that stores a selection
+  // would replace the addresses the page never showed with them.
+  it("a document change on a read without the document lists is not published and says why", async () => {
+    // DETAIL is a read from a server a release behind: it holds neither document list.
+    const user = userEvent.setup();
+    await openSuite(user);
+    await user.type(screen.getByRole("textbox", { name: "Add a document address" }), `${POLICY}{Enter}`);
+    const blocked = await screen.findByRole("button", { name: "Publish (1)" });
+    expect(blocked).toHaveAttribute("aria-disabled", "true");
+    expect(blocked).toHaveAccessibleDescription(
+      "This server did not serve the suite's documents: it runs a release that does not hold a document selection. Remove the document changes, or reload the page once the server is upgraded.",
+    );
+    await user.click(blocked);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
+  });
+
+  // Fails if a retirement whose empty document lists a server a release behind ignored is
+  // reported as a retirement: a server that holds the selection still serves the suite as
+  // covering its documents.
+  it("Retire says so when the server did not take the empty document lists", async () => {
+    vi.mocked(getSuite).mockResolvedValue(SELECTING);
+    vi.mocked(retireSuite).mockResolvedValue({
+      written: true,
+      conflict: false,
+      revision: 4,
+      ignored_args: ["source_uris", "source_uri_prefixes"],
+    });
+    const user = userEvent.setup();
+    page();
+    await chooseRetire(user, "finance");
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Retire" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "finance still covers its documents. This server did not take the document selection: it runs a release that does not hold one. Retire it again once the server is upgraded.",
+    );
+    expect(screen.queryByText("finance retired")).toBeNull();
+    // The list is read again, as after any retirement.
+    await waitFor(() => expect(vi.mocked(listSuites)).toHaveBeenCalledTimes(2));
   });
 });

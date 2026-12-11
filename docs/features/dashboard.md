@@ -1992,7 +1992,9 @@ behind did not turn the requirement on, or off. After **Publish**:
   **Publish** is unavailable, with the reason, for a suite that covers a key or a document
   but holds no case, that is required and selects a document, or that holds more than
   200 memory keys, 50 key prefixes, 200 document addresses, 50 address prefixes or 200
-  cases.
+  cases. It is also unavailable for a document change made on a suite that a server a
+  release behind served: that server serves no document list, so the page cannot tell
+  which addresses the change would replace.
 
 Below the cases, **Draft cases** lists the suite's pending
 [drafts](regression-suites.md#file-a-draft-case-from-an-agent), the cases agents filed
@@ -2017,8 +2019,10 @@ prefix, on the revision the row showed. The suite then covers nothing, and its c
 stay stored until the namespace is erased. The results recorded for the revision the row
 showed stop counting, and the confirmation says so. When the suite was published after
 the list was read, nothing is retired: the page says the suite changed and reads the list
-again. A retired suite covers again once a key, a prefix or a document address is added
-on its page and published.
+again. When a server a release behind took the publish and ignored the empty document
+lists, the page says that the suite still covers its documents and is to be retired
+again once the server is upgraded. A retired suite covers again once a key, a prefix or
+a document address is added on its page and published.
 
 The page needs `admin` on the namespace. Below admin it reads nothing, names the role it
 needs and shows no control that sends. A namespace with no suite offers **New suite** and

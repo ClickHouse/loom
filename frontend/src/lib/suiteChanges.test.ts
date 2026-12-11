@@ -12,6 +12,7 @@ import {
   saveCase,
   setName,
   type SuiteChanges,
+  unreadDocuments,
 } from "./suiteChanges";
 
 // A suite's unpublished changes as a list: what they make of the revision they are sent
@@ -253,5 +254,27 @@ describe("suiteChanges", () => {
     expect(documentProblem({ ...BASE, source_uri_prefixes: names(51) })).toBe(
       "A suite covers at most 50 document address prefixes.",
     );
+  });
+
+  // Fails if a document change made on a read that served no document list can be
+  // published: the lists built on that read hold the change alone, and a server that
+  // stores a selection would replace the addresses the page never showed with them.
+  it("a document change on a read without the document lists cannot be published", () => {
+    const added: SuiteChanges = { ...NO_CHANGES, documents: { added: [POLICY], removed: [] } };
+    // BASE is a read from a server a release behind: it holds neither list.
+    const blind = applyChanges(BASE, added);
+    expect(blind).toMatchObject({ source_uris: [POLICY], source_uri_prefixes: [] });
+    expect(unreadDocuments(blind, BASE)).toBe(
+      "This server did not serve the suite's documents: it runs a release that does not hold a document selection. Remove the document changes, or reload the page once the server is upgraded.",
+    );
+    // The same holds for changes kept across a conflict whose newer head came without the lists.
+    expect(unreadDocuments(applyChanges(BASE, rebase(BASE, added)), BASE)).not.toBeNull();
+    // A change to the keys alone states no document list, so that read publishes it.
+    const keysOnly: SuiteChanges = { ...NO_CHANGES, keys: { added: ["billing/tax"], removed: [] } };
+    expect(unreadDocuments(applyChanges(BASE, keysOnly), BASE)).toBeNull();
+    // A read that served both lists, empty ones included, publishes a document change.
+    const served: SuiteDocument = { ...BASE, source_uris: [], source_uri_prefixes: [] };
+    expect(unreadDocuments(applyChanges(served, added), served)).toBeNull();
+    expect(unreadDocuments(applyChanges(SELECTING, added), SELECTING)).toBeNull();
   });
 });

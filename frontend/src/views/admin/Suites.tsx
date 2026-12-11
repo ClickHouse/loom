@@ -51,6 +51,7 @@ import {
   saveCase,
   setName,
   type SuiteChanges,
+  unreadDocuments,
 } from "../../lib/suiteChanges";
 import { useLeaveGuard } from "../../lib/useLeaveGuard";
 import { useOpReason } from "../../lib/useOpReason";
@@ -148,6 +149,8 @@ function SuiteList() {
   const [read, setRead] = useState<ListRead | null>(null);
   // The suite a publish refused as stale, until the next Retire.
   const [changed, setChanged] = useState<string | null>(null);
+  // The suite whose retirement left its document selection in force.
+  const [kept, setKept] = useState<string | null>(null);
   const [retiring, setRetiring] = useState(false);
   const [creating, setCreating] = useState(false);
   const rowNav = useRowNav();
@@ -174,6 +177,7 @@ function SuiteList() {
     });
     if (!ok) return;
     setChanged(null);
+    setKept(null);
     setRetiring(true);
     try {
       // The list holds no case: the cases are read, then published on the revision the
@@ -181,6 +185,9 @@ function SuiteList() {
       const head = await getSuite(identity, row.suite);
       const answer = head.found ? await retireSuite(identity, row.suite, row.revision, head) : null;
       if (answer === null || answer.conflict) setChanged(row.suite);
+      // A server a release behind names the empty document lists it did not take: the
+      // selection stays in force on a server that holds one.
+      else if ((answer.ignored_args ?? []).some((arg) => DOCUMENT_ARGS.includes(arg))) setKept(row.suite);
       else toast(`${row.suite} retired`);
       setReload((n) => n + 1);
     } catch (e) {
@@ -238,6 +245,14 @@ function SuiteList() {
           state="warning"
           className="mb-3"
           text={`${changed} changed since this list was read, so it was not retired.`}
+        />
+      )}
+      {kept !== null && (
+        <Alert
+          role="alert"
+          state="warning"
+          className="mb-3"
+          text={`${kept} still covers its documents. This server did not take the document selection: it runs a release that does not hold one. Retire it again once the server is upgraded.`}
         />
       )}
       {read?.error != null ? (
@@ -442,7 +457,9 @@ function SuitePage({ name }: { name: string }) {
   };
   const next = detail ? applyChanges(detail, changes) : null;
   const unavailable =
-    count === 0 ? "This suite has no unpublished changes." : detail && next && documentProblem(next, detail);
+    count === 0
+      ? "This suite has no unpublished changes."
+      : detail && next && (unreadDocuments(next, detail) ?? documentProblem(next, detail));
 
   const publish = async () => {
     if (!detail || !next) return;
