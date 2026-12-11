@@ -603,8 +603,9 @@ path as stale or an absent path as gone, including at the same head.
 Full ingestion with a terminal chunk-only parse retires the selected graph stages;
 retiring symbols also retires their parser edges, declined sites and call guards;
 failed graph cleanup remains retryable without publishing a completed file identity.
-Failure to parse a required header preserves the source's graph and remains
-retryable even when that header parser ran to its limit.
+Failure to parse a required header preserves the source's graph. If every failed
+header parser ran to its limit, the path settles and the dependency frontier
+advances. A parser that did not run or a header lookup failure keeps the path retryable.
 A failed
 page is replayed before its frontier advances. Content edits beyond the completed
 prefix preserve progress when they leave its resolution inputs unchanged. A changed

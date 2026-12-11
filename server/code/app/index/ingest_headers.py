@@ -222,7 +222,7 @@ async def header_context(
         cost, failure = await asyncio.to_thread(_add_header, hd, hp, text)
         spent += cost
         if failure is not None:
-            stats.parse_terminal = False
+            stats.parse_terminal = failure.ran and (not stats.error or stats.parse_terminal)
             stats.error = "; ".join(x for x in (stats.error, "edges: ParseTimeout") if x)
             continue
         if hp in sibling_set:

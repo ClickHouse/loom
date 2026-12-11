@@ -1214,12 +1214,13 @@ async def test_required_header_outcomes_survive_successive_dependency_passes(
     monkeypatch.setattr(RoundReads, "prefetch", AsyncMock())
     for _ in range(2):
         await walk.step()
-    assert [path for path, _ in attempts] == [paths[0]] * 2
-    assert all(not stats.parse_terminal for _, stats in attempts)
-    assert all(not stats.skipped for _, stats in attempts)
+    terminal = failure == "limit"
+    assert [path for path, _ in attempts] == (paths if terminal else [paths[0]] * 2)
+    assert all(stats.parse_terminal == terminal for _, stats in attempts)
+    assert all(stats.skipped == terminal for _, stats in attempts)
     assert all(stats.error for _, stats in attempts)
-    assert not repair.read(walk.repo.state).get("completed")
-    assert len(walk.result.errors) == 2
+    assert bool(repair.read(walk.repo.state).get("completed")) == terminal
+    assert len(walk.result.errors) == (0 if terminal else 2)
     assert not repo.inserts
 
 

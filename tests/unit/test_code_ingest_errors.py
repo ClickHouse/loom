@@ -218,7 +218,9 @@ async def test_terminal_header_parse_invalidates_published_text(monkeypatch, cap
 @pytest.mark.asyncio
 @pytest.mark.parametrize("edges_only", [False, True])
 @pytest.mark.parametrize("ran", [False, True])
-async def test_required_header_timeout_keeps_source_pending(monkeypatch, edges_only, ran):
+async def test_required_header_timeout_preserves_graph_and_classifies_retry(
+    monkeypatch, edges_only, ran
+):
     from server.code.app.index.dependents import reextract_paths
     from server.code.app.index.pass_budget import CodeIngestResult
     from server.code.app.index.pass_commit import _count_file
@@ -281,12 +283,16 @@ async def test_required_header_timeout_keeps_source_pending(monkeypatch, edges_o
         edges_only=edges_only,
     )
     assert stats.error == "edges: ParseTimeout"
-    assert not stats.parse_terminal and not stats.identical
-    assert repo.file_rows() == original_files
+    assert stats.parse_terminal == ran and not stats.identical
+    assert stats.skipped == (edges_only and ran)
+    if edges_only or not ran:
+        assert repo.file_rows() == original_files
+    else:
+        assert repo.file_rows()[-1]["index_error"] == stats.error
     assert not any(rows for table, rows in repo.inserts if table == "code_edges")
     counted = CodeIngestResult()
     _count_file(counted, stats, [])
-    assert counted.files_indexed == 0 and counted.files_errored == 1
+    assert counted.files_indexed == int(ran) and counted.files_errored == 1
 
     async def show(*_, **__):
         return source
@@ -305,7 +311,10 @@ async def test_required_header_timeout_keeps_source_pending(monkeypatch, edges_o
         ingest_file=returned,
         embedding_model="fake",
     )
-    assert result.errors == 1 and result.retry_paths == [path]
+    assert result.errors == int(not ran)
+    assert result.retry_paths == ([] if ran else [path])
+    assert result.skipped == int(edges_only and ran)
+    assert result.reingested == int(not edges_only and ran)
     monkeypatch.setattr(ingest_headers, "_add_header", add_header)
     retried = await ingest.ingest_file(
         repo,
@@ -324,6 +333,42 @@ async def test_required_header_timeout_keeps_source_pending(monkeypatch, edges_o
         if table == "code_edges"
         for row in rows
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcomes", [(True, True), (False, False), (True, False), (False, True)])
+async def test_required_header_retry_is_sticky_across_headers(monkeypatch, outcomes):
+    class Repo(_StubRepo):
+        async def live_paths_present(self, _org, _ns, paths):
+            return {"src/Holder.h", "src/Holder.hpp"} & set(paths)
+
+        async def chunks_of_path(self, *_args, **_kwargs):
+            return [{"content": "class Holder { Old widget_; };", "start_line": 1, "end_line": 1}]
+
+    attempts = []
+
+    def failed_header(_hd, path, _text):
+        ran = outcomes[len(attempts)]
+        attempts.append(path)
+        return 0.0, ParseTimeout("header limit", ran=ran)
+
+    monkeypatch.setattr(ingest_headers, "_header_cache", {})
+    monkeypatch.setattr(ingest_headers, "_add_header", failed_header)
+    path = "src/Holder.cpp"
+    stats = await ingest.ingest_file(
+        Repo(),
+        "o",
+        "n",
+        path=path,
+        source=b"namespace DB { Holder::Holder(int x) : widget_(x) {} }",
+        commit_sha="c" * 40,
+        embedding_model="fake",
+        edges_only=True,
+    )
+    assert len(attempts) == 2
+    assert stats.error == "edges: ParseTimeout; edges: ParseTimeout"
+    assert stats.parse_terminal == all(outcomes)
+    assert stats.skipped == all(outcomes)
 
 
 async def _ingest(repo: _StubRepo, path: str = "src/a.cpp") -> ingest_stats.FileIngestStats:

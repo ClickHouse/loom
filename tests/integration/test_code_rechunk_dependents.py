@@ -760,7 +760,7 @@ async def test_dependency_frontier_distinguishes_parse_verdicts_from_incomplete_
 
 @pytest.mark.parametrize("ran", [False, True], ids=["not-ran", "header-limit"])
 @pytest.mark.parametrize("round_files", [0, 2])
-async def test_required_header_limit_preserves_graph_and_keeps_pages_pending(
+async def test_required_header_limit_preserves_graph_and_classifies_page_progress(
     env, monkeypatch, ran, round_files
 ):
     from server.code.app.index import ingest_pass, rechunk_dependents
@@ -799,21 +799,27 @@ async def test_required_header_limit_preserves_graph_and_keeps_pages_pending(
     monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
     monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
     failures = []
+    add_source = HeaderDecls.add_source
 
     def limited_header(_self, path, _source):
         failures.append(path)
         raise ParseTimeout("header limit", ran=ran)
 
     monkeypatch.setattr(HeaderDecls, "add_source", limited_header)
-    for _ in range(3):
+    for through in sorted([header, *callers]):
         result = CodeIngestResult()
         with git_text_source(cfg.git_dir, head):
             await ingest_pass._maybe_rechunk(repo, cfg, head, result)
-        assert result.errors
+        assert bool(result.errors) == (not ran)
+        assert result.files_done == int(ran)
+        saved = rechunk_dependents.read(await repo.all_state_for_repair(cfg.org, cfg.namespace))
+        assert saved["through"] == (through if ran else "")
     state = await repo.all_state_for_repair(cfg.org, cfg.namespace)
-    assert not rechunk_dependents.read(state).get("completed")
-    assert len(failures) == 3
-    assert rechunk_dependents.pending(state)
+    saved = rechunk_dependents.read(state)
+    assert bool(saved.get("completed")) == ran
+    assert saved["through"] == (callers[-1] if ran else "")
+    assert len(failures) == (2 if ran else 3)
+    assert rechunk_dependents.pending(state) == (not ran)
     for path in callers:
         assert (
             await repo.live_files_for_path(cfg.org, cfg.namespace, path),
@@ -821,6 +827,16 @@ async def test_required_header_limit_preserves_graph_and_keeps_pages_pending(
             await repo.live_call_misses_for_path(cfg.org, cfg.namespace, path),
             await repo.live_call_guards_for_path(cfg.org, cfg.namespace, path),
         ) == before[path]
+    if not ran:
+        monkeypatch.setattr(HeaderDecls, "add_source", add_source)
+        for _ in range(3):
+            result = CodeIngestResult()
+            with git_text_source(cfg.git_dir, head):
+                await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+            assert not result.errors
+        state = await repo.all_state_for_repair(cfg.org, cfg.namespace)
+        assert rechunk_dependents.read(state)["completed"]
+        assert not rechunk_dependents.pending(state)
 
 
 @pytest.mark.parametrize("gains_definition", [True, False], ids=["added", "removed"])
@@ -1338,7 +1354,7 @@ async def test_same_symbol_keys_with_a_changed_return_type_rebind_the_receiver(
 
 @pytest.mark.parametrize("existing", [False, True], ids=["new-file", "changed-file"])
 @pytest.mark.parametrize("failure", ["read", "timeout", "source-limit"])
-async def test_failed_header_work_remains_stale_until_reconcile_retries(
+async def test_header_failures_preserve_graph_and_classify_reconcile_work(
     env, monkeypatch, existing, failure
 ):
     from server.code.app.index import ingest_headers, reconcile
@@ -1388,11 +1404,16 @@ async def test_failed_header_work_remains_stale_until_reconcile_retries(
     assert (
         await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter") == before_edges
     )
-    assert not stats.parse_terminal
-    assert await repo.live_files_for_path(cfg.org, cfg.namespace, path) == before_files
-    assert (
-        await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter") == before_edges
-    )
+    terminal = failure == "source-limit"
+    assert stats.parse_terminal == terminal
+    files = await repo.live_files_for_path(cfg.org, cfg.namespace, path)
+    if terminal:
+        (row,) = files
+        assert _text(row["indexed_commit"]) == head
+        assert _text(row["blob_sha"]) == blob_sha(source)
+        assert row["index_error"] == stats.error
+    else:
+        assert files == before_files
     selected = await reconcile.find_stale_paths(
         repo=repo,
         git_dir=cfg.git_dir,
@@ -1401,13 +1422,30 @@ async def test_failed_header_work_remains_stale_until_reconcile_retries(
         head=head,
         in_scope=lambda p: p.startswith("src/"),
     )
-    assert selected.stale == ([path] if existing else [])
-    assert list(selected.missing) == ([] if existing else [path])
+    assert selected.stale == ([path] if existing and not terminal else [])
+    assert list(selected.missing) == ([path] if not existing and not terminal else [])
 
     result = await _reconcile(repo, cfg, head)
-    assert result.healed == int(existing)
+    assert result.healed == int(existing and not terminal)
     detail = await _reconcile_detail(repo, cfg)
-    assert detail["backfilled"] == int(not existing)
+    assert detail["backfilled"] == int(not existing and not terminal)
+    if terminal:
+        assert await repo.live_files_for_path(cfg.org, cfg.namespace, path) == files
+        assert (
+            await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
+            == before_edges
+        )
+        retried = await ingest_file(
+            repo,
+            cfg.org,
+            cfg.namespace,
+            path=path,
+            source=source,
+            commit_sha=head,
+            embedding_model=embedder.model_name,
+            embedder=embedder,
+        )
+        assert not retried.error
     (row,) = await repo.live_files_for_path(cfg.org, cfg.namespace, path)
     assert _text(row["indexed_commit"]) == head
     assert _text(row["blob_sha"]) == blob_sha(source)
