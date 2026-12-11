@@ -61,6 +61,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
+from loom.cli_declaration import agent_options
 from loom.errors import LoomError
 
 # The sections in the order they are printed; `proposals` and `primer` are counts,
@@ -262,7 +263,12 @@ async def _session(args: argparse.Namespace, base_url: str | None) -> AsyncItera
     from loom.agent import Agent
 
     agent = Agent(
-        args.org or "", args.namespace, "loom-cli", base_url=base_url, profile=args.profile
+        args.org or "",
+        args.namespace,
+        "loom-cli",
+        base_url=base_url,
+        profile=args.profile,
+        **agent_options(),
     )
     try:
         if not args.org:

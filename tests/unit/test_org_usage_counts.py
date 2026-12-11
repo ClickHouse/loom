@@ -1,7 +1,8 @@
 """An org's limits under the Postgres authority: each commit applies its change of live
 heads to the org's counter rows and is refused there past the limit
 (server/core/usage_counts.py); a process refuses early only an org it saw at its limit,
-and the recount corrects the counters once every replica keeps them."""
+and the recount corrects the counters once no process of an older build may still
+commit."""
 
 from __future__ import annotations
 
@@ -297,7 +298,7 @@ def _timeout() -> Exception:
 
 
 @pytest.mark.asyncio
-async def test_the_recount_waits_for_every_replica_and_counts_drift_only_after_a_count(
+async def test_the_recount_waits_while_an_older_build_is_live_and_counts_drift_only_after_a_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stores = _Recount(monkeypatch, {"new": 7, "old": -2, "busy": None})

@@ -57,6 +57,11 @@ async def _pass_begun_before(recorded: datetime) -> str:
         ) from e
     rows = [r for r in all_rows if r.get("trigger") != "manual"]
     newest = {r["worker"]: r for r in sorted(rows, key=lambda r: r.get("pass_finished") or "")}
+    # A code worker that runs nowhere has no pass in flight: the last row it wrote
+    # before its switch was turned off only gets older.
+    if registry.runs_nowhere_else():
+        running = set(registry.enabled_worker_names())
+        newest = {name: row for name, row in newest.items() if name in running}
     now, by = _now(), recorded + timedelta(seconds=1)  # recorded before `by`
     for name, row in sorted(newest.items()):
         if not name.startswith("code_") or name in _ENTRY_LOCKED or not row["pass_finished"]:

@@ -23,7 +23,7 @@ from server.knowledge.domain.mcp_worker_setup import (
     ReaderPolicy,
     checked_worker_selection,
 )
-from server.knowledge.domain.mcp_worker_source import WorkerMode
+from server.knowledge.domain.mcp_worker_source import NO_DECLARATION, WorkerMode
 from server.tracker.domain.sources import SOURCE_NAME_RE
 
 _ScopeName = Annotated[str, StringConstraints(min_length=1, max_length=255)]
@@ -96,7 +96,7 @@ class WorkerProfilesOutput(BaseModel):
     status: Literal["ok", "denied", "unavailable"] = Field(
         description=(
             "`ok` carries the page; `denied` when the caller cannot set up this collection;"
-            " `unavailable` when the deployment provisions no source workers."
+            " `unavailable` when the deployment provisions no source workers." + NO_DECLARATION
         )
     )
     profiles: list[WorkerProfileChoice] = Field(
@@ -165,6 +165,7 @@ class WorkerAccountsOutput(BaseModel):
         description=(
             "`ok` carries the page; `denied` when the caller cannot read this collection's"
             " worker setup; `unavailable` when the deployment provisions no source workers."
+            + NO_DECLARATION
         )
     )
     profiles: list[WorkerAccountChoice] = Field(
@@ -201,7 +202,7 @@ class WorkerApproveOutput(BaseModel):
         description=(
             "`ok` carries the new generation; `stale`: the approval changed since it was"
             " read, so read it again and retry; `denied`: the caller cannot make this"
-            " change; `unavailable`: no source workers are provisioned."
+            " change; `unavailable`: no source workers are provisioned." + NO_DECLARATION
         )
     )
     approval_generation: _Generation | None = Field(
@@ -231,7 +232,7 @@ class WorkerEnrollOutput(BaseModel):
         description=(
             "`ok`: the account is linked; `denied`: it cannot be linked here; `overloaded`"
             " (enrollment busy) and `timeout` may be retried; `unavailable`: this"
-            " collection's profile cannot enroll accounts now."
+            " collection's profile cannot enroll accounts now." + NO_DECLARATION
         )
     )
     connection_id: UUID | None = Field(
@@ -264,7 +265,7 @@ class WorkerLinkOutput(BaseModel):
             "`ok`: the caller reads the source live through that account; `denied`: the"
             " caller, the source or the account cannot be linked here; `overloaded`: a"
             " writer holds a row it reads, so retry; `unavailable`: the deployment has no"
-            " source workers or serves no team reads."
+            " source workers or serves no team reads." + NO_DECLARATION
         )
     )
     link_generation: _Generation | None = Field(
@@ -298,7 +299,7 @@ class WorkerUnlinkOutput(BaseModel):
             " removed;"
             " `denied`: the caller cannot unlink that reader here, or no worker source has"
             " the name; `overloaded`: another write to the link landed first, so retry;"
-            " `unavailable`: no source workers are provisioned."
+            " `unavailable`: no source workers are provisioned." + NO_DECLARATION
         )
     )
 
@@ -323,6 +324,7 @@ class WorkerDisconnectOutput(BaseModel):
             "`ok`: Loom reads through none of the caller's accounts on the profile;"
             " `denied`: the caller cannot disconnect here; `overloaded`: a writer holds an"
             " account row, so retry; `unavailable`: no source workers are provisioned."
+            + NO_DECLARATION
         )
     )
     accounts: int = Field(
@@ -417,7 +419,7 @@ class WorkerPreviewOutput(BaseModel):
             " caller's with these fields; `name_taken`: a source holds the name;"
             " `overloaded` (another selection check on the worker runs in this process, or the"
             " worker is at capacity) and `timeout` may be retried; `unavailable`: the"
-            " deployment, approval, mode or team access cannot serve it now."
+            " deployment, approval, mode or team access cannot serve it now." + NO_DECLARATION
         )
     )
     reader_policy: ReaderPolicy | None = Field(
@@ -477,6 +479,7 @@ class WorkerRegisterOutput(BaseModel):
             " holds the name; `overloaded`:"
             " another change to the collection's sources is running, or a writer holds the"
             " account or approval row, so retry; `denied` and `unavailable` as for the preview."
+            + NO_DECLARATION
         )
     )
     source_id: UUID | None = Field(

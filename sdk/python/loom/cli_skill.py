@@ -82,6 +82,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from loom.cli_declaration import agent_options
 from loom.errors import LoomError
 from loom.skills import FolderError, FolderFiles, read_folder
 
@@ -750,7 +751,12 @@ async def _session(
     from loom.agent import Agent
 
     agent = Agent(
-        args.org or "", namespace or "", "loom-cli", base_url=server, profile=args.profile
+        args.org or "",
+        namespace or "",
+        "loom-cli",
+        base_url=server,
+        profile=args.profile,
+        **agent_options(),
     )
     try:
         # The identity, from the token unless given, as `loom call` reads it.
