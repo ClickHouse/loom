@@ -3655,7 +3655,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      reads public rows only. `tests/unit/test_take_back_registers_again.py` checks N's
      side, and the mixed-version gate does not check this rule.
 
-195. **An empty user or session is the default one** (no migration): N reads
+196. **An empty user or session is the default one** (no migration): N reads
      `user_id: ""` or `session_id: ""` as `'-'` on every op that writes or addresses a
      memory by the identity its request names: the ops built on the shared identity
      model (`memory.set`, `memory.get`, `memory.list`, `memory.delete`, `memory.restore`,
