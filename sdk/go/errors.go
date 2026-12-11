@@ -46,6 +46,8 @@ type Error struct {
 	retryHint      *time.Duration
 	retryableNamed bool
 	redirected     bool
+	authTerminal   bool
+	authForget     bool
 }
 
 // Unwrap returns the transport or response-read error when available.

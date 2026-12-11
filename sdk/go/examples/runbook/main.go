@@ -20,6 +20,7 @@ func main() {
 		Org:       os.Getenv("LOOM_ORG"),
 		Namespace: os.Getenv("LOOM_NAMESPACE"),
 		Agent:     "release-assistant",
+		Profile:   os.Getenv("LOOM_PROFILE"),
 	})
 	if err := run(ctx, client); err != nil {
 		log.Fatal(err)
