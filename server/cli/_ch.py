@@ -509,8 +509,7 @@ def run_fenced_migrations(
         )
     except LeaseLost:
         print(
-            "  ✗ the provider configuration lock was lost while the migrations ran; "
-            "check `loom migrate --status`",
+            "  ✗ the provider configuration lock was lost; check `loom migrate --status`",
             file=sys.stderr,
         )
     except HTTPException as e:
@@ -539,8 +538,10 @@ async def _then_discard(run: asyncio.Future[int], fenced: Fenced) -> int:
     finally:
         if not discarded:
             print(
-                f"  ! the failed model change {config_id} is still pending: discard it in "
-                "Admin > Models, never retry it (its copies predate the files)",
+                f"  ! the failed model change {config_id} is still pending: run "
+                "`loom migrate --discard-failed-model-change` again, or discard it in "
+                "Admin > Models on a build that has Discard; never retry it (its copies "
+                "predate the files)",
                 file=sys.stderr,
             )
 

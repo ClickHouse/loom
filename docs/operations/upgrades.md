@@ -25,8 +25,8 @@ The journal, numbering, runner directives and the rules for writing a migration 
   for the check only. The files then apply under the migration lock alone, and a
   reconfiguration started meanwhile waits until the booting process acknowledges it.
   `loom migrate` is not a participant: it holds the lock until its files end, so no
-  change starts or advances beside them. Ctrl-C waits for the files to end, and further
-  interrupts are ignored until they do.
+  change starts or advances beside them. Ctrl-C waits for the files to end, and while the
+  lock is held further interrupts are ignored until they do.
 - **A failed model change** counts as pending until it is retried to the end or
   discarded, so settle it on the running build before upgrading. One that stopped
   before publication (Admin › Models shows the step: drain, snapshot, rebuild or
