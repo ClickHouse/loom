@@ -362,12 +362,18 @@ def _maybe_refresh() -> None:
     now = time.monotonic()
     if _state.ch is None or (_state.probed_at is not None and now - _state.probed_at < _ttl()):
         return
-    # a probe started within a TTL: in flight, or failed lately
-    if _state.refresh_started is not None and now - _state.refresh_started < _ttl():
-        return
     try:
-        asyncio.get_running_loop()
+        loop = asyncio.get_running_loop()
     except RuntimeError:
+        return
+    # a probe of this loop started within a TTL: in flight, or failed lately
+    refresh, started = _state.refresh, _state.refresh_started
+    if (
+        refresh is not None
+        and refresh.get_loop() is loop
+        and started is not None
+        and now - started < _ttl()
+    ):
         return
     _start_refresh(since=now)
 
