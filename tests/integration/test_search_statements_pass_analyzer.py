@@ -487,41 +487,58 @@ async def test_erasure_census_and_orphan_statements_pass_the_analyzer(ch_client)
 
 
 def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeypatch) -> None:
-    """The slow-clock probe's slice-end read and its census statement over a bounded
-    slice, with the parameters the shared probe client binds."""
-    from server.observability import otel_exporters, otel_probes
-    from server.observability.otel_probe_client import _probe_client_reset
+    """Every statement of the integrity census's walk (its state, next org, slice end,
+    slice, edges, keys passed) and the census levels, with the parameters the shared
+    probe client binds."""
+    from server.observability import integrity_census, otel_probes
+    from server.observability.otel_probe_client import database_parameters
+    from server.observability.state_inputs import state_inputs
+    from server.settings import settings
 
-    captured: list[tuple[str, dict[str, Any]]] = []
+    captured: list[tuple[str, dict[str, Any]]] = [(otel_probes._LEVELS_SQL, {})]
 
     class _Rows:
         def __init__(self, rows: list[Any]) -> None:
             self.result_rows = rows
 
     class _Sync:
-        def query(self, sql: str, **kwargs: Any) -> _Rows:
-            captured.append((sql, dict(kwargs.get("parameters") or {})))
-            if sql is otel_probes._SLICE_END_SQL:
-                return _Rows([("m",)])
-            return _Rows([(0, {}, *[0] * 11)])
+        """Answers each statement as one org's walk would see it, recording them."""
 
-        def close(self) -> None:
-            pass
+        def __init__(self) -> None:
+            self.state = ""
 
-    monkeypatch.setattr(otel_exporters, "_make_ch_client_for_otel", lambda: _Sync())
-    monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation())
-    try:
-        assert otel_probes._probe_invariants() == {
-            "mutations_pending": 0,
-            "graph_facts_unlinked": 0,
-        }
-    finally:
-        _probe_client_reset()
-    assert len(captured) == 2 and "AS orphan_graph_namespaces" in captured[1][0]
-    assert captured[1][1]["end"] == "m"
+        def query(self, sql: str, parameters: dict[str, Any]) -> _Rows:
+            captured.append((sql, dict(parameters)))
+            if sql is integrity_census.STATE_SQL:
+                return _Rows([(self.state,)])
+            if sql is integrity_census.NEXT_ORG_SQL:
+                return _Rows([("o",)] if parameters["after"] == "" else [])
+            if "LIMIT 1 OFFSET {skip:UInt64}" in sql:
+                return _Rows([("n", "a", "u", "s", "k")])
+            if "uniqExact" in sql:
+                return _Rows([(1,)])
+            if "AS embed_pending" in sql:  # a namespace emptied: the edges are read
+                return _Rows([(*[0] * len(integrity_census.SLICE_COUNTS), ["n0"], 0)])
+            return _Rows([(0,)])
+
+        def command(self, sql: str, parameters: dict[str, Any]) -> None:
+            self.state = parameters["detail"]
+
+    sync = _Sync()
+    monkeypatch.setattr(settings, "otel_invariants_probe_s", 0)
+    integrity_census.forget()
+    integrity_census.step(sync)  # the first slice of org o, up to a key
+    integrity_census.forget()  # a restart: the agent's key is found again
+    integrity_census.step(sync)  # a slice inside one namespace, carrying its live rows
+    shapes = {sql for sql, _ in captured}
+    assert state_inputs().memory_key_slices.AGENT_KEY_AT_SQL in shapes
+    assert any("{open_live:UInt64}" in sql for sql in shapes)
+    assert any("FROM loom.entity_edges" in sql and "(0 AND" in sql for sql in shapes)
     for sql, params in captured:
         try:
-            ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
+            ch_client.query(
+                f"EXPLAIN QUERY TREE {sql}", parameters={**database_parameters(), **params}
+            )
         except Exception as exc:  # pragma: no cover - the assertion message is the point
             raise AssertionError(
                 f"probe statement rejected by the analyzer: {str(exc)[:300]}"

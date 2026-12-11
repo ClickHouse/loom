@@ -947,6 +947,7 @@ export interface ConflictRow {
   content_sha256: string;
   // A high row comes without its value; the inspector reads it by key.
   sensitivity?: string;
+  capture_origin?: "claude-code" | "codex" | "";
 }
 
 /** The namespace's Review queue counts from one read: `total` conflicted and `proposals`
@@ -967,6 +968,19 @@ export function countReview(
 export interface ReviewCounts {
   total?: number | null;
   proposals?: number | null;
+  backlog?: ConflictBacklog | null;
+}
+
+export interface ConflictSourceCounts {
+  plugin_captured: number;
+  caller_written: number;
+  unknown: number;
+}
+
+export interface ConflictBacklog {
+  pending_judgement: ConflictSourceCounts;
+  resolver_judged: ConflictSourceCounts;
+  cosine_only: ConflictSourceCounts;
 }
 
 // ===== cost.budget_status =====
@@ -1225,6 +1239,7 @@ export interface TokenCreated {
   created_at: string;
   expires_at: string | null;
   mcp_url: string;
+  capture_origin?: "claude-code" | "codex" | null;
 }
 
 export interface BrowseEntry {

@@ -80,6 +80,7 @@ const MEMORY = [
   "collection.list",
   "context.pack",
   "conversation.append",
+  "conflicts.list",
   "memory.for_file",
   "memory.set_from_messages",
   "namespace.audit",

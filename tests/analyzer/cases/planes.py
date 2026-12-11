@@ -130,6 +130,9 @@ _BY_NAME: dict[str, Any] = {
     "question": "q",
     "locations": [],
     "git_head": "abc",
+    # A reviewed revision's content hash (`conflicts.bulk_accept`).
+    "memory_sha256": "0" * 64,
+    "peer_sha256": "0" * 64,
     "cursor": "",
 }
 
