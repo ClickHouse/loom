@@ -203,10 +203,10 @@ async def _register(
                 code="REPO_EXISTS",
             )
         from server.identity.app.registration import namespace_row, put_back
-        from server.identity.domain.take_back import kept_restriction, soft_deleted
+        from server.identity.domain.take_back import kept_join_rule, soft_deleted
 
         row = await namespace_row(org, namespace)
-        if kept := kept_restriction(row):  # widening is code.repo.set_access's, confirmed
+        if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
             classification = "restricted"
             join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
         # Rows a removed namespace of this name left (N-1 clears none; the purge is
@@ -546,8 +546,9 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             git_remote=git_remote,
             provider=provider,
             primary=branch,
-            classification=classification,
-            join_policy=join_policy,
+            # As registered: a name taken back restricted makes the others restricted too.
+            classification=out.classification,
+            join_policy=out.join_policy,
         )
     return out
 

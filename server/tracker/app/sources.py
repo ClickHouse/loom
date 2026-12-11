@@ -494,17 +494,17 @@ def _namespace_specs(input: Any) -> list[dict[str, Any]]:
 
 async def _admit_namespace(org: str, spec: dict[str, Any]) -> dict[str, Any] | None:
     """Refuse a namespace in use, and a standard one over a soft-deleted restricted name:
-    the name keeps its restriction (`take_back.kept_restriction`), and a tracker
+    the name keeps its restriction (`take_back.kept_join_rule`), and a tracker
     namespace's restriction also decides what its source reads. Returns the soft-deleted
     row the add takes the name back from, or None."""
     from server.identity.app.registration import namespace_row
-    from server.identity.domain.take_back import kept_restriction, soft_deleted
+    from server.identity.domain.take_back import kept_join_rule, soft_deleted
 
     ns = spec["namespace"]
     if await _namespace_taken(org, ns):
         raise ValidationError(f"{ns} is already in use", code="NAMESPACE_TAKEN")
     row = await namespace_row(org, ns)
-    if not spec["restricted"] and kept_restriction(row):
+    if not spec["restricted"] and kept_join_rule(row):
         raise ValidationError(
             f"{ns} was restricted: add it with restricted: true, or name another namespace",
             code="BAD_NAMESPACE",
@@ -515,10 +515,10 @@ async def _admit_namespace(org: str, spec: dict[str, Any]) -> dict[str, Any] | N
 def _join_policy(spec: dict[str, Any], replaces: dict[str, Any] | None) -> str:
     """A namespace's join rule: `approval` for a restricted one, or the `closed` rule of
     the soft-deleted row it takes back; the spec's own rule, `open` by default, otherwise."""
-    from server.identity.domain.take_back import kept_restriction
+    from server.identity.domain.take_back import kept_join_rule
 
     if spec["restricted"]:
-        return kept_restriction(replaces) or "approval"
+        return kept_join_rule(replaces) or "approval"
     return str(spec["join_policy"] or "open")
 
 

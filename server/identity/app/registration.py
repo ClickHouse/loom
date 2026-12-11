@@ -33,35 +33,36 @@ async def namespace_row(
 async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
     """Write each soft-deleted row of `rows` an add took a name back from again, when the
     add failed or was cut short after the take-back began: the names are soft-deleted
-    again, so the add can be retried. Every write runs to its end through a cancellation
-    (anyio repeats one at every await), each never behind the first row the add wrote, as
-    on a tie the row inserted last wins. A put-back that fails leaves its name live."""
-    from server.core.shielded import finish_cleanup
+    again, so the add can be retried. One insert, run to its end through a cancellation
+    (anyio repeats one at every await) but never past the claims the add holds, so it
+    never lands over a later holder's take-back; each row never behind the first row the
+    add wrote, as on a tie the row inserted last wins. A put-back that fails or is cut off
+    leaves the names live."""
+    from server.auth.authz import identity_write
+    from server.auth.grant_claims import to_its_end_within_claims
+    from server.core.ch import get_client
     from server.identity.domain.take_back import soft_deleted
 
     deleted = [row for row in rows if soft_deleted(row)]
-    if deleted:
-        await finish_cleanup(_write_back(deleted), name="namespace.put_back")
+    if not deleted:
+        return
+    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    back = [{**row, "updated_at": max(now, row["updated_at"])} for row in deleted]
+    org = str(deleted[0]["org"])  # one add: one org
 
+    async def _write() -> None:
+        with identity_write(org):
+            await get_client().insert("loom.namespaces", back)
 
-async def _write_back(rows: list[dict[str, Any]]) -> None:
-    from server.auth.authz import identity_write
-    from server.core.ch import get_client
-
-    for row in rows:
-        now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-        try:
-            with identity_write(str(row["org"])):
-                await get_client().insert(
-                    "loom.namespaces", [{**row, "updated_at": max(now, row["updated_at"])}]
-                )
-        except Exception as e:  # noqa: BLE001 — the add's own failure is the answer
-            logger.warning(
-                "%s/%s stays live after a failed add: %s",
-                row["org"],
-                row["namespace"],
-                type(e).__name__,
-            )
+    try:
+        await to_its_end_within_claims(_write(), name="namespace.put_back")
+    except Exception as e:  # noqa: BLE001 — the add's own failure is the answer
+        logger.warning(
+            "%s: %s stay live after a failed add: %s",
+            org,
+            ", ".join(str(row["namespace"]) for row in deleted),
+            type(e).__name__,
+        )
 
 
 async def classifications(

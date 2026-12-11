@@ -7,6 +7,7 @@ directory writers leaves a soft-deleted row as it is."""
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -102,11 +103,17 @@ ROWS = pytest.mark.parametrize(
         (_deleted(classification="restricted"), "approval"),
         (_deleted(classification="restricted", join_policy="closed"), "closed"),
         (_deleted(), ""),
-        (_deleted(classification="restricted", active=True), ""),  # in use: refused
         (None, ""),
     ],
-    ids=["restricted", "restricted closed", "standard", "active", "never registered"],
+    ids=["restricted", "restricted closed", "standard", "never registered"],
 )
+
+
+def test_a_live_restricted_row_keeps_no_join_rule() -> None:
+    """A live row is no take-back: an add refuses it as in use, and it keeps nothing."""
+    from server.identity.domain.take_back import kept_join_rule
+
+    assert kept_join_rule(_deleted(classification="restricted", active=True)) == ""
 
 
 def _stub_rows(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None) -> _Client:
@@ -204,7 +211,7 @@ async def test_a_repository_taken_back_is_written_again_keeping_its_restriction(
         join_policy,
     )
     assert (out.classification, out.join_policy) == (classification, join_policy)
-    if row is None or row["active"]:
+    if row is None:
         assert client.inserted == []
         return
     (written,) = client.inserted
@@ -282,6 +289,34 @@ async def test_a_put_back_cut_short_writes_every_name_back(
 
 
 @pytest.mark.asyncio
+async def test_a_put_back_ends_with_the_claims_the_add_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past the claims a later add may take the name back: a put-back still running then
+    is cut off and the claims are left to expire, so it never lands over that add's row,
+    and the names stay live."""
+    from unittest.mock import Mock
+
+    from server.auth import grant_claims
+    from server.identity.app.registration import put_back
+
+    client = _stub_rows(monkeypatch, None)
+
+    async def _stuck(table: str, rows: list[dict[str, Any]]) -> None:
+        await asyncio.Event().wait()
+
+    client.insert = _stuck  # type: ignore[method-assign]
+    lease = Mock()
+    token = grant_claims._held.set((time.monotonic() + 0.05, (lease,)))
+    try:
+        async with asyncio.timeout(5):
+            await put_back([_deleted()])
+    finally:
+        grant_claims._held.reset(token)
+    lease.let_expire.assert_called_once_with()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("taken_back", "classification", "join_policy"),
     [(True, "standard", "open"), (True, "restricted", "closed"), (False, "standard", "open")],
@@ -346,7 +381,7 @@ async def test_a_tracker_name_taken_back_keeps_its_restriction(
         row = {**row, "namespace": "tracker-ops", "kind": "tracker", "tags": ["tracker"]}
     client = _stub_rows(monkeypatch, row)
     monkeypatch.setattr(sources, "_namespace_taken", AsyncMock(return_value=False))
-    deleted = row if row is not None and row["active"] is False else None
+    deleted = row
     standard = {"namespace": "tracker-ops", "repos": [], "restricted": False, "join_policy": ""}
     if kept:
         with pytest.raises(ValidationError, match="restricted: true"):
@@ -361,7 +396,7 @@ async def test_a_tracker_name_taken_back_keeps_its_restriction(
     join_policy = "closed" if kept == "closed" else "approval"
     assert (answer["classification"], answer["join_policy"]) == ("restricted", join_policy)
     if deleted is None:
-        assert [r["active"] for r in client.inserted] == ([True] if row is None else [])
+        assert [r["active"] for r in client.inserted] == [True]
         return
     (written,) = client.inserted
     assert _first_row(written) == _written(

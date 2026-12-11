@@ -12,7 +12,7 @@ def soft_deleted(row: dict[str, Any] | None) -> TypeGuard[dict[str, Any]]:
     return row is not None and row.get("active") is False
 
 
-def kept_restriction(row: dict[str, Any] | None) -> str:
+def kept_join_rule(row: dict[str, Any] | None) -> str:
     """The join rule a name taken back from its soft-deleted `row` keeps with the
     restriction, `closed` or `approval`; '' when `row` is no soft-deleted restricted row.
     The data and grants under the name stay with it, so a take-back never widens it."""

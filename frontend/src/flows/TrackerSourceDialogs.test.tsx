@@ -452,6 +452,30 @@ describe("Add a tracker", () => {
     expect(vi.mocked(addTrackerSource).mock.calls[0][0]).not.toHaveProperty("mapping");
   });
 
+  it("the done step says the admins of a closed namespace add its readers", async () => {
+    vi.mocked(inspectTrackerSource).mockResolvedValueOnce({
+      ...INSPECTED,
+      proposal: { mode: "views", roles: {}, fields: {}, mapping: null },
+    });
+    const namespaces: TrackerSourceAddResult["namespaces"] = [
+      { namespace: "tracker-kj", repos: ["Acme/kj"], classification: "restricted", join_policy: "closed" },
+    ];
+    vi.mocked(addTrackerSource)
+      .mockResolvedValueOnce(result({ namespaces }))
+      .mockResolvedValueOnce(result({ namespaces, dry_run: false, written: true }));
+    render(
+      <RegisterTrackerSourceDialog open org="dev" repo="Acme/kj" onOpenChange={() => {}} onRegistered={() => {}} />,
+    );
+    await toMap();
+    fireEvent.click(screen.getByRole("button", { name: /^Check$/ }));
+    expect(await screen.findByText("Ready to add. Nothing has been saved yet.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add and link Acme/kj" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Add and link Acme/kj" }));
+    expect(await screen.findByText(/^Its admins add readers to/)).toHaveTextContent(
+      "Its admins add readers to tracker-kj (private, closed). You are its admin.",
+    );
+  });
+
   it("check writes nothing and says what loom can do; Add sends the checked mapping; a changed mapping must be checked again", async () => {
     const onRegistered = vi.fn();
     vi.mocked(addTrackerSource)

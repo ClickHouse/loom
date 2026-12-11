@@ -16,6 +16,7 @@ vi.mock("../api", async (importOriginal) => {
 vi.mock("../components/Toast", () => ({ toast: vi.fn() }));
 
 import { addCodeRepo, remoteBranches } from "../api";
+import { toast } from "../components/Toast";
 
 const added = () => ({
   org: "dev",
@@ -116,6 +117,23 @@ describe("Add repository — fetching versus reading are two questions", () => {
     expect(vi.mocked(addCodeRepo).mock.calls[1][1]).toMatchObject({ access_token: "github_pat_x" });
     await waitFor(() => expect(onAdded).toHaveBeenCalled());
   });
+
+  it.each([
+    ["standard", "open", false],
+    ["restricted", "approval", true],
+  ])(
+    "the toast says a repository asked open was registered restricted: %s",
+    async (classification, join_policy, says) => {
+      vi.mocked(toast).mockClear();
+      vi.mocked(addCodeRepo).mockResolvedValueOnce({ ...added(), classification, join_policy });
+      mount();
+      await fillRepo();
+      fireEvent.click(screen.getByRole("button", { name: /Add and start indexing/ }));
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^Added acme\/app/), "ok"));
+      const [text] = vi.mocked(toast).mock.calls.find(([t]) => String(t).startsWith("Added")) ?? [""];
+      expect(String(text).includes("; restricted, as its namespace was")).toBe(says);
+    },
+  );
 
   it("keeps the reading rule independent of the token, and other refusals stay errors", async () => {
     vi.mocked(addCodeRepo).mockRejectedValueOnce(
