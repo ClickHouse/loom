@@ -255,7 +255,7 @@ def _fact_rows(
     namespace, memory_id = fixture.name, str(version["memory_id"])
     sha, key = str(version["content_sha256"]), str(version["memory_key"])
     # The sort key of the version row the links are built for.
-    row = SortKey(*(str(version[column]) for column in SortKey._fields))
+    row = SortKey.of(version)
     a, b = sorted((shape.first, shape.second))
     out[PAIRS].append(projections.entity_edge_row(org, namespace, a, b, last_seen=now))
     out[PAIR_LINKS].append(

@@ -47,7 +47,6 @@ from tests.integration.same_key._rows import (
     _row,
     _row_and_write,
     _row_saying,
-    _sort_key,
     _stated,
     _status,
     _today,
@@ -2548,13 +2547,19 @@ async def test_a_fallback_asks_only_the_rows_holding_the_value(ch, org, monkeypa
     from server.memory import store as M
     from server.memory.app import graph_undo
     from server.memory.app.projections import triple_row_link
+    from server.memory.domain.triples_follow_rows import SortKey
 
     london = await _london_undone_over_paris(ch, org, "live_in")
     paris = await _row_saying(ch, org, "I live in Paris")
     jazz = _row(org, "s3", "I like jazz", datetime(2026, 5, 1), memory_key="k3")
     await M.insert_memory_versions([jazz], ch=ch)
     old = triple_row_link(
-        org, NS, str(jazz["memory_id"]), "0" * 64, ("user", "live_in", "paris"), key=_sort_key(jazz)
+        org,
+        NS,
+        str(jazz["memory_id"]),
+        "0" * 64,
+        ("user", "live_in", "paris"),
+        key=SortKey.of(jazz),
     )
     await ch.insert("loom.entity_triple_rows", [old])
     reopen, asked = graph_undo.reopen_held_facts, []

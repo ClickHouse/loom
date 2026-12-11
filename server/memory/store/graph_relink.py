@@ -161,12 +161,7 @@ def _unlinked_sql(tables: LinkTables, keys_where: str, heads_where: str) -> str:
 def _candidate(tables: LinkTables, row: dict[str, Any]) -> Candidate:
     return Candidate(
         str(row["id"]),
-        tfr.SortKey(
-            str(row["agent"]),
-            str(row["user_id"]),
-            str(row["session_id"]),
-            str(row["memory_key"]),
-        ),
+        tfr.SortKey.of(row),
         str(row["sha"]),
         tuple(str(row[col]) for col in tables.fact),
     )
@@ -306,10 +301,13 @@ async def rows_linking_another_value(
                {", ".join(f"c.{col} AS {col}" for col in tables.fact)}
         FROM (SELECT 1 AS one, count() AS size, max(memory_id) AS last FROM page) AS w
         LEFT JOIN (
+            -- One aggregate takes the key and the hash from one row: an id can be
+            -- live under two sort keys, and a mix of them names no row.
             SELECT 1 AS one, toString(l.memory_id) AS id,
-                   toString(any(h.agent)) AS agent, any(h.user_id) AS user_id,
-                   any(h.session_id) AS session_id, any(h.memory_key) AS memory_key,
-                   toString(any(h.content_sha256)) AS sha,
+                   any((toString(h.agent), h.user_id, h.session_id, h.memory_key,
+                        toString(h.content_sha256))) AS head,
+                   head.1 AS agent, head.2 AS user_id, head.3 AS session_id,
+                   head.4 AS memory_key, head.5 AS sha,
                    {", ".join(f"l.{col} AS {col}" for col in tables.fact)}
             FROM {tables.rowed} AS l
             INNER JOIN heads AS h ON h.memory_id = l.memory_id

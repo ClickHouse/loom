@@ -301,7 +301,7 @@ async def live_holders(
         ch,
         f"""
         WITH links AS (
-            SELECT memory_id, user_id, content_sha256, subject, relation, object, inferred
+            SELECT memory_id, content_sha256, subject, relation, object, inferred
             FROM loom.entity_triple_rows
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND (subject, relation, object) IN {{triples:Array(Tuple(String, String, String))}}
@@ -368,13 +368,6 @@ async def live_holders(
     return LiveHolders(held, _carried_links(found, holds))
 
 
-def sort_key(row: Mapping[str, Any]) -> tfr.SortKey:
-    """The sort key of the memory row a read joined, from its four columns."""
-    return tfr.SortKey(
-        str(row["agent"]), str(row["user_id"]), str(row["session_id"]), str(row["memory_key"])
-    )
-
-
 def _carried_links(
     found: Sequence[Mapping[str, Any]], holds: Mapping[str, frozenset[tfr.Triple]]
 ) -> list[tfr.RowLink]:
@@ -391,7 +384,7 @@ def _carried_links(
             older.append((link, f))
     return sorted(
         {
-            tfr.RowLink(mid, str(f["current"]), sort_key(f), triple, bool(f["inferred"]))
+            tfr.RowLink(mid, str(f["current"]), tfr.SortKey.of(f), triple, bool(f["inferred"]))
             for (mid, triple), f in older
             if triple in holds.get(mid, ()) and (mid, triple) not in linked_now
         }

@@ -514,6 +514,15 @@ def test_a_successor_names_its_winners_row_by_its_sort_key() -> None:
     assert [ins.row for ins in plan.inserts] == [tfr.SortKey("bot", "u", "s", "home")]
 
 
+def test_a_sort_key_is_read_from_a_rows_four_columns() -> None:
+    # Fails when a column is taken from another, or left as the type the read returned:
+    # a link would name a key no row is stored under.
+    row = {"memory_key": "home", "session_id": "s", "user_id": 7, "agent": "bot", "value": "x"}
+    assert tfr.SortKey.of(row) == tfr.SortKey("bot", "7", "s", "home")
+    with pytest.raises(KeyError):
+        tfr.SortKey.of({"agent": "bot", "user_id": "u", "memory_key": "home"})
+
+
 def test_a_triple_another_pairs_winner_keeps_is_linked_to_that_winner() -> None:
     # Fails when a triple one pair would close stays open on another pair's winner
     # and is left linked to the retired row alone.

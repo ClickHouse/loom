@@ -261,6 +261,11 @@ class SortKey(NamedTuple):
     session_id: str
     memory_key: str
 
+    @classmethod
+    def of(cls, row: Mapping[str, Any]) -> SortKey:
+        """The sort key of the memory row `row`, from its four columns."""
+        return cls(*(str(row[column]) for column in cls._fields))
+
 
 @dataclass(frozen=True)
 class RowSupersession:

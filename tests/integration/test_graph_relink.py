@@ -1062,8 +1062,8 @@ async def test_an_erasure_counts_and_removes_a_keyed_link_written_after_its_dele
 
 
 async def test_a_candidate_of_an_id_two_keys_hold_names_one_of_its_rows(ch, org) -> None:
-    # The legs that link a fact at a row's current value read the row's sort key with
-    # one aggregate a column. Fails when those aggregates take their values from
+    # The legs that link a fact at a row's current value read the row's sort key and
+    # hash with one aggregate over the tuple of them. Fails when its columns come from
     # different rows of an id that is live under two keys: the link would name a key
     # no row has, and no sweep keys a link that has one.
     from server.memory import store as M

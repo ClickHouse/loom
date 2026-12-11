@@ -28,6 +28,7 @@ from server.memory.app.projection_failures import (
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.graph_quality import canonical_entity_text
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL
+from server.memory.domain.triples_follow_rows import SortKey
 from server.memory.store import edge_row_links
 from server.memory.store.rows import version_time
 
@@ -353,7 +354,7 @@ async def _restore_kept_links(
                     memory_id,
                     sha,
                     (a, b),
-                    key=graph_holders.sort_key(current[memory_id]),
+                    key=SortKey.of(current[memory_id]),
                 )
                 for memory_id, sha, a, b in sorted(back)
             ],

@@ -1745,6 +1745,34 @@ async def _facts_pair_support(ch: RecordingCH, c: dict[str, Any]) -> None:
         await ch.query_all(frontier, params=at)
 
 
+async def _live_triple_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The row links of a triple joined to the live rows they name, each with the
+    sort key a link carried to the row's current value is written with."""
+    from server.memory.app import graph_holders
+
+    await graph_holders.live_holders(ORG, NS, [("alice", "know", "bob")], ch=ch, rows=[_UUID])
+
+
+async def _restored_pair_link_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The rows a drop of pair links reads after its DELETE, with the sort key the
+    links it writes back name each row by."""
+    from server.memory.app import edge_links
+
+    scope = types.SimpleNamespace(org=ORG, namespace=NS)
+    await edge_links._restore_kept_links(
+        scope, [(_UUID, "0" * 64, "alice", "bob")], set(), [], ch=ch
+    )
+
+
+async def _rows_along_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The rows a follow reads along a chain of retirements, with the sort key a
+    successor's link names its winner by."""
+    from server.memory.app import triple_follow
+
+    scope = types.SimpleNamespace(org=ORG, namespace=NS)
+    await triple_follow._rows_along_chains(scope, [_UUID], ch=ch)
+
+
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of `server.memory.store.curator`. The status read of the harmed ids,
     the stale code links and the citation read are statements of other modules."""
@@ -2366,6 +2394,28 @@ def cases() -> list[Case]:
     out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
     out.append(
         Case("facts_pair_support", "server.memory.store.fact_graph", _facts_pair_support, {})
+    )
+    out.extend(
+        [
+            Case(
+                "live_triple_holders",
+                "server.memory.app.graph_holders",
+                _live_triple_holders,
+                {},
+            ),
+            Case(
+                "restored_pair_link_rows",
+                "server.memory.app.edge_links",
+                _restored_pair_link_rows,
+                {},
+            ),
+            Case(
+                "rows_along_retirements",
+                "server.memory.app.triple_follow",
+                _rows_along_retirements,
+                {},
+            ),
+        ]
     )
     out.append(
         Case(
