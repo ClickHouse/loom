@@ -340,8 +340,9 @@ _ERASURE = (
 def test_a_state_key_lookup_answers_for_the_newest_version_of_the_name_only(row: str) -> None:
     """The three state tables not sorted by the name list its keys, then read their
     newest versions: a key whose newest version is not live counts for nothing while
-    its older live one sits unmerged in another part, and a live row of the same key
-    under another name or org does not count for this one."""
+    its older live one sits unmerged in another part, and a live row under another name
+    or org does not count for this one. An erasure request is keyed by its id alone, so
+    its newest version can name another scope or org than the older one that listed it."""
 
     def _row(org: str = "dev", ns: str = "team", *, live: int, version: int, key: int = 1) -> str:
         return row.format(org=org, ns=ns, live=live, version=version, id=f"{key:032x}")
@@ -354,11 +355,17 @@ def test_a_state_key_lookup_answers_for_the_newest_version_of_the_name_only(row:
     assert _in_use(_local_ch(*elsewhere, _row(live=1, version=1)))
     assert _in_use(_local_ch(_row(live=0, version=1), _row(live=1, version=2)))
     assert not _in_use(_local_ch(*elsewhere, _row(live=1, version=1), _row(live=0, version=2)))
+    if row == _ERASURE:
+        # The old version lists the id; only the outer filter rejects the newest version.
+        moved = [_row(ns="other", live=1, version=2), _row(org="elsewhere", live=1, version=2)]
+        for newest in moved:
+            assert not _in_use(_local_ch(_row(live=1, version=1), newest))
 
 
 def test_the_lookup_reads_each_table_once_and_three_state_tables_twice() -> None:
-    """Every table a statement reads costs a Keeper round trip under sequential reads
-    (docs/architecture/security.md), so the count of table reads is the lookup's cost."""
+    """On a replicated or shared table, every table a statement reads under sequential
+    reads costs a Keeper round trip (docs/architecture/security.md), so the count of
+    table reads is the lookup's cost."""
     sent: list[str] = []
 
     class _Recorder:

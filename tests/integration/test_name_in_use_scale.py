@@ -31,6 +31,11 @@ GRANULE = 8192  # index_granularity of the three tables and of their projections
 # an empty key set. An empty range reads at most one granule of other rows, a range
 # holding rows at most two.
 RANGES = {"sso_links": 2, "sql_access": 2, "erasure_requests": 4}
+PROJECTIONS = {
+    "sso_links": "by_namespace",
+    "sql_access": "by_namespace",
+    "erasure_requests": "by_scope",
+}
 
 # The test org's rows name other namespaces, so the fresh name's ranges hold none of
 # them but its namespace_list range, which lists only other names.
@@ -142,4 +147,5 @@ async def test_a_lookup_reads_no_more_of_other_tenants_rows_than_its_boundary_gr
         )
         bound += ranges * int(parts["n"]) * GRANULE
     assert after - before <= bound, (before, after, bound)
-    assert f"{db}.erasure_requests.by_scope" in projections
+    read = {f"{db}.{t}.{p}" for t, p in PROJECTIONS.items()}
+    assert read <= set(projections), projections

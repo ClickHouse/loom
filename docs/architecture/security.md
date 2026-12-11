@@ -1336,14 +1336,15 @@ with a reason (`tests/unit/test_in_use_coverage.py`), which a new table cannot s
 namespace can hold such rows without a registry row when auto-registration failed or was
 off, for data older than it, and for a grant made before the first write. The ClickHouse
 read is one statement with a branch per table (`server/identity/store/namespace_census.py`,
-`in_use`). A branch stops at the first row, so a fresh name reads each table to the end of
-the name's range, or of the org's for the few tables keyed by org alone, and never another
-org's rows. `sso_links`, `sql_access` and `erasure_requests` are not sorted by the name:
-their branches list the name's keys from a projection sorted by it, then read those keys
-through the table's own key. The statement is read under the name's claim and the account's
-(`account_change`, which `namespace.register` and `namespace.restore` hold too) with
-sequential consistency, which costs one Keeper round trip per table read; when it cannot be
-read the sign-up fails and nothing is provisioned. The personal-namespace auto-claim passes
+`in_use`). A branch stops at its first row; a fresh name matches none, so each branch reads
+to the end of the name's range, or of the org's for the few tables keyed by org alone, and
+never another org's rows. `sso_links`, `sql_access` and `erasure_requests` are not sorted by
+the name: their branches list the name's keys from a projection sorted by it, then read
+those keys through the table's own key. The statement is read under the name's claim and the
+account's (`account_change`, which `namespace.register` and `namespace.restore` hold too)
+with sequential consistency, which costs one Keeper round trip per table read on a
+replicated or shared table and nothing on a plain MergeTree table; when it cannot be read
+the sign-up fails and nothing is provisioned. The personal-namespace auto-claim passes
 over a name in use to its fallback name, a workload trust's exchange refuses an agent name
 in use, and a first write's auto-registration names no owner on a name in use (rows a read
 or a run leaves aside, `namespace_autoregister.READ_TRACES`, which a fresh

@@ -139,8 +139,8 @@ async def in_use(
     One statement, each branch stopping at one row. A fresh name matches nothing, so
     each branch reads to the end of its range: the name's (org, namespace) range, or the
     org's rows for the few tables keyed by org alone (listed in the sort-key test), and
-    never another org's. Under `sequential_reads` each table read costs a Keeper round
-    trip, and three state tables are read twice."""
+    never another org's. On a replicated or shared table, each table read under
+    `sequential_reads` costs a Keeper round trip, and three state tables are read twice."""
     ch = ch or _default_client()
     branches = [f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in STATE_TABLES.items()]
     # The table names come from the erasure registry (census.namespace_tables), never
