@@ -310,11 +310,11 @@ Without it, the new pods stop at their preflight:
    Deploy the new image. The first container to boot applies the migrations; the others
    wait for it and then find nothing pending.
 
-4. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending` before
-   routing traffic to it. The [zero-downtime pair](./deployment.md#zero-downtime-pair)
-   does steps 2 to 4 for you except the by-hand actions in steps 2 and 3 that apply to your
-   deployment, which you do before `./redeploy.sh`. Its preflight runs only the
-   strict dry run, and it swaps only after the new colour is ready.
+4. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending` before routing
+   traffic to it. The [zero-downtime pair](./deployment.md#zero-downtime-pair) does steps 2
+   to 4 for you except the by-hand actions in steps 2 and 3 that apply to your deployment,
+   which you do before `./redeploy.sh`. Its preflight runs only the strict dry run, and it
+   swaps only after the new colour is ready.
 
    Across a [memory writer fence cutover](#memory-writer-fence-cutover) the old colour may
    not serve while the new one starts, so nothing serves until the new colour is ready.
@@ -327,15 +327,15 @@ Without it, the new pods stop at their preflight:
      docker compose -p loom-<idle> --env-file .env -f dev/docker-compose.colour.yml build
    ```
 
-   Then, as the cutover's steps 1 and 2, stop `loom-proxy` and both colours' web and
-   workers containers (`docker stop -t 75`), finish its steps 3 and 4, and run
-   `./redeploy.sh --target-commit <full sha>` as its step 5. Its build reuses the image
-   just built, so the pause lasts the cutover's steps and the new colour's boot. With
-   `:7777` free its preflight passes the port check, and it starts only the new colour,
-   waits for it to be ready, then starts the proxy and points it at that colour, which
-   resumes ingress. Resume scheduled jobs and maintenance commands once it exits 0. If it
-   exits non-zero, nothing serves: keep the old colour stopped, fix the cause and run it
-   again (`--rollback` does not apply, as the proxy is stopped).
+   Then, as the cutover's steps 1 and 2, stop `loom-proxy` and both colours' web and workers
+   containers (`docker stop -t 75`), finish its steps 3 and 4, and run
+   `./redeploy.sh --target-commit <full sha>` as its step 5. Its build reuses the image just
+   built, so the pause lasts the cutover's steps and the new colour's boot. With `:7777`
+   free its preflight passes the port check, and it starts only the new colour, waits for it
+   to be ready, then starts the proxy and points it at that colour, which resumes ingress.
+   Resume scheduled jobs and maintenance commands once it exits 0. If it exits non-zero,
+   keep the old colour stopped and do not run `--rollback`, which starts it; stop
+   `loom-proxy` if it is running, fix the cause and run it again.
 
 5. Run the release's backfills, if any ([maintenance](./maintenance.md#backfills-and-repairs)).
    Where `LOOM_CH_USER` cannot manage access entities, also run
