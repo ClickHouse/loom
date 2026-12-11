@@ -1163,7 +1163,7 @@
         "code_embed_recovery_full_scan_seconds": {
           "default": 1800,
           "type": "integer",
-          "description": "The pending scan reads above a version watermark; once per this many seconds it scans from version 0 to catch late rows. 0 = always from 0."
+          "description": "The pending scan reads above a version watermark; once per this many seconds it scans from version 0 to catch late rows. 0 = always from 0. Also how long an org whose credentials the provider refused waits before it is asked again (its default when this is 0)."
         },
         "code_embed_recovery_idle_interval_seconds": {
           "default": 120,

@@ -168,7 +168,7 @@ def test_a_refused_orgs_repositories_wait_and_its_release_scans_from_zero(
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: object())
     monkeypatch.setattr(w, "_unpublished", set())
     monkeypatch.setattr(w, "_watermark", {})
-    monkeypatch.setattr(w, "_key_refused", {})
+    monkeypatch.setattr(w, "_key_refused_since", {})
     # a full scan ran at the second pass, so none is due again before the release
     monkeypatch.setattr(w, "_full_scan_at", clock.t + 60)
     monkeypatch.setattr(w, "time", clock)
@@ -219,4 +219,38 @@ def test_a_refused_org_still_lands_its_copied_vectors(monkeypatch) -> None:
         )
     )
     assert sorted(r["content_hash"] for r in repo.written) == ["h1", "h2"]
+    assert emb.calls == {"acme": 1} and result.credentials_refused == 2
+
+
+def test_a_refusal_after_a_vector_in_the_batch_is_the_texts_failure() -> None:
+    """A proxy can answer 403 to one text's content: the credentials worked for the
+    text before it, so that text is charged, not the org parked."""
+
+    class _BlocksOne:
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            if len(texts) > 1:
+                raise _status(500)  # the batch: per text after it
+            if "blocked" in texts[0]:
+                raise _status(403)
+            return [[0.5, 0.5]]
+
+    vectors, failures = asyncio.run(w._vectors_for(_BlocksOne(), ["def f()", "blocked", "def g()"]))
+    assert sorted(vectors) == [0, 2] and failures == {1: "HTTP 403 invalid_api_key"}
+
+
+def test_an_org_refused_on_chunks_sends_nothing_for_its_summaries() -> None:
+    emb, result = _RefusesOrg("acme", 403), w.CodeEmbedRecoveryResult()
+    for table in ("code_chunks", "code_summaries"):
+        asyncio.run(
+            w._embed_rows(
+                _Repo(),
+                table,
+                [_stub("acme", 0)],
+                emb,
+                text_of=lambda r: str(r["context_text"]),
+                max_attempts=5,
+                result=result,
+                refused=[],
+            )
+        )
     assert emb.calls == {"acme": 1} and result.credentials_refused == 2

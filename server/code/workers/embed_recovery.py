@@ -69,9 +69,10 @@ _full_scan_at: float = 0.0
 # counts and coverage rows were last republished.
 _unpublished: set[tuple[str, str]] = set()
 # The orgs whose embed calls the provider refused, and when: their repositories are left
-# out of the scans for `_key_refused_wait_s()`, so their stubs, which stay where the
-# version-ordered scan reads first, do not fill the page of every pass meanwhile.
-_key_refused: dict[str, float] = {}
+# out of the scans until the first refusal's wait (`_key_refused_wait_s()`) is over, so
+# their stubs, which stay where the version-ordered scan reads first, do not fill the
+# page of every pass meanwhile.
+_key_refused_since: dict[str, float] = {}
 
 
 def _key_refused_wait_s() -> int:
@@ -85,14 +86,15 @@ def _key_refused_wait_s() -> int:
 
 
 def _release_key_refused() -> tuple[set[str], bool]:
-    """The refused orgs still waiting, and whether one was released this pass: its wait
-    is over and it is asked again, from version 0, since the watermark has moved past
-    its stubs."""
-    now = time.monotonic()
-    released = [org for org, at in _key_refused.items() if now - at >= _key_refused_wait_s()]
-    for org in released:
-        del _key_refused[org]
-    return set(_key_refused), bool(released)
+    """The refused orgs still waiting, and whether they were released this pass: once
+    the first refusal's wait is over, all of them are asked again together, in one scan
+    from version 0, since the watermark has moved past their stubs."""
+    if _key_refused_since and (
+        time.monotonic() - min(_key_refused_since.values()) >= _key_refused_wait_s()
+    ):
+        _key_refused_since.clear()
+        return set(), True
+    return set(_key_refused_since), False
 
 
 def _full_scan_due(*, now: float | None = None) -> bool:
@@ -121,7 +123,7 @@ class CodeEmbedRecoveryResult:
     # Stubs left as they are: the provider refused the credentials of their org's call.
     credentials_refused: int = 0
     # The orgs whose calls the provider refused this pass, with the refusal's status and
-    # error code: not asked again in it, and left out of the next scans (`_key_refused`).
+    # error code: not asked again in it, and left out of the next scans (`_key_refused_since`).
     key_refused: dict[str, str] = field(default_factory=dict)
     # Vectors copied from the namespace's `embed_reuse_from` instead of embedded.
     reused: int = 0
@@ -211,7 +213,7 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
             result.chunks_embedded += embedded
         else:
             result.summaries_embedded += embedded
-    _key_refused.update(dict.fromkeys(result.key_refused, time.monotonic()))
+    _key_refused_since.update(dict.fromkeys(result.key_refused, time.monotonic()))
     if result.full_scan:
         await _note_behind(repo, set(repos) - _unpublished, result)
     await _republish(repo, set(repos), embedder, max_attempts, result, refused)
@@ -383,9 +385,8 @@ async def _vectors_for(
     refused call or an unread switch (`customer.HOLDS`) is not a text's failure
     and propagates, nor is a provider's refusal of the credentials
     (`CredentialsRefused`): charging every row an attempt for it would mark them all
-    failed before an operator fixes the key. A refusal midway through the per-text
-    fallback drops the vectors already made for the batch; they are asked for again
-    once the org's wait (`_key_refused_wait_s`) is over."""
+    failed before an operator fixes the key. In the per-text fallback, a refusal after
+    a text of the batch got a vector is that text's failure."""
     from server.clients._http_errors import refused_credentials
 
     failures: dict[int, str] = {i: EMPTY_TEXT for i, t in enumerate(texts) if not t.strip()}
@@ -413,9 +414,10 @@ async def _vectors_for(
         except customer.HOLDS:
             raise
         except Exception as e:  # noqa: BLE001 — one failing chunk must not fail its group
-            if refused := refused_credentials(e):
+            # After a vector this batch the credentials work: the refusal is the text's.
+            if (refused := refused_credentials(e)) and not vectors:
                 raise CredentialsRefused(refused) from None
-            failures[i] = str(e)[:300]
+            failures[i] = refused or str(e)[:300]  # a refusal: no key text
     return vectors, failures
 
 

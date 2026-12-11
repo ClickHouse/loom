@@ -1202,7 +1202,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             # Its rows stay as they are, so the next page would be the same one.
             print(
                 f"  the embedding provider refused the credentials "
-                f"({', '.join(sorted(set(result.key_refused.values())))}) — "
+                f"({result.key_refused.get(org, '')}) — "
                 "stopping; fix the key and re-run",
                 file=sys.stderr,
             )
