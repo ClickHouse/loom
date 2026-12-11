@@ -1384,10 +1384,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "stewardship.assign": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "stewardship.get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "stewardship.list": (

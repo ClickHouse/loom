@@ -750,6 +750,12 @@ the answer's `coverage` names failed or lost parts, the original file holds cont
 review does not cover. An answer with no `content_sha256` has nothing to send, and the
 document takes no review until it is written again.
 
+When a document's text is stored again after its review and still has the reviewed
+hash, the review stays as it is and the item carries `rewritten_since_review: true`;
+the Stewardship tab marks it **Text stored again since the review**, with a link to the
+document. The next review clears the mark
+([what sets it](../../architecture/stewardship.md#text-stored-again-since-the-review)).
+
 `result` is one of:
 
 | `result`               | Records                                           | Also                                         |

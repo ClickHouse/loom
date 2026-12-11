@@ -229,7 +229,10 @@ it. See [source link and source date](knowledge.md#source-link-and-source-date).
 In the Library, **Stewardship…** in a document's row menu shows who answers for the
 document: its steward, its review interval and its review's state to every reader, and
 to a namespace admin the fields that name or change them. A review is recorded from the
-Review queue. See [stewardship](memory/history-and-provenance.md#stewardship).
+Review queue. A document whose text was stored again after its review, with the same
+content hash, carries the mark **Text stored again since the review** beside its state,
+here and on the Review queue's Stewardship tab, with a link that opens the document; the
+state's own label stays. See [stewardship](memory/history-and-provenance.md#stewardship).
 
 In the Library, a document's preview has **Schema check**: whether the tables and
 columns the document names still exist in the registered source it is checked against.

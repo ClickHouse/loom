@@ -236,6 +236,7 @@ def test_the_journal_files() -> None:
         "187_name_lookup_projections.sql",
         "188_namespace_review_policy.sql",
         "189_knowledge_suite_documents.sql",
+        "190_stewardship_target_revision.sql",
     ]
 
 
