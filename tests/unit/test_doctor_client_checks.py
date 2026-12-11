@@ -433,6 +433,34 @@ def test_a_loom_at_loom_install_is_told_to_reinstall(tmp_path: Path, ids: list[s
     )
 
 
+def test_the_project_settings_decide_whether_the_plugin_loads(tmp_path: Path) -> None:
+    """Claude Code applies the user's enabledPlugins, then the project's
+    settings.json, then its settings.local.json."""
+    home, project = tmp_path / "home", tmp_path / "repo"
+    record = home / ".claude" / "plugins" / "installed_plugins.json"
+    record.parent.mkdir(parents=True)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
+    off, on = ({"enabledPlugins": {"clickhouse-loom@loom": v}} for v in (False, True))
+    (home / ".claude" / "settings.json").write_text(json.dumps(off))
+    (project / ".claude").mkdir(parents=True)
+
+    def grade() -> str:
+        checks = dc.claude_code_checks(home, "https://loom.test", project=project)
+        return _grades(checks)["client:claude-code:plugin"]
+
+    assert grade() == "WARN"  # disabled for the user, nothing in the project
+    (project / ".claude" / "settings.json").write_text(json.dumps(on))
+    assert grade() == "PASS"
+    (project / ".claude" / "settings.local.json").write_text(json.dumps(off))
+    assert grade() == "WARN"
+    # another directory does not see this project's settings
+    assert (
+        _grades(dc.claude_code_checks(home, "https://loom.test"))["client:claude-code:plugin"]
+        == "WARN"
+    )
+
+
 def test_codex_wiring_is_read_from_config_toml_and_the_plugin_cache(tmp_path: Path) -> None:
     (tmp_path / ".codex").mkdir()
     (tmp_path / ".codex" / "config.toml").write_text(
