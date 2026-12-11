@@ -383,11 +383,17 @@ def _stem_verb_head(word: str) -> str:
     """Reduce a verb head-word to its base form: irregular lookup, then Snowball."""
     if not word or len(word) < 2:
         return word
-    if word in _IRREGULAR_VERB_LEMMAS:
-        word = _IRREGULAR_VERB_LEMMAS[word]
-    if _PORTER_STEMMER is None:
-        return word
-    return str(_PORTER_STEMMER.stemWord(word))
+    # Snowball can land on an irregular key ("founded" -> "found" -> "find"),
+    # so run to a fixed point. That keeps stemming idempotent when a verb
+    # is canonicalized once at extraction and again at write time.
+    for _ in range(4):
+        stemmed = _IRREGULAR_VERB_LEMMAS.get(word, word)
+        if _PORTER_STEMMER is not None:
+            stemmed = str(_PORTER_STEMMER.stemWord(stemmed))
+        if stemmed == word:
+            return stemmed
+        word = stemmed
+    return word
 
 
 _AUX_VERBS = frozenset(

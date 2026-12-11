@@ -76,6 +76,16 @@ def test_a_relation_in_any_script_keeps_its_letters(verb, stored):
     assert canonical_relation(canonicalize_verb(canonicalize_verb(verb))).verb == stored
 
 
+def test_a_double_stemmed_verb_lands_on_the_point_write_form():
+    from server.memory.api.models_crud import _relation_verb
+    from server.memory.domain.graph_quality import canonical_relation
+    from server.memory.domain.search_text import canonicalize_verb
+
+    stored = _relation_verb("founded by")
+    assert stored == "find_by"
+    assert canonical_relation(canonicalize_verb(canonicalize_verb("founded by"))).verb == stored
+
+
 @pytest.mark.parametrize(
     ("verb", "says"),
     [
