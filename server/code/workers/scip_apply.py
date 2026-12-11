@@ -176,7 +176,7 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
     holds_to = None
     async with contextlib.AsyncExitStack() as stack:
         if tier == "go":
-            await _mark_unlisted(repo, org, ns, delta)
+            seen = await _mark_unlisted(repo, org, ns, delta)
             try:
                 await stack.enter_async_context(go_rows_fence([(org, ns)]))
             except (FenceUnavailableError, LeaseUnavailable) as e:
@@ -185,7 +185,7 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
             holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
             # each Go row inserted before the fence was taken has landed or can no longer
             # land (`go_rows_fence`), so this read sees every one the first missed
-            await _mark_unlisted(repo, org, ns, delta)
+            await _mark_unlisted(repo, org, ns, delta, seen=seen)
         await repo.upsert_scip_batch(
             org,
             ns,
@@ -211,7 +211,9 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
     return True
 
 
-async def _mark_unlisted(repo: CodeRepo, org: str, ns: str, delta: ScipDelta) -> None:
+async def _mark_unlisted(
+    repo: CodeRepo, org: str, ns: str, delta: ScipDelta, *, seen: frozenset[str] = frozenset()
+) -> frozenset[str]:
     """The Go producer uploads a batch per module it builds (`run_go_monorepo_delta.sh`),
     so the watermark a batch moves vouches only for the files it lists. Before it moves,
     mark stale, at the batch's commit, each Go file with compiler rows that the batch does
@@ -219,7 +221,9 @@ async def _mark_unlisted(repo: CodeRepo, org: str, ns: str, delta: ScipDelta) ->
     producer could not build, or of one whose batch has not applied yet. A delta that
     applies the file ends the mark, and a mark in force stands. The reads see what the
     batches before this one wrote, or they would mark the files those applied. A file an
-    earlier batch applied that the fast tier wrote again since is marked too."""
+    earlier batch applied that the fast tier wrote again since is marked too. Returns the
+    paths read; a second read passes them as `seen` and looks only at the others, the
+    rows that landed between the two."""
     from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.domain.index.state import SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
@@ -227,13 +231,14 @@ async def _mark_unlisted(repo: CodeRepo, org: str, ns: str, delta: ScipDelta) ->
     listed = {f.path for f in delta.files} | {*delta.deleted_files, *delta.skipped_files}
     with own_write_reads():
         written = await repo.paths_written_after(org, ns, watermark_key_for("go"), SUFFIXES["go"])
-        unlisted = [p for p in written if p not in listed]
+        unlisted = [p for p in written if p not in listed and p not in seen]
         to_mark = await repo.scip_covered_paths(org, ns, unlisted)
         if to_mark:
             to_mark -= await repo.scip_stale_marks(org, ns, "go")
     if to_mark:
         marks = {f"{SCIP_STALE_PREFIX}go:{p}": delta.commit for p in sorted(to_mark)}
         await repo.set_states(org, ns, marks)
+    return frozenset(written)
 
 
 def _fixed_str(v: object) -> str:

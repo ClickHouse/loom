@@ -50,6 +50,7 @@ class _Uploads:
         self.stamps: list[datetime | None] = []  # each watermark's `updated_at`
         self.statuses: list[str] = []
         self.late: list[str] = []  # rows that landed after the first read
+        self.covered_reads: list[tuple[list[str], bool]] = []  # paths asked, in a fence
         self.producers: list[str] = []  # each batch's, when they differ
         self.fences: list[list[tuple[str, str]]] = []  # each Go-rows fence taken
         self.fenced = False  # one is held now
@@ -99,6 +100,7 @@ class _Uploads:
         return [p for p in written if p.lower().endswith(suffixes)]
 
     async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        self.covered_reads.append((list(paths), self.fenced))
         return set(paths) & self.rows
 
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
@@ -238,10 +240,12 @@ async def test_a_go_batch_marks_in_its_fence_a_row_that_landed_after_its_first_r
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The first read runs outside the fence, so a Go row can land after it; the read in
-    the fence sees it, whenever it was stamped, and the watermark moves only after it."""
+    the fence sees it, whenever it was stamped, and the watermark moves only after it. In
+    the fence only the rows the first read did not return are looked at."""
     repo = _Uploads([_module_b()], rows={"a/x.go", "a/late.go"}, written=["a/x.go"])
     repo.late = ["a/late.go"]
     assert not (await _run(monkeypatch, repo)).errors
+    assert repo.covered_reads == [(["a/x.go"], False), (["a/late.go"], True)]
     assert repo.writes == [
         ("marks", {"scip_stale:go:a/x.go": C}),
         ("marks", {"scip_stale:go:a/late.go": C}),
