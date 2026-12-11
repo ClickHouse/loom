@@ -51,7 +51,8 @@ when the deployment indexes more than one repository.
 
 - **An embedder.** Chunks are embedded with the server's `LOOM_EMBEDDING_MODEL`.
   `loom code backfill --embed` refuses the fake embedder unless you pass
-  `--allow-fake-embedder` (development only).
+  `--allow-fake-embedder` (development only), and exits 2 before indexing when the
+  provider refuses the credentials (HTTP 401 or 403).
 - **Writable git mirrors.** The workers run as uid 999 and fetch into the bare clones
   under `var/code_repos` (bind-mounted into the containers). The host operator shares
   that directory with them through a group, gid 999 here. Prepare it once.

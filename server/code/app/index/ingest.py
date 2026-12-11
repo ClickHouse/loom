@@ -72,6 +72,14 @@ logger = logging.getLogger("loom.code_index.ingest")
 _EMBED_BATCH = 100
 
 
+def credentials_refused(exc: BaseException) -> bool:
+    """The embedding provider refused the deployment's credentials (HTTP 401 or 403):
+    every text gets the same answer until an operator fixes the key."""
+    import httpx
+
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403)
+
+
 async def _embed_texts(texts: list[str], embedder: Any) -> EmbedResult:
     """Batch embed with per-text fallback so one poison text can't fail the
     batch (embedding_worker convention)."""
@@ -94,6 +102,13 @@ async def _embed_texts(texts: list[str], embedder: Any) -> EmbedResult:
             except customer.HOLDS:
                 raise  # the org's model calls are held: the repository waits
             except Exception as e:  # noqa: BLE001 — provider errors degrade to stubs
+                if credentials_refused(e):
+                    # Asking again per text would be refused the same way.
+                    logger.warning("code ingest: embedding credentials refused (%s), stubs", e)
+                    result.failures.update(
+                        dict.fromkeys(range(start, start + len(batch)), str(e)[:300])
+                    )
+                    continue
                 logger.warning("code ingest: embed_many failed (%s), per-text fallback", e)
         if vecs is not None:
             for i, v in enumerate(vecs):

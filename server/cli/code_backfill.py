@@ -77,6 +77,20 @@ def _cursor_batches(paths: list[str], start: int = 0, *, size: int) -> list[tupl
     return [(a, paths[a:b]) for a, b in itertools.pairwise(sorted(c for c in cuts if c >= start))]
 
 
+async def _credentials_refused(embedder: Any) -> str:
+    """One embedding call before the run: the provider's refusal of the credentials
+    (its first line), or '' when it answered or failed for any other reason, which the
+    run's own per-batch handling covers."""
+    from server.code.app.index.ingest import credentials_refused
+
+    try:
+        await embedder.embed("loom code backfill: credential check")
+    except Exception as e:  # noqa: BLE001 — only a refused credential stops the run here
+        if credentials_refused(e):
+            return str(e).splitlines()[0][:200]
+    return ""
+
+
 def index_counters() -> dict[str, int]:
     return {"files": 0, "chunks": 0, "symbols": 0, "edges": 0, "errors": 0}
 
@@ -460,6 +474,14 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
                 f"refusing to backfill with the fallback embedder {embedder.model_name!r}: "
                 "the vectors would be unusable. Set OPENAI_API_KEY (or a local model) "
                 "or pass --allow-fake-embedder for a dev run.",
+                file=sys.stderr,
+            )
+            return 2
+        if refused := await _credentials_refused(embedder):
+            print(
+                f"the embedding provider refused the credentials for {embedder.model_name!r} "
+                f"({refused}): every chunk would be stored as a stub. Fix the key, or run "
+                "without --embed and fill the stubs with --phase embed after.",
                 file=sys.stderr,
             )
             return 2
