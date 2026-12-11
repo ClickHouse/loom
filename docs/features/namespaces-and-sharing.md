@@ -1364,7 +1364,8 @@ as affected the agents whose rows extraction wrote, the only writes an accepted 
 reaches. The graph reads behind the drafts count a row as the facts reads do: while it
 holds the value that gave its triples and types, its status is live, it has not expired,
 and it is not `high`; a row whose validity has ended still counts for its types, not for
-its triples. Once a namespace accepts any verb, extraction answers
+its triples. Each graph read stops at 5,000,000 rows read, and a namespace past it has its
+section named in `skipped`. Once a namespace accepts any verb, extraction answers
 its writers with an `ontology_warnings` entry for each verb it uses that is not
 accepted. The built-in assistant's `namespace.tune` call drafts no ontology entries; the
 tune card shows them with Accept and Reject.
@@ -1394,12 +1395,16 @@ tune card shows them with Accept and Reject.
   entry spells with other case or separators (`Billing Service` for `billing_service`).
   `user`, the name every first-person form is stored as, does not count as a sampled
   entity there. A definition that names a sampled entity, in any case and with any
-  separators between its words, is dropped, and one that does not is cut to 160
-  characters, so accepting a draft stores no memory text in the ontology. An accepted
-  definition goes into every extraction prompt as written. A dropped definition is
+  separators between its words (a name in a script written without spaces, such as
+  Chinese, counts anywhere in it), is dropped, and one that does not is cut to 160
+  characters, so accepting a type draft stores no memory text in the ontology; a verb
+  draft names a relation as the namespace's triples store it. An accepted definition goes
+  into extraction prompts as written while the type is among the first 20 accepted by
+  name (a coding session's prompt has none). A dropped definition is
   written by registering the name again with a `description` through the API; the
-  dashboard does not edit descriptions. A caller who is not an admin, or whose access or
-  copy of the extraction policy could not be read, a `min_rows` above 12 (a type lists at
+  dashboard does not edit descriptions. Reads made LLM-free (`LOOM_READS_LLM_FREE`), a
+  caller who is not an admin, or whose access or copy of the extraction policy could not
+  be read, a `min_rows` above 12 (a type lists at
   most 12 members), an over-cap namespace or a spend that could not be read, a customer
   policy that refuses the model, a reply that stopped early or did not parse, a reply
   none of whose types is kept, and a call past the timeout each draft nothing and are

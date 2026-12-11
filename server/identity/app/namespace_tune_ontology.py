@@ -9,7 +9,8 @@ that no accepted type labels, each with the relations it takes part in. A drafte
 no entry of the namespace holds at any status, a verb compared in every form a write
 stores it in, so a name an admin rejected is not drafted again. A type's name is no
 sampled entity, its members are names from the sample and its definition names none of
-them, so accepting a draft stores no memory text in `loom.namespace_ontology`.
+them, so accepting a type draft stores no memory text in `loom.namespace_ontology`. A verb
+draft names a relation as the namespace's triples already store it.
 
 A draft is applied with `namespace.register_ontology` (status `accepted`) and declined
 with the same op (status `tombstoned`), both an admin's write. Nothing is stored until a
@@ -25,6 +26,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from server.core.llm_free import reads_llm_free
 from server.identity.api.models_namespace_catalog import NamespaceListOntologyInput
 from server.identity.api.models_namespace_tune import (
     NamespaceTuneOutput,
@@ -37,11 +39,11 @@ from server.identity.app.namespace_ontology import (
     handle_namespace_list_ontology,
 )
 from server.identity.app.namespace_tune import (
-    _NAME,
     MAX_CANDIDATES,
+    PLAIN_NAME,
     TuneRun,
-    _memories,
-    _proposal_id,
+    memories_phrase,
+    proposal_id,
 )
 from server.identity.store import namespace_tune as store
 from server.llm.traits import is_complete_stop
@@ -125,7 +127,7 @@ def _draft(
 ) -> TuneProposal:
     i = run.inp
     return TuneProposal(
-        id=_proposal_id("namespace.ontology", f"{kind}:{name}"),
+        id=proposal_id("namespace.ontology", f"{kind}:{name}"),
         target="namespace.ontology",
         scope=f"namespace {i.org}/{i.namespace}",
         current="",
@@ -210,7 +212,7 @@ async def _verb_drafts(run: TuneRun, taken: set[tuple[str, str]]) -> list[TunePr
             i.namespace,
             scope=run.scope,
             min_rows=i.min_rows,
-            name_pattern=_NAME.pattern,
+            name_pattern=PLAIN_NAME.pattern,
             per=i.sample_limit,
             limit=MAX_CANDIDATES,
         ),
@@ -220,13 +222,13 @@ async def _verb_drafts(run: TuneRun, taken: set[tuple[str, str]]) -> list[TunePr
     kept = [
         r
         for r in rows
-        if _NAME.fullmatch(str(r["relation"]))
+        if PLAIN_NAME.fullmatch(str(r["relation"]))
         and ("relation_verb", str(r["relation"])) not in taken
     ][: i.max_ontology_proposals]
     ids = [s for r in kept for s in r["sample_ids"]]
     who = await run.guarded(
         "ontology.verbs.samples",
-        lambda: store.row_identities(i.org, i.namespace, ids),
+        lambda: store.row_identities(i.org, i.namespace, ids, scope=run.scope),
         dict[str, tuple[str, str, str, str]](),
     )
     out: list[TuneProposal] = []
@@ -245,10 +247,10 @@ async def _verb_drafts(run: TuneRun, taken: set[tuple[str, str]]) -> list[TunePr
                 title=f"Accept the relation verb `{verb}`",
                 rationale=(
                     f"`{verb}` relates {int(r['triples'])} distinct pairs of entities across "
-                    f"{_memories(memories)}, and no ontology entry names it. `{verb}` is "
+                    f"{memories_phrase(memories)}, and no ontology entry names it. `{verb}` is "
                     "the stemmed form triples store it in. Once the namespace accepts an "
-                    "entity type, extraction is offered its accepted verbs as the relation "
-                    "words to prefer."
+                    "entity type, extraction is offered the first 20 of its accepted verbs "
+                    "as the relation words to prefer."
                 ),
                 evidence=TuneEvidence(supporting_count=memories, supporting=cited),
                 limits=(
@@ -275,6 +277,9 @@ async def _type_drafts(
     accepted: list[str],
 ) -> list[TuneProposal]:
     i = run.inp
+    if reads_llm_free():
+        run.skipped.append("ontology.entity_types: LOOM_READS_LLM_FREE makes reads LLM-free")
+        return []
     if out.extraction_policy is None:
         run.skipped.append(f"ontology.entity_types: {out.extraction_policy_unavailable}")
         return []
@@ -335,11 +340,20 @@ def _words(text: str) -> str:
     return " ".join(re.findall(r"[^\W_]+", text.lower()))
 
 
+# Scripts written without spaces between words, or that join particles to a noun (Thai,
+# Lao, Myanmar, Khmer, kana, Han, Hangul): a word boundary cannot be found in them.
+_UNSPACED = re.compile(
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf"
+    "\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]"
+)
+
+
 def _names_one(text: str, names: set[str]) -> bool:
     """Whether `text` holds one of `names` (each as its `_words`) as whole words, in any
-    case and with any separators between them."""
+    case and with any separators between them; a name in a script `_UNSPACED` covers
+    counts anywhere in the text."""
     words = f" {_words(text)} "
-    return any(f" {n} " in words for n in names if n)
+    return any(n in words if _UNSPACED.search(n) else f" {n} " in words for n in names if n)
 
 
 def _types_from_reply(
@@ -393,8 +407,8 @@ def _types_from_reply(
                 limits=(
                     "A model drafted the name, the definition and the grouping from the "
                     "entities' names and relations: read the members before accepting. "
-                    "Once accepted, the definition goes into every extraction prompt as "
-                    "written."
+                    "Once accepted, the definition goes into extraction prompts as written "
+                    "while the type is among the namespace's first 20 accepted types by name."
                     + (
                         ""
                         if definition

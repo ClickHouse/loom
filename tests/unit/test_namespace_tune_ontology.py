@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -25,7 +26,7 @@ from server.identity.app import namespace_tune_ontology as onto
 from server.observability.budget_shape import current_budget_shape
 from server.observability.genai import current_stage
 from server.settings import settings
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 SAMPLE = ["alice", "bob", "carol", "dave", "erin", "billing-api", "ledger", "search", "src/app.py"]
 
@@ -73,7 +74,7 @@ class World:
             self.reads.append("verbs")
             return self.verbs
 
-        async def identities(org: str, ns: str, ids: Any) -> Any:
+        async def identities(org: str, ns: str, ids: Any, **_: Any) -> Any:
             self.identity_reads.append(list(ids))
             return {i: ("bot", "-", "-", f"notes/{i.removeprefix('id-')}") for i in ids}
 
@@ -175,7 +176,7 @@ async def test_a_stated_verb_drafts_an_accept_and_a_reject(world: World) -> None
     (d,) = drafts
     args = {"org": "o", "namespace": "ns", "kind": "relation_verb", "name": "depend_on"}
     assert (d.target, d.proposed, d.current) == ("namespace.ontology", "depend_on", "")
-    assert d.id == tune._proposal_id("namespace.ontology", "relation_verb:depend_on")
+    assert d.id == tune.proposal_id("namespace.ontology", "relation_verb:depend_on")
     assert "the stemmed form triples store it in" in d.rationale
     assert (d.apply.op, d.apply.required_role) == ("namespace.register_ontology", "admin")
     assert d.apply.args == {**args, "description": "", "status": "accepted"}
@@ -261,6 +262,20 @@ async def test_entity_types_need_a_caller_who_reads_the_rules(world: World, why:
     drafts, out, run = await _drafts(policy=None, unavailable=why, draft_entity_types=True)
     assert drafts == [] and world.calls == [] and out.model_used is False
     assert world.typed_with is None and run.skipped == [f"ontology.entity_types: {why}"]
+
+
+@pytest.mark.asyncio
+async def test_an_llm_free_read_reads_no_sample_and_calls_no_model(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import llm_free
+
+    monkeypatch.setattr(settings, "reads_llm_free", True)
+    with llm_free.serving(SimpleNamespace(read_only=True)):
+        drafts, out, run = await _drafts(draft_entity_types=True)
+    assert drafts == [] and world.calls == [] and out.model_used is False
+    assert world.typed_with is None
+    assert run.skipped == ["ontology.entity_types: LOOM_READS_LLM_FREE makes reads LLM-free"]
 
 
 @pytest.mark.asyncio
@@ -379,7 +394,7 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
     assert call["data"]["registered"] == ["billing service", "owner", "service"]
     # The members a type needs are sent with the data.
     assert call["data"]["min_members"] == 5 and '"min_members"' in call["system"]
-    assert "goes into every extraction prompt as written" in person.limits
+    assert "among the namespace's first 20 accepted types by name" in person.limits
 
 
 @pytest.mark.asyncio
@@ -405,6 +420,28 @@ async def test_no_sampled_entity_reaches_a_name_or_a_definition(world: World) ->
         ("unit", ""),
         ("group", "y" * onto.DESCRIPTION_CHARS),
         ("squad", ""),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_name_in_a_script_without_spaces_blanks_a_definition_holding_it(
+    world: World,
+) -> None:
+    people = ["alice", "bob", "carol", "dave", "erin"]
+    world.sample = [*SAMPLE, "北京", "서울"]
+    world.reply = {
+        "types": [
+            {"name": "client", "definition": "总部位于北京的客户", "members": people},
+            {"name": "office", "definition": "서울에서 운영하는 사무실", "members": people},
+            # A name in a spaced script still counts only as whole words.
+            {"name": "store", "definition": "Keeps ledgers.", "members": people},
+        ]
+    }
+    drafts, _, _ = await _drafts(draft_entity_types=True)
+    assert [(d.proposed, d.apply.args["description"]) for d in drafts] == [
+        ("client", ""),
+        ("office", ""),
+        ("store", "Keeps ledgers."),
     ]
 
 
@@ -481,7 +518,7 @@ def _triple(
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_a_verb_counts_stated_triples_of_live_revisions_only() -> None:
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 
     rows = [_memory(n) for n in range(1, 7)] + [_memory(7, gone=True)]
     rows += [_memory(15, status="superseded"), _memory(16, high=True)]
@@ -504,7 +541,7 @@ async def test_a_verb_counts_stated_triples_of_live_revisions_only() -> None:
         "ns",
         scope=WHOLE_NAMESPACE,
         min_rows=5,
-        name_pattern=tune._NAME.pattern,
+        name_pattern=tune.PLAIN_NAME.pattern,
         per=2,
         limit=10,
         ch=ch,
@@ -514,9 +551,12 @@ async def test_a_verb_counts_stated_triples_of_live_revisions_only() -> None:
     ]
     (ids,) = [r["sample_ids"] for r in found]
     assert len(ids) == 2 and set(ids) <= {_id(n) for n in range(1, 6)}
-    who = await onto.store.row_identities("o", "ns", ids, ch=ch)
+    who = await onto.store.row_identities("o", "ns", ids, scope=WHOLE_NAMESPACE, ch=ch)
     assert {who[i][:3] for i in ids} == {("bot", "-", "-")}
-    assert await onto.store.row_identities("o", "ns", [], ch=ch) == {}
+    # A caller narrowed to another user's rows reads none of them.
+    other = ReadFilters(scope="own_user", user_id="someone-else", session_id=None)
+    assert await onto.store.row_identities("o", "ns", ids, scope=other, ch=ch) == {}
+    assert await onto.store.row_identities("o", "ns", [], scope=WHOLE_NAMESPACE, ch=ch) == {}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -598,3 +638,35 @@ async def test_a_profile_is_an_entitys_three_most_used_stated_relations() -> Non
         ("bob", "know", "object", 1),
         ("bob", "report_to", "subject", 1),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_each_graph_read_stops_at_its_row_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the row cap a graph read throws, so its section is named in `skipped`."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+    rows = [_memory(n) for n in range(1, 6)]
+    rows += [_triple(n, f"svc{n}", "depend_on", "db") for n in range(1, 6)]
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("entity_triple_rows"),
+        ddl("entity_type_rows"),
+        *rows,
+    )
+    reads = (
+        lambda: onto.store.relation_verbs(
+            "o", "ns", scope=WHOLE_NAMESPACE, min_rows=1, name_pattern=".*", per=1, limit=5, ch=ch
+        ),
+        lambda: onto.store.untyped_entities("o", "ns", ["service"], limit=5, ch=ch),
+        lambda: onto.store.relation_profiles("o", "ns", ["db"], ch=ch),
+    )
+    assert all([await read() for read in reads])
+    monkeypatch.setattr(onto.store, "_CAPPED", {**onto.store._CAPPED, "max_rows_to_read": 5})
+    for read in reads:
+        with pytest.raises(AssertionError, match="TOO_MANY_ROWS"):
+            await read()

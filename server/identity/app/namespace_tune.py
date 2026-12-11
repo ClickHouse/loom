@@ -9,7 +9,7 @@ relation verbs. Each proposal names one of them, its current value, the value it
 set, the rows that support it and the rows it must keep working for, the agents whose
 future memories it shapes, and the ordinary write that would apply it with the guard
 that write has. Nothing is applied, and every draft is built here from fixed templates:
-a tag or key prefix from the rows is used only when it is a plain name (`_NAME`), so
+a tag or key prefix from the rows is used only when it is a plain name (`PLAIN_NAME`), so
 stored text can never choose a target, an op or an argument other than the name it is.
 No model is called, except for the entity types an admin asks for
 (`server.identity.app.namespace_tune_ontology`, which also drafts the relation verbs).
@@ -75,7 +75,7 @@ log = logging.getLogger(__name__)
 # check it again with `fullmatch`, a second guard that does not rest on the SQL regex
 # engine's reading of it. A `<prefix>:` tag names where a row came from (`source:`,
 # `speaker:`, `agent:`), not what it is about, so it is never a topic.
-_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+PLAIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 # Agents named as affected, most rows first; `affected_agents_total` counts them all.
 MAX_AFFECTED_AGENTS = 20  # not a setting: bounds one response
 # Key prefixes and tags a drafted guide lists, each.
@@ -149,7 +149,7 @@ _HISTORICAL_EXTRACTION = (
 )
 
 
-def _memories(n: int) -> str:
+def memories_phrase(n: int) -> str:
     return f"{n} {'memory' if n == 1 else 'memories'}"
 
 
@@ -158,7 +158,7 @@ def _named(findings: list[Any]) -> str:
     return ", ".join(f"{_FINDING_WORDS[f.code]} ({f.code})" for f in findings)
 
 
-def _proposal_id(target: str, proposed: str) -> str:
+def proposal_id(target: str, proposed: str) -> str:
     return hashlib.sha256(f"{target}\n{proposed}".encode()).hexdigest()[:16]
 
 
@@ -322,9 +322,9 @@ async def _extraction_proposal(
         return None
     rule_text = "\n".join(f"- {_FINDING_RULES[f.code]}" for f in drafted)
     counts = "; ".join(
-        f"{_FINDING_WORDS[f.code]}: {f.count} of {_memories(f.population)}"
+        f"{_FINDING_WORDS[f.code]}: {f.count} of {memories_phrase(f.population)}"
         if f.population is not None
-        else f"{_FINDING_WORDS[f.code]}: {_memories(f.count)}"
+        else f"{_FINDING_WORDS[f.code]}: {memories_phrase(f.count)}"
         for f in drafted
     )
     extraction_rows = int(writers[0]["total_rows"])
@@ -333,7 +333,7 @@ async def _extraction_proposal(
     supporting = _round_robin([by_finding[f.code] for f in drafted], i.sample_limit)
     from_it = len({_ref(e) for f in drafted for e in by_finding[f.code]})
     return TuneProposal(
-        id=_proposal_id("extraction_instructions.request", rule_text),
+        id=proposal_id("extraction_instructions.request", rule_text),
         target="extraction_instructions.request",
         scope=(
             f"each request that extracts memories from messages into {i.org}/{i.namespace} "
@@ -405,7 +405,7 @@ async def _category_proposals(
     for tag, rows in tags:
         if len(chosen) >= i.max_category_proposals:
             break
-        if rows < i.min_rows or not _NAME.fullmatch(tag) or tag.lower() in registered:
+        if rows < i.min_rows or not PLAIN_NAME.fullmatch(tag) or tag.lower() in registered:
             continue
         registered.add(tag.lower())
         chosen.append((tag, rows))
@@ -428,7 +428,7 @@ async def _category_proposals(
     spellings: dict[str, list[tuple[str, int]]] = {}
     for r in found:
         # The second guard: only a plain name reaches the draft's text.
-        if _NAME.fullmatch(str(r["tag"])):
+        if PLAIN_NAME.fullmatch(str(r["tag"])):
             spellings.setdefault(str(r["tag"]).lower(), []).append((str(r["tag"]), int(r["rows"])))
     for tag, rows in chosen:
         supporting, filed = (
@@ -441,7 +441,7 @@ async def _category_proposals(
         description = f"Memories tagged `{tag}`."
         out.append(
             TuneProposal(
-                id=_proposal_id("namespace.category", tag),
+                id=proposal_id("namespace.category", tag),
                 target="namespace.category",
                 scope=f"namespace {i.org}/{i.namespace}",
                 title=f"Register a category for the tag `{tag}`",
@@ -518,7 +518,7 @@ def _offer_limits(tag: str, names: list[str]) -> str:
     # A category name is stored unchecked: only a plain one is quoted.
     named = (
         f"`{pushed}`"
-        if _NAME.fullmatch(pushed)
+        if PLAIN_NAME.fullmatch(pushed)
         else f"the category at position {OFFERED_CATEGORIES} by name"
     )
     return (
@@ -531,7 +531,7 @@ def _spelling_limits(tag: str, spellings: list[tuple[str, int]]) -> str:
     """The draft's limits, naming any other spelling of its tag, which new rows filed
     under the category's exact name would stay apart from."""
     text = "A tag used for two meanings would need two categories, not one."
-    others = [f"`{t}` ({_memories(n)})" for t, n in spellings if t != tag]
+    others = [f"`{t}` ({memories_phrase(n)})" for t, n in spellings if t != tag]
     if others:
         text += (
             f" Also tagged {', '.join(others)}: extraction tags new memories with the "
@@ -583,7 +583,7 @@ def _guide_proposal(
 ) -> TuneProposal | None:
     """A guide naming the key layout and tags, or the prefixes the guide leaves out."""
     i = run.inp
-    named = [(p, n) for p, n in prefixes if _NAME.fullmatch(p) and n >= i.min_rows]
+    named = [(p, n) for p, n in prefixes if PLAIN_NAME.fullmatch(p) and n >= i.min_rows]
     revision = guide.revision
     content = guide.content if guide.found else ""
     if content:
@@ -615,14 +615,14 @@ def _guide_proposal(
         if not listed:
             return None
         listed_tags = _most_used(
-            [(t, n) for t, n in tags if _NAME.fullmatch(t) and n >= i.min_rows]
+            [(t, n) for t, n in tags if PLAIN_NAME.fullmatch(t) and n >= i.min_rows]
         )
         body = "\n".join(_guide_lines(listed, listed_tags))
         proposed = f"# {i.namespace}\n\n{body}\n"
         title = "Write a guide from the key layout and tags"
         why = "the namespace has no guide"
     return TuneProposal(
-        id=_proposal_id("namespace.guide", proposed),
+        id=proposal_id("namespace.guide", proposed),
         target="namespace.guide",
         scope=f"namespace {i.org}/{i.namespace}",
         title=title,
@@ -690,7 +690,7 @@ async def guide_and_category_drafts(
             i.namespace,
             scope=run.scope,
             min_rows=i.min_rows,
-            name_pattern=_NAME.pattern,
+            name_pattern=PLAIN_NAME.pattern,
             limit=MAX_CANDIDATES,
         ),
         None,
@@ -717,7 +717,7 @@ async def guide_and_category_drafts(
             i.namespace,
             scope=run.scope,
             min_rows=i.min_rows,
-            name_pattern=_NAME.pattern,
+            name_pattern=PLAIN_NAME.pattern,
             limit=MAX_CANDIDATES,
         ),
         None,
@@ -812,7 +812,7 @@ async def _tune(input: NamespaceTuneInput, run: TuneRun) -> NamespaceTuneOutput:
         DocumentDrafts(),
     )
     for p in documents.proposals:
-        p.id = _proposal_id(p.target, p.proposed)
+        p.id = proposal_id(p.target, p.proposed)
     out.proposals += documents.proposals
     out.chunking = documents.chunking
     out.skipped = run.skipped

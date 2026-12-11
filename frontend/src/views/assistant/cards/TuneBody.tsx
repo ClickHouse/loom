@@ -76,6 +76,8 @@ export function TuneBody({
   // The drafts whose Accept or Reject is in flight: each locks only its own buttons.
   const [deciding, setDeciding] = useState<ReadonlySet<string>>(new Set());
   const reasonId = useId();
+  // The draft whose outcome takes the focus its removed Accept or Reject button had.
+  const focusOutcome = useRef<string | null>(null);
   if (!identity) return null;
   const scope = { org: identity.org, namespace: tune.namespace };
   const stale = fresh ? null : staleReason(readAt);
@@ -129,8 +131,6 @@ export function TuneBody({
     }
   };
 
-  // The draft whose outcome takes the focus its removed Accept or Reject button had.
-  const focusOutcome = useRef<string | null>(null);
   const decide = async (p: TuneProposal, write: TuneApply, word: "Accepted" | "Rejected") => {
     setDeciding((was) => new Set(was).add(p.id));
     try {

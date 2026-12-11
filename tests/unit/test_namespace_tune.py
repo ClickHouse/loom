@@ -809,7 +809,7 @@ async def test_the_sql_filter_keeps_only_plain_names_on_enough_rows() -> None:
     kw: dict[str, Any] = {
         "scope": WHOLE_NAMESPACE,
         "min_rows": 2,
-        "name_pattern": tune._NAME.pattern,
+        "name_pattern": tune.PLAIN_NAME.pattern,
         "limit": 10,
         "ch": ch,
     }
@@ -954,7 +954,7 @@ def test_the_documents_tab_labels_the_memory_checks_as_the_audit_panel_does() ->
 
 
 def test_a_count_of_one_is_said_in_the_singular() -> None:
-    assert tune._memories(1) == "1 memory" and tune._memories(2) == "2 memories"
+    assert tune.memories_phrase(1) == "1 memory" and tune.memories_phrase(2) == "2 memories"
 
 
 @pytest.mark.parametrize("admin", [False, True])

@@ -58,6 +58,11 @@ _STATING = (
 )
 # Spellings of one name a category draft names.
 MAX_SPELLINGS = 20  # not a setting: bounds one draft's text
+# The graph reads hold sets that grow with the rows stating a triple: past this many rows
+# read one throws, and its section is named in `skipped`. About 1,000,000 stating rows, at
+# the 5 rows read per stating row the verb count measures.
+GRAPH_ROWS_READ = 5_000_000
+_CAPPED = {"max_rows_to_read": GRAPH_ROWS_READ, "read_overflow_mode": "throw"}
 
 
 async def writing_agents(
@@ -306,24 +311,33 @@ async def relation_verbs(
         ORDER BY memories DESC, relation LIMIT {{lim:UInt32}}
         """,
         params=params,
+        settings=_CAPPED,
     )
     return [{**r, "sample_ids": [str(i) for i in r["sample_ids"]]} for r in rows]
 
 
 async def row_identities(
-    org: str, namespace: str, ids: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    ids: Sequence[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
 ) -> dict[str, tuple[str, str, str, str]]:
-    """memory_id -> (agent, user_id, session_id, memory_key) of the namespace's rows
-    `ids` names; a caller sends the samples it cites, at most a few hundred."""
+    """memory_id -> (agent, user_id, session_id, memory_key) of the rows `ids` names in
+    the caller's read scope; a caller sends the samples it cites, at most a few hundred."""
     if not ids:
         return {}
+    unique = sorted(set(ids))
+    params: dict[str, Any] = {"org": org, "ns": namespace, "ids": unique, "lim": len(unique)}
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT toString(memory_id) AS id, {_IDENTITY} FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_id IN {{ids:Array(UUID)}}
+          AND memory_id IN {{ids:Array(UUID)}} {scope_and(scope, params)}
+        LIMIT {{lim:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "ids": sorted(set(ids))},
+        params=params,
     )
     return {
         str(r["id"]): (
@@ -359,6 +373,7 @@ async def untyped_entities(
         GROUP BY entity ORDER BY d DESC, entity LIMIT {{lim:UInt32}}
         """,
         params={"org": org, "ns": namespace, "types": list(types), "lim": int(limit)},
+        settings=_CAPPED,
     )
     return [str(r["entity"]) for r in rows]
 
@@ -384,4 +399,5 @@ async def relation_profiles(
         ORDER BY entity, n DESC, relation, role LIMIT 3 BY entity
         """,
         params={"org": org, "ns": namespace, "ents": list(entities)},
+        settings=_CAPPED,
     )
