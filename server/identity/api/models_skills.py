@@ -50,7 +50,9 @@ class SkillNote(BaseModel):
     path: str = ""
     # The 1-based line in the file; 0 when the rule is about the file or the package.
     line: int = 0
-    # The file, the line and the rule in words. It quotes no value of the package.
+    # The file, the line and the rule in words. It quotes no value of the package, except
+    # a printable frontmatter key and, for `unknown_argument`, the names of the operation
+    # and of the argument, each shaped as an identifier.
     message: str
 
 

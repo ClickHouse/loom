@@ -251,6 +251,22 @@ statement reads the counter row, and no ClickHouse read of the totals follows it
 `memory.list`, `memory.outcome` and a merge's read of the row it absorbs into raise the
 row's counters to the totals (`usage_counters.raised`) and do not lag.
 
+A totals row a ClickHouse replica shows later than `usage_fold_visibility_lag_seconds`
+after its stamp is behind the fold's watermark when it appears
+([usage counters in ClickHouse](clickhouse.md)). The `usage_reconcile` worker, which runs
+under the Postgres authority only, raises such rows. Once a
+`usage_reconcile_interval_seconds` (a day) it walks `loom.memory_usage_totals` one key
+slice of one org a step and checks the memories whose newest totals row was stamped in a
+window that ends at the fold's saved cursor: a row past that cursor is still the fold's to
+read. The window starts one interval before the previous walk's start or the end of its
+window, whichever is earlier, so a row that appeared up to one interval late is checked by
+one walk or the next, however long a walk takes. The walk sends each chunk to
+`fold_usage`, which reads a memory's head only when its counter row is short, and `raised`
+in its pass outcome counts the rows written. A non-zero `raised` means rows appeared later
+than the lag, or an org returned to work within the window after the fold passed its rows
+while it was refused. A row that appeared more than an interval late, or whose org stayed
+refused longer than the window, is raised by its memory's next usage event.
+
 A read that serves a head's counters or builds a revision from a head takes the greater of
 each counter and the head's own: it reads the counter row beside the stored row, which
 Postgres sends unchanged, and takes the greater in Python (`pg_memory._counted`). A read

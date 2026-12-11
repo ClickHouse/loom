@@ -61,6 +61,12 @@ def home_of(subject_: str) -> str:
     return namespace(*found) if found else ""
 
 
+def trust_of(subject_: str) -> str:
+    """The trust of the agent whose subject is `subject_`; "" for any other subject."""
+    found = parse(subject_)
+    return found[0] if found else ""
+
+
 # The ops an agent calls on its own namespace although they need `admin`: it holds
 # the owner's `admin` grant there (`ensure_namespace`), which its token names as a
 # writer's. Nobody sits at a dashboard for such a namespace, so its owner settles it.

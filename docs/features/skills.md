@@ -315,7 +315,7 @@ loom skill save skills/deploy-notes --namespace team
 loom skill save skills/deploy-notes --namespace team --apply
 ```
 
-Without `--apply` the command saves nothing. It checks the folder, then prints the revision a save would write, the revision it would replace, and the command that saves it. With `--apply` it sends the folder to `skill.save`, and says the saved draft waits for an administrator other than its author, signed in as a person. When the answer says the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), the command prints why, and what fixes it, in place of that line.
+Without `--apply` the command saves nothing. It checks the folder, then prints the revision a save would write, the revision it would replace, and the command that saves it. With `--apply` it sends the folder to `skill.save`, prints each finding of the draft it saved, and says the saved draft waits for an administrator other than its author, signed in as a person. When the answer says the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), the command prints why, and what fixes it, in place of that line.
 
 A save names the revision it was made from. `--expected-revision N` is the latest revision you saw; without the flag it is 0, which is right only for a skill the namespace does not hold. The command never fills the number in from a read, so a save cannot replace a revision its author never saw. When the skill has moved past `N`, the save answers a conflict with the revision the namespace holds and stores nothing: read that revision with `loom skill show <namespace>/<name> --revision <n>`, merge, and save again with its number.
 
@@ -711,6 +711,20 @@ The audit log gets a row for each delete, written before it. When that row canno
 ## Check a folder
 
 `loom skill check <dir>` sends a skill folder to `skill.check` and prints every package rule it breaks, what a reviewer may want to read, the operations its text names and its content hash. The check stores nothing. A [pulled copy](#pull-a-skill-to-a-folder) whose namespace token was replaced is refused before the request. [Skill packages](../architecture/skills.md#the-command) describes the command and its exit codes.
+
+### An argument the operation does not take
+
+The check reports the finding `unknown_argument` when an example call in the skill's text passes an argument the called operation has no field for:
+
+```text
+finding    unknown_argument         SKILL.md line 12: `memory.update` takes no argument `pinned`
+```
+
+A session that follows the example sends that argument, and the server does not read it. The call is served without it and the answer names it in `ignored_args`; an operation that changes state refuses the call as [`UNKNOWN_ARGUMENT`](../reference/errors.md) when the name is close to one of its fields. In both cases the step the example describes does not happen: here the memory is updated and never pinned.
+
+Correct the example. Use a field the operation takes, which the [operations reference](../reference/operations.md) lists for each operation, or call the operation that has the field: [`memory.pin`](../reference/operations/memory.md#memorypin) pins a memory.
+
+The finding refuses nothing: the folder is still a package Loom accepts, and a save stores it. `loom skill check`, the plan of `loom skill save` and `loom skill save --apply` each print it, and the dashboard lists it under **Worth a look** with a link to this section. An entry with no value, such as `{…}` or `{org, namespace}`, stands for fields the example leaves out and is not checked. [Skill packages](../architecture/skills.md#arguments-of-an-example-call) says which text is read as an example call.
 
 ## Related
 

@@ -452,7 +452,10 @@
  "tracker_snapshot_ttl_s",
  "tracker_source_check_timeout_s",
  "tracker_test_candidates_timeout_s",
+ "usage_fold_visibility_lag_seconds",
  "usage_meter_flush_interval_s",
+ "usage_reconcile_interval_seconds",
+ "usage_reconcile_slice_rows",
  "worker_backoff_base_s",
  "worker_backoff_cap_s",
  "worker_partial_retry_s"
