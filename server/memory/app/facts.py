@@ -368,24 +368,13 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
 
 async def _pairs_need_support(org: str, namespace: str) -> bool:
     """Whether a read over co-occurrence pairs follows a pair only while a row stands
-    behind it (`store.graph_support`): once the relink pass has linked the namespace's
-    older values. Before that the namespace reads every open pair. Raises when the
-    pass's cursor cannot be read: the read fails, as on any failed statement."""
+    behind it (`store.graph_support`): once a sweep of the relink pass that keys the
+    namespace's links has gone past it. Before that the namespace reads every open
+    pair. Raises when the pass's cursor cannot be read: the read fails, as on any
+    failed statement."""
     from server.memory.app import graph_support
 
     return await graph_support.applies(org, namespace)
-
-
-async def _support_window(org: str, namespace: str) -> dict[str, int]:
-    """The retention window a read that tests support applies to the rows behind a
-    pair: the `days` of the window in force on the namespace's memory
-    (`past_time.window_days`) and the epoch second `now_s` it is tested at. Empty with
-    no window. A row past the window supports nothing, as its versions have left or are
-    due to."""
-    from server.memory.app import past_time
-
-    days = await past_time.window_days(org, namespace)
-    return {"days": days, "now_s": int(utc_now().timestamp())} if days else {}
 
 
 async def _after_own_projections(org: str, ns: str) -> tuple[datetime | None, datetime]:
@@ -556,8 +545,6 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
         relation_predicate = "AND relation IN {rels:Array(String)}"
     typed = bool(input.labeled or input.relations)
     supported = not typed and await _pairs_need_support(input.org, input.namespace)
-    window = await _support_window(input.org, input.namespace) if supported else {}
-    params |= window
     sql = _traverse_hop_sql(
         typed=typed,
         relation_predicate=relation_predicate,
@@ -565,7 +552,6 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
         rank_by=_rank_by_for(input),
         supported=supported,
         past=input.as_of is not None,
-        windowed=bool(window),
     )
 
     async def _hop(frontier: list[str], visited: list[str]) -> list[dict[str, Any]]:
@@ -889,8 +875,6 @@ async def _path_search(input: FactsPathInput, a_text: str, b_text: str) -> Facts
         params["rels"] = [_query_relation(r) for r in input.relations if r.strip()]
         relation_predicate = "AND relation IN {rels:Array(String)}"
     supported = not typed and await _pairs_need_support(input.org, input.namespace)
-    window = await _support_window(input.org, input.namespace) if supported else {}
-    params |= window
     past = input.as_of is not None
     edge_union = _edge_set_sql(
         typed=typed,
@@ -898,9 +882,7 @@ async def _path_search(input: FactsPathInput, a_text: str, b_text: str) -> Facts
         validity_predicate=validity_predicate,
         open_ended=supported and past,
     )
-    frontier_sql = _path_frontier_sql(
-        edge_union, supported=supported, past=past, windowed=bool(window)
-    )
+    frontier_sql = _path_frontier_sql(edge_union, supported=supported, past=past)
 
     a = gp.Side(root=a_text)
     b = gp.Side(root=b_text)

@@ -917,13 +917,14 @@ def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str, str
 
 
 async def _keeps_chunks(
-    turn: Turn, uri: str, digest: str, tags: list[str], metadata: dict[str, Any]
+    turn: Turn, uri: str, upload: tuple[str, str, list[str]], metadata: dict[str, Any]
 ) -> bool:
-    """Write the copy at `uri` as its document row alone when it holds the upload's
-    title and text (`digest`, the hash the row builder writes) and its `tags`, and say
-    whether it did. The copy's chunks hold what the upload would embed, so they stay,
-    with their embeddings, and no version is retired; the row takes the upload's
-    `metadata` and keeps the source date the copy holds, since its text did not change.
+    """Write the copy at `uri` as its document row alone when it holds the `upload`'s
+    title, text and tags, character for character, and say whether it did. The copy's
+    chunks hold what the upload would embed, so they stay, with their embeddings, and no
+    version is retired; the row takes the upload's `metadata` and keeps the source date
+    the copy holds, since its text did not change. A text that differs in spacing alone
+    has the copy's hash and is not the copy's text: the upsert stores it as sent.
 
     The row is written over the version read, under the turn's commit guard, as the
     upsert's writes are. A copy another write changed since the put read it is left to
@@ -933,8 +934,7 @@ async def _keeps_chunks(
     if (
         live is None
         or live.actor != SYNC_WORKER_ACTOR
-        or live.content_sha256 != digest
-        or live.tags != tags
+        or (live.title, live.content, live.tags) != upload
     ):
         return False
     kept = {key: value for key, value in metadata.items() if key != DATE_KEY}
@@ -997,11 +997,15 @@ async def handle_knowledge_source_worker_put(
             )
         # `unchanged` is the server's call: the hash the row builder would write equals
         # that of a copy that can be searched, and either the revision is the copy's
-        # too, and nothing is written, or the tags are, and the row alone is.
+        # too, and nothing is written, or the title, text and tags are, and the row
+        # alone is.
         digest = sha256_document_text(f"{title}\n{text}")
         if held is not None and held["searchable"] and held["content_sha256"] == digest:
             if held["source_revision"] == input.revision or await _keeps_chunks(
-                turn, uri, digest, tags, {**metadata, "source_worker_subject": src.worker_subject}
+                turn,
+                uri,
+                (title, text, tags),
+                {**metadata, "source_worker_subject": src.worker_subject},
             ):
                 return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
         if held is None and (

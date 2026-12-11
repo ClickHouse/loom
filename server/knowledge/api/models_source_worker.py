@@ -288,10 +288,11 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     `document_id`, an imported document every reader of the namespace can search. The
     claim must be current: 409 CLAIM_LOST otherwise, and for any caller but the source's
     worker subject. `status` says what happened: `stored`; `unchanged` (the stored copy
-    is searchable and has this title and text: with this revision nothing is written,
-    and with another one and the same tags its document row alone, naming this
-    revision); `too_large` (the text is over 4,000,000 bytes); `over_cap` (a new
-    document, and the source is at its `max_documents`); `over_budget` (the model
+    is searchable and has this title and text: at this revision, compared with spacing,
+    line breaks and compatibility characters folded, nothing is written; at another one,
+    compared character for character and with the same tags, its document row alone,
+    naming this revision); `too_large` (the text is over 4,000,000 bytes); `over_cap` (a
+    new document, and the source is at its `max_documents`); `over_budget` (the model
     gateway refused the embedding call for the namespace's identity). Only `stored`
     embeds the text and writes chunks. 409 SOURCE_ADDRESS_TAKEN when a
     document another writer made is at the copy's address. The copy carries the three

@@ -2099,14 +2099,16 @@ fixtures.
 **Pairs read under the support rule.** An unlabeled `facts.traverse` and a `facts.path`
 over pairs keep a pair only while a live row names it
 ([entity graph](../features/entity-graph.md)). Each hop and each path frontier reads the
-links of the pairs it reached, by pair, and the current rows of the keys that name those
-pairs: the keys by pair, the identities of the links' users that hold them by key, and
-the rows by identity. With `as_of` it reads them once for each of its two tests. A call
-reads the namespace's retention window once. The table holds the two small fixtures,
-after the relink worker's first sweep has gone past them, against a server built without
-the rule beside the server under test on the same ClickHouse. Each read was sent 50
-times to one server and then 50 times to the other: three such turns for the three reads
-over pairs, whose medians are shown, and one turn for the reads the rule leaves alone.
+links of the pairs it reached, by pair, and the rows those links name from
+`loom.memory`, by their sort key, each once in the statement. The table and the
+paragraphs under it are of a run in which the test found those rows through the pairs'
+key links and the stored versions of their key names, in five reads, twice with `as_of`,
+with one read of the namespace's retention window; the test in two reads is not measured
+here. The table holds the two small fixtures, after the relink worker's first sweep has
+gone past them, against a server built without the rule beside the server under test on
+the same ClickHouse. Each read was sent 50 times to one server and then 50 times to the
+other: three such turns for the three reads over pairs, whose medians are shown, and one
+turn for the reads the rule leaves alone.
 
 | Read                                  | Fixture           | `read_rows` without the rule | `read_rows` | `read_bytes` | p50 without the rule |      p50 | p50 ratio | p95 without the rule |       p95 | p95 ratio | Bar    |
 | ------------------------------------- | ----------------- | ---------------------------: | ----------: | -----------: | -------------------: | -------: | --------: | -------------------: | --------: | --------: | ------ |
@@ -2137,35 +2139,34 @@ takes 199 to 388 ms longer than without the rule, which is 157 to 298 ms past th
 A walk reads 55,309 rows a call more than without the rule on `hub-small` and 57,752 on
 `relations-small`, a path 54,915 and 56,206, and a walk from the hub, whose first hop
 reaches 10,000 pairs, 79,905 and 64,746. Most of them are the index granules of the two
-link tables, 8,192 rows each, which a read cannot read less of, and the links are read
-twice, for the pairs and for their users. The row read visits every identity of the
-links' users under the pairs' key names, across agents and sessions, with each stored
-version. The row read does not grow with other users' holders of a key name. The
-identity read skips them only inside one agent's run of a key name: holders under other
-agents are read and dropped. Each key name of these fixtures is held by one identity, so
-the table shows neither cost; a test holds the read level as a key name gains holders
-under other users of one agent
-(`test_a_walk_reads_no_more_memory_rows_as_a_key_name_gains_holders`).
+link tables, 8,192 rows each, which a read cannot read less of, and in that run the
+links were read twice, for the pairs and for their users, and the row read visited every
+identity of the links' users under the pairs' key names, across agents and sessions,
+with each stored version. The row read of the test in two reads takes only the keys the
+links name; tests hold it level as a key name gains holders and sessions
+(`test_a_walk_reads_no_more_memory_rows_as_a_key_name_gains_holders`,
+`test_a_walk_reads_no_more_memory_rows_as_a_key_name_gains_sessions`).
 
-The time is the reads, not their rows. The test adds five keyed reads to a statement
-that reads one table without it: the links for the pairs and for their users, the key
-links, the identities and the rows. The reads the rule leaves alone send the statements
-they sent without the rule, and moved between 0.74 and 1.16 times on p50 in their one
-turn, with three of their rows past the bar on p95, so a p95 ratio from one turn is not
-a finding. The large fixtures were not run, so the rows rule of the bar is not applied
-here; two more tests hold the link read and the row read level as a namespace grows
-under other pairs and other key names
+The time is the reads, not their rows. In that run the test added five keyed reads to a
+statement that reads one table without it: the links for the pairs and for their users,
+the key links, the identities and the rows. The reads the rule leaves alone send the
+statements they sent without the rule, and moved between 0.74 and 1.16 times on p50 in
+their one turn, with three of their rows past the bar on p95, so a p95 ratio from one
+turn is not a finding. The large fixtures were not run, so the rows rule of the bar is
+not applied here; two more tests hold the link read and the row read level as a
+namespace grows under other pairs and other key names
 (`test_a_walk_from_a_hub_reads_no_more_link_rows_as_the_namespace_grows`,
 `test_a_walk_reads_no_more_memory_rows_as_the_namespace_grows`).
 
 Reproduce, on a ClickHouse started for the run, with a server from source with background
-workers off and the fake providers. The support-rule table needs the first sweep of the
-`graph_relink` worker to have gone past the fixtures: until then the rule is not applied,
-and a server with background workers off never runs the worker. After `--build`, start
-the server under test with `LOOM_BACKGROUND_WORKERS=on` (the worker has no switch of its
-own) until the first number of the worker's cursor is 1 or more, then start it with
-workers off again. The cursor is the newest the worker left in `loom.worker_status`, a
-JSON list whose first number counts the sweeps it has finished:
+workers off and the fake providers. The support-rule table needs a sweep of the
+`graph_relink` worker that keys links to have gone past the fixtures: until then the rule
+is not applied, and a server with background workers off never runs the worker. After
+`--build`, start the server under test with `LOOM_BACKGROUND_WORKERS=on` (the worker has
+no switch of its own) until the last number of the worker's cursor is 1 or more, then
+start it with workers off again. The cursor is the newest the worker left in
+`loom.worker_status`, a JSON list whose last number counts the sweeps it has finished
+since sweeps key links:
 
 ```sql
 SELECT argMax(resume_cursor, version) FROM loom.worker_status
@@ -2185,7 +2186,7 @@ B="env PYTHONPATH=$PWD .venv/bin/python -m bench.graph_read_cost --base-url http
 $B --build --fixture hub-small --fixture relations-small
 # with the server on main
 $B --run --fixture hub-small --fixture relations-small --out bench/out/graph_read_cost_main.json
-# with the server on the change, after the graph_relink worker's first sweep has gone past both fixtures
+# with the server on the change, after a graph_relink sweep that keys links has gone past both fixtures
 $B --run --fixture hub-small --fixture relations-small --out bench/out/graph_read_cost.json \
     --baseline bench/out/graph_read_cost_main.json
 $B --erase
