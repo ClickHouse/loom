@@ -66,6 +66,7 @@ def wire() -> None:
             lock_postgres=lambda *args, **kwargs: refusals.lock_postgres(*args, **kwargs),
             record_clickhouse=lambda *args, **kwargs: refusals.record_clickhouse(*args, **kwargs),
             record_postgres=lambda *args, **kwargs: refusals.record_postgres(*args, **kwargs),
+            held_text_rows=lambda rows: refusals.held_text_rows(rows),
         )
     )
     use_state_inputs(

@@ -22,7 +22,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import served_content_sha256
 from server.embedding import get_embedder
-from server.embedding.documents import document_vector, document_vectors
+from server.embedding.documents import document_vector, document_vectors, embedder_outage
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -49,7 +49,7 @@ from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import pg_batch, pg_publish
+from server.memory.store import pg_batch, pg_held_admission, pg_publish
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
@@ -96,6 +96,7 @@ def count_write(outcome: str) -> None:
       refused   rejected / blacklisted / too_large / precondition_failed
       failed    error            (infrastructure; see handle_memory_set)
       bulk-only unchanged        (byte-identical restatement)
+      deferred  held             (stored for a later admission; see held_writes)
 
     Keep this list in step with `_WRITE_OUTCOME_BY_ERROR_CODE`, the instrument
     description in `observability/metrics`, and the table in
@@ -345,7 +346,13 @@ async def commit_set_rows(
             user_id=w.input.user_id,
         )
     try:
-        return await pg_publish.commit(rows, targets=targets, admission=admission, idempotent=True)
+        return await pg_publish.commit(
+            rows,
+            targets=targets,
+            admission=admission,
+            idempotent=True,
+            supersedes_held=[identity_key(w.memory_row)],
+        )
     except AdmissionMoved as moved:
         pg_admission.restart_on_policy(moved.generations)
         absorbed = None
@@ -701,7 +708,10 @@ async def _set_embed(w: _SetWrite, embedder: Any = None) -> None:
     excerpt, embed_text, key_text = embedding_texts(
         input.memory_type, input.value, serialized_value, input.memory_key
     )
-    with traced("embed.compute", model=embedder.model_name, excerpt_len=len(excerpt)):
+    with (
+        traced("embed.compute", model=embedder.model_name, excerpt_len=len(excerpt)),
+        embedder_outage(),
+    ):
         if not key_text:
             embedding = await document_vector(embedder, embed_text)
             key_embedding = [0.0] * embedder.dim
@@ -941,7 +951,10 @@ async def _set_merge(
         )
     # Auto-reinforce: bump evidence_count on the existing row when the
     # namespace policy is "auto_reinforce". Fire-and-forget.
-    if merged_into_id:  # never a row outside the read scope
+    if merged_into_id and pg_held_admission.unrecorded_ticket() is not None:
+        # A held write's replay: its admission reinforces once the verdict is recorded.
+        pg_held_admission.owe_reinforcement(merged_into_id)
+    elif merged_into_id:  # never a row outside the read scope
         await _cf.auto_reinforce_peer(input, merged_into_id, ch=ch, cfg=_cfg)
     if input.relations and own_row is not None:
         # The row keeps its value, so it dropped no fact: nothing to reconcile.

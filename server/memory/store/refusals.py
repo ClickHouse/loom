@@ -624,6 +624,15 @@ async def _advisory_lock(conn: Any, name: str, *, exclusive: bool) -> None:
     await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", name)
 
 
+async def try_lock_unerased(conn: Any, org: str, namespace: str) -> bool:
+    """Take the organization and namespace locks a writer takes in `lock_postgres`,
+    without waiting, held until the transaction ends: False while an erasure holds or
+    waits for either, a user erasure the organization's and another the namespace's."""
+    return await _try_shared_lock(conn, _scope("org", org, "")) and await _try_shared_lock(
+        conn, _scope("namespace", org, namespace)
+    )
+
+
 async def _try_shared_lock(conn: Any, name: str) -> bool:
     sql = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))"
     return bool(await conn.fetchval(sql, name))
@@ -704,6 +713,13 @@ async def check_postgres(
     for key, inspected, retired in _check_groups(rows):
         if await _matches_postgres(conn, key, inspected, erasure_only=erasure_only or retired):
             raise _refused()
+
+
+def held_text_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Held writes (their key columns and `v`, the held value) as the rows a refusal
+    records, in the shape a commit's check reads, so their text is refused as a committed
+    row's."""
+    return [content_policy_row(h, h["v"]) for h in rows]
 
 
 async def record_postgres(

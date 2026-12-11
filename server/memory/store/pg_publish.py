@@ -16,7 +16,9 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -35,7 +37,7 @@ from server.memory.store.pg_memory import (
     Committed,
 )
 from server.memory.store.records import tombstone_decision_records
-from server.memory.store.rows import identity_key, next_version
+from server.memory.store.rows import IdentityKey, identity_key, next_version
 from server.memory.store.sql import _SEQUENTIAL
 from server.observability import pg_pipeline
 from server.settings import settings
@@ -51,6 +53,33 @@ class WriterNotWired(RuntimeError):
 # Who the request writes as (`server.memory.app.provenance.writer_actor`): the store
 # cannot read the request's token, so `server.wiring.wire` installs it (`use_writer`).
 _writer: Callable[[], str] | None = None
+
+
+@dataclass
+class _Watch:
+    committed: bool = False
+
+
+# Whether a commit landed while an op watches (`watching`): a memory.set that committed is
+# never held, whatever fails after its commit. A shared cell, so a commit made in a task the
+# op started is seen too.
+_watch: ContextVar[_Watch | None] = ContextVar("loom_pg_commit_watch", default=None)
+
+
+@contextlib.contextmanager
+def watching() -> Iterator[None]:
+    """Note whether a commit is made inside, for `committed`."""
+    token = _watch.set(_Watch())
+    try:
+        yield
+    finally:
+        _watch.reset(token)
+
+
+def committed() -> bool:
+    """Whether a commit landed inside the innermost `watching`."""
+    watch = _watch.get()
+    return watch is not None and watch.committed
 
 
 def use_writer(writer: Callable[[], str]) -> None:
@@ -98,17 +127,24 @@ async def commit(
     idempotent: bool = False,
     publisher_lease: bool = True,
     refuse_values: bool = False,
+    forget_held: pg_memory.HeldForget | None = None,
+    carry_held: bool = False,
+    supersedes_held: Sequence[IdentityKey] = (),
 ) -> Committed:
     """The commit alone; `publish` sends it. `idempotent`: these are the op's own rows,
     which the request's idempotency key records as committed (another write the request
     makes is not the op's answer).
-    `publisher_lease` False: nobody publishes it here, so the delivery worker may at once."""
+    `publisher_lease` False: nobody publishes it here, so the delivery worker may at once.
+    A commit made while a held write is admitted (`pg_held_admission.admitting`) judges
+    and records it. `supersedes_held`: the keys a memory.set, memory.update_by_id or
+    memory.bulk_set writes, whose held writes its commit supersedes as a later write."""
     from server.core import idempotency
+    from server.memory.store import pg_held_admission
 
     if _writer is None:
         raise WriterNotWired("no audit writer is wired into this process")
     rid, writer = _request_id(), _writer()
-    return await pg_memory.commit_versions(
+    done = await pg_memory.commit_versions(
         rows,
         # the caller, never the earlier writer a copy carries
         [audit_row_for(r, request_id=rid, writer=writer) for r in rows],
@@ -118,7 +154,17 @@ async def commit(
         idempotency=idempotency.bound_key() if idempotent else None,
         publisher_lease=publisher_lease,
         refuse_values=refuse_values,
+        forget_held=forget_held,
+        carry_held=carry_held,
+        admitting=pg_held_admission.unrecorded_ticket(),
+        supersedes_held=supersedes_held,
     )
+    if done.admitted_held:
+        pg_held_admission.committed_verdict()
+    watch = _watch.get()
+    if watch is not None:
+        watch.committed = True
+    return done
 
 
 async def publish(

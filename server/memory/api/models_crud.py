@@ -134,6 +134,22 @@ class CodeLink(BaseModel):
     was_symbol: str = ""
 
 
+class HeldVersion(BaseModel):
+    """A write to the key still held for its admission (`admission: "held"`).
+
+    Its value is not served until it is admitted; `memory.held_status` with its
+    `held_id` says what became of it."""
+
+    # The id the write answered with; memory.held_status reads its verdict.
+    held_id: str
+    # When the write was held.
+    held_at: datetime
+    # SHA-256 of the held value.
+    content_sha256: str = ""
+    # The op that was held: memory.set or memory.update_by_id.
+    operation: str = ""
+
+
 class MemoryGetOutput(ProjectedRow, PastTimeItem):
     # `_projection` (a ProjectedRow) is the requested field
     # whitelist (plus `found` / `unchanged`, and `resolved_from` when set), or None =
@@ -150,6 +166,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
         # `resolved_from` only on an answer given by another row.
         if self.resolved_from is None:
             data.pop("resolved_from", None)
+        # `held_version` only while a write to the key is held.
+        if self.held_version is None:
+            data.pop("held_version", None)
         # The verdict and its item fields only on an answer for another time; the
         # coverage on the answer itself, not on an entry of a bulk read.
         if self.verdict is None:
@@ -172,6 +191,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     coverage: Coverage | None = None
     # True when `if_version` matched the live row: version below, no body.
     unchanged: bool = False
+    # The newest write to the key still held for its admission, under the reader's user and
+    # session; on the answer only while one is held, found or not.
+    held_version: HeldVersion | None = None
     # Stable row id, surfaced so a key-recalled row can record an outcome
     # without a second lookup.
     memory_id: str = ""
@@ -557,6 +579,12 @@ class MemorySetOutput(BaseModel):
     # a merge or a dry run). Chunks are a second way to find the row, not a
     # condition of the write: a chunk failure leaves the row in and this 0.
     chunks_written: int = 0
+    # "held" when memory.set stored the write for a later admission instead of committing it
+    # (`version` 0; memory.held_status says what became of it), else "". memory.pin never
+    # holds, so its answer is always "".
+    admission: str = ""
+    # The held write's id for memory.held_status; "" unless `admission` is "held".
+    held_id: str = ""
 
 
 class MemoryDeleteInput(_Identity):
@@ -1217,6 +1245,11 @@ class MemoryUpdateByIdOutput(BaseModel):
     # Set when the new value restates or near-duplicates another row: that
     # row's memory_id (mirrors MemorySetOutput.duplicate_of).
     duplicate_of: str = ""
+    # "held" when the revision was stored for a later admission (`updated` is false until
+    # then; memory.held_status says what became of it), else "".
+    admission: str = ""
+    # The held revision's id for memory.held_status; "" unless `admission` is "held".
+    held_id: str = ""
 
 
 class MemoryUpdateInput(BaseModel):
@@ -1549,3 +1582,49 @@ class MemoryVerifyOutput(BaseModel):
     version: int = 0
     # Canonical hash the attestation is bound to (== the row's live hash).
     content_sha256: str = ""
+
+
+class MemoryHeldStatusInput(BaseModel):
+    org: str
+    # The `held_id` a memory.set or memory.update_by_id answered with `admission: "held"`.
+    held_id: str
+    # The user a token whose read scope is its own user reads as, when the token does not
+    # pin one, as on memory.get; a held write of another user answers as not found, unless
+    # the caller's token wrote it.
+    user_id: str | None = None
+    # The session a token whose read scope is its own session reads as, when the token does
+    # not pin one; a held write of another session answers as not found, unless the caller's
+    # token wrote it.
+    session_id: str | None = None
+
+
+class MemoryHeldStatusOutput(BaseModel):
+    # False when no held write of that id is in a namespace the caller reads and either in
+    # its read scope or written by the caller's token.
+    found: bool
+    # The id asked about, when found.
+    held_id: str = ""
+    # held, admitted, merged, refused or superseded; `detail` says why a write was refused
+    # or superseded.
+    status: str = ""
+    # The namespace the write was to.
+    namespace: str = ""
+    # The key the write was to.
+    memory_key: str = ""
+    # The op that was held: memory.set or memory.update_by_id.
+    operation: str = ""
+    # SHA-256 of the held value.
+    content_sha256: str = ""
+    # Why it was held: `embedder_unreachable` or `deadline`.
+    reason: str = ""
+    # When the write was held.
+    held_at: datetime | None = None
+    # When the verdict was recorded; None while it is held.
+    decided_at: datetime | None = None
+    # The memory an admission committed or merged into; "" otherwise.
+    memory_id: str = ""
+    # The version an admission committed; 0 otherwise.
+    version: int = 0
+    # Why the write was refused or superseded: the code its admission answered, or the step
+    # that decided it (`redacted`, `deleted`, `cleared`); "" otherwise.
+    detail: str = ""

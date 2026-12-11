@@ -5,8 +5,14 @@ are server.memory.domain.provenance."""
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from server.memory.domain import trust
-from server.memory.domain.provenance import pipeline_actor_var
+from server.memory.domain.provenance import pipeline_actor_var, source_class_for
+
+if TYPE_CHECKING:
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.store import MemoryRow
 
 
 def writer_actor(fallback: str = "") -> str:
@@ -65,3 +71,28 @@ def label_actor() -> str:
     `run.retract_credit` and a user erasure match the spellings, folded the same way,
     exactly and through the `actor` index."""
     return trust.fold_principal(writer_actor() or "-")
+
+
+def set_source_class(input: MemorySetInput) -> str:
+    """The source class a `memory.set` commit stamps: from the op and its source trace,
+    the server's own trace (`MemorySetInput._trace`) standing in for the caller's; the
+    body may only downgrade it to derived, external or imported."""
+    return source_class_for(
+        default="asserted",
+        requested=input.source_class,
+        source_trace=input._trace or input.source_trace,
+    )
+
+
+def revision_authorship(existing: MemoryRow, pipeline: bool) -> dict[str, str]:
+    """The `actor` of a revision of `existing`, and the `source_class` of a pipeline's.
+
+    A caller's version is the reviser's, not the original writer's, and keeps the row's
+    class. A pipeline's stays its writer's row (a member still revises and deletes the
+    rule they wrote) and is never promoted: what its writer asserted becomes `derived`,
+    since the text is no longer what they stated, and every other class is kept, so an
+    `external` row stays on probation."""
+    if not pipeline:
+        return {"actor": writer_actor(fallback=existing.actor)}
+    source_class = "derived" if existing.source_class == "asserted" else existing.source_class
+    return {"actor": str(existing.actor or ""), "source_class": str(source_class or "")}

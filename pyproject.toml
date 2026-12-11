@@ -220,7 +220,7 @@ pythonpath = ["extractor"]
 # default tier. tests/README.md says which CI job runs each tier.
 strict_markers = true
 markers = [
-  "slow: takes more than a few seconds; runs in the integration job, never in unit",
+  "slow: takes more than a few seconds; `-m \"not slow\"` skips it",
   "lite_differs(reason): needs what Loom Lite does not have by design; skips under the Lite harness (tests/integration/_lite_server.py)",
   "destructive: stops merges, drops or rewrites shared objects; needs a disposable ClickHouse",
   "provider: calls a real LLM or embedding provider; skips without its key",

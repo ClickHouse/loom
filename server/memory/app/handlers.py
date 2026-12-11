@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
-from server.code.app.member_writes import assert_own_row
+from server.code.app.member_writes import admitted_as_code_member, assert_own_row
 from server.core import pg, tenant_slots
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -32,6 +32,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, narrower
 from server.memory.api.models_crud import (
     CodeLink,
+    HeldVersion,
     MemoryClearInput,
     MemoryClearOutput,
     MemoryDeleteInput,
@@ -72,9 +73,15 @@ from server.memory.domain.webhook_events import memory_change
 from server.memory.store import key_write_lock
 from server.memory.store.delete_checks import checked_state_sha256
 from server.memory.store.inserts import insert_memory_versions
-from server.memory.store.pg_memory import AdmissionContendedError, unchanged
+from server.memory.store.pg_memory import (
+    AdmissionContendedError,
+    HeldForget,
+    HeldKey,
+    unchanged,
+)
 from server.memory.store.rows import (
     Identity,
+    identity_key,
     key_in_namespace,
     next_version,
     row_field,
@@ -509,7 +516,15 @@ async def live_versions_by_ids(org: str, namespace: str, ids: list[str]) -> dict
     return await memory_repo.versions_by_ids(org, namespace, ids, scope=request_scope())
 
 
-async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
+async def handle_memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
+    """memory.get as an op: the read, with the key's newest held write (`held_version`)
+    when the answer shows it, which an in-process reader does not read."""
+    return await handle_memory_get(input, with_held_version=True)
+
+
+async def handle_memory_get(
+    input: MemoryGetInput, *, with_held_version: bool = False
+) -> MemoryGetOutput:
     from server.operations import read_projection
 
     input = _within_read_scope(input)
@@ -540,14 +555,56 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         return out
     from server.core.ch import own_write_reads
 
+    shown = keep is None or "held_version" in keep
     with own_write_reads():  # the value a set/update just wrote
         out = await _handle_memory_get(input)
+    # After the read, not beside it, so a get holds one pooled connection at a time. A
+    # `chunk:` key is read from the document plane: no write is held under one.
+    if with_held_version and shown and pg.enabled() and not input.memory_key.startswith("chunk:"):
+        out.held_version = await _held_version(input)
     out._projection = keep
     if out.found and not out.unchanged:  # an unchanged poll exposes no body
         from server.memory.app.query import _record_read_exposure
 
         _record_read_exposure("memory.get", input, [input.memory_key])
     return out
+
+
+async def _held_version(input: MemoryGetInput) -> HeldVersion | None:
+    """The newest write to the key held under the reader's user and session, any
+    agent's."""
+    from server.memory.store import pg_held
+
+    held = await pg_held.newest_held(
+        input.org, input.namespace, input.user_id, input.session_id, input.memory_key
+    )
+    return None if held is None else HeldVersion(**held)
+
+
+async def _forget_held(input: MemoryDeleteInput, session_id: str | None) -> None:
+    """A delete that found no head: the writes to the key held under the deleter's user,
+    in `session_id` (None: every session, as the delete's lookup reads), by any agent but
+    one over its own live head, are superseded and their text refused (`pg_held.forget`).
+    Every hold committed before the statement is seen, so every hold answered before the
+    delete; one that commits later is newer than it."""
+    if not pg.enabled():
+        return
+    from server.memory.store import pg_held
+
+    await pg_held.forget(
+        input.org,
+        input.namespace,
+        input.user_id,
+        session_id,
+        input.memory_key,
+        actor=_member_actor(),
+    )
+
+
+def _member_actor() -> str | None:
+    """The deleter's actor under the code namespaces' member rule, which deletes only the
+    member's own rows and so only its own held writes; None for any other deleter."""
+    return writer_actor() if admitted_as_code_member() else None
 
 
 async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGetOutput:
@@ -799,10 +856,19 @@ async def handle_memory_delete(input: MemoryDeleteInput) -> MemoryDeleteOutput:
         existing = await memory_repo.get_by_key(
             identity, input.memory_key, fresh=True, strong=True, scope=delete_scope
         )
+    # A delete supersedes the held writes to what it deletes: in the tombstone's commit
+    # those over the head it deletes, and for a delete of the key as such (as agent `*`, or
+    # of a head the any-agent lookup found) every agent's but one held over its own agent's
+    # live head, as the deleter named the key, not a head; for a key with no head, the same
+    # through `pg_held.forget`.
+    whole_key = identity.agent == "*"
+    # The sessions the lookups read: one only for a token reading its own session.
+    sessions = delete_scope.session_id if delete_scope.scope == "own_session" else None
     if existing is None and identity.agent != "*":
         # A delete names a key, not the identity that wrote it (hooks write under their own
         # agent/session; a chat client deleting the key holds another), and an exact-identity
         # miss would read as success. Look namespace-wide.
+        whole_key = True
         wide = memory_repo.Identity(
             org=input.org,
             namespace=input.namespace,
@@ -817,13 +883,24 @@ async def handle_memory_delete(input: MemoryDeleteInput) -> MemoryDeleteOutput:
             existing = None  # the wide form ignores user_id; another user's row is not ours
     if existing is None:
         # Idempotent: deleting a non-existent row is a no-op — and says so.
+        await _forget_held(input, sessions)
         return MemoryDeleteOutput(tombstoned=False, found=False, version=next_version())
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
+    whole = HeldKey(
+        org=input.org,
+        namespace=input.namespace,
+        memory_key=input.memory_key,
+        user_id=input.user_id,
+        session_id=sessions,
+    )
+    forget = HeldForget(
+        head=identity_key(existing), key=whole if whole_key else None, actor=_member_actor()
+    )
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
-    await _write_tombstone_row(existing, version=version, refuse_value=True)
+    await _write_tombstone_row(existing, version=version, refuse_value=True, forget_held=forget)
     try:
         tombstoned, downgraded = await _retire_derived(
             existing, version=version, op="memory.delete"
@@ -931,8 +1008,13 @@ async def _delete_version_locked(
     }
     try:
         await memory_repo.record_delete_check(check, done=False)
+        # The write after the named version stays: so does a write held after it.
         await _write_tombstone_row(
-            existing, version=version, trace=delete_version_trace(input.version), refuse_value=True
+            existing,
+            version=version,
+            trace=delete_version_trace(input.version),
+            refuse_value=True,
+            carry_held=True,
         )
     except AdmissionContendedError:
         # The tombstone was refused before it was sent: reconcile the newer head rather
@@ -1407,8 +1489,12 @@ async def _write_tombstone_row(
     trace: str = "",
     refuse_value: bool = False,
     exact: bool = False,
+    forget_held: HeldForget | None = None,
+    carry_held: bool = False,
 ) -> None:
-    """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace."""
+    """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace;
+    the writes held that `forget_held` names (memory.delete's) are superseded in its
+    commit; with `carry_held` (memory.delete_version's), none is."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -1431,6 +1517,8 @@ async def _write_tombstone_row(
             ch=get_client(),
             exact=exact or refuse_value,
             refuse_values=refuse_value,
+            forget_held=forget_held,
+            carry_held=carry_held,
         )
 
 
@@ -1537,7 +1625,9 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     an axis; a scope-less clear is `erasure.request_namespace`'s job), and
     `confirm_subject` must match one (guard against UI-dropdown accidents).
 
-    Same tombstone semantics as `memory.delete`.
+    Same tombstone semantics as `memory.delete`. Under Postgres the writes held in the
+    scope are superseded first, in a transaction of their own: a clear whose tombstones
+    then fail answers the error and leaves them superseded, so the caller resends it.
     """
     import server.memory.store as memory_repo
 
@@ -1576,6 +1666,13 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
     async def announce_page(rows: list[dict[str, Any]]) -> None:
         await webhooks.announce([("memory.tombstoned", row) for row in rows])
 
+    if pg.enabled():
+        from server.memory.store import pg_held
+
+        # The writes held in the cleared scope before it starts, a key with no head
+        # included, before its tombstones: one an admission commits before they reach its
+        # key is a head they tombstone.
+        await pg_held.clear(input.org, input.namespace, user_id, agent)
     # The tombstoned rows are read back only for a namespace with a webhook that takes them.
     subscribed = await webhooks.subscribers(input.org, input.namespace, "memory.tombstoned")
     counts = await memory_repo.bulk_tombstone_scope(

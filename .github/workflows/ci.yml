@@ -1423,6 +1423,8 @@ jobs:
           pytest -q
           tests/integration/test_pg_authority.py
           tests/integration/test_pg_connection_budget.py
+          tests/integration/test_pg_held_admission.py
+          tests/integration/test_pg_held_writes.py
           tests/integration/test_mcp_worker_pg_fence.py
           tests/integration/test_worker_boundary_requirements.py
           tests/integration/test_mcp_worker_pg_erasure.py
@@ -1726,6 +1728,8 @@ jobs:
           tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing_twice
           tests/integration/test_copy_rule_preview.py::test_a_rule_with_served_to_runs_under_the_postgres_authority
+          tests/integration/test_pg_held_admission.py
+          tests/integration/test_pg_held_writes.py
           -k "not test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope
           and not test_a_superseded_hit_never_names_a_successor_outside_the_scope"
       # Last in the storage profile: `loom reconcile` acts on the whole database,

@@ -52,6 +52,9 @@ SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
         "record_type = 'session_refresh' AND expires_at > toUnixTimestamp(now())",
     ),
 )
+# Under the Postgres memory authority, the signing key identity the undecided held writes'
+# claims keep (`pg_held.reseal_signing`).
+HELD_WRITES = "loom.memory_held_writes.principal"
 # Each table's key, to name a row whose value opens with neither root.
 _KEYS = {
     "loom.signing_keys": ("kid",),
@@ -190,7 +193,23 @@ async def reseal_all(
                 lost[f"{table}.{column}"] = unopened
             if out and not dry_run:
                 await ch.insert(table, out, settings={"async_insert": 0})
+    held_writes = await _reseal_held(dry_run=dry_run)
+    if held_writes is not None:
+        counts[HELD_WRITES], missing = held_writes
+        if missing:
+            lost[HELD_WRITES] = missing
     return counts, lost, checked
+
+
+async def _reseal_held(*, dry_run: bool) -> tuple[int, list[str]] | None:
+    """The held writes' signing key identities, under the Postgres authority; None under
+    ClickHouse's, which holds none."""
+    from server.core import pg
+    from server.memory.store import pg_held
+
+    if not pg.enabled():
+        return None
+    return await pg_held.reseal_signing(dry_run=dry_run)
 
 
 async def _reseal_registry(
@@ -328,7 +347,15 @@ def _cmd_reseal(args: argparse.Namespace) -> int:
                 f"under the previous root, the last expiring at {last}"
             )
         for where, keys in lost.items():
-            print(f"! {where}: opens with neither root, enter it again: {', '.join(keys)}")
+            if where == HELD_WRITES:
+                # Nothing to enter again: while auth is required, the admission refuses such
+                # a write, which its writer then sends again.
+                print(
+                    f"! {where}: opens with neither root, refused at admission while auth "
+                    f"is required: {', '.join(keys)}"
+                )
+            else:
+                print(f"! {where}: opens with neither root, enter it again: {', '.join(keys)}")
         if lost and not checked:
             print("✗ no recorded root to check LOOM_JWT_SECRET_PREVIOUS against", file=sys.stderr)
             return 1

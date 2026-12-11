@@ -201,6 +201,41 @@ async def test_reseal_rewrites_only_what_the_previous_root_opens(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("dry_run", [True, False])
+async def test_reseal_covers_the_held_writes(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """Under the Postgres authority the reseal also seals the held writes' signing key
+    identity again, and counts what is left to reseal and what neither root opens; with
+    every row opened, none is named lost."""
+    from server.cli import secrets as cli
+    from server.core import pg
+    from server.memory.store import pg_held
+
+    asked: list[bool] = []
+    unopened = [["o/h1"], []]
+
+    async def _reseal(*, dry_run: bool) -> tuple[int, list[str]]:
+        asked.append(dry_run)
+        return 2, unopened.pop(0)
+
+    class Ch:
+        async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
+            return []
+
+        async def query_one(self, sql: str) -> dict | None:
+            return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_held, "reseal_signing", _reseal)
+    counts, lost, _ = await cli.reseal_all(Ch(), dry_run=dry_run)
+    assert asked == [dry_run]
+    assert counts[cli.HELD_WRITES] == 2 and lost == {cli.HELD_WRITES: ["o/h1"]}
+    counts, lost, _ = await cli.reseal_all(Ch(), dry_run=dry_run)
+    assert counts[cli.HELD_WRITES] == 2 and lost == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
 async def test_reseal_push_registry_uses_the_supplied_client(
     monkeypatch: pytest.MonkeyPatch, dry_run: bool
 ) -> None:
@@ -554,3 +589,39 @@ async def test_reseal_leaves_a_source_erased_since_its_scan_and_reseals_the_rest
         monkeypatch.setattr(settings, "jwt_secret_previous", "")
         for written in inserted:
             assert unseal("knowledge_sources.secret", written["secret_enc"]) == "source-credential"
+
+
+def test_reseal_names_a_held_write_neither_root_opens_as_refused_at_admission(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A held write is not entered again: the line says the admission refuses it. The
+    check fails while held writes still need the previous root, as for any value."""
+    import argparse
+
+    from server.cli import secrets as cli
+
+    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    results = iter(
+        [
+            ({cli.HELD_WRITES: 1}, {cli.HELD_WRITES: ["o/h1"]}, True),
+            ({cli.HELD_WRITES: 0}, {cli.HELD_WRITES: ["o/h1"]}, True),
+        ]
+    )
+
+    async def fake(ch, *, dry_run):
+        return next(results)
+
+    async def none_in_flight(ch):
+        return 0, 0
+
+    monkeypatch.setattr(cli, "reseal_all", fake)
+    monkeypatch.setattr(cli, "in_flight", none_in_flight)
+    monkeypatch.setattr(cli, "run_connected", lambda go, **_declared: asyncio.run(go(object())))
+    assert cli._cmd_reseal(argparse.Namespace(dry_run=False, check=True)) == 1
+    out = capsys.readouterr().out
+    assert (
+        f"! {cli.HELD_WRITES}: opens with neither root, refused at admission while auth is required: o/h1"
+        in out
+    )
+    assert "enter it again" not in out
+    assert cli._cmd_reseal(argparse.Namespace(dry_run=False, check=True)) == 0

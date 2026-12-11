@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
+import httpx
+
+from server.clients import _retry
+from server.core.errors import EmbedderUnreachableError
 from server.embedding._provider import MalformedEmbedding, vector
 
 if TYPE_CHECKING:
@@ -23,3 +29,15 @@ async def document_vectors(embedder: Embedder, texts: list[str]) -> list[list[fl
 async def document_vector(embedder: Embedder, text: str) -> list[float]:
     """A single stored document uses the same provider purpose as a batch."""
     return (await document_vectors(embedder, [text]))[0]
+
+
+@contextmanager
+def embedder_outage() -> Iterator[None]:
+    """A provider failure its retries could not clear, or a timeout, raised as
+    EmbedderUnreachableError: what a memory write may be held on."""
+    try:
+        yield
+    except (TimeoutError, httpx.HTTPError) as e:
+        if isinstance(e, TimeoutError) or _retry.is_retryable(e):
+            raise EmbedderUnreachableError("the embedder failed or did not answer") from e
+        raise

@@ -17,7 +17,7 @@ Marks must be registered (`strict_markers`). An unknown mark fails collection.
 | Marker        | Meaning                                                           | Where it runs                |
 | ------------- | ----------------------------------------------------------------- | ---------------------------- |
 | none          | ordinary test of its directory's layer                            | the directory's job          |
-| `slow`        | takes more than a few seconds                                     | `integration`                |
+| `slow`        | takes more than a few seconds                                     | the directory's job          |
 | `destructive` | stops merges, or drops or rewrites shared objects                 | a disposable ClickHouse only |
 | `provider`    | calls a real LLM or embedding provider                            | skips without its key        |
 | `recovery`    | kills, restarts or resumes a worker, saga or migration mid-flight | `integration`                |
