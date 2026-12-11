@@ -42,6 +42,7 @@
     "status": "passed",
     "qualified": false,
     "case": "correction",
+    "transport": "http",
     "stages_selected": [],
     "run": {
       "id": "<id>",
@@ -276,6 +277,19 @@
         }
       }
     },
+    "reach": {
+      "role": "reporter",
+      "http": {
+        "stage": "run_2",
+        "operations": [
+          { "op": "run.begin", "answered": true },
+          { "op": "memory.get", "answered": true },
+          { "op": "memory.search", "answered": true },
+          { "op": "run.complete", "answered": true },
+          { "op": "run.reliance", "answered": true }
+        ]
+      }
+    },
     "links": [
       {
         "name": "problem",
@@ -450,7 +464,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "mcp_client"
+        "needs": "--transport mcp"
       },
       "two_source_report": {
         "kind": "criterion",

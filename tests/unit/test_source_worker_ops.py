@@ -908,9 +908,20 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
         "listing": "partial",
         "error": "",
         "counts": dict.fromkeys(
-            ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget"), 0
+            (
+                "listed",
+                "uploaded",
+                "unchanged",
+                "too_large",
+                "failed",
+                "over_cap",
+                "over_budget",
+                "absent",
+            ),
+            0,
         ),
         "retired": 0,
+        "absent_held": 0,
     }
     assert nonce not in json.dumps(subject) and "cursor-1" not in json.dumps(subject)
     # Neither op's answer is cached, a validation error echoes no input, and no

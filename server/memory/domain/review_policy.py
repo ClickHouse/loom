@@ -38,8 +38,22 @@ REVIEW_REQUIRED = (
     "person make the change."
 )
 
+# What `memory.set` answers a covered write it stores as a proposal: a line of
+# `advisories` that begins with its code and a colon, so a client can match it.
+SET_ADVISORY = (
+    "review_required: This namespace requires independent review: the write is stored as a "
+    "proposal and is served after an admin accepts it."
+)
+# The 409 `KEY_HOLDS_FACT` of a covered `memory.set` over a key that holds a fact.
+SET_OVER_FACT = (
+    "The key holds an accepted fact and this namespace requires independent review. "
+    "Prepare a correction (`knowledge.corrections.open`) for an admin to accept."
+)
+
 _known: ContextVar[Rules | None] = ContextVar("review_policy_known", default=None)
 _restoring: ContextVar[bool] = ContextVar("review_policy_restoring", default=False)
+_judging: ContextVar[bool] = ContextVar("review_policy_judging", default=False)
+_replacing: ContextVar[bool] = ContextVar("review_policy_replacing", default=False)
 
 
 def stored(word: str) -> str:
@@ -111,6 +125,65 @@ def restoring() -> Iterator[None]:
 
 def restoring_now() -> bool:
     return _restoring.get()
+
+
+@contextmanager
+def judging() -> Iterator[None]:
+    """The judging permit: a dry run inside is judged as the write of the person who
+    will accept it. A correction plan's dry run enters it; a write that stores a row
+    ignores it."""
+    token = _judging.set(True)
+    try:
+        yield
+    finally:
+        _judging.reset(token)
+
+
+def judging_now() -> bool:
+    return _judging.get()
+
+
+@contextmanager
+def replacing() -> Iterator[None]:
+    """A write inside takes the place of a served row its caller retires next
+    (`memory.move`). It is served or refused, never stored as a proposal, which would
+    serve nothing in the retired row's place: the commit check judges it."""
+    token = _replacing.set(True)
+    try:
+        yield
+    finally:
+        _replacing.reset(token)
+
+
+def replacing_now() -> bool:
+    return _replacing.get()
+
+
+def decides(writer: str, user_id: str, session_id: str, *, dry_run: bool) -> bool:
+    """Whether the rule decides what a `memory.set` stores: a covered write
+    (`applies`), but for a dry run inside the judging permit and a write that
+    replaces a row (`replacing`)."""
+    if replacing_now() or (dry_run and judging_now()):
+        return False
+    return applies(writer, user_id, session_id)
+
+
+def _held(row: Any) -> bool:
+    """A live row its key holds as an accepted fact (`reads.keys_holding_facts`): one it
+    serves, or one marked a duplicate of another row, which serves nothing."""
+    return _served(row) or (
+        row is not None
+        and row_field(row, "status") == "duplicate"
+        and row_field(row, "tombstoned_at") is None
+    )
+
+
+def proposes(rule: Any, existing: Any, restated: bool) -> bool:
+    """Whether a covered `memory.set` is stored as a proposal under the stored `rule`:
+    every write but a restatement of the fact its key holds under this identity, which
+    adds no content and which a proposal could not land on. A restatement of a pending
+    proposal stays a proposal."""
+    return rule_on(rule) and not (restated and _held(existing))
 
 
 def enforce_policy(

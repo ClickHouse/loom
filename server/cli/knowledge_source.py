@@ -3,8 +3,10 @@ namespace's document sources over a running server's `knowledge.source.*` ops, a
 principal. Items are given as pasted links (`--link`) or as JSON objects (`--item-json`);
 a credential is read from a file, never from the command line. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
-prints when its turn starts. `assign` names the worker subject that syncs a source and
-takes no credential. `exclude` keeps documents out of a source by their addresses, and
+prints when its turn starts; `list` names on stderr each source whose turn held a
+retirement, which `sync-now --accept-absent` accepts. `assign` names the worker subject
+that syncs a source and takes no credential. `exclude` keeps documents out of a source
+by their addresses, and
 with `--remove` lets them back in. `remove` retires a source of any kind and sends
 nothing unless the name is typed again. A pause, a resume, a refresh and a removal of a
 worker source say what becomes of its stored copies (`_copies_sentence`). The `worker-*`
@@ -85,6 +87,12 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "--full",
         action="store_true",
         help="List every document, not only those changed since the last sync",
+    )
+    p_sync.add_argument(
+        "--accept-absent",
+        action="store_true",
+        help="Run a full turn that may retire every document the source no longer lists. "
+        "Use after `loom knowledge source list` shows a held retirement you have checked.",
     )
     p_sync.set_defaults(func=_cmd_sync_now)
     p_assign = ssub.add_parser(
@@ -572,10 +580,12 @@ def _call(
     has_status: bool = False,
     show: Callable[[dict[str, Any]], None] | None = None,
     refused: Callable[[argparse.Namespace, str, str], list[str]] | None = None,
+    notes: Callable[[dict[str, Any]], list[str]] | None = None,
 ) -> int:
-    """Call `op` and print its answer: as JSON, or through `show` for a command that
-    words it, with one line on stderr when the answer shown carries the server's mark of
-    private source text. A refusal prints one line, or what `refused` makes of that line
+    """Call `op` and print its answer: as JSON, followed on stderr by the lines `notes`
+    makes of it, or through `show` for a command that words it, with one line on stderr
+    when the answer shown carries the server's mark of private source text (the JSON
+    holds the mark itself). A refusal prints one line, or what `refused` makes of that line
     and the refusal's code. A `denied` or `unavailable` status of a call that declared
     no session protection is followed by `UNDECLARED_HINT`, and so is its refusal with
     `SESSION_PROTECTION_REQUIRED`."""
@@ -605,6 +615,8 @@ def _call(
         return 1
     if show is None:
         print(json.dumps(out, indent=2, sort_keys=True))
+        for line in notes(out) if notes is not None else []:
+            print(line, file=sys.stderr)
     else:
         show(out)
         if out.get("mirrored") is True:
@@ -618,8 +630,32 @@ def _call(
     return 0
 
 
+def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """One line for each listed source whose last full turn held a retirement: how many
+    of its copies the listing no longer named, and the command that accepts the loss.
+    An answer without the fields, an older server's, names none."""
+    lines = []
+    for source in out.get("sources") or []:
+        sync = source.get("sync") if isinstance(source, dict) else None
+        if not isinstance(sync, dict):
+            continue
+        held = sync.get("absent_held")
+        if type(held) is not int or held <= 0:
+            continue
+        name = str(source.get("name") or "")
+        accept = (
+            f"loom knowledge source sync-now --namespace {shlex.quote(args.namespace)} "
+            f"--name {shlex.quote(name)} --accept-absent"
+        )
+        lines.append(
+            f"HELD {name}: {held} of {sync.get('copies', 0)} documents are no longer listed "
+            f"and were not retired. Check the source, then accept the loss: {accept}"
+        )
+    return lines
+
+
 def _cmd_list(args: argparse.Namespace) -> int:
-    return _call(args, "knowledge.source.list", {})
+    return _call(args, "knowledge.source.list", {}, notes=lambda out: _held_lines(args, out))
 
 
 def _cmd_add(args: argparse.Namespace) -> int:
@@ -694,12 +730,15 @@ def _control_refusal(args: argparse.Namespace, line: str, code: str) -> list[str
     return [line]
 
 
-def _show_sync_request(out: dict[str, Any]) -> None:
+def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
     """A recorded sync request: the source, whether the server runs the sync worker, and
     when the turn starts. `starts_after` is the earliest time the request worker starts
     the turn; an empty one, and an older server's answer without the field, is a request
     that waits for a pass. A deployment with sync off starts nothing, whatever time it
-    answered. A worker source's answer also says what becomes of its stored copies."""
+    answered. A worker source's answer also says what becomes of its stored copies;
+    with `accepts`, a request that accepts a held retirement, it says what the accepted
+    turn of an assigned source retires, and that a registration keeps its copies, in
+    place of the sentence that the copies are kept."""
     enabled = out.get("enabled") is True
     if not enabled:
         starts = (
@@ -717,14 +756,39 @@ def _show_sync_request(out: dict[str, Any]) -> None:
     print(f"source: {out.get('name', '')}")
     print(f"sync enabled on the server: {'yes' if enabled else 'no'}")
     print(f"starts: {starts}")
-    if sentence := _copies_sentence(out):
+    ignored = "accept_absent" in (out.get("ignored_args") or [])
+    sentence = _copies_sentence(out)
+    # `kept` is the answer of both worker sources and does not say which: an assigned
+    # source, which holds a retirement, or a source worker's registration, which holds
+    # none. A source the sync worker lists itself answers no word.
+    if accepts and not ignored and out.get("copies") == "kept":
+        sentence = (
+            "An assigned source's next full turn retires every copy its listing no longer "
+            "names; a source worker's registration keeps its copies."
+        )
+    if sentence:
         print(sentence)
+    if ignored:
+        # A server that does not read the field holds no retirement either.
+        print(
+            "The server that answered holds no retirement: --accept-absent was not read, "
+            "and the request is a full sync.",
+            file=sys.stderr,
+        )
 
 
 def _cmd_sync_now(args: argparse.Namespace) -> int:
     body = {"name": args.name, "full": args.full}
+    if args.accept_absent:
+        # Sent as a full request too: a server that does not read the field lists
+        # every document all the same.
+        body |= {"full": True, "accept_absent": True}
     return _call(
-        args, "knowledge.source.sync_now", body, show=_show_sync_request, refused=_control_refusal
+        args,
+        "knowledge.source.sync_now",
+        body,
+        show=lambda out: _show_sync_request(out, accepts=args.accept_absent),
+        refused=_control_refusal,
     )
 
 

@@ -35,7 +35,8 @@ NAME = "handbook"
 REF = "docs"
 QUERY = "roll the canary and watch its error rate"
 _NO_COUNTS = dict.fromkeys(
-    ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget"), 0
+    ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget", "absent"),
+    0,
 )
 # The fixtures list four documents: one reads whole, one is cut short and two have no
 # fetch among the fixtures.

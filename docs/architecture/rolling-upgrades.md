@@ -3610,7 +3610,32 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      row N-1 wrote, and the mixed-version gate does not check this rule
      ([regression suites](regression-suites.md#rolling-upgrades)).
 
-193. **A name taken back registers again** (no migration): N's `code.repo.add`,
+193. **A held retirement of an assigned source** (setting
+     `knowledge_source_absent_share_max`, no migration; keys of the source's sync
+     state): the server is upgraded before the worker. N applies none of a turn's
+     `absent` observations once the turn's absent total is over the share of the
+     source's copies, answers the total as `absent_held` and keeps it in the sync state.
+     A commit an N-1 replica answers retires every copy it names: it ignores
+     `counts.absent` and answers no `absent_held`, which a worker reads as nothing held,
+     so the share holds only once every replica runs N. N-1 ignores `accept_absent` on
+     `knowledge.source.sync_now`, names it in `ignored_args` and takes the request as
+     one without the field: a full one only when `full` is sent with it, and none when
+     a request already waits. `loom knowledge source sync-now --accept-absent` sends
+     `full` too and prints that the field was not read. The acceptance is read only as
+     the stamp of the request that wrote
+     it, so one an N-1 replica leaves in the state row when it ends that request
+     accepts nothing later. The observations a turn carried are counted under the
+     turn's id, so a commit of a later turn that N-1 records leaves no count N reads
+     for that turn. A worker of N-1 declares no `counts.absent` and reads no
+     `absent_held`: N applies its `absent` observations until they pass the share and
+     none after. N-1 keeps the added state keys and never reads them, so a rollback
+     needs no data change and retires every absent copy again. No gate holds the
+     rollout. `tests/unit/test_absent_share_guard.py` and
+     `source_worker/tests/test_sync_engine.py` check N's side, and the mixed-version
+     gate does not check this rule
+     ([document sources](document-sources.md#rolling-upgrades)).
+
+194. **A name taken back registers again** (no migration): N's `code.repo.add`,
      `code.repo.add_branch` and `tracker.source.add` write a soft-deleted namespace of
      their own kind they take back as a first directory row, before the entry or source,
      and write the soft-deleted row back when the add fails after it. The first row is
@@ -3623,13 +3648,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      an add succeeds on an N-1 replica and is refused on an N one. N-1 leaves the row
      soft-deleted, so a name taken back on an N-1 replica stays out of `namespace.browse`
      and `namespace.list`, and a restricted one out of every sign-in's claim, and no pass
-     of either build brings it back later.
-     After the rollout or a rollback its admin registers it with `namespace.register` and
-     `active: true`. A restricted name an N-1 replica took back as standard then keeps a
-     standard entry or source under its restricted row: the gate still treats it as
-     restricted, and the tracker source reads public rows only.
-     `tests/unit/test_take_back_registers_again.py` checks N's side, and the mixed-version
-     gate does not check this rule.
+     of either build brings it back later. After the rollout or a rollback its admin
+     registers it with `namespace.register` and `active: true`. A restricted name an N-1
+     replica took back as standard then keeps a standard entry or source under its
+     restricted row: the gate still treats it as restricted, and the tracker source
+     reads public rows only. `tests/unit/test_take_back_registers_again.py` checks N's
+     side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 
