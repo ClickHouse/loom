@@ -20,7 +20,7 @@ import pytest
 import pytest_asyncio
 
 from tests.integration._eventually import eventually
-from tests.integration._resources import past_rate_limit
+from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration.test_sdk_example_knowledge_factory import (
     OWN,
     TEAM,
@@ -84,7 +84,7 @@ async def post(made: Setup, op: str, run_id: str = "", /, **body: Any) -> dict[s
     when one is given, which must succeed. A refusal for the pace of the calls is
     waited out, and so is a 503 that says the call did nothing and may be sent again,
     for up to `BUSY_S`: these tests are about what a call returns."""
-    identity = {"org": made.org, "namespace": TEAM, "agent": "kf-reporter"}
+    identity = {"org": made.org, "namespace": made.team, "agent": "kf-reporter"}
     headers = {"Authorization": f"Bearer {made.keys['reporter']}"}
     headers.update({RUN_HEADER: run_id} if run_id else {})
 
@@ -342,6 +342,62 @@ async def test_cleanup_after_two_source_leaves_nothing(
 
 
 async def test_eight_two_source_runs_at_once_each_list_their_own_two_revisions(
+    example: ModuleType,
+    case: dict[str, Any],
+    control_plane_url: str,
+    results: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A `collection.create` holds the org's collection tree and a second one waits for
+    # it for ten seconds, then answers 503 GRANT_BUSY. The example sends a call once,
+    # so the eight commands send their creates one after another. Every other call of
+    # a command runs beside the other seven's.
+    send, creating = example.Factory.send, asyncio.Lock()
+
+    async def queued(self: Any, role: str, op: str, /, **fields: Any) -> Any:
+        if op != "collection.create":
+            return await send(self, role, op, **fields)
+        async with creating:
+            return await send(self, role, op, **fields)
+
+    monkeypatch.setattr(example.Factory, "send", queued)
+    # Eight commands of the case in one org, each with its own two namespaces and its
+    # own tokens. The reader is one subject: it may read the collections of all eight.
+    org = unique_org("kf")
+    made = [
+        Setup(
+            control_plane_url,
+            results / f"at-once-{number}.json",
+            org=org,
+            case=CASE,
+            team=f"{TEAM}-{number}",
+            own=f"{OWN}-{number}",
+        )
+        for number in range(8)
+    ]
+    await asyncio.gather(*(one.run(example) for one in made))
+    failed = {
+        one.path.name: [check for check in one.result["checks"] if not check["passed"]]
+        for one in made
+        if one.code != 0
+    }
+    assert [one.code for one in made] == [0] * 8, failed
+    every = [name for one in made for name in one.result["run"]["collections"]]
+    assert len(set(every)) == 8 * len(case["collections"])
+    for number, one in enumerate(made):
+        own, sources = one.result["run"]["collections"], one.result["stages"][1]["sources"]
+        # The first reply's receipts, read over the collections of all eight runs: the
+        # run's own two documents, each once at the revision of its own collection.
+        got = await relied(one, one.result["stages"][REPORT]["run_id"], every, 2)
+        assert documents(got) == {
+            (source["namespace"], uri): [str(source["revision"])]
+            for source, uri in zip(sources[:2], uris(case), strict=False)
+        }, number
+        # No receipt is filed under a collection of a run beside it.
+        assert {item["namespace"] for item in got["items"]} <= {one.team, *own}, number
+
+
+async def test_eight_searches_at_once_each_file_their_receipts_under_their_own_run(
     case: dict[str, Any], first: Setup
 ) -> None:
     names = first.result["run"]["collections"]
@@ -469,8 +525,10 @@ async def test_a_grant_written_while_the_search_runs_changes_no_first_reply(
             written += 1
 
     writer = asyncio.create_task(grants())
+    number = 0
     try:
-        for number in range(20):
+        # Twenty searches, and as many more as two grants take to be written beside them.
+        while (number < 20 or written < 2) and not writer.done():
             found = await post(
                 first,
                 "knowledge.search",
@@ -482,6 +540,7 @@ async def test_a_grant_written_while_the_search_runs_changes_no_first_reply(
             # A refused search fails in `post`; a reply that changed fails here.
             assert module.cite(asked, found["results"], sources) == recorded, number
             assert {hit["namespace"] for hit in found["results"]} == set(names[:2]), number
+            number += 1
     finally:
         searching = False
         await writer
