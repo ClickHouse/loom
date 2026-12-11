@@ -429,9 +429,9 @@ listed or callable. See
 [unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks).
 
 `reviewed_only: true` keeps only the memory rows a person other than their writer
-verified. The listing names the argument with its type and no description; the answer's
-text counts the memory hits as verified by another person and names what was not
-searched, `Not searched (reviewed_only): knowledge, profile, conversations, tracker`
+verified. The answer's text counts the memory hits as verified by another person and
+names what was not searched,
+`Not searched (reviewed_only): knowledge, profile, conversations, tracker`
 ([reviewed rows only](../features/unified-search.md#reviewed-rows-only)). The
 `loom_context_pack` tool takes the same argument, and the last line of its text names
 the sections left out

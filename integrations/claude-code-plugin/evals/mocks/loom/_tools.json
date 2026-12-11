@@ -443,14 +443,15 @@
           },
           "explain": {
             "type": "boolean",
-            "description": "Append a `why:` note per memory hit: the ranking terms that placed it and its provenance note."
+            "description": "A `why:` note per memory hit: its ranking terms and provenance."
           },
           "live": {
             "type": "boolean",
             "description": "Search the asker's connected sources without storing results."
           },
           "reviewed_only": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Only memory another person verified."
           },
           "known_as_of": {
             "type": "string",

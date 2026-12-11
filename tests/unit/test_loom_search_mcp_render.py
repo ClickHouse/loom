@@ -827,15 +827,18 @@ def _reviewed_payload(hits: int = 2) -> dict[str, Any]:
 
 
 def test_the_mcp_search_tool_schema_names_reviewed_only() -> None:
-    """Fails when the search tool's hand-written schema lacks the argument: a model that
-    cannot see the field cannot ask for reviewed rows."""
+    """Fails when the search tool's hand-written schema lacks the argument or its
+    description: a model that cannot see the field cannot ask for reviewed rows, and one
+    that reads no description learns what the field keeps only from an answer."""
     from server.transport import mcp_tools
 
     for toolset in ("core", "coding", "atomic", "all"):
         tools = asyncio.run(mcp_tools._tools_descriptor(toolset=toolset))
         (search,) = [d for d in tools if d["name"] == "loom_search"]
-        # Named and typed; the listing's ceiling leaves no room for a description.
-        assert search["inputSchema"]["properties"]["reviewed_only"] == {"type": "boolean"}, toolset
+        assert search["inputSchema"]["properties"]["reviewed_only"] == {
+            "type": "boolean",
+            "description": "Only memory another person verified.",
+        }, toolset
         assert "reviewed_only" not in search["inputSchema"]["required"]
         (pack,) = [d for d in tools if d["name"] == "loom_context_pack"] or [None]
         if pack is not None:

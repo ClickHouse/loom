@@ -509,12 +509,12 @@ async def search_sections(
             memory_with_repo_decisions(mem_input, repo_namespace="" if page else repo_namespace),
             _not_run() if prepared is None else _run_knowledge(prepared, plan),
             _not_run()
-            if prepared is None
+            if reviewed_only
             else search_profile(  # By words, then by meaning
                 org, namespaces, query, top_k=top_k, lexical=profile_hit_matches, scope=scope
             ),
-            _not_run() if prepared is None else _conversation_leg(conv_input, scope),
-            _not_run() if prepared is None else tracker_leg(query, plan=tracker_plan, top_k=top_k),
+            _not_run() if reviewed_only else _conversation_leg(conv_input, scope),
+            _not_run() if reviewed_only else tracker_leg(query, plan=tracker_plan, top_k=top_k),
             return_exceptions=True,
         )
 
@@ -555,7 +555,7 @@ async def search_sections(
                 i for i, (_, m) in models.items() if code_change.moved_for_stale_code(m)
             )
             payload["memory"] = drop_flagged_hits(memory)
-        if prepared is None:
+        if reviewed_only:
             for leg in ("knowledge", "profile", "conversations"):
                 payload[leg] = dict(NOT_SEARCHED)
         else:

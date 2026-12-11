@@ -227,16 +227,13 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "type": "string",
                         "default": "",
                         # The tool's description says what a page is.
-                        "description": (
-                            "`memory.next_page` of a previous response. Empty for a new question."
-                        ),
+                        "description": "`memory.next_page` of a previous response.",
                     },
                     "explain": {
                         "type": "boolean",
                         "default": False,
                         "description": (
-                            "Append a `why:` note per memory hit: the ranking terms that "
-                            "placed it and its provenance note."
+                            "A `why:` note per memory hit: its ranking terms and provenance."
                         ),
                     },
                     "live": {
@@ -246,10 +243,13 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                             "Search the asker's connected sources without storing results."
                         ),
                     },
-                    # Named and typed, no description: the listing's ceiling has no room for
-                    # one (`test_mcp_listing_budget.py`). The answer's text says what the
-                    # field kept and what it did not search.
-                    "reviewed_only": {"type": "boolean"},
+                    # The listing's ceiling has room for these words alone
+                    # (`test_mcp_listing_budget.py`). The answer's text names what the field
+                    # did not search.
+                    "reviewed_only": {
+                        "type": "boolean",
+                        "description": "Only memory another person verified.",
+                    },
                     "known_as_of": {
                         "type": "string",
                         "description": "ISO time: answer from what was recorded by then.",
