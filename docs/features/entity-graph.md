@@ -123,11 +123,12 @@ the list, and its pairs are linked to the new value.
 `namespace.register_ontology` with `kind: "entity_type"` and `status: "accepted"` registers a type and its
 description. Each replica caches a namespace's accepted entries for `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` (60
 seconds by default), so an accepted type reaches another replica's extraction and reads within that time. While a
-namespace has accepted types, `memory.set_from_messages` offers the first 20 by name, each with
-the first 160 characters of its description, in its extraction prompt (not in a session capture's), beside the first 20
-of the namespace's accepted verbs as preferred relation words. A fact may then give some of its entities a listed
-type. A type outside the accepted set is not stored and yields an `ontology_warnings` entry. Each typed entity of a
-row the write stores becomes a `loom.entity_type_rows` row, under the entity's name as the row stores it.
+namespace has accepted types, `memory.set_from_messages` offers the first 20 by name, each with the first 160
+characters of its description, in its extraction prompt (not in a session capture's), beside the first 20 of the
+namespace's accepted verbs as preferred relation words for a relation the text states, read subject first; a relation
+the text denies or says has ended keeps its own words. A fact may then give some of its entities a listed type. A type
+outside the accepted set is not stored and yields an `ontology_warnings` entry. Each typed entity of a row the write
+stores becomes a `loom.entity_type_rows` row, under the entity's name as the row stores it.
 
 - An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie; an entity typed
   in more than 256 rows is voted on 256 of them, chosen by a hash of the row id among every row that ever typed it, so

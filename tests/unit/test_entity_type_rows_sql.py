@@ -105,6 +105,7 @@ async def test_a_type_counts_while_its_row_holds_the_value_its_window_ended_or_n
             _row("atlas", "team", D),
             _row("ledger", "service", J),
             _row("maria", "person", B, org="other"),
+            _row("ledger", "team", J, org="other"),  # would type `ledger` in org `o`
         ],
     )
     every = ["person", "team", "service"]
@@ -218,7 +219,7 @@ async def test_past_its_row_cap_the_type_read_fails_and_the_page_has_no_types(
     monkeypatch.setattr(facts.degradations, "partial", lambda op, reason, *_a: noted.append(reason))
     scope = SimpleNamespace(org="o", namespace="n")
     assert await facts._types_of(ch, scope, ["maria"], op="facts.list") == {"maria": "person"}
-    # Three type rows, read twice, and their memory rows: past a cap of 5 rows.
+    # Three type rows, read three times, and their memory rows: past a cap of 5 rows.
     monkeypatch.setattr(entity_type_rows, "MAX_ROWS_READ", 5)
     assert await facts._types_of(ch, scope, ["maria"], op="facts.list") == {}
     assert noted == ["entity_types_unread"]

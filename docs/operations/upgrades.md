@@ -944,6 +944,10 @@ fed; request again each one run without `purge` once the newer build serves, as 
 An erasure the previous build runs leaves the user's principal and run on the usage
 labels, or the namespace's usage events; run it again once the newer build serves, as in
 step 19 (rule 72).
+An erasure the previous build completes once entity types exist leaves the type rows in
+its scope, which hold entity names from the erased memories; once the newer build serves
+again, run `loom erasure-re-verify --completed-since <rollback start> --resume`
+(rule 193).
 The knowledge gaps, read receipts, knowledge reports and corrections steps below delete
 a table's rows twice: before the rollback, and again once every process of the newer
 build has exited and the send bound has passed since the last one exited. Removing a

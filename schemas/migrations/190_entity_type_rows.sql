@@ -1,14 +1,11 @@
 -- The type an extraction gave an entity in one memory row (`memory_id`, and the row's
 -- identity `agent`, `user_id`, `session_id`, `memory_key`) holding the value
 -- `content_sha256` hashes, one of the namespace's accepted `entity_type` ontology entries
--- at write time. An entity's type is the accepted type with the most distinct rows that
--- hold that value now, live, unexpired and not 'high', so a deleted, revised, retired,
--- expired or 'high' row's type stops counting; an entity typed in more than 256 rows is
--- voted on 256 of them, chosen by a hash of `memory_id`. Reads ask by entity, so the
--- entity leads the sort key, and check each voting row in `loom.memory` by its identity,
--- that table's sort key. An erasure of a namespace deletes by the key's prefix, one of a
--- writer by `user_id`, and the steps that remove given rows by `memory_id`, through
--- `memory_id_skip`. A replayed insert collapses on the key instead of counting twice.
+-- at write time. Reads ask by entity, so the entity leads the sort key, and find each
+-- row's `loom.memory` row by its identity, that table's sort key. An erasure of a
+-- namespace deletes by the key's prefix, one of a writer by `user_id`, and the steps that
+-- remove given rows by `memory_id`, through `memory_id_skip`. A replayed insert collapses
+-- on the key instead of counting twice.
 -- See docs/features/entity-graph.md, "Entity types".
 CREATE TABLE IF NOT EXISTS loom.entity_type_rows
 (

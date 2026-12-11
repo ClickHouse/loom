@@ -127,7 +127,11 @@ def test_the_types_block_follows_the_categories_and_precedes_the_caller() -> Non
     block = prompt[types:]
     assert "  - service: A deployed service\n  - team\n" in block
     assert '"entity_types": {"<an entity of the fact>": "service"}' in block
-    assert "Prefer these relation words when one fits: owns\n" in block
+    assert "Prefer these relation words when one names the relation the text states: owns\n" in (
+        block
+    )
+    # A denied, ended or reversed relation is not stored under a listed verb.
+    assert "swaps subject and object" in block and "denies or says has ended" in block
 
 
 def test_the_block_offers_the_first_twenty_types_and_verbs() -> None:
@@ -135,8 +139,8 @@ def test_the_block_offers_the_first_twenty_types_and_verbs() -> None:
     verbs = [f"verb_{n:02d}" for n in range(25)]
     block = entity_types_block(types, verbs)
     assert [f"type_{n:02d}" in block for n in (0, 19, 20)] == [True, True, False]
-    offered = "Prefer these relation words when one fits: "
-    assert block.split(offered)[1].strip() == ", ".join(verbs[:20])
+    offered = "Prefer these relation words when one names the relation the text states: "
+    assert block.split(offered)[1].split("\n")[0] == ", ".join(verbs[:20])
 
 
 def test_the_sweep_prompt_carries_the_types_block() -> None:

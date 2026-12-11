@@ -66,7 +66,9 @@ OFFERED_ONTOLOGY_NAMES = 20  # types, and verbs, offered; not a setting: the pro
 def entity_types_block(types: list[tuple[str, str]], verbs: list[str]) -> str:
     """The block that offers the namespace's accepted entity types, `(name,
     description)` in name order (`load_ontology` cuts a description to 160 characters),
-    and its accepted verbs as preferred relation words. Empty without a type: a
+    and its accepted verbs as preferred relation words for a relation the text states, read
+    subject first; a relation it denies or ends keeps its own words, as the extraction
+    prompt's `relations` rule has every verb. Empty without a type: a
     namespace with no ontology, or with verbs alone, gets the extraction prompt with no
     entity-types block."""
     if not types:
@@ -85,7 +87,13 @@ def entity_types_block(types: list[tuple[str, str]], verbs: list[str]) -> str:
     )
     if verbs:
         offered = ", ".join(verbs[:OFFERED_ONTOLOGY_NAMES])
-        block += "\nPrefer these relation words when one fits: " + offered + "\n"
+        block += (
+            "\nPrefer these relation words when one names the relation the text states: "
+            + offered
+            + '\nEach reads subject first, as written ("a written_by b": b wrote a), so a '
+            "wording that runs the other way swaps subject and object. A relation the text "
+            'denies or says has ended keeps words of its own ("no_longer_uses", not "uses").\n'
+        )
     return block
 
 
