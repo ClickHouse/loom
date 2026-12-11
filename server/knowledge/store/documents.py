@@ -11,7 +11,7 @@ import logging
 import time
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence, Set
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, TypedDict, cast
 
@@ -242,7 +242,8 @@ async def get_many_by_uris(
 
     With `own_write` the read sees the caller's own acknowledged write on any replica:
     under the ClickHouse authority it reads with sequential consistency; under the
-    Postgres authority the head answers for the write (`_headless`)."""
+    Postgres authority the head answers for the write, and a live source with no head
+    is read again with sequential consistency (`_headless`)."""
     newest = await _newest(org, namespace, source_uris, include_superseded, ch, own_write=own_write)
     return [
         _hydrate(r) for r in newest.values() if include_superseded or r.get("superseded_at") is None
@@ -305,7 +306,7 @@ async def _newest(
     if not source_uris:
         return {}
     if not pg.enabled():
-        with _own_write_scope(own_write):
+        with own_write_reads() if own_write else nullcontext():
             rows = await _read(org, namespace, source_uris, include_superseded, ch, columns)
         return {str(r["source_uri"]): r for r in rows}
     from server.knowledge.store import pg_documents
@@ -353,20 +354,12 @@ async def _newest(
     return newest
 
 
-def _own_write_scope(own_write: bool) -> AbstractContextManager[None]:
-    """Sequential consistency for an own-write read under the ClickHouse authority, the
-    only way it sees the write on every replica."""
-    from server.core import pg
-
-    return own_write_reads() if own_write and not pg.enabled() else nullcontext()
-
-
 def _headless(own_write: bool, live: Iterable[str], heads: Collection[str]) -> list[str]:
     """The live sources no head backs, which an own-write read under the Postgres
     authority reads again with sequential consistency: a lagging replica may still show
     one erased or taken back. Without a head a source only moves toward deleted, absent
     or an earlier row, so a stale deleted or absent answer is left as missing. None
-    inside a sequential scope, whose first read already was."""
+    inside a sequential scope: the first read already was sequential."""
     if not own_write or sequential_reads_active():
         return []
     return [uri for uri in live if uri not in heads]
@@ -519,7 +512,7 @@ async def revision_heads(
         return {}
     ch = ch or _default_client()
     authority = pg.enabled()
-    with _own_write_scope(own_write):
+    with own_write_reads() if own_write and not authority else nullcontext():
         newest = await _revision_rows(ch, org, namespace, source_uris, authority)
     if authority:
         from server.knowledge.store import pg_documents
