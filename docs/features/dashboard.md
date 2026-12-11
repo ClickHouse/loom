@@ -1756,7 +1756,8 @@ with the reads that follow it. A read of the opinions that fails, whichever rows
 named, leaves every row the opinion it showed, and the line says that the opinions could
 not be loaded, with the reason, and offers **Retry**. Retry, and the next 15-second read
 under a request that is queued or running, read the opinions of every row listed again,
-and the failure leaves the line once all of those reads answered. While the list itself
+and the failure leaves the line once all of those reads answered with no other opinions
+read failing meanwhile, the read after **Load more** included. While the list itself
 could not be read, the opinions' failure and its **Retry** are left off the line; the
 list's own are shown. A request that ended is shown for an hour after it was filed. A
 namespace with no request shows no line unless a read failed, and then the line is that

@@ -2708,6 +2708,42 @@ describe("more pages of proposals", () => {
     expect(screen.getByRole("button", { name: "Retry" })).toBe(retry);
   });
 
+  it("a Retry that answers after the read of a later page failed keeps the failure on the line", async () => {
+    // Fails when a Retry that was out while the read after Load more failed takes the
+    // failure off the line: the rows that page added stay without their opinions, and
+    // nothing on the tab reads them.
+    type Answer = Awaited<ReturnType<typeof curatorStatus>>;
+    let answer: (said: Answer) => void = () => {};
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [opinion("m1")] } })
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockImplementationOnce(() => new Promise<Answer>((resolve) => (answer = resolve)))
+      .mockRejectedValueOnce(new Error("still none"))
+      .mockResolvedValue({ opinions: { items: [opinion("m1"), opinion("m3"), opinion("m4")] } });
+    await firstPage([row(1), row(2)], 4, "c1");
+    await waitFor(() => expect(line("key_1")).not.toBeNull());
+    nextPage([row(3)], "c2");
+    await userEvent.click(more());
+    const state = screen.getByTestId("opinions-request-state");
+    await waitFor(() => expect(state).toHaveTextContent(/^Couldn't load the model's opinions: no answer$/));
+
+    // Retry is out with the three rows listed when the next page's read fails.
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(3));
+    nextPage([row(4)]);
+    await userEvent.click(more());
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(4));
+    await act(async () => answer({ opinions: { items: [opinion("m1"), opinion("m3")] } }));
+    expect(line("key_3")).not.toBeNull();
+    expect(line("key_4")).toBeNull();
+    expect(state).toHaveTextContent(/^Couldn't load the model's opinions: no answer$/);
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(line("key_4")).not.toBeNull());
+    expect(vi.mocked(curatorStatus).mock.lastCall?.[1]).toMatchObject({ memoryIds: ["m1", "m2", "m3", "m4"] });
+    expect(state).toBeEmptyDOMElement();
+  });
+
   it.each<[string, Listed | Error]>([
     ["fails", new Error("no answer")],
     ["answers", { proposals: [row(3)], total: 1 }],

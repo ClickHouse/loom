@@ -234,6 +234,9 @@ export function ProposalsPanel() {
   // Answers what the read found of the request: "open" while it is queued or running,
   // which stores no opinion before it ends, "ended" otherwise, and null when the read did
   // not answer.
+  // The opinion reads that failed so far: a pass takes the failure off the line only when
+  // none failed while it was out, the read after Load more included.
+  const failedReads = useRef(0);
   const readOpinions = (
     page: MemoryProposal[],
     signal: AbortSignal,
@@ -260,7 +263,9 @@ export function ProposalsPanel() {
       .catch((failure: unknown) => {
         // The first failure since the line was clear stays: each answer has its own
         // request id, and a line that changed at every tick would be announced at each.
-        if (!signal.aborted) setRequest((held) => ({ ...held, failure: held.failure ?? failure }));
+        if (signal.aborted) return null;
+        failedReads.current += 1;
+        setRequest((held) => ({ ...held, failure: held.failure ?? failure }));
         return null;
       });
   };
@@ -316,15 +321,17 @@ export function ProposalsPanel() {
       const all = rows ?? firstPage;
       // As of this run, and no dependency: a failure must not start a read by itself.
       const again = request.failure != null;
+      const failedBefore = failedReads.current;
       void readOpinions(all.slice(0, OPINION_IDS_MAX), signal, true).then(async (found) => {
         if (found === null || (found === "open" && !again)) return;
         const later: ReturnType<typeof readOpinions>[] = [];
         for (let at = OPINION_IDS_MAX; at < all.length; at += OPINION_IDS_MAX)
           later.push(readOpinions(all.slice(at, at + OPINION_IDS_MAX), signal, false));
-        // Every row listed when this run began answered: the failure comes off the line. A
-        // run that began with none leaves the line alone, so it hides no failure of a read
-        // made beside it.
-        if (again && (await Promise.all(later)).every((read) => read !== null) && !signal.aborted)
+        await Promise.all(later);
+        // Every row listed when this run began answered and no other read failed meanwhile:
+        // the failure comes off the line. A run that began with none leaves the line alone,
+        // so it hides no failure of a read made beside it.
+        if (again && failedReads.current === failedBefore && !signal.aborted)
           setRequest((held) => ({ ...held, failure: null }));
       });
     },
