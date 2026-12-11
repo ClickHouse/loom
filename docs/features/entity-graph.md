@@ -142,10 +142,11 @@ query names in other words ([retrieval and ranking](../concepts/retrieval-and-ra
 ### Looking a name up
 
 A name given to `facts.list`, `facts.related`, `facts.traverse`, `facts.path` or `memory.timeline` matches every
-spelling a stored node can have for it, in the one statement the operation sends: its canonical form, the name as given in lower case (a
-`commit:` or `error:` facet row can hold it), and the canonical form in the other number. That last one finds a plural
-that the noun lexicon keeps from its singular and back (`repos` and `repo`, `webhooks` and `webhook`), and a node an
-older version stored without its final "s" (`toma` for `Tomas`). A plural is offered only where a writer keeps it, so
+spelling a stored node can have for it, in the one statement the operation sends: its canonical form, the name as
+given in lower case (a `commit:` or `error:` facet row can hold it), and the canonical form in the other number. That
+last one finds a plural that the noun lexicon keeps from its singular and back (`repos` and `repo`, `webhooks` and
+`webhook`), and a node an older version stored without its final "s" (`toma` for `Tomas`). A plural is offered only
+where a writer keeps it, so
 `kit` matches no `kits`, and a word without a vowel is no plural, so `HTTP` does not match `https`. An identifier (a
 URL, a commit, an error name, a version, a file path) has no other number: it names one thing exactly. Rows keep the
 spelling they were stored in: `facts.list` shows `toma` until the triple is written again. `facts.traverse` walks
