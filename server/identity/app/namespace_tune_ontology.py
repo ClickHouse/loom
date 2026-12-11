@@ -216,17 +216,25 @@ async def _verb_drafts(run: TuneRun, taken: set[tuple[str, str]]) -> list[TunePr
         ),
         list[dict[str, Any]](),
     )
+    # The second guard: only a plain name reaches the draft's text.
+    kept = [
+        r
+        for r in rows
+        if _NAME.fullmatch(str(r["relation"]))
+        and ("relation_verb", str(r["relation"])) not in taken
+    ][: i.max_ontology_proposals]
+    ids = [s for r in kept for s in r["sample_ids"]]
+    who = await run.guarded(
+        "ontology.verbs.samples",
+        lambda: store.row_identities(i.org, i.namespace, ids),
+        dict[str, tuple[str, str, str, str]](),
+    )
     out: list[TuneProposal] = []
-    for r in rows:
+    for r in kept:
         verb, memories = str(r["relation"]), int(r["memories"])
-        if len(out) >= i.max_ontology_proposals:
-            break
-        # The second guard: only a plain name reaches the draft's text.
-        if not _NAME.fullmatch(verb) or ("relation_verb", verb) in taken:
-            continue
         cited = await run.cite(
             f"ontology.verbs.{verb}.cited",
-            [dict(zip(IDENTITY, s, strict=True)) for s in r["samples"]],
+            [dict(zip(IDENTITY, who[s], strict=True)) for s in r["sample_ids"] if s in who],
         )
         out.append(
             _draft(
@@ -342,8 +350,8 @@ def _types_from_reply(
 ) -> list[TuneProposal]:
     """The model's types the server keeps: a plain lower-case name that no entry holds and
     that holds no sampled entity, with at least `min_rows` members from the sample, the
-    first `MAX_MEMBERS` of them listed; a definition that names a sampled entity is left
-    for the admin to write."""
+    first `MAX_MEMBERS` of them listed; a definition that names a sampled entity, whole or
+    as cut, is left for the admin to write."""
     i = run.inp
     sample = set(entities)
     spelled = {_words(e) for e in entities if e != SELF_SUBJECT}
@@ -352,21 +360,22 @@ def _types_from_reply(
         if len(out) >= i.max_ontology_proposals:
             break
         name = t.name.strip()
-        members = list(dict.fromkeys(m for m in t.members if m in sample))[:MAX_MEMBERS]
+        grouped = list(dict.fromkeys(m for m in t.members if m in sample))
         if (
             not _TYPE_NAME.fullmatch(name)
             or ("entity_type", _words(name)) in taken
             or _names_one(name, spelled)
-            or len(members) < i.min_rows
+            or len(grouped) < i.min_rows
         ):
             continue
         taken.add(("entity_type", _words(name)))
-        definition = (
-            ""
-            if _names_one(t.definition, spelled)
-            else " ".join(t.definition.split())[:DESCRIPTION_CHARS]
-        )
+        # Checked uncut and cut: the cut can end on a sampled name the full text only holds.
+        cut = " ".join(t.definition.split())[:DESCRIPTION_CHARS]
+        definition = "" if _names_one(t.definition, spelled) or _names_one(cut, spelled) else cut
+        members = grouped[:MAX_MEMBERS]
         named = ", ".join(f"`{m}`" for m in members)
+        if len(grouped) > len(members):
+            named = f"the first {len(members)}, {named}"
         out.append(
             _draft(
                 run,
@@ -375,12 +384,12 @@ def _types_from_reply(
                 definition,
                 title=f"Accept the entity type `{name}`",
                 rationale=(
-                    f"A model grouped {len(members)} of the {len(entities)} untyped entities "
+                    f"A model grouped {len(grouped)} of the {len(entities)} untyped entities "
                     f"the most rows state facts about as `{name}`: {named}. Extraction is offered "
                     "the accepted types and labels an entity with one only when it clearly "
                     "applies."
                 ),
-                evidence=TuneEvidence(supporting_count=len(members)),
+                evidence=TuneEvidence(supporting_count=len(grouped)),
                 limits=(
                     "A model drafted the name, the definition and the grouping from the "
                     "entities' names and relations: read the members before accepting. "

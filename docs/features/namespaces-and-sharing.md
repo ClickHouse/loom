@@ -1362,8 +1362,9 @@ them as `namespace.ontology` proposals, at most `max_ontology_proposals` of each
 holds at any status, so a name an admin rejected is not drafted again. Each draft names
 as affected the agents whose rows extraction wrote, the only writes an accepted entry
 reaches. The graph reads behind the drafts count a row as the facts reads do: while it
-holds the value that gave its triples and types, its status is live, it has not expired
-or ended, and it is not `high`. Once a namespace accepts any verb, extraction answers
+holds the value that gave its triples and types, its status is live, it has not expired,
+and it is not `high`; a row whose validity has ended still counts for its types, not for
+its triples. Once a namespace accepts any verb, extraction answers
 its writers with an `ontology_warnings` entry for each verb it uses that is not
 accepted. The built-in assistant's `namespace.tune` call drafts no ontology entries; the
 tune card shows them with Accept and Reject.

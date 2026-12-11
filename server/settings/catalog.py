@@ -7517,8 +7517,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # there is a draft, one of extraction's writers; the `model` shape adds the
     # entity-type call. Then the document drafts: four document reads (counts, writers,
     # the sample, the per-format coverage) and the per-source job read, one artifact
-    # read per sampled ingested
-    # document (`namespace_tune_document_sample`, default 50), the sample (at most 8 Mi
+    # read per sampled ingested document (`namespace_tune_document_sample`, default 50),
+    # the sample (at most 8 Mi
     # characters of text and artifact in all) cut in process up to six times, and, when a
     # format fails, every extractor's capabilities read at once (5 s in all, cached for a
     # minute).

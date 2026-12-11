@@ -965,7 +965,7 @@ async def test_the_ontology_drafts_follow_the_guide_under_the_callers_policy(
     from server.identity.app import namespace_tune_ontology as onto
 
     world.admin = admin
-    verb = {"relation": "depend_on", "memories": 6, "triples": 6, "samples": []}
+    verb = {"relation": "depend_on", "memories": 6, "triples": 6, "sample_ids": []}
 
     async def verbs(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
         return [verb]

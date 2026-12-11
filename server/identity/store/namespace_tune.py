@@ -276,13 +276,12 @@ async def relation_verbs(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """(relation, memories, triples, samples): the relations of the triples the namespace's
-    rows state in their current values, while a row may hold graph facts, each on at least
-    `min_rows` memories and `min_rows` distinct (subject, object) pairs and matching
-    `name_pattern`, most memories first, with up to `per` of its rows by identity. Inferred
-    triples are not counted. The count holds only ids and hashes; the identities of the
-    sampled rows are read after it, for the relations it keeps."""
-    client = ch or _default_client()
+    """(relation, memories, triples, sample_ids): the relations of the triples the
+    namespace's rows state in their current values, while a row may hold graph facts, each
+    on at least `min_rows` memories and `min_rows` distinct (subject, object) pairs and
+    matching `name_pattern`, most memories first, with up to `per` of its rows' ids.
+    Inferred triples are not counted. The count holds only ids and hashes;
+    `row_identities` reads the identities of the samples a caller cites."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -291,7 +290,7 @@ async def relation_verbs(
         "per": int(per),
         "lim": int(limit),
     }
-    rows = await client.query_all(
+    rows = await (ch or _default_client()).query_all(
         f"""
         SELECT relation, uniqExact(memory_id) AS memories,
                uniqExact(subject, object) AS triples,
@@ -308,32 +307,33 @@ async def relation_verbs(
         """,
         params=params,
     )
-    ids = sorted({str(i) for r in rows for i in r["sample_ids"]})
-    who: dict[str, tuple[str, str, str, str]] = {}
-    if ids:
-        for r in await client.query_all(
-            f"""
-            SELECT toString(memory_id) AS id, {_IDENTITY} FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_id IN {{ids:Array(UUID)}}
-            """,
-            params={"org": org, "ns": namespace, "ids": ids},
-        ):
-            who[str(r["id"])] = (
-                str(r["agent"]),
-                str(r["user_id"]),
-                str(r["session_id"]),
-                str(r["memory_key"]),
-            )
-    return [
-        {
-            "relation": r["relation"],
-            "memories": r["memories"],
-            "triples": r["triples"],
-            "samples": [who[str(i)] for i in r["sample_ids"] if str(i) in who],
-        }
+    return [{**r, "sample_ids": [str(i) for i in r["sample_ids"]]} for r in rows]
+
+
+async def row_identities(
+    org: str, namespace: str, ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, tuple[str, str, str, str]]:
+    """memory_id -> (agent, user_id, session_id, memory_key) of the namespace's rows
+    `ids` names; a caller sends the samples it cites, at most a few hundred."""
+    if not ids:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT toString(memory_id) AS id, {_IDENTITY} FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND memory_id IN {{ids:Array(UUID)}}
+        """,
+        params={"org": org, "ns": namespace, "ids": sorted(set(ids))},
+    )
+    return {
+        str(r["id"]): (
+            str(r["agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["memory_key"]),
+        )
         for r in rows
-    ]
+    }
 
 
 async def untyped_entities(

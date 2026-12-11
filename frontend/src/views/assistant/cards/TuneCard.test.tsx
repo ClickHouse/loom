@@ -544,6 +544,8 @@ describe("the tune card's ontology drafts", () => {
     );
     await userEvent.click(within(item).getByRole("button", { name: "Accept depends_on" }));
     expect(await within(item).findByText("Accepted")).toBeInTheDocument();
+    // The removed button's focus goes to the outcome that replaced it.
+    expect(within(item).getByTestId("tune-outcome")).toHaveFocus();
     expect(sentTo(REGISTER).map((c) => c.body)).toEqual([{ ...VERB.apply.args, consumer: "loom-ui" }]);
     expect(within(item).queryByRole("button", { name: "Reject depends_on" })).toBeNull();
     expect(await axeViolations(card)).toEqual([]);

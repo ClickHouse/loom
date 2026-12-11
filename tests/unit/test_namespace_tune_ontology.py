@@ -57,8 +57,11 @@ class World:
         self.calls: list[dict[str, Any]] = []
         self.typed_with: list[str] | None = None
         self.sample = list(SAMPLE)
-        # The graph reads made, by name.
+        # The graph reads made, by name, and the ids each identity read asked for.
         self.reads: list[str] = []
+        self.identity_reads: list[list[str]] = []
+        # The rows each citation read was sent.
+        self.cited: list[list[Any]] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def listed(inp: Any) -> Any:
@@ -69,6 +72,10 @@ class World:
         async def verbs(*a: Any, **k: Any) -> Any:
             self.reads.append("verbs")
             return self.verbs
+
+        async def identities(org: str, ns: str, ids: Any) -> Any:
+            self.identity_reads.append(list(ids))
+            return {i: ("bot", "-", "-", f"notes/{i.removeprefix('id-')}") for i in ids}
 
         async def writers(*a: Any, **k: Any) -> Any:
             self.writer_reads += 1
@@ -89,6 +96,7 @@ class World:
             return self.over_cap
 
         async def revisions_for(org: str, ns: str, samples: Any, *, scope: Any) -> Any:
+            self.cited.append(list(samples))
             if self.revisions_fail:
                 raise RuntimeError("revisions")
             return {}
@@ -115,6 +123,7 @@ class World:
 
         monkeypatch.setattr(onto, "handle_namespace_list_ontology", listed)
         monkeypatch.setattr(onto.store, "relation_verbs", verbs)
+        monkeypatch.setattr(onto.store, "row_identities", identities)
         monkeypatch.setattr(onto.store, "extraction_writers", writers)
         monkeypatch.setattr(onto.store, "untyped_entities", untyped)
         monkeypatch.setattr(onto.store, "relation_profiles", profiles)
@@ -147,7 +156,7 @@ def _verb(name: str, memories: int = 7) -> dict[str, Any]:
         "relation": name,
         "memories": memories,
         "triples": 9,
-        "samples": [("bot", "-", "-", f"notes/{name}")],
+        "sample_ids": [f"id-{name}"],
     }
 
 
@@ -176,6 +185,9 @@ async def test_a_stated_verb_drafts_an_accept_and_a_reject(world: World) -> None
     assert "9 distinct pairs of entities across 7 memories" in d.rationale
     assert (d.affected_agents, d.affected_agents_total) == (["bot"], 1)
     assert world.calls == [] and out.model_used is False and run.skipped == []
+    # The identities read are the drafted verb's samples only.
+    assert world.identity_reads == [["id-depend_on"]]
+    assert [s["memory_key"] for c in world.cited for s in c] == ["notes/depend_on"]
     # The names its text says in words, none spelled out there.
     assert d.refs == ["namespace.list_ontology", "memory.set_from_messages"]
     assert _prose_names(d) == []
@@ -339,8 +351,11 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
         ("team", ""),
         ("component", ""),
     ]
-    # A draft lists at most 12 members.
-    assert drafts[2].evidence.supporting_count == 12 and "`svc12`" not in drafts[2].rationale
+    # A draft lists the first 12 members and counts every one the model grouped.
+    component = drafts[2]
+    assert component.evidence.supporting_count == 15 and "`svc12`" not in component.rationale
+    assert "grouped 15 of the" in component.rationale
+    assert "as `component`: the first 12, `svc0`" in component.rationale
     person = drafts[0]
     assert person.apply.args["kind"] == "entity_type" and person.reject is not None
     assert person.reject.args["status"] == "tombstoned" and person.evidence.supporting_count == 5
@@ -380,6 +395,8 @@ async def test_no_sampled_entity_reaches_a_name_or_a_definition(world: World) ->
             {"name": "crew", "definition": "x" * 158 + " carol", "members": people},
             {"name": "unit", "definition": "Runs on Billing API.", "members": people},
             {"name": "group", "definition": "y" * 200, "members": people},
+            # The cut ends on a sampled entity the uncut text holds only inside a word.
+            {"name": "squad", "definition": "z" * 153 + " ledgers", "members": people},
         ]
     }
     drafts, _, _ = await _drafts(draft_entity_types=True)
@@ -387,6 +404,7 @@ async def test_no_sampled_entity_reaches_a_name_or_a_definition(world: World) ->
         ("crew", ""),
         ("unit", ""),
         ("group", "y" * onto.DESCRIPTION_CHARS),
+        ("squad", ""),
     ]
 
 
@@ -494,8 +512,11 @@ async def test_a_verb_counts_stated_triples_of_live_revisions_only() -> None:
     assert [(r["relation"], int(r["memories"]), int(r["triples"])) for r in found] == [
         ("depend_on", 5, 5)
     ]
-    (samples,) = [r["samples"] for r in found]
-    assert len(samples) == 2 and all(tuple(s)[:3] == ("bot", "-", "-") for s in samples)
+    (ids,) = [r["sample_ids"] for r in found]
+    assert len(ids) == 2 and set(ids) <= {_id(n) for n in range(1, 6)}
+    who = await onto.store.row_identities("o", "ns", ids, ch=ch)
+    assert {who[i][:3] for i in ids} == {("bot", "-", "-")}
+    assert await onto.store.row_identities("o", "ns", [], ch=ch) == {}
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -504,7 +525,8 @@ async def test_the_sample_ranks_the_entities_counted_rows_state_facts_about() ->
     def typed(entity: str, entity_type: str, n: int, sha: str = "a") -> str:
         return (
             "INSERT INTO loom.entity_type_rows VALUES "
-            f"('o', 'ns', '{entity}', '{entity_type}', '{_id(n)}', '-', '{sha * 64}')"
+            f"('o', 'ns', '{entity}', '{entity_type}', '{_id(n)}', '-', '{sha * 64}', 'bot', '-', "
+            f"'k/{n}')"
         )
 
     rows = [_memory(n) for n in range(1, 7)] + [_memory(9)]

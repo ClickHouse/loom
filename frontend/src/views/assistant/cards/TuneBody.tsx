@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import {
@@ -129,10 +129,13 @@ export function TuneBody({
     }
   };
 
+  // The draft whose outcome takes the focus its removed Accept or Reject button had.
+  const focusOutcome = useRef<string | null>(null);
   const decide = async (p: TuneProposal, write: TuneApply, word: "Accepted" | "Rejected") => {
     setDeciding((was) => new Set(was).add(p.id));
     try {
       await decideOntologyDraft(write);
+      focusOutcome.current = p.id;
       setDecided((was) => ({ ...was, [p.id]: word }));
       announceAssistant(`${p.title}: ${word}`);
     } catch (e) {
@@ -148,7 +151,17 @@ export function TuneBody({
 
   const ontologyActions = (p: TuneProposal, reject: TuneApply) =>
     decided[p.id] ? (
-      <p className="text-sm font-medium text-text" data-testid="tune-outcome">
+      <p
+        className="text-sm font-medium text-text"
+        data-testid="tune-outcome"
+        tabIndex={-1}
+        ref={(el) => {
+          // Only when the focus was left nowhere: a person who moved on keeps their place.
+          const lost = !document.activeElement || document.activeElement === document.body;
+          if (el && focusOutcome.current === p.id && lost) el.focus();
+          if (el && focusOutcome.current === p.id) focusOutcome.current = null;
+        }}
+      >
         {decided[p.id]}
       </p>
     ) : (
