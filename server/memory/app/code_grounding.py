@@ -75,6 +75,7 @@ async def _authorized_code_target(search_input: Any, settings: Any) -> tuple[str
         return ("", "")
     try:
         from server.auth.authz import row_reach
+        from server.code.app.common import require_published
         from server.operations.base import Role
 
         verdict = await row_reach(code_org, code_ns, Role.VIEWER)
@@ -87,6 +88,9 @@ async def _authorized_code_target(search_input: Any, settings: Any) -> tuple[str
                 PermissionError(f"{code_org}/{code_ns}"),
             )
             return ("", "")
+        # Rows a build from a base copied are not readable until it publishes, to the
+        # grounding no more than to a code.symbol call: no target, as for an unreadable one.
+        await require_published(code_org, [code_ns])
     except Exception as e:  # noqa: BLE001 — fail closed: no target
         degradations.partial("memory.ask", "code_grounding_dropped", e)
         logger.debug("code grounding authorization failed: %s", e)
