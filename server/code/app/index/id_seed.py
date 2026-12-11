@@ -7,7 +7,9 @@ vector. The seed is fixed when the build from a base starts and never moves.
 
 The ingest pass loads every namespace's seed once per run (`refresh`); a read that fails
 logs a warning and keeps the seeds already loaded, and a namespace with no row uses its
-name.
+name. A process that has never read the seeds does not know which namespaces have one:
+after a failed first read `unknown()` says so, and the pass writes no entry until a read
+succeeds.
 """
 
 from __future__ import annotations
@@ -21,6 +23,18 @@ SEED_KEY = "chunk_id_seed"
 
 # (org, namespace) -> seed, for the namespaces whose seed is not their own name.
 _SEEDS: dict[tuple[str, str], str] = {}
+
+# Whether a read of the seed rows has ever succeeded in this process, and whether the last
+# read failed before any had: then which namespaces hold a seed is not known.
+_loaded = False
+_unknown = False
+
+
+def unknown() -> bool:
+    """True while this process has never read the seed rows and its last read failed: an
+    entry written now would take its chunk ids from its own name, and lose a copied
+    chunk's inherited id."""
+    return _unknown
 
 
 def seed_for(org: str, ns: str) -> str:
@@ -54,6 +68,7 @@ async def refresh(repo: Any) -> None:
     from server.code.app.index.seed import CURSOR_KEY as SEED_CURSOR_KEY
     from server.code.app.index.seed import FINISH, clear
 
+    global _loaded, _unknown
     try:
         rows = await repo.state_values_for_keys([SEED_KEY, "git_head", SEED_CURSOR_KEY])
         fresh = {
@@ -64,7 +79,9 @@ async def refresh(repo: Any) -> None:
         ]
     except Exception as e:  # noqa: BLE001 — the seeds already loaded stand until the next run
         logger.warning("chunk id seeds not read: %s", e)
+        _unknown = not _loaded
         return
+    _loaded, _unknown = True, False
     for org, ns in settled:
         if rows[SEED_CURSOR_KEY][(org, ns)] == FINISH:
             await repo.set_state(org, ns, SEED_CURSOR_KEY, "")
@@ -78,6 +95,8 @@ async def refresh(repo: Any) -> None:
     _SEEDS.update(fresh)
 
 
-def reset() -> None:
-    """Test hook: forget every loaded seed."""
+def reset(*, loaded: bool = False) -> None:
+    """Test hook: forget every loaded seed; `loaded` says a read has succeeded."""
+    global _loaded, _unknown
     _SEEDS.clear()
+    _loaded, _unknown = loaded, False

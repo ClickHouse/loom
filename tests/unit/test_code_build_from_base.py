@@ -483,7 +483,10 @@ async def test_a_pass_keeps_the_seed_of_a_build_that_is_publishing() -> None:
     repo = _StateRepo(
         {
             "code-feat": {
-                seed.CURSOR_KEY: {"value": seed.FINISH, "detail": "{}"},
+                seed.CURSOR_KEY: {
+                    "value": seed.FINISH,
+                    "detail": json.dumps({"base": "code-main", "head": "b" * 40}),
+                },
                 id_seed.SEED_KEY: {"value": "code-main"},
                 "git_head": {"value": head},
             },
@@ -783,6 +786,73 @@ async def test_a_seed_read_that_fails_after_it_began_keeps_the_seeds_loaded() ->
     assert id_seed.seed_for("o", "code-a") == "base"
     assert id_seed.seed_for("o", "code-b") == "base2"
     id_seed.reset()
+
+
+class _Seeds:
+    """The seed rows as `CodeRepo.state_values_for_keys` reads them; `down` fails the read."""
+
+    down = True
+
+    async def state_values_for_keys(self, keys: Any) -> Any:
+        if _Seeds.down:
+            raise RuntimeError("ch down")
+        return {key: {} for key in keys}
+
+
+async def _pass(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], Any]:
+    """One ingest pass over one entry; the list names the entries whose commits it ran."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index import pass_budget as ingest_budget
+    from tests.unit.test_code_ingest_pass_budget import _cfg as entry
+    from tests.unit.test_code_ingest_pass_budget import _Clock, _wire_run
+
+    store = importlib.import_module("server.code.store.index")
+    monkeypatch.setattr(store, "CodeRepo", _Seeds)
+    order = _wire_run(monkeypatch, [entry("code-feat")], {}, _Clock())
+    result = ingest_budget.CodeIngestResult()
+    await ingest_pass._run(result)
+    return order, result
+
+
+async def test_a_cold_process_whose_seed_read_failed_writes_no_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process that never read the seed rows does not know which entry holds one: written
+    now, a copied entry's unchanged chunks get ids from the target's name and lose the
+    ones they were copied with. The entry is cut, as a budget cut leaves it, and written
+    by the first pass whose read succeeds."""
+    from server.code.app.index import id_seed
+
+    id_seed.reset()
+    _Seeds.down = True
+    order, result = await _pass(monkeypatch)
+    assert order == [] and id_seed.unknown()
+    assert result.partial and ("o", "code-feat") in result.unserved
+
+    _Seeds.down = False
+    order, result = await _pass(monkeypatch)
+    assert order == ["commits:code-feat"] and not id_seed.unknown()
+    assert not result.partial
+    id_seed.reset()
+
+
+async def test_a_process_that_loaded_the_seeds_keeps_writing_after_a_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The loaded map stands: the failed read logs, and no entry is held back."""
+    from server.code.app.index import id_seed
+
+    id_seed.reset()
+    _Seeds.down = False
+    order, _ = await _pass(monkeypatch)
+    assert order == ["commits:code-feat"]
+
+    _Seeds.down = True
+    order, result = await _pass(monkeypatch)
+    assert order == ["commits:code-feat"] and not id_seed.unknown()
+    assert not result.partial
+    id_seed.reset()
+    _Seeds.down = True
 
 
 async def test_an_offer_records_only_the_candidates_it_offered() -> None:
