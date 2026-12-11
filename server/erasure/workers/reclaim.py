@@ -1,11 +1,14 @@
-"""Erasure reclaim worker: the bytes of purged rows leave the disk.
+"""Erasure reclaim worker: the bytes of rows an erasure or the retired-version purge
+deleted leave the disk.
 
 A purge of a wide table is a lightweight `DELETE FROM`
-(`LIGHTWEIGHT_PURGE_TABLES`): the rows leave every read at once through the
-`_row_exists` mask, and their bytes leave at the part's next merge. Large,
-settled parts are rarely picked for a merge, so on a deployment that erases
-bench namespaces often the masked rows stay: purged rows can be most of the
-rows on disk of `memory_embeddings`, `memory_chunks` and `entity_vectors`.
+(`LIGHTWEIGHT_PURGE_TABLES`), and so is the delete of a retired chunk version
+(`server/knowledge/workers/retired_purge.py`), on one of those tables: the rows
+leave every read at once through the `_row_exists` mask, and their bytes leave at
+the part's next merge. Large, settled parts are rarely picked for a merge, so on
+a deployment that erases bench namespaces often the masked rows stay: purged rows
+can be most of the rows on disk of `memory_embeddings`, `memory_chunks` and
+`entity_vectors`.
 
 Each pass reads, per purge table, the rows its active parts hold and the rows
 a read sees; a table whose dead share and dead bytes both pass the thresholds
@@ -13,7 +16,7 @@ gets one `ALTER TABLE … APPLY DELETED MASK`, which rewrites only its masked
 parts without those rows. One table per pass, the one with the most dead
 bytes, and never a table that already has a mutation running, so the worker
 adds at most one background rewrite at a time. It removes only rows an
-erasure already deleted: what a read sees does not change.
+erasure or that purge already deleted: what a read sees does not change.
 """
 
 from __future__ import annotations
