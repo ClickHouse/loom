@@ -8,6 +8,7 @@ checked on its own client."""
 
 from __future__ import annotations
 
+import asyncio
 import random
 import threading
 import time
@@ -147,13 +148,13 @@ def test_a_restarted_process_adds_to_the_day_it_already_counted() -> None:
         client.close()
 
 
-async def test_the_meters_flush_lands_every_field_under_its_tag(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_the_meters_flush_lands_every_field_under_its_tag() -> None:
+    # A flush loop an earlier test left running on this loop would flush these totals
+    # first and take their versions (`_no_usage_meter_loop` keeps one from starting).
+    assert not [t for t in asyncio.all_tasks() if t.get_name() == "usage-meter-flush"]
     org = unique_org("meter-flush")
     day = usage_meter._today()
     usage_meter.reset()
-    monkeypatch.setattr(usage_meter, "_start_loop", lambda: None)
     usage_meter.add(org, "requests.write", 3)
     usage_meter.add(org, "provider.cost_nano_usd", 1_250)
     ch = CHClient()
@@ -274,12 +275,11 @@ async def _spend_landed(ch: CHClient, org: str) -> int:
 
 
 @pytest.fixture
-async def meter_ch(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """A connected shared client, and a meter with no flush loop of its own."""
+async def meter_ch() -> Any:
+    """A connected shared client."""
     from server.core.ch import get_client
     from server.embedding import embedder
 
-    monkeypatch.setattr(usage_meter, "_start_loop", lambda: None)
     embedder.reset()
     ch = get_client()
     await ch.connect()
