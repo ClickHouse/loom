@@ -97,6 +97,8 @@ class CodeEmbedRecoveryResult:
     credentials_refused: int = 0
     # The orgs whose calls the provider refused this pass: not asked again until the next.
     refused_orgs: set[str] = field(default_factory=set)
+    # The last refusal's status and error code (`CredentialsRefused`).
+    refusal: str = ""
     # Vectors copied from the namespace's `embed_reuse_from` instead of embedded.
     reused: int = 0
     rows_written: int = 0
@@ -353,7 +355,8 @@ async def _vectors_for(
     refused call or an unread switch (`customer.HOLDS`) is not a text's failure
     and propagates, nor is a provider's refusal of the credentials
     (`CredentialsRefused`): charging every row an attempt for it would mark them all
-    failed before an operator fixes the key."""
+    failed before an operator fixes the key. A refusal midway through the per-text
+    fallback drops the vectors already made for the batch; the next pass asks again."""
     from server.clients._http_errors import refused_credentials
 
     failures: dict[int, str] = {i: EMPTY_TEXT for i, t in enumerate(texts) if not t.strip()}
@@ -527,6 +530,7 @@ async def _group_vectors(
         # The other orgs' groups go on; the failed leg marks the pass degraded.
         result.credentials_refused += len(todo)
         result.refused_orgs.add(org)
+        result.refusal = e.args[0]  # Loom's own text: status and error code
         pass_context.note_failure(e, f"embed:{org}")
         return _only_reused(group, reused)
     return group, vectors, failures

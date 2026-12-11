@@ -37,19 +37,21 @@ def _stub(org: str, i: int) -> dict[str, Any]:
 
 
 def _pass(embedder: Any) -> tuple[_Repo, w.CodeEmbedRecoveryResult]:
+    return asyncio.run(_pass_in_loop(embedder))
+
+
+async def _pass_in_loop(embedder: Any) -> tuple[_Repo, w.CodeEmbedRecoveryResult]:
     repo, result = _Repo(), w.CodeEmbedRecoveryResult()
     rows = [_stub("acme", i) for i in range(4)] + [_stub("other", i) for i in range(2)]
-    asyncio.run(
-        w._embed_rows(
-            repo,
-            "code_chunks",
-            rows,
-            embedder,
-            text_of=lambda r: str(r["context_text"]),
-            max_attempts=5,
-            result=result,
-            refused=[],
-        )
+    await w._embed_rows(
+        repo,
+        "code_chunks",
+        rows,
+        embedder,
+        text_of=lambda r: str(r["context_text"]),
+        max_attempts=5,
+        result=result,
+        refused=[],
     )
     return repo, result
 
@@ -76,3 +78,52 @@ def test_another_provider_error_is_still_each_texts_failure() -> None:
     vectors, failures = asyncio.run(w._vectors_for(emb, ["def f(): pass", "class A: ..."]))
     assert vectors == {} and set(failures) == {0, 1}
     assert emb.calls[""] == 3  # the batch, then each text
+
+
+def test_the_refused_group_is_a_failed_leg_of_the_pass(monkeypatch) -> None:
+    from server.workers import pass_context
+
+    monkeypatch.setattr(settings, "code_embed_recovery_batch", 2)
+
+    async def run() -> pass_context.PassContext:
+        with pass_context.ensure_pass("code_embed_recovery") as ctx:
+            await _pass_in_loop(_RefusesOrg("acme", 403))
+            return ctx
+
+    ctx = asyncio.run(run())
+    assert ctx.count == 1  # one leg for the org, not one per group
+    assert ctx.first() is not None and ctx.first()[0] == "embed:acme"
+
+
+def test_the_embed_phase_stops_on_a_refused_key(monkeypatch, capsys) -> None:
+    """The org's rows stay as they are, so without the stop the next page is the same one."""
+    import argparse
+
+    from server.cli import code_backfill
+
+    pages: list[int] = []
+
+    class _Repo:
+        async def pending_embed_chunks(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            pages.append(1)
+            assert len(pages) < 3, "the backfill re-read the same page"
+            return [{"org": "acme", "namespace": "code-a", "content": "def f(): pass"}]
+
+        def tombstone_of(self, table: str, live: dict[str, Any]) -> dict[str, Any]:
+            return dict(live)
+
+        async def insert_rows(self, table: str, rows: list[Any]) -> None:
+            return None
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    emb = _RefusesOrg("acme", 401)
+    emb.model_name = "m"
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: emb)
+    monkeypatch.setattr(code_backfill, "_record_manual_pass", nothing)
+    monkeypatch.setattr(code_backfill, "_compact_after_bulk", nothing)
+    monkeypatch.setattr(code_backfill, "connect_code_plane", nothing)
+    rc = asyncio.run(code_backfill._backfill_embed(_Repo(), "acme", "code-a", argparse.Namespace()))
+    assert rc == 1 and pages == [1]
+    assert "refused the credentials (HTTP 401 invalid_api_key)" in capsys.readouterr().err

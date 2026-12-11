@@ -1195,6 +1195,14 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             # Its rows stay as they are, so the next page would be the same one.
             print(f"  {org}'s model calls are switched off — stopping", file=sys.stderr)
             return await _finish(1)
+        if result.credentials_refused:
+            # Its rows stay as they are, so the next page would be the same one.
+            print(
+                f"  the embedding provider refused the credentials ({result.refusal}) — "
+                "stopping; fix the key and re-run",
+                file=sys.stderr,
+            )
+            return await _finish(1)
         if n == 0 and result.failed:
             print("  stalling on failures — stopping; re-run to retry", file=sys.stderr)
             return await _finish(1)
