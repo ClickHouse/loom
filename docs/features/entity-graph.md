@@ -197,8 +197,8 @@ of the `graph_relink` worker has gone past it ([workers](../reference/workers.md
 
 **Remembered walks.** A walk is remembered for `LOOM_MEMORY_FACTS_TRAVERSE_TTL_S` (60 seconds) per seed and
 arguments, and dropped when the namespace's graph is written. An insert into a graph table records a write. So does
-a memory write that changes what a row holds: a delete or any other retirement, a rejection, a proposal, a revision,
-a restore, a rollback, a demotion by the expiry sweep and an accepted proposal. A memory write that retires nothing
+a memory write that changes what a row holds: a delete or any other retirement, a rejection, a proposal, a revision of the value or
+of a row that held no pair (an expired one made live again), a restore, a rollback, a demotion by the expiry sweep and an accepted proposal. A memory write that retires nothing
 and changes no value records none, so the remembered walks stay. A row that expires by time is no write: a
 remembered walk can serve its pairs until the walk's own lifetime ends.
 
@@ -278,6 +278,9 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
 - **Walks are bounded.** Read `truncated` before concluding two entities are not connected.
 - **Triples can lag a superseded row.** `facts.list(include_source_status=true)` shows triples still open. A walk
   or a path over pairs does not lag: it follows a pair only while a live row names it.
+- **Degree counts every open pair.** The `cosine` and `specificity` rankings weigh a neighbour by its degree,
+  which still counts a pair no live row names any more. Such a pair is not followed, but it can lower the rank
+  of a neighbour that live rows name.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
 - **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
   `as_of`, and which rows stand behind a pair is read now. An answer to a

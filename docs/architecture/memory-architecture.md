@@ -901,7 +901,8 @@ A namespace is read this way once the relink worker's first sweep has gone past 
 (`graph_support.applies`, read from the worker's `loom.worker_status` row and kept per
 process); before that it follows every open pair. A remembered walk is dropped by the
 graph write mark: the insert observer records one for an insert into `loom.memory` of a
-row that holds no edge, and a revision, a restore, a rollback page, an expiry pass and an
+row that holds no edge, and a revision of the value or of a row that held no edge
+(`graph_write_marks.note_revision`), a restore, a rollback page, an expiry pass and an
 accepted proposal record one where they write (`graph_write_marks.note_rows`). A write
 that retires nothing and changes no value records none. Under the Postgres memory
 authority the test reads the published copy of the row.

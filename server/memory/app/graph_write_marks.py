@@ -76,6 +76,8 @@ GRAPH_TABLES = frozenset(
 
 # A row of it that holds no edge marks its namespace's graph as written.
 MEMORY_TABLE = "loom.memory"
+# What `holds_edges` reads of a row.
+_HOLDER_COLUMNS = ("status", "tombstoned_at", "expires_at", "valid_to")
 
 
 def namespaces_of_rows(table: str, rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
@@ -106,6 +108,16 @@ def note_rows(rows: Iterable[Mapping[str, Any]]) -> None:
     hold changed. Never raises."""
     for org, ns in {(str(r.get("org") or ""), str(r.get("namespace") or "")) for r in rows}:
         note_write(org, ns)
+
+
+def note_revision(previous: Any, row: Mapping[str, Any], content_sha256: str) -> None:
+    """A graph write when `row`, holding `content_sha256`, replaces a `previous` version
+    (a `MemoryRow`) that held another value or held no edge. The replaced value's pairs
+    lost their row; a row that holds edges again gives its pairs back, and the pairs it
+    already links get no new edge. Never raises."""
+    was = {c: getattr(previous, c, None) for c in _HOLDER_COLUMNS}
+    if str(getattr(previous, "content_sha256", "")) != str(content_sha256) or not holds_edges(was):
+        note_rows([row])
 
 
 def note_write(org: str, namespace: str) -> None:
@@ -314,6 +326,7 @@ __all__ = [
     "end_pending",
     "flush_now",
     "last_write",
+    "note_revision",
     "note_rows",
     "note_write",
     "track",

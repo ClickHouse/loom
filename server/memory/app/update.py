@@ -522,9 +522,7 @@ async def _revised_edges(
     after the response; so do the links of an unchanged value to the pairs the entities
     declared for it do not make."""
     revalued = new_sha != existing.content_sha256
-    if revalued:
-        # The replaced value's pairs lost their row, whatever the new value names.
-        graph_write_marks.note_rows([memory_row])
+    graph_write_marks.note_revision(existing, memory_row, new_sha)
     if revalued or entities is not None:
         await project_revised_edges(
             memory_row,

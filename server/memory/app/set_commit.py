@@ -1282,12 +1282,12 @@ async def _set_post_insert(
 
 
 def _note_revised_value(w: _SetWrite) -> None:
-    """A write over a row that held another value retires the walks remembered before it:
-    the replaced value's pairs lost their row, whatever the new value names."""
+    """A write over a row that held another value, or held no edge, retires the walks
+    remembered before it."""
     from server.memory.app import graph_write_marks
 
-    if w.had_existing_row and str(getattr(w.existing, "content_sha256", "")) != str(w.new_sha):
-        graph_write_marks.note_rows([w.memory_row])
+    if w.had_existing_row:
+        graph_write_marks.note_revision(w.existing, w.memory_row, w.new_sha)
 
 
 def _entity_projection_tail(

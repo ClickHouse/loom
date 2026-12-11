@@ -603,3 +603,31 @@ async def test_a_write_that_changes_what_live_rows_hold_records_one_graph_write_
     assert server.log == ["write"]
     gwm.note_rows([{"org": "", "namespace": "n"}, {"org": "o"}])  # no scope, no write
     assert gwm._unrecorded == set()
+
+
+@pytest.mark.asyncio
+async def test_a_revision_records_a_graph_write_for_another_value_or_a_row_that_held_no_edge(
+    server: _Server,
+) -> None:
+    # Fails when a live row written with the value it had over an expired, ended or
+    # retired version leaves the walks remembered while it held no edge, or when a
+    # restatement of a live row's value retires them.
+    from types import SimpleNamespace
+
+    gone = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)
+    live = {"status": "active", "tombstoned_at": None, "expires_at": None, "valid_to": None}
+    gwm.note_revision(SimpleNamespace(**live, content_sha256="a"), _LIVE_ROW, "a")
+    assert gwm._unrecorded == set()
+
+    cases = (
+        ({}, "b"),
+        ({"expires_at": gone}, "a"),
+        ({"valid_to": gone}, "a"),
+        ({"status": "superseded"}, "a"),
+        ({"status": "rejected"}, "a"),
+    )
+    for change, sha in cases:
+        previous = SimpleNamespace(**{**live, **change}, content_sha256="a")
+        gwm.note_revision(previous, _LIVE_ROW, sha)
+        await gwm.drain(timeout_s=2.0)
+    assert server.log == ["write"] * len(cases)
