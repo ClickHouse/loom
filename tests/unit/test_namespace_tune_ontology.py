@@ -428,19 +428,26 @@ async def test_a_name_in_a_script_without_spaces_blanks_a_definition_holding_it(
     world: World,
 ) -> None:
     people = ["alice", "bob", "carol", "dave", "erin"]
-    world.sample = [*SAMPLE, "北京", "서울"]
+    world.sample = [*SAMPLE, "北京", "서울", "stripe", "jira"]
     world.reply = {
         "types": [
             {"name": "client", "definition": "总部位于北京的客户", "members": people},
             {"name": "office", "definition": "서울에서 운영하는 사무실", "members": people},
+            # A Latin name joined to such a script, or to a particle, is a word of its own.
+            {"name": "buyer", "definition": "使用Stripe的客户", "members": people},
+            {"name": "payment", "definition": "Stripeを使う決済", "members": people},
+            {"name": "ticket", "definition": "Jira에서 관리하는 작업", "members": people},
             # A name in a spaced script still counts only as whole words.
             {"name": "store", "definition": "Keeps ledgers.", "members": people},
         ]
     }
-    drafts, _, _ = await _drafts(draft_entity_types=True)
+    drafts, _, _ = await _drafts(draft_entity_types=True, max_ontology_proposals=6)
     assert [(d.proposed, d.apply.args["description"]) for d in drafts] == [
         ("client", ""),
         ("office", ""),
+        ("buyer", ""),
+        ("payment", ""),
+        ("ticket", ""),
         ("store", "Keeps ledgers."),
     ]
 

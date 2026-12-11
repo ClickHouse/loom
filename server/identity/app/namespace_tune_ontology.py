@@ -288,8 +288,7 @@ async def _type_drafts(
         run.skipped.append(f"ontology.entity_types: min_rows is above {MAX_MEMBERS} members")
         return []
     # ponytail: an identifier-heavy namespace can leave fewer than SAMPLE_ENTITIES after the
-    # filter; read further pages if that ever starves the drafts. The sample is ranked by
-    # the rows that state a fact about each entity.
+    # filter; read further pages if that ever starves the drafts.
     read = await store.untyped_entities(i.org, i.namespace, accepted, limit=2 * SAMPLE_ENTITIES)
     entities = [e for e in read if not identifier_kind(e)][:SAMPLE_ENTITIES]
     if len(entities) < i.min_rows:
@@ -334,18 +333,21 @@ async def _type_drafts(
     return drafts
 
 
-def _words(text: str) -> str:
-    """`text` as its lower-case letters and digits, one space between runs: `Billing-API`
-    and `billing api` are both `billing api`."""
-    return " ".join(re.findall(r"[^\W_]+", text.lower()))
-
-
 # Scripts written without spaces between words, or that join particles to a noun (Thai,
 # Lao, Myanmar, Khmer, kana, Han, Hangul): a word boundary cannot be found in them.
 _UNSPACED = re.compile(
     "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf"
     "\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]"
 )
+_UNSPACED_RUN = re.compile(_UNSPACED.pattern + "+")
+
+
+def _words(text: str) -> str:
+    """`text` as its lower-case letters and digits, one space between runs: `Billing-API`
+    and `billing api` are both `billing api`. A run in a script `_UNSPACED` covers is a
+    run of its own, so `Jira에서` is `jira 에서`."""
+    spaced = _UNSPACED_RUN.sub(lambda m: f" {m.group()} ", text.lower())
+    return " ".join(re.findall(r"[^\W_]+", spaced))
 
 
 def _names_one(text: str, names: set[str]) -> bool:

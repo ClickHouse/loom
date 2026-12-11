@@ -1400,12 +1400,13 @@ tune card shows them with Accept and Reject.
   characters, so accepting a type draft stores no memory text in the ontology; a verb
   draft names a relation as the namespace's triples store it. An accepted definition goes
   into extraction prompts as written while the type is among the first 20 accepted by
-  name (a coding session's prompt has none). A dropped definition is
+  name (a session capture's prompt has none). A dropped definition is
   written by registering the name again with a `description` through the API; the
   dashboard does not edit descriptions. Reads made LLM-free (`LOOM_READS_LLM_FREE`), a
   caller who is not an admin, or whose access or copy of the extraction policy could not
-  be read, a `min_rows` above 12 (a type lists at
-  most 12 members), an over-cap namespace or a spend that could not be read, a customer
+  be read, a `min_rows` above 12 (a type lists at most 12 members), fewer untyped
+  entities than `min_rows` once identifiers (URLs, commits, errors, versions, file paths)
+  are left out, an over-cap namespace or a spend that could not be read, a customer
   policy that refuses the model, a reply that stopped early or did not parse, a reply
   none of whose types is kept, and a call past the timeout each draft nothing and are
   listed in `skipped` under `ontology.entity_types`.

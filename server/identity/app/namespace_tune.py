@@ -14,8 +14,9 @@ stored text can never choose a target, an op or an argument other than the name 
 No model is called, except for the entity types an admin asks for
 (`server.identity.app.namespace_tune_ontology`, which also drafts the relation verbs).
 That call is the one exception to the templates: a drafted type's definition is model
-text written from stored entity names, and once accepted it goes into every extraction
-prompt as written, which the draft's `limits` say.
+text written from stored entity names, and once accepted it goes into extraction prompts
+as written while the type is among the namespace's first 20 accepted types by name, which
+the draft's `limits` say.
 
 The document drafts (the chunk size and stride, an extractor route per format) come from
 `server.knowledge.app.tune`, which cuts a sample of the documents again in process.
