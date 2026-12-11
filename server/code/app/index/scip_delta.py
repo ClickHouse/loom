@@ -79,7 +79,11 @@ class ScipFile(BaseModel):
 # its source, so every file's constructor calls through factories are in the delta; the
 # apply records it in code_index_state (`scip_ctor_calls`) and the read side stops
 # labelling a constructor's empty answer `ctor_edges_absent` for scip-covered seeds.
+# `full`: an index converted whole. The C++ tier's speaks for the namespace's constructor
+# calls whether it claims them or not: without `ctor_calls` its apply records "0", which
+# withdraws an earlier claim.
 FEATURE_CTOR_CALLS = "ctor_calls"
+FEATURE_FULL = "full"
 STATE_SCIP_CTOR_CALLS = "scip_ctor_calls"
 
 
@@ -124,6 +128,7 @@ class ScipApplyStats(BaseModel):
     symbols_new: int = 0
     symbols_tombstoned: int = 0
     ctor_calls_recorded: bool = False
+    ctor_calls_withdrawn: bool = False
     edges_new: int = 0
     edges_tombstoned: int = 0
     edges_dropped_declarations: int = 0
@@ -273,6 +278,13 @@ async def apply_delta(
         # defined, so a key diff against it would tombstone those rows. They stay.
         return path not in skipped_paths
 
+    claims = FEATURE_CTOR_CALLS in delta.features
+    if tier == "clang" and FEATURE_FULL in delta.features and not claims:
+        # Its constructor scan may have missed a document outside the files it converts,
+        # which no stale mark names. Withdrawn before the rounds, as a claim is recorded
+        # after them: a run that stops partway leaves no claim over what it wrote.
+        await _record_ctor_calls(repo, org, ns, delta.commit, "0")
+        stats.ctor_calls_withdrawn = True
     rounds = delta.rounds(APPLY_ROUND_FILES, keep)
     reading = False
     refreshed: set[str] = set()
@@ -306,17 +318,22 @@ async def apply_delta(
     skipped = {p for p in delta.skipped_files if not out_of_scope(p) and not refused(p)}
     refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
     await _mark_stale(repo, org, ns, tier, delta.commit, skipped, refreshed, marked)
-    if FEATURE_CTOR_CALLS in delta.features:
-        check_held()
-        await repo.set_state(
-            org,
-            ns,
-            STATE_SCIP_CTOR_CALLS,
-            "1",
-            detail=json.dumps({"commit": delta.commit, "at": int(time.time())}),
-        )
+    if claims:
+        await _record_ctor_calls(repo, org, ns, delta.commit, "1")
         stats.ctor_calls_recorded = True
     return stats
+
+
+async def _record_ctor_calls(repo: Any, org: str, ns: str, commit: str, value: str) -> None:
+    """`scip_ctor_calls` at `commit`: "1" records the claim, "0" withdraws it."""
+    check_held()
+    await repo.set_state(
+        org,
+        ns,
+        STATE_SCIP_CTOR_CALLS,
+        value,
+        detail=json.dumps({"commit": commit, "at": int(time.time())}),
+    )
 
 
 async def _gone_at(org: str, ns: str, commit: str, paths: set[str]) -> set[str]:

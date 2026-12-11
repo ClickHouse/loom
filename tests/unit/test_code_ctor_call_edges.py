@@ -16,18 +16,20 @@ Read side: a constructor seed with an empty walk is `lower_bound` with cause
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 pytest.importorskip("tree_sitter_cpp")
 
+from server.code.app.index import scip_delta
 from server.code.app.symbol import dispatch, verify
 from server.code.domain.extract.edges_treesitter import (
     _arity_ok,
@@ -412,7 +414,8 @@ def test_converter_emits_factory_constructions_per_overload(tmp_path: Path) -> N
     # a parameter type is not a construction
     assert not [g for g in got if g[0] == "DB::usePlainType"]
     # a full index with source claims the feature; the counter says how many
-    assert delta["features"] == ["ctor_calls"] and delta["stats"]["factory_ctor_edges"] == 4
+    assert delta["features"] == ["ctor_calls", "full"]
+    assert delta["stats"]["factory_ctor_edges"] == 4
     # the 1.0 edges do not carry a confidence key: an older wire shape stays byte-identical
     plain = [
         e for f in delta["files"] for e in f["edges"] if e["from_qualified_name"] == "DB::useDirect"
@@ -422,14 +425,16 @@ def test_converter_emits_factory_constructions_per_overload(tmp_path: Path) -> N
 
 def test_converter_without_source_or_partial_makes_no_claim(tmp_path: Path) -> None:
     no_src = _convert(tmp_path, source=False)
-    assert "features" not in no_src and no_src["stats"]["factory_ctor_edges"] == 0
+    # full without the claim: the server withdraws one an earlier full run recorded
+    assert no_src["features"] == ["full"] and no_src["stats"]["factory_ctor_edges"] == 0
     assert not [g for g in _ctor_edges(no_src, "use.cpp") if g[0] == "DB::useMakeShared"]
     partial = _convert(tmp_path, changed={"use.cpp"})
     assert "features" not in partial  # per-merge: edges yes, namespace claim no
     assert [g for g in _ctor_edges(partial, "use.cpp") if g[0] == "DB::useMakeShared"]
     # the harness's --full run lists every tracked file as changed and says --full
     assert _convert(tmp_path, changed={"use.cpp", "widget.h"}, full=True)["features"] == [
-        "ctor_calls"
+        "ctor_calls",
+        "full",
     ]
 
 
@@ -530,6 +535,157 @@ async def test_apply_without_the_feature_writes_no_state() -> None:
     with patch("server.code.app.index.scip_delta._indexable_prefixes", return_value=()):
         stats = await apply_delta(repo, "o", "n", delta, tier="clang")  # type: ignore[arg-type]
     assert stats.ctor_calls_recorded is False and repo.state == []
+
+
+class _StateApplyRepo(_ApplyRepo):
+    """The apply's writes as the state read sees them (each key's last value), and one
+    complete upload batch holding `payload` for the apply worker."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.payload = ""
+        self.statuses: list[str] = []
+
+    async def all_state(self, org, ns):
+        return {k: {"value": v, "detail": d, "updated_at": None} for k, v, d in self.state}
+
+    async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
+        return set()  # no mark: `set_states`, which would write one, is not here
+
+    async def pending_scip_batches(self, **kw):
+        batch = {"org": "o", "namespace": "n", "batch_id": "b1", "commit_sha": "c" * 40}
+        return [{**batch, "base_sha": "", "total_parts": 1, "producer": "scip_harness@ci"}]
+
+    async def scip_parts(self, org, ns, batch_id):
+        return [{"seq": 0, "payload": self.payload, "payload_hash": ""}]
+
+    async def upsert_scip_batch(self, org, ns, batch_id, **kw):
+        self.statuses.append(kw["status"])
+
+
+async def _upload(repo: Any, delta: dict[str, Any], tmp_path: Path, monkeypatch) -> None:
+    """`code_scip_apply`: the delta uploaded, as `run_delta.sh <checkout> --full "" <url>`
+    sends it."""
+    from server.code.workers import scip_apply
+
+    repo.payload = json.dumps(delta)
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    await scip_apply._run(scip_apply.CodeScipApplyResult())
+    assert repo.statuses[-1] == "applied"
+
+
+async def _full_index(repo: Any, delta: dict[str, Any], tmp_path: Path, monkeypatch) -> None:
+    """The C++ full run (`code_scip_full`, `loom code scip-full`), its harness writing
+    `delta`."""
+    from server.code.app.index import scip_full
+    from server.code.app.index.output_mask import Unmasked
+    from tests.unit.code_fixtures import ample_disk_space
+
+    async def harness(checkout, scip_clang, delta_path, **_):
+        delta_path.write_text(json.dumps(delta))
+        return 0, "", Unmasked(b"")
+
+    monkeypatch.setattr(scip_full, "move_checkout", AsyncMock())
+    monkeypatch.setattr(scip_full, "run_full_harness", harness)
+    monkeypatch.setattr(settings, "code_scip_work_dir", str(tmp_path / "work"))
+    ample_disk_space(monkeypatch)
+    cfg = NS(org="o", namespace="n")
+    await scip_full.full_index(repo, cfg, tmp_path, tmp_path, tmp_path, "c" * 40, timeout_s=10)
+
+
+async def _apply_kept(repo: Any, delta: dict[str, Any], tmp_path: Path, monkeypatch) -> None:
+    """`loom code scip-full --apply-delta`: a full run's kept delta."""
+    from server.cli import code_scip
+    from server.code.app.index.delta_file import open_delta
+
+    path = tmp_path / "kept.json"
+    path.write_text(json.dumps(delta))
+    args = argparse.Namespace(apply_delta=str(path))
+    await code_scip._scip_apply_only(args, repo, "o", "n", "c" * 40, open_delta(path))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run", [_upload, _full_index, _apply_kept])
+@pytest.mark.parametrize("cause", ["unreadable header", "no source"])
+async def test_a_full_run_without_the_claim_withdraws_the_one_a_clean_full_run_made(
+    run: Any, cause: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """src/a.cpp constructs Foo through `make_shared<Foo>`, and src/foo.h declares Foo's
+    only constructor. A clean full run claims constructor calls. A later full run lists no
+    skipped file, so no stale mark speaks for what it missed, and makes no claim: src/foo.h,
+    outside the files it converts, fails to decode, or the run has no source and converts
+    src/a.cpp without its factory edge. However the delta reaches the apply, the claim is
+    withdrawn."""
+    from server.code.app.symbol.coverage import _ctor_edge_coverage
+    from tests.unit.test_scip_to_delta_skip import _converter, _overload_index
+
+    conv, repo = _converter(), _StateApplyRepo()
+    good, root = _overload_index(tmp_path, bad=False)
+    bad, _ = _overload_index(tmp_path, bad=True)
+
+    def convert(index: Path, files: set[str], source: str) -> dict[str, Any]:
+        return conv.convert(str(index), files, [], "c" * 40, "", source_root=source, full=True)
+
+    def ctor_edges(delta: dict[str, Any]) -> list[dict[str, Any]]:
+        edges = [e for f in delta["files"] for e in f["edges"]]
+        return [e for e in edges if e["to_qualified_name"] == "DB::Foo::Foo"]
+
+    clean = convert(good, {"src/a.cpp", "src/ok.cpp"}, str(root))
+    assert ctor_edges(clean)
+    if cause == "no source":
+        unclaimed = convert(good, {"src/a.cpp", "src/ok.cpp"}, "")
+        assert not ctor_edges(unclaimed)  # the apply retires the edge the clean run wrote
+    else:
+        unclaimed = convert(bad, {"src/ok.cpp"}, str(root))
+    for delta, carried in ((clean, True), (unclaimed, False)):
+        assert delta["skipped_files"] == []
+        await run(repo, delta, tmp_path, monkeypatch)
+        clear_all()  # the probe caches the bit an hour
+        assert (await _ctor_edge_coverage(repo, "o", "n"))[0] is carried  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("features", "tier", "state"),
+    [
+        (["full"], "clang", ["0"]),
+        (["ctor_calls", "full"], "clang", ["1"]),
+        # another tier's full run says nothing of C++ constructor calls
+        (["full"], "python", []),
+    ],
+)
+async def test_a_full_delta_records_the_claim_or_withdraws_it(
+    features: list[str], tier: str, state: list[str]
+) -> None:
+    delta = scip_delta.ScipDelta.model_validate({"commit": "c0ffee", "features": features})
+    repo = _ApplyRepo()
+    with patch("server.code.app.index.scip_delta._indexable_prefixes", return_value=()):
+        stats = await scip_delta.apply_delta(repo, "o", "n", delta, tier=tier)  # type: ignore[arg-type]
+    assert [(k, v) for k, v, _ in repo.state] == [("scip_ctor_calls", v) for v in state]
+    assert all(json.loads(detail)["commit"] == "c0ffee" for _, _, detail in repo.state)
+    assert stats.ctor_calls_withdrawn is (state == ["0"])
+    assert stats.ctor_calls_recorded is (state == ["1"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("features", "state"), [(["full"], ["0"]), (["ctor_calls", "full"], [])])
+async def test_a_full_run_that_stops_partway_leaves_no_claim_over_its_rows(
+    features: list[str], state: list[str]
+) -> None:
+    """The claim is recorded after the rounds and withdrawn before them."""
+
+    class _Failing(_ApplyRepo):
+        async def live_symbols_for_path(self, org, ns, path, tier):
+            raise RuntimeError("replica restarting")
+
+    delta = scip_delta.ScipDelta.model_validate(
+        {"commit": "c0ffee", "files": [{"path": "src/a.cpp"}], "features": features}
+    )
+    repo = _Failing()
+    with patch("server.code.app.index.scip_delta._indexable_prefixes", return_value=()):
+        with pytest.raises(RuntimeError, match="replica restarting"):
+            await scip_delta.apply_delta(repo, "o", "n", delta, tier="clang")  # type: ignore[arg-type]
+    assert [v for k, v, _ in repo.state if k == "scip_ctor_calls"] == state
 
 
 # ---- read side --------------------------------------------------------------------------

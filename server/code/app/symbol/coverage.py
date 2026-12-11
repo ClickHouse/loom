@@ -237,9 +237,10 @@ _CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool, str]] = TtlCache(
 async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
     """(compiler tier, parser tier): does each carry constructor calls through factories?
     The compiler tier says so when a full index converted with its source was applied
-    (`scip_ctor_calls`) and no C++ file is marked stale (the `clang` tier's marks: the
-    constructor scan is the C++ converter's), since a file whose document a run skipped
-    may hold the only factory call and has no edge to show it.
+    (`scip_ctor_calls`, which a later C++ full run without the claim withdraws; cached an
+    hour, so a withdrawal shows within it) and no C++ file is marked stale (the `clang`
+    tier's marks: the constructor scan is the C++ converter's), since a file whose
+    document a run skipped may hold the only factory call and has no edge to show it.
     The marks are read on every call the bit is set, outside the cache: a delta may mark
     a file at any time, and a cached yes would outlive the mark. Both reads are every
     request's, so they run outside a best-effort block, as `_ctor_state` does: a full
@@ -309,7 +310,7 @@ async def _ctor_edges_absent(
 
 
 _CTOR_NOTE = (
-    "seed is a constructor and the index answering for it predates constructor calls "
+    "seed is a constructor and the index answering for it may lack constructor calls "
     "through factories (std::make_shared<T>, std::make_unique<T>): "
     "the class may be constructed where no edge says so — grep the class name"
 )
