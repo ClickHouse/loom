@@ -224,7 +224,11 @@ admits such a fill only while the head holds the stub's content. A filled row th
 other text keeps it until its key is written again or `memory.reindex` runs with `force`;
 one with no key-axis vector is also given it by `loom reembed --key-only`. A row that keeps
 failing accrues `embed_attempts` and is marked `embed_failed_at` so it cannot stall the
-batch. Every vector leg filters `embedding_dim > 0`.
+batch. A key the provider refuses (401, outside the bearer mode) is no row's failure: the
+writer's rows are held for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` with no attempt
+spent, after one call, and the pass records a failed leg with the status and error code,
+never the provider's message, which can quote part of the key. A 403 stays each row's
+failure, stored the same short way. Every vector leg filters `embedding_dim > 0`.
 
 ### Repair walks
 
@@ -887,6 +891,60 @@ co-occurrence edges are written when it is proposed. Its triples are not, and ac
 it (`memory.proposal_decide`) writes none: they are graphed once a later write states
 them. A rejection, by `memory.proposal_decide` or `memory.reject` (of any row), only
 flips the status: it ends none of the row's edges or triples.
+
+A read decides which co-occurrence pairs a walk follows; it waits for no close. An
+unlabeled `facts.traverse` and a `facts.path` over pairs keep a pair only while a row
+links it (`loom.entity_edge_rows`) at the value the row holds now and that row is an
+edge holder (`EDGE_HOLDER_SQL`: live, not deleted, not expired, its `valid_to` not
+passed). One fragment (`server/memory/store/graph_support.py`) holds the test. A hop or
+a path frontier reads its pairs from `loom.entity_edges`, then makes two reads beside
+them, each once in the statement, and drops the pairs with no holder before it ranks
+them. The first reads the links of exactly those pairs through the link table's
+`by_fact` projection. `memory_id` is no key of `loom.memory`, so a link carries the sort
+key of the row it names (`agent`, `user_id`, `session_id`, `memory_key`). The second
+reads the rows those links name from `loom.memory` by that whole sort key, where
+`memory.get` reads them, and keeps a link whose row has the link's id and holds the
+link's value. The rows read are the rows the links name: they do not grow with the
+sessions, agents or users that share a key name, and the test reads neither key links
+nor `loom.memory_versions`. Every write that links a pair or a triple to a row sets the
+key. A link with no key names no row and supports nothing. The relink worker writes
+each link stored without a key again with its row's key
+(`store.graph_relink.key_links`), and the keyed copy replaces the stored one at a merge.
+It leaves a link whose row is gone or is stored under another user, and a pair link of a
+`high` row to a pair the row does not name. The links are not read under `FINAL`, which
+reads no projection, so a link supports while any stored copy carries its row's key. A
+user's erasure removes key links by key name, and a pair's edge with them when no other
+key name links the pair: no walk reaches that pair until a new value names it.
+
+So a delete, an expiry at the second it passes, a rejection, a supersession and an ended
+validity stop a row's pairs with the statements those writes already issue, a pair
+another live row names stays, a restored row's pairs return, and a revision's pairs are
+those of its new value. The read ends and deletes nothing: an edge row keeps its
+interval and its weight. With `as_of` the interval is tested at that time and the rows
+now: an observation with no recorded end needs the pair supported now, and one with a
+recorded end needs a row that named the pair, at any value, that is not deleted,
+rejected or an unaccepted proposal. A link at no value, which the relink worker writes
+for a pair a row's key names and the row does not hold, is no value of the row: another
+row of the key name would stand behind a pair it never named. So a pair that only a
+value written before rows were linked named is not read at a past time when that value
+was replaced before the worker linked its row. A namespace is read this way once a
+sweep of the relink worker that keys links has gone past it (`graph_support.applies`,
+read from the furthest of the worker's newest `loom.worker_status` rows and kept per
+process); before that it follows every open pair. A read of that row that fails fails the walk or the path, and the next
+one reads it again: a row that could not be read never answers as before the sweep.
+A pass queues a status row with its cursor, dropped if its insert fails, and the table
+keeps a row for 30 days. A pass whose loop handed it no cursor reads the stored one
+before it starts a sweep at zero, and fails when that read fails: a cursor that could
+not be read never starts the count of sweeps again. Where no worker ran for 30 days the
+row is gone: the worker starts a first sweep again, and a new process reads a namespace
+as before the sweep until that sweep has gone past it. A remembered walk is dropped by
+the graph write mark: the insert observer records one for an insert into `loom.memory`
+of a row that holds no edge, and a revision of the value, or a revision or a touch of a
+row that held no edge (`graph_write_marks.note_revision`), a restore, a rollback page,
+an expiry pass and an accepted proposal record one where they write
+(`graph_write_marks.note_rows`). A write over a live row that retires nothing and
+changes no value records none. Under the Postgres memory authority the test reads the
+published copy of the row.
 
 A `high` row holds the edges of the entities on the row and nothing else of the graph.
 Its value is never mined: `memory.set` and `memory.bulk_set` project only the edges of
@@ -1917,7 +1975,10 @@ namespace); a non-zero count re-opens `documents.tombstone`. The registry is in
 | `NO_MEMORY_CONTENT`      | Every other table, each with the reason it holds no content in scope.                                                                                                                       |
 
 The row links (`entity_triple_rows`, `entity_edge_rows`) carry the row's writer as
-`user_id`, so a user's erasure finds them after the row itself is gone.
+`user_id`, so a user's erasure finds them after the row itself is gone. The copy of a
+link the relink worker writes with its row's key carries the same `user_id`: one that
+lands after the erasure's delete is counted by the residue census, which runs the step
+again.
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of

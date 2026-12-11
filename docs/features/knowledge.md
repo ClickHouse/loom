@@ -259,6 +259,40 @@ error as it came back. A shared credential is typed into a password field, sent 
 request and never shown again; changing the kind or the account clears it, so it only
 goes to the store it was typed for.
 
+A worker source's row menu holds up to four items, by the source's kind and the caller.
+The server authorizes each call, and a refusal is shown as it came back:
+
+| Worker source                         | Caller                                               | Items                                                                                           |
+| ------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| A source worker's registration        | Its owner with the writer role, or a namespace admin | Pause or Resume, Sync now unless the registration is `live`, Retire                             |
+| A source assigned to a worker subject | The subject that assigned it                         | Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire |
+| A source assigned to a worker subject | Any other writer of the namespace                    | Sync now                                                                                        |
+| A source assigned to a worker subject | A platform admin                                     | Retire                                                                                          |
+
+Anyone else gets no menu, and a place that takes no new source offers Retire alone.
+Pause, Resume and a registration's Sync now show only when the list entry carries
+`paused`, and a registration's only when the entry carries its `worker` block: a worker
+row the server reads as neither kind offers Retire alone. Every reader sees a **Paused**
+badge on a paused worker source. Sync now on a paused source stays listed and cannot be
+chosen, with its reason: "Paused" for a registration, "Paused by" the subject that
+assigned it for an assigned source. A registration's row shows its owner and a namespace
+admin how its last turn ended, when it ended and when a refresh was requested; a `live`
+registration takes no turn, and its row says nothing of one while none is recorded. Any
+other reader sees "Sync state is not shown for worker sources".
+
+Each of the four asks first, then says what the server answered of the stored copies,
+from the answer's `copies`: "Stored copies are kept." (after a pause, with "They are not
+served while it is paused."), "Its copies are withheld after … and deleted on … unless it
+is resumed and verified." with the answer's two times, "Its stored copies will be
+removed." or "Nothing is stored for this source." Retire of an assigned source that held
+copies says how many are still being removed, or that they are removed, from the
+answer's `documents_pending`. An answer without the word says nothing of the copies after
+a pause, a resume or a sync request; Retire then keeps the sentence the source's access
+gives. The pause of an assigned source shows the two times of its list entry before the
+person confirms. Retire offers no choice for a worker source, whose copies always go: a
+registration's are read only by its owner, and an assigned source's by every reader of
+the namespace.
+
 In the Library, Add a source also chooses the destination. The **Destination** select
 lists the place the dialog opened from first, then every collection the person writes or
 administers that is not a person's own, in tree order. Under it the dialog says who can
@@ -333,7 +367,7 @@ selected resources are read.
 | [`knowledge.source.check`](../reference/operations/knowledge.md#knowledgesourcecheck)             | writer | Probe a stored source with its own credential or its owner's connection now; nothing is written.                                                              |
 | [`knowledge.source.rotate`](../reference/operations/knowledge.md#knowledgesourcerotate)           | admin  | Probe a new credential, then replace the stored one.                                                                                                          |
 | [`knowledge.source.remove`](../reference/operations/knowledge.md#knowledgesourceremove)           | writer | Retire a source (`confirm` equals the name); `delete_documents` records a request to retire its documents.                                                    |
-| [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync of this source (`full`: list every document); answers `starts_after`.                                                             |
+| [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync of this source (`full`: list every document; `accept_absent`: accept a held retirement); answers `starts_after`.                  |
 | [`knowledge.source.exclude`](../reference/operations/knowledge.md#knowledgesourceexclude)         | writer | Put documents on the source's exclusion list, or take them off it; a listed document's copy is retired ([below](#excluding-a-document-of-a-source)).          |
 
 A source reads its items, of mixed types, each an object with a `type`: at most 300
@@ -449,9 +483,9 @@ document is counted yet (a sync turn running at that moment may still write one)
 worker clears it once none is left. A worker source's owner, with the writer role, or
 the namespace's administrator removes it the same way; it keeps its stored registration,
 and its copies are queued for retirement whatever `delete_documents` says, uncounted, as
-for any mirrored source. A source assigned to a worker subject is removed only where it
-was assigned, and its answer counts the copies still to retire
-([removing an assigned source](#removing-an-assigned-source)). Removing a repository
+for any mirrored source. A source assigned to a worker subject is removed only by the
+subject that assigned it or a platform admin, and its answer counts the copies still to
+retire ([removing an assigned source](#removing-an-assigned-source)). Removing a repository
 (`code.repo.remove`) retires the sources registered on its namespace the same way and names them in `sources_deactivated`; the
 purge of the repository's code index that follows deletes their sync state (it lives in
 `loom.code_index_state`) and the namespace's documents, and leaves the inactive source
@@ -641,6 +675,39 @@ one. A caller in a declared session sends the same fields to
 `knowledge.source.worker_resources`; who may call it and what it keeps are in
 [listing and search](../architecture/mcp-source-worker-boundary.md#listing-and-search).
 
+### Seeing what a worker account's server supports
+
+Anyone who reads the collection can ask what the server behind their own account
+supports before a source is registered: whether it lists its resources, whether the
+profile searches it, and whether it reports revisions or changes. Loom asks the source
+worker, which asks the server, and stores nothing.
+
+```bash
+loom knowledge source worker-capabilities --namespace handbook \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account>
+```
+
+Each line is a key and its word:
+
+```text
+listing: supported
+search: unsupported
+revisions: unsupported
+removal_evidence: unsupported
+subscriptions: supported
+list_changes: unsupported
+complete_enumeration: unknown
+document_permissions: unsupported
+```
+
+A word is `supported`, `unsupported` or `unknown`. Three keys are never `supported`,
+whatever the server: `removal_evidence` and `document_permissions` are always
+`unsupported`, since no server proves that a resource is gone or says who may see a
+document, and `complete_enumeration` reads `unknown` for a server that lists its
+resources, which may still leave some out. A caller in a declared session sends the same
+fields to `knowledge.source.worker_capabilities`; the rule for each word is in
+[what a server supports](../architecture/mcp-source-worker-boundary.md#what-a-server-supports).
+
 ### Changing a source worker's selection
 
 The owner of a source worker's registration changes which resources it holds and keeps
@@ -744,11 +811,12 @@ namespace with its items, `worker_subject`, `reader`, `max_documents`, `managed_
 subject that assigned it), its `sync` and its `uri_prefix`
 ([the start of its copies' addresses](#searching-one-source-and-reading-a-copy-by-its-id)).
 The dashboard lists it with "Synced by",
-"Managed by" and its status, and offers a writer of the namespace one action, Sync now:
-it is changed by the subject that assigned it. `knowledge.source.sync_now` records a
-request, and the worker subject's next turn runs at once. That subject pauses and
-resumes the source with `knowledge.source.update` (`paused`), and every reader of the
-namespace sees `paused` on its list entry:
+"Managed by" and its status, and offers a writer of the namespace Sync now, the subject
+that assigned it Pause or Resume and Retire, and a platform admin Retire
+([a worker source's row menu](#document-sources)). `knowledge.source.sync_now` records a
+request, and the worker subject's next turn runs at once. The subject that assigned the
+source pauses and resumes it with `knowledge.source.update` (`paused`), and every reader
+of the namespace sees `paused` on its list entry:
 
 ```bash
 loom knowledge source update --namespace fleet-scout --name notes --pause
@@ -831,6 +899,45 @@ completed and listed at least one document, so a listing that failed or came bac
 removes nothing. A turn that ends with `access_revoked` retires every copy of the
 source. `knowledge.source.list` shows how many copies the last turn retired as
 `sync.removed`.
+
+A full turn that would retire more than a share of the source holds the retirement. When
+the listing no longer names more than `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of the
+source's copies (default 0.10, a tenth), Loom applies none of the turn's `absent`
+observations: the copies stay and are served as before, and the commit answers the
+number it held as `absent_held`. The turn still ends `ok` and renews
+`sync.verified_at`, its uploads go on, and its `gone` and `denied` observations are
+applied and not counted in the share. A source of fewer than 20 copies is not held, and
+the setting at 1 holds nothing.
+
+`knowledge.source.list` and `inspect` show a held retirement in `sync`:
+
+| Field               | Meaning                                                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `sync.absent_held`  | The number of copies the last full listing no longer named and Loom did not retire.                                           |
+| `sync.copies`       | The number of copies the source held when that count was taken; 0 when nothing is held.                                       |
+| `sync.last_full_at` | When a full listing last completed. A listing that named no document leaves a held count, which is then older than this time. |
+
+Every full turn whose listing completes and names at least one document decides again,
+so a listing that recovers clears `sync.absent_held` by itself, and one that comes back
+empty leaves it. A full listing that ends in a turn that resumed it also clears the
+count without comparing the copies; the next full turn that lists the source from its
+start holds again when the listing is still short. When the documents did leave the
+source, the subject that assigned it, or a platform admin, accepts the loss:
+
+```bash
+loom knowledge source sync-now --namespace team-docs --name handbook --accept-absent
+```
+
+`accept_absent` on `knowledge.source.sync_now` asks for a full turn and replaces a
+request that waits. The one turn that starts with it retires every copy its listing no
+longer names, whatever share of the source they are; the turn after it is held to the
+share again. Anyone else who sends it, a namespace administrator included, is answered
+`SOURCE_MANAGED_BY_REGISTRANT` (403). `loom knowledge source list` prints its JSON
+answer, and one line per held source on standard error:
+
+```text
+HELD handbook: 500 of 1000 documents are no longer listed and were not retired. Check the source, then accept the loss: loom knowledge source sync-now --namespace team-docs --name handbook --accept-absent
+```
 
 An assigned source's `sync.status` says who acts next:
 
@@ -1043,8 +1150,8 @@ namespace, an assigned source's copies are queued the same way.
 A source brings in whole folders, spaces or tables, so deleting one copy does not keep
 the document out: the next turn uploads it again. `knowledge.source.exclude`
 (experimental, `loom knowledge source exclude`) puts the document on the source's
-exclusion list instead. Its copy is retired before the call answers, and no turn of an
-assigned source stores it again.
+exclusion list instead. Its copy is retired before the call answers, and no turn of
+the source stores it again.
 
 ```bash
 loom knowledge source exclude --namespace fleet-scout --name notes \
@@ -1086,10 +1193,11 @@ written.
   stores nothing and answers `unchanged`, so the worker needs no change.
   `knowledge.source.worker.claim` retires any copy of a listed document before it
   answers a turn, which removes one an upload in flight wrote while the document was
-  being listed.
-- **A source added with a shared credential.** The copy is retired and the list is
-  kept, but the sync worker that reads such a source does not consult the list: a later
-  pass that reads the document stores it again.
+  being listed. The claim names the listed documents to the worker, which reads none
+  of them: a listed document costs no fetch and takes none of the turn's uploads.
+- **A source added with a shared credential.** The copy is retired, and the sync
+  worker's turns store no document at a listed address: one is counted among the
+  turn's skipped documents and is not fetched.
 - **Letting a document back in.** `--remove` (the op's `remove`) takes the document off
   the list and requests a full turn, which stores it again.
 - **Audit.** The call writes one `knowledge.source.exclude` audit row with the source
@@ -1256,7 +1364,8 @@ turn writes is [mined](#mining-decisions) by the sync worker's next pass, which 
 updates `sync.pending_extract`.
 
 `loom knowledge source sync-now` records the request from the command line (`--full`
-asks for every document) and prints the source, whether the server runs the sync worker,
+asks for every document, and `--accept-absent` for the full turn that retires what
+[a turn held](#turns)) and prints the source, whether the server runs the sync worker,
 and when the turn starts:
 
 ```bash
@@ -1270,7 +1379,12 @@ starts: after 2026-01-01T00:02:00+00:00
 ```
 
 For a worker source the command adds what becomes of its stored copies ("Stored copies
-are kept."), from the answer's `copies`. A source worker's registration that keeps
+are kept."), from the answer's `copies`; with `--accept-absent` it prints "An assigned
+source's next full turn retires every copy its listing no longer names; a source
+worker's registration keeps its copies." in place of that sentence, unless the server
+did not read the field. The sentence names both kinds because the answer does not say
+which the source is, and a registration holds no retirement. A source worker's
+registration that keeps
 copies takes the request from its owner or a namespace administrator: its next turn in
 the sync worker's pass reads every selected resource once. `loom knowledge source
 update --pause` pauses a registration ("Stored copies are kept and are not served while
@@ -1289,7 +1403,12 @@ The command exits 0 once the request is recorded. A refusal prints one line, as 
 other source commands print theirs, and exits 1. Sync now in the dashboard says the same
 after a request: that the sync starts within a minute, the time it starts at, that it
 starts at the next scheduled pass (for an assigned source, that its worker starts it at
-its next check), or that sync is off on the deployment.
+its next check; for a source worker's registration, that it is read again at its next
+turn), or that sync is off on the deployment (for a registration, that nothing runs until
+sync and stored worker copies are on). For a worker source it adds the sentence for the
+answer's `copies`, and its dialog offers a registration no full listing, which the server
+ignores for one. A refresh of a source that was paused after the list was read is refused
+with `SOURCE_PAUSED` and reads "Paused: resume it first."
 
 A turn lists the source's files. Its first turn, a turn `sync_now(full=true)` or an
 `update` asked for (a later `sync_now` without `full` leaves that request as it is) and
@@ -3732,8 +3851,9 @@ still reads their own words, and a maintainer's reason is shown to nobody while 
 cannot be read.
 
 A person reports a problem from the dashboard with **Report a problem…**: in a memory's
-**More** menu, on each hit of the Library's **Find a passage**, and on each memory and
-document row of a run's [read list](runs.md#what-a-run-read). The dialog asks whether the
+**More** menu, on each hit of the Library's **Find a passage**, on each memory and
+document row of a run's [read list](runs.md#what-a-run-read), and on each definition of a
+name that differs on the Review queue's Definitions tab. The dialog asks whether the
 item is incorrect or out of date, what is wrong and, optionally, what it should say. It
 files the report in the namespace that holds the item, about the revision on screen, and
 changes nothing else. It then says whether the report was filed, was already filed and is

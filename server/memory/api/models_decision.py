@@ -17,7 +17,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from server.core.naming import SENTINEL
-from server.memory.api.models_common import FileRefs
+from server.memory.api.models_common import FileRefs, IdentityName
 from server.memory.domain.decision_schema import Stage
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.operations.base import MCP_HIDDEN
@@ -27,8 +27,8 @@ class DecisionRecordInput(BaseModel):
     org: str
     namespace: str
     agent: str
-    user_id: str = Field(default=SENTINEL)
-    session_id: str = Field(default=SENTINEL)
+    user_id: IdentityName = Field(default=SENTINEL)
+    session_id: IdentityName = Field(default=SENTINEL)
     # The run this decision was made in (run.begin). Joins the decision to the
     # ledger and lets decision.outcome credit the memories the run relied on.
     run_id: str = Field(default=SENTINEL)

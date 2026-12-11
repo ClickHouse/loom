@@ -10,7 +10,15 @@ from typing import Any
 
 import pytest
 
-from tests.knowledge_factory_example import EXAMPLE, EXPECTED, VOLATILE, comparable, load_example
+from tests.knowledge_factory_example import (
+    EXAMPLE,
+    EXPECTED,
+    OVERLAYS,
+    VOLATILE,
+    comparable,
+    load_example,
+    overlaid,
+)
 
 RESULT: dict[str, Any] = {
     "status": "passed",
@@ -31,8 +39,8 @@ RESULT: dict[str, Any] = {
         {"name": "refused", "detail": "403", "request_id": "r-1"},
         {"name": "read", "detail": "", "request_id": ""},
     ],
-    "observations": {"window_hits": [{"key": "a", "governed": False}]},
-    "ids": {"doc_id": None, "promotion_events": ["e-1", "e-2"]},
+    "links": [{"name": "review", "ref": {"kind": "correction", "correction_id": "cor-1"}}],
+    "ids": {"doc_id": None, "promotion_events": ["e-1", "e-2"], "correction_ids": ["cor-1"]},
 }
 
 
@@ -55,9 +63,16 @@ def test_comparable_names_each_volatile_value_and_keeps_the_rest() -> None:
             # An empty value stays empty: this check names no request.
             {"name": "read", "detail": "", "request_id": ""},
         ],
-        "observations": {"window_hits": "<window_hits>"},
-        # A value that is absent stays absent, and the promotions are counted.
-        "ids": {"doc_id": None, "promotion_events": ["<promotion_events>"] * 2},
+        "links": [
+            {"name": "review", "ref": {"kind": "correction", "correction_id": "<correction_id>"}}
+        ],
+        # A value that is absent stays absent, and the promotions and the corrections
+        # are counted.
+        "ids": {
+            "doc_id": None,
+            "promotion_events": ["<promotion_events>"] * 2,
+            "correction_ids": ["<correction_ids>"],
+        },
     }
     assert before == RESULT
 
@@ -83,14 +98,36 @@ def test_two_results_compare_equal_when_only_volatile_values_differ() -> None:
 
 @pytest.mark.parametrize("case", sorted(VOLATILE))
 def test_every_volatile_name_is_a_field_of_its_cases_expected_result(case: str) -> None:
-    assert set(VOLATILE) == set(EXPECTED) == set(load_example().CASES)
-    expected = json.loads(
-        (EXAMPLE.parent / "knowledge_factory_fixture" / EXPECTED[case]).read_text()
-    )
-    text = json.dumps(expected["result"])
+    assert set(VOLATILE) == set(EXPECTED) == set(OVERLAYS) == set(load_example().CASES)
+    fixture = EXAMPLE.parent / "knowledge_factory_fixture"
+    expected = json.loads((fixture / EXPECTED[case]).read_text())
+    # A name is a field of the case's expected result or of what a flag adds to it.
+    files = OVERLAYS[case].values()
+    added = [json.loads((fixture / name).read_text())["result"] for name in files]
+    text = json.dumps([expected["result"], *added])
     assert {name for name in VOLATILE[case] if f'"{name}": ' in text} == VOLATILE[case]
     assert comparable(expected["result"], case) == expected["result"]
     assert expected["result"]["case"] == case
+    for over in added:
+        assert comparable(over, case) == over and "case" not in over
+
+
+def test_an_overlay_adds_to_a_list_and_to_an_object_and_replaces_any_other_value() -> None:
+    base = {"transport": "http", "stages": [{"stage": "a"}], "runs": {"one": 1}, "kept": [1]}
+    over = {"transport": "mcp", "stages": [{"stage": "b"}], "runs": {"two": 2}, "new": {"x": 1}}
+    assert overlaid(base, over) == {
+        "transport": "mcp",
+        "stages": [{"stage": "a"}, {"stage": "b"}],
+        "runs": {"one": 1, "two": 2},
+        "kept": [1],
+        "new": {"x": 1},
+    }
+    # The base is left as it was, and an entry of an object is replaced whole.
+    assert base["stages"] == [{"stage": "a"}] and base["runs"] == {"one": 1}
+    assert overlaid(
+        {"coverage": {"a": {"exercised": False, "needs": "x"}}},
+        {"coverage": {"a": {"exercised": True}}},
+    ) == {"coverage": {"a": {"exercised": True}}}
 
 
 def test_a_list_of_names_is_compared_by_its_length() -> None:
