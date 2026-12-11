@@ -461,9 +461,7 @@ def _row_line(h: dict[str, Any], now: datetime, home: str, *, whole: bool = True
     if _is_team(h, home):
         return _team_line(h, now, decision=decision)
     marks = _marker(h, show_decision=decision) + _status_notes(h, decision=decision)
-    # A row of the caller's tied to a taken-up line (`_tied`) names the row it is tied to.
-    if older := h.get("supersedes_there"):
-        marks += f" (supersedes {_key_named(older)})"
+    # A row of the caller's that a taken-up line supersedes (`_tied`) names that row.
     if newer := h.get("superseded_there"):
         marks += f" (superseded by {_key_named(newer)})"
     return f"- {_own_name(h, home)}{marks}: {_body(h, decision=decision, whole=whole)}"
@@ -510,20 +508,18 @@ def _older_ids(hit: dict[str, Any]) -> list[tuple[str, str]]:
 
 def _tied(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`hits`, where a newer row and an older row it supersedes are in the block's two
-    sections (one on a taken-up line, the other among the other rows): the newer carries
-    the older as `supersedes_there` and the older the newer as `superseded_there`, the
-    first such row each. Their lines name each other, so the older row never reads as
-    current, whatever `token_budget` leaves out. A pair within a section keeps the older
-    row under the newer, and carries neither."""
+    sections (one on a taken-up line, the other among the other rows): the older carries
+    the newer as `superseded_there`, the first such row. The older row's line names the
+    newer, so the older row never reads as current, whatever `token_budget` leaves out.
+    A pair within a section keeps the older row under the newer, and carries nothing."""
     by_id = {_row_id(h): h for h in hits}
-    ties: dict[tuple[str, str], dict[str, Any]] = {}
+    newer: dict[tuple[str, str], dict[str, Any]] = {}
     for new in hits:
         for old_id in _older_ids(new):
             old = by_id.get(old_id)
             if old is not None and bool(old.get("taken_up")) != bool(new.get("taken_up")):
-                ties.setdefault(_row_id(new), {}).setdefault("supersedes_there", old)
-                ties.setdefault(old_id, {}).setdefault("superseded_there", new)
-    return [h | ties.get(_row_id(h), {}) for h in hits] if ties else hits
+                newer.setdefault(old_id, new)
+    return [h | {"superseded_there": newer[i]} if (i := _row_id(h)) in newer else h for h in hits]
 
 
 def _ceiling_hides(hits: list[dict[str, Any]], rows: list[str], whole_chars: int) -> bool:
@@ -606,8 +602,8 @@ def render_block(
     other rows keep every line, and every closing line, they have without them. Each
     prints on one capped line after the others' and before the closing lines, outside
     `token_budget` and never left out, so it is counted on the header and on no closing
-    line; the removal footer is chosen over the team rows of both kinds. A row that
-    supersedes a row of the other kind, or is superseded by one, names it (`_tied`)."""
+    line; the removal footer is chosen over the team rows of both kinds. A row that a
+    row of the other kind supersedes names it (`_tied`)."""
     if not hits:
         return "", 0, False
     now, printed = now or naive_utc_now(), [] if shown is None else shown
@@ -1209,20 +1205,14 @@ async def _read_taken_up(
 
 def _not_answered(team: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The taken-up rows `team` without those `rows` holds: a row the caller wrote in a
-    taken-up namespace is answered once, as their own row. That row takes over what only
-    its taken-up copy knows: the rows of other writers it supersedes there (the read of
-    the caller's own rows selects none of them), and what its hit says of the first one
-    when it says nothing yet."""
-    answered = {_row_id(r): r for r in rows}
-    for r in team:
-        mine = answered.get(_row_id(r))
-        if mine is None or not r.get("supersedes_ids"):
-            continue
-        ids = [*(mine.get("supersedes_ids") or []), *r["supersedes_ids"]]
-        mine["supersedes_ids"] = list(dict.fromkeys(ids))
-        if not mine.get("supersedes_key"):
-            mine.update({f: r.get(f) for f in ("supersedes_key", "supersedes", "supersedes_kind")})
-    return [r for r in team if _row_id(r) not in answered]
+    taken-up namespace is answered once, as their own row. A newer row and the older row
+    it supersedes can then be one of `rows` and one of these, and neither read saw both:
+    the pairs are made again over the rows the answer carries, so a hit names only a row
+    that is in it."""
+    answered = {_row_id(r) for r in rows}
+    left = [r for r in team if _row_id(r) not in answered]
+    _supersede_order([*rows, *left])  # marks the pairs split between the two; the order stays
+    return left
 
 
 def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:

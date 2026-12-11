@@ -1513,7 +1513,7 @@ async def test_a_taken_up_rule_the_callers_row_supersedes_says_so_on_its_line(
         f"{_TEAM_HEAD}3 hours ago; superseded by rules/new, by sa:ci) [constraint]: "
         "Retry on code 115. [id: rules/old]"
     )
-    mine = f'- rules/new (namespace "team-pay") [constraint] (supersedes rules/old): {value}'
+    mine = f'- rules/new (namespace "team-pay") [constraint]: {value}'
     assert lines == ({"rules/new": mine} if token_budget == 2000 else {})
 
 
@@ -1544,7 +1544,7 @@ async def test_the_callers_older_row_stays_under_their_newer_one_beside_a_taken_
         [
             (
                 "rules/n",
-                f'- rules/n (namespace "team-pay") [constraint] (supersedes rules/o): {value}',
+                f'- rules/n (namespace "team-pay") [constraint]: {value}',
             ),
             ("rules/c", '- rules/c (namespace "team-pay") [constraint]: What rules/c says.'),
         ]
@@ -1591,12 +1591,73 @@ async def test_a_chain_across_the_callers_rows_and_a_taken_up_rule_names_each_su
         ("rules/b", "rules/c", "sa:ci"),
     ]
     assert lines == {
-        "rules/a": '- rules/a (namespace "team-pay") [constraint] (supersedes rules/b): '
-        "What rules/a says.",
+        "rules/a": '- rules/a (namespace "team-pay") [constraint]: What rules/a says.',
         "rules/c": '- rules/c (namespace "team-pay") [constraint] (superseded by rules/b): '
         "What rules/c says.",
         "rules/b": f"{_TEAM_HEAD}2 hours ago; supersedes rule by sa:ci; superseded by rules/a, "
         "by sa:ci) [constraint]: What rules/b says. [id: rules/b]",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_taken_up_rule_names_the_callers_row_that_only_a_code_link_reaches(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when a pair is tied only where the taken-up read selects the caller's row
+    too: this row's `files` do not name the file, so only the read of the caller's own
+    rows reaches it, by its link to code in the file."""
+    from server.memory.app import code_link_reads as app_reads
+    from server.memory.store import code_links as store_links
+
+    async def links(org: str, trunks: list[str], paths: list[str], **kw: Any) -> list[Any]:
+        link = {"memory_id": "id-rules/new", "code_namespace": "code-x", "state": "changed"}
+        return (
+            [link | {"anchored_commit": "0123456789ab"}] if "team-pay" in kw["namespaces"] else []
+        )
+
+    async def current(org: str, held: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return held
+
+    async def readable(org: str, nss: set[str]) -> set[str]:
+        return set(nss)
+
+    monkeypatch.setattr(store_links, "for_paths", links)
+    monkeypatch.setattr(app_reads, "current_links", current)
+    monkeypatch.setattr(app_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(
+        "server.code.app.memory_links.namespace_for_tags", lambda org, tags: "code-x"
+    )
+    new = _pay_rule("rules/new", 10, ["rules/old"], actor=_ME, matched_files=[])
+    old = _pay_rule("rules/old", 9, ["rules/new"])
+    out, lines = await _pay_answer(monkeypatch, [new, old], token_budget=2000)
+    assert [(h.memory_key, h.supersedes_key, h.code_state) for h in out.hits][4:] == [
+        ("rules/new", "rules/old", "changed"),
+        ("rules/old", "", ""),
+    ]
+    assert lines["rules/old"] == (
+        f"{_TEAM_HEAD}3 hours ago; superseded by rules/new, by sa:ci) [constraint]: "
+        "What rules/old says. [id: rules/old]"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_callers_hit_names_no_rule_the_two_row_cap_left_out(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when the caller's row says it supersedes a taken-up rule the answer does not
+    carry: the namespace's two rows are another writer's rule and the caller's row, and
+    the older rule is its third."""
+    top = _pay_rule("rules/top", 11, [])
+    new = _pay_rule("rules/new", 10, ["rules/old"], actor=_ME)
+    old = _pay_rule("rules/old", 9, ["rules/new"])
+    out, lines = await _pay_answer(monkeypatch, [top, new, old], token_budget=2000)
+    assert [(h.memory_key, h.supersedes_key, h.supersedes) for h in out.hits][4:] == [
+        ("rules/new", "", ""),
+        ("rules/top", "", ""),
+    ]
+    assert lines == {
+        "rules/new": '- rules/new (namespace "team-pay") [constraint]: What rules/new says.',
+        "rules/top": f"{_TEAM_HEAD}1 hour ago) [constraint]: What rules/top says. [id: rules/top]",
     }
 
 
