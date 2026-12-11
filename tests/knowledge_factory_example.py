@@ -55,10 +55,13 @@ VOLATILE = {
 COUNTED = frozenset({"promotion_events", "collections", "correction_ids"})
 # The file under the fixture folder that holds each case's expected result.
 EXPECTED = {"correction": "expected.json", "two-source": "two-source/expected.json"}
-# The files that hold what a flag adds to a case's expected result, by case.
-OVERLAYS: dict[str, tuple[str, ...]] = {
-    "correction": ("stage-mcp-run/expected.json",),
-    "two-source": (),
+# The file that holds what a flag adds to a case's expected result, by case and flag.
+OVERLAYS: dict[str, dict[str, str]] = {
+    "correction": {
+        "--transport mcp": "stage-mcp-run/expected.json",
+        "--stage stewardship": "stage-stewardship/expected.json",
+    },
+    "two-source": {},
 }
 
 
