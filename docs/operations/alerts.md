@@ -62,15 +62,16 @@ everything (`CONFIG_DRIFT`, `AUTH_UNAVAILABLE`). A planned model change refuses 
 
 ## LoomInstanceBackendUnavailable
 
-One process answers more than 20% of its requests with 503 `BACKEND_UNAVAILABLE`, at least
-5 in 10 minutes, and four times the share of the other processes: its own path to
-ClickHouse is broken (its node, its DNS, its connection pool), not ClickHouse. A
-ClickHouse outage raises every process's share together, so this rule stays quiet and
-LoomServerFaultRatio fires instead; with one process it never fires.
+One pod answers more than 20% of its requests with 503 `BACKEND_UNAVAILABLE`, at least 5
+in 10 minutes, and four times the share of the other pods: its own path to ClickHouse is
+broken (its node, its DNS), not ClickHouse. The rule takes the pod from the host part of
+`instance` (`host:pid`) and adds up its web workers, which share that path and fail
+together. A ClickHouse outage raises every pod's share together, so this rule stays quiet
+and LoomServerFaultRatio fires instead; with one replica it never fires.
 
-First step: the pod that runs the `instance` (`host:pid`), its log for the ClickHouse
-error, and `GET /v1/health` on that pod. Restarting it moves it off the broken path; if
-the next one fails the same way, look at the node.
+First step: the alert's `pod`, its log for the ClickHouse error, and `GET /v1/health` on
+that pod. Restarting it moves it off the broken path; if the next one fails the same way,
+look at the node.
 
 ## LoomClickHousePoolSaturated
 
@@ -84,9 +85,11 @@ hold the slots; otherwise the traffic is past the pool, and more web replicas sp
 
 ## LoomTelemetryAbsent
 
-No process of this release has exported `loom.process.open_fds` for 10 minutes. Every
-process exports it each period whatever its traffic, so the release is down, its OTLP
-export fails, or its pods export under another `service.name` than the rules select.
+No process of this release has exported `loom.process.open_fds` for 10 minutes, held for
+15 minutes. Every process exports it each period whatever its traffic, so the release is
+down, its OTLP export fails, or its pods export under another `service.name` than the
+rules select. The hold is the startup probe's budget: a new release, or one whose job
+changed with `otelServiceName`, exports nothing while its pods boot.
 
 First step: the pods' state, then a pod's log for the OTLP exporter's errors and its
 `LOOM_OTEL_EXPORTER_OTLP_ENDPOINT`, and the job the receiver shows for its series.
@@ -105,8 +108,8 @@ limit needs a higher limit for the container.
 
 A supervised worker failed three passes in a row; the supervisor logs
 `<worker>: DEGRADED`. A streak counts passes, so an hourly worker fires on its third failed
-pass. A process that lost the workers lease keeps exporting its last streak until it
-regains the lease and a pass succeeds, or restarts.
+pass. A process that loses the workers lease exports a streak of 0 from then on, so the
+new holder's passes decide.
 
 First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
 pass, the process that ran it and its error
@@ -232,15 +235,17 @@ First step: `rescans_failed` and the noted failures on the worker's passes in
 ## LoomSweepReadingsStopped
 
 No process has read a table's sweep backlog in twice `LOOM_PG_SWEEP_RESCAN_SECONDS`, or
-none exports the reading at all: the backlog reads fail, or no retention pass runs.
+none exports the reading at all, held for 15 minutes so a release that boots does not
+fire: the backlog reads fail, or no retention pass runs.
 
 First step: the `backlog of ... not read` warning in the `pg_retention_sweep` and
 `knowledge_pg_retention_sweep` workers' logs, then their status.
 
 ## LoomPostgresStatsReadingsStopped
 
-No process has read the vacuum statistics for 5 minutes, or none exports the reading: the
-read fails, or no retention pass starts.
+No process has read the vacuum statistics for 5 minutes, or none exports the reading,
+held for 15 minutes so a release that boots does not fire: the read fails, or no
+retention pass starts.
 
 First step: the `vacuum statistics not read` warning in the retention workers' logs, then
 their status.
@@ -304,8 +309,9 @@ First step: the delivery's `last_error`, which says which
 ## LoomBacklogNotRead
 
 No process has exported a delivery backlog reading for `backlogNotReadSeconds`, three
-export periods: the backlog read fails, no delivery pass starts, or two passes start
-further apart than two export periods.
+export periods, held for 15 minutes so a release that boots does not fire: the backlog
+read fails, no delivery pass starts, or two passes start further apart than two export
+periods.
 
 First step: the `backlog not read` warning in the `pg_delivery` and
 `knowledge_pg_delivery` workers' logs.

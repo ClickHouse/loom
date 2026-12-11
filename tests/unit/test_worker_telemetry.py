@@ -217,6 +217,28 @@ async def test_supervisor_publishes_consecutive_failures() -> None:
     genai.set_identity()
 
 
+@pytest.mark.asyncio
+async def test_a_stopped_supervisor_exports_no_streak(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A process that lost the lease runs no more passes: its streak would stay at 3
+    while the new holder passes."""
+    from server.workers import supervisor as sv
+    from server.workers.registry import WorkerSpec
+
+    async def _never() -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(metrics_gauges, "_worker_failure_streaks", {})
+    spec = WorkerSpec("flaky", 60, _never)
+    monkeypatch.setattr(sv, "enabled_workers", lambda: [spec])
+    sup = sv.WorkerSupervisor()
+    sup.start_all()
+    metrics_gauges.set_worker_consecutive_failures("flaky", 3)
+
+    await sup.stop_all(drain_timeout_s=1)
+
+    assert metrics_gauges.worker_consecutive_failures() == {"flaky": 0}
+
+
 def test_consecutive_failures_gauge_reads_the_streaks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(metrics_gauges, "_worker_failure_streaks", {})
     metrics_gauges.set_worker_consecutive_failures("a", 3)

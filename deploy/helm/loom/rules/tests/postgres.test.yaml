@@ -133,11 +133,14 @@ tests:
     interval: 1m
     input_series:
       - series: loom_pg_sweep_reading_age_s_seconds{job="loom/loom.loom",instance="web-1",table="idempotency_keys"}
-        values: 1300x10
+        values: 1300+60x30
       - series: loom_pg_sweep_reading_age_s_seconds{job="loom/loom.loom",instance="web-2",table="idempotency_keys"}
-        values: 1250x10
+        values: 1250+60x30
     alert_rule_test:
-      - eval_time: 5m
+      - eval_time: 10m
+        alertname: LoomSweepReadingsStopped
+        exp_alerts: []
+      - eval_time: 20m
         alertname: LoomSweepReadingsStopped
         exp_alerts:
           - exp_labels:
@@ -145,18 +148,18 @@ tests:
               job: loom/loom.loom
               table: idempotency_keys
             exp_annotations:
-              summary: No process has read a retention sweep's backlog in two rescan intervals
+              summary: No process has read a retention sweep's backlog in two rescan intervals and 15 minutes
               description: The retention workers' backlog reads fail, or no retention pass runs.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsweepreadingsstopped
   - name: one process still reads the sweep backlog
     interval: 1m
     input_series:
       - series: loom_pg_sweep_reading_age_s_seconds{job="loom/loom.loom",instance="web-1",table="idempotency_keys"}
-        values: 1300x10
+        values: 1300x30
       - series: loom_pg_sweep_reading_age_s_seconds{job="loom/loom.loom",instance="web-2",table="idempotency_keys"}
-        values: 30x10
+        values: 30x30
     alert_rule_test:
-      - eval_time: 5m
+      - eval_time: 20m
         alertname: LoomSweepReadingsStopped
         exp_alerts: []
   - name: no sweep reading for 1,200 s
@@ -165,28 +168,51 @@ tests:
       - series: loom_pg_sweep_reading_age_s_seconds{job="loom/loom.loom",instance="web-1",table="idempotency_keys"}
         values: 30 _x40
     alert_rule_test:
-      - eval_time: 15m
+      - eval_time: 33m
         alertname: LoomSweepReadingsStopped
         exp_alerts: []
-      - eval_time: 25m
+      - eval_time: 37m
         alertname: LoomSweepReadingsStopped
         exp_alerts:
           - exp_labels:
               severity: warning
               job: loom/loom.loom
             exp_annotations:
-              summary: No process has read a retention sweep's backlog in two rescan intervals
+              summary: No process has read a retention sweep's backlog in two rescan intervals and 15 minutes
               description: The retention workers' backlog reads fail, or no retention pass runs.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsweepreadingsstopped
+  - name: no sweep or statistics reading yet while the release boots
+    interval: 1m
+    input_series:
+      - series: loom_pg_sweep_reading_age_s_seconds{job="loom/other",instance="loom-other-1:12",table="idempotency_keys"}
+        values: 30x30
+      - series: loom_pg_stats_reading_age_s_seconds{job="loom/other",instance="loom-other-1:12",worker="pg_retention_sweep"}
+        values: 40x30
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LoomSweepReadingsStopped
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: LoomPostgresStatsReadingsStopped
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: LoomSweepReadingsStopped
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: LoomPostgresStatsReadingsStopped
+        exp_alerts: []
   - name: every process's statistics reading is over 5 minutes old
     interval: 1m
     input_series:
       - series: loom_pg_stats_reading_age_s_seconds{job="loom/loom.loom",instance="web-1",worker="pg_retention_sweep"}
-        values: 400x10
+        values: 400+60x30
       - series: loom_pg_stats_reading_age_s_seconds{job="loom/loom.loom",instance="web-2",worker="pg_retention_sweep"}
-        values: 350x10
+        values: 350+60x30
     alert_rule_test:
-      - eval_time: 5m
+      - eval_time: 10m
+        alertname: LoomPostgresStatsReadingsStopped
+        exp_alerts: []
+      - eval_time: 20m
         alertname: LoomPostgresStatsReadingsStopped
         exp_alerts:
           - exp_labels:
@@ -194,37 +220,37 @@ tests:
               job: loom/loom.loom
               worker: pg_retention_sweep
             exp_annotations:
-              summary: No process has read the Postgres vacuum statistics for 5 minutes
+              summary: No process has read the Postgres vacuum statistics for 20 minutes
               description: The statistics read fails, or no retention pass starts.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loompostgresstatsreadingsstopped
   - name: one process still reads the statistics
     interval: 1m
     input_series:
       - series: loom_pg_stats_reading_age_s_seconds{job="loom/loom.loom",instance="web-1",worker="pg_retention_sweep"}
-        values: 400x10
+        values: 400x30
       - series: loom_pg_stats_reading_age_s_seconds{job="loom/loom.loom",instance="web-2",worker="pg_retention_sweep"}
-        values: 40x10
+        values: 40x30
     alert_rule_test:
-      - eval_time: 5m
+      - eval_time: 20m
         alertname: LoomPostgresStatsReadingsStopped
         exp_alerts: []
   - name: no statistics reading for 5 minutes
     interval: 1m
     input_series:
       - series: loom_pg_stats_reading_age_s_seconds{job="loom/loom.loom",instance="web-1",worker="pg_retention_sweep"}
-        values: 40 _x20
+        values: 40 _x30
     alert_rule_test:
-      - eval_time: 3m
+      - eval_time: 18m
         alertname: LoomPostgresStatsReadingsStopped
         exp_alerts: []
-      - eval_time: 7m
+      - eval_time: 22m
         alertname: LoomPostgresStatsReadingsStopped
         exp_alerts:
           - exp_labels:
               severity: warning
               job: loom/loom.loom
             exp_annotations:
-              summary: No process has read the Postgres vacuum statistics for 5 minutes
+              summary: No process has read the Postgres vacuum statistics for 20 minutes
               description: The statistics read fails, or no retention pass starts.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loompostgresstatsreadingsstopped
   - name: 50,000 dead rows at a ratio of 0.3 for 30 minutes

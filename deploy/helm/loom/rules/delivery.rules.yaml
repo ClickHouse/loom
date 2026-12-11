@@ -34,12 +34,14 @@ groups:
           summary: "A delivery to ClickHouse is parked"
           description: "ClickHouse kept refusing a delivery, or a restore reconcile holds one; its last_error says which."
           runbook_url: __RUNBOOK_URL__#loomdeliveryparked
+      # Held for the startup probe's 15 minutes: a booting release exports nothing yet.
       - alert: LoomBacklogNotRead
         expr: absent_over_time(loom_pg_backlog_ratio{job="__JOB__"}[__BACKLOG_NOT_READ_SECONDS__s])
+        for: 15m
         labels:
           severity: warning
           job: __JOB__
         annotations:
-          summary: "No process has read the delivery backlog for three export periods"
+          summary: "No process has read the delivery backlog for three export periods and 15 minutes"
           description: "The backlog read fails, no delivery pass starts, or passes start too far apart."
           runbook_url: __RUNBOOK_URL__#loombacklognotread

@@ -21,6 +21,9 @@ from typing import Any
 
 import yaml
 
+from scripts.gates.helm_alerts import POSTGRES
+from scripts.gates.helm_metadata_egress import sets
+
 CHART = Path(__file__).resolve().parents[2] / "deploy" / "helm" / "loom"
 TESTS = CHART / "rules" / "tests"
 # What each test file's rule_files names.
@@ -28,10 +31,7 @@ RENDERED = "alerts.rules.yaml"
 RENDER = (
     *("-f", str(CHART / "values-kind.yaml")),
     *("--set", "secrets.jwtSecret=" + "j" * 40),
-    *("--set", "alerts.prometheusRule.enabled=true"),
-    *("--set", "postgres.host=loom-postgres.example.com"),
-    *("--set", "postgres.passwordSecret.name=loom-postgres"),
-    *("--set", "postgres.caSecret.name=loom-postgres-ca"),
+    *sets("alerts.prometheusRule.enabled=true", *POSTGRES),
 )
 
 

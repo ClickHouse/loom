@@ -14,17 +14,39 @@ tests:
       - series: loom_process_open_fds_ratio{job="loom/other",instance="web-1"}
         values: 100x40
     alert_rule_test:
-      - eval_time: 15m
+      - eval_time: 33m
         alertname: LoomTelemetryAbsent
         exp_alerts: []
-      - eval_time: 21m
+      - eval_time: 36m
         alertname: LoomTelemetryAbsent
         exp_alerts:
           - exp_labels:
               severity: high
               job: loom/loom.loom
             exp_annotations:
-              summary: No process of this release has exported metrics for 10 minutes
+              summary: No process of this release has exported metrics for 25 minutes
+              description: "Prometheus received no loom.process.open_fds point under this release's job: the pods are down, their OTLP export fails, or they export under another service name."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomtelemetryabsent
+  - name: a release that has not exported yet, still booting
+    interval: 1m
+    input_series:
+      - series: loom_process_open_fds_ratio{job="loom/other",instance="loom-other-1:12"}
+        values: 100x40
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LoomTelemetryAbsent
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: LoomTelemetryAbsent
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: LoomTelemetryAbsent
+        exp_alerts:
+          - exp_labels:
+              severity: high
+              job: loom/loom.loom
+            exp_annotations:
+              summary: No process of this release has exported metrics for 25 minutes
               description: "Prometheus received no loom.process.open_fds point under this release's job: the pods are down, their OTLP export fails, or they export under another service name."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomtelemetryabsent
   - name: one instance of this release still exports
@@ -38,7 +60,7 @@ tests:
       - eval_time: 21m
         alertname: LoomTelemetryAbsent
         exp_alerts: []
-      - eval_time: 35m
+      - eval_time: 38m
         alertname: LoomTelemetryAbsent
         exp_alerts: []
   - name: 600 of 1,024 descriptors on one instance, 100 on the other

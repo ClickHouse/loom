@@ -49,28 +49,32 @@ groups:
           summary: "The {{ $labels.table }} retention sweep has not completed a rescan in two rescan intervals"
           description: "Rows below the sweep's cursor go uncollected: its rescans fail, usually under a held vacuum horizon."
           runbook_url: __RUNBOOK_URL__#loomsweeprescanstale
+      # Held for the startup probe's 15 minutes: a booting release exports nothing yet.
       - alert: LoomSweepReadingsStopped
         expr: |
           min by (table) (loom_pg_sweep_reading_age_s_seconds{job="__JOB__"}) > __SWEEP_RESCAN_ALERT_SECONDS__
           or
           absent_over_time(loom_pg_sweep_reading_age_s_seconds{job="__JOB__"}[__SWEEP_RESCAN_ALERT_SECONDS__s])
+        for: 15m
         labels:
           severity: warning
           job: __JOB__
         annotations:
-          summary: "No process has read a retention sweep's backlog in two rescan intervals"
+          summary: "No process has read a retention sweep's backlog in two rescan intervals and 15 minutes"
           description: "The retention workers' backlog reads fail, or no retention pass runs."
           runbook_url: __RUNBOOK_URL__#loomsweepreadingsstopped
+      # Held for the startup probe's 15 minutes: a booting release exports nothing yet.
       - alert: LoomPostgresStatsReadingsStopped
         expr: |
           min by (worker) (loom_pg_stats_reading_age_s_seconds{job="__JOB__"}) > 300
           or
           absent_over_time(loom_pg_stats_reading_age_s_seconds{job="__JOB__"}[5m])
+        for: 15m
         labels:
           severity: warning
           job: __JOB__
         annotations:
-          summary: "No process has read the Postgres vacuum statistics for 5 minutes"
+          summary: "No process has read the Postgres vacuum statistics for 20 minutes"
           description: "The statistics read fails, or no retention pass starts."
           runbook_url: __RUNBOOK_URL__#loompostgresstatsreadingsstopped
       - alert: LoomTableBloat

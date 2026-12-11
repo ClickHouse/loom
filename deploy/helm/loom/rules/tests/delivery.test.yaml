@@ -108,16 +108,28 @@ tests:
       - series: loom_pg_backlog_ratio{job="loom/loom.loom",instance="web-1",source="memory",state="parked"}
         values: "0x10"
     alert_rule_test:
-      - eval_time: 12m
+      - eval_time: 26m
         alertname: LoomBacklogNotRead
         exp_alerts: []
-      - eval_time: 13m
+      - eval_time: 29m
         alertname: LoomBacklogNotRead
         exp_alerts:
           - exp_labels:
               severity: warning
               job: loom/loom.loom
             exp_annotations:
-              summary: No process has read the delivery backlog for three export periods
+              summary: No process has read the delivery backlog for three export periods and 15 minutes
               description: The backlog read fails, no delivery pass starts, or passes start too far apart.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loombacklognotread
+  - name: no backlog reading yet while the release boots
+    interval: 1m
+    input_series:
+      - series: loom_pg_backlog_ratio{job="loom/other",instance="loom-other-1:12",source="memory",state="pending"}
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LoomBacklogNotRead
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: LoomBacklogNotRead
+        exp_alerts: []

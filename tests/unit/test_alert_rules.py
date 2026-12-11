@@ -47,6 +47,7 @@ CLOSED = {
     "loom_transport",
     "reason",
     "instance",
+    "pod",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another
@@ -61,6 +62,8 @@ TOKENS = re.compile(
     r"|(?P<ident>[A-Za-z_:][A-Za-z0-9_:]*)"
 )
 MATCHER = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*(?:=~|!~|!=|=)")
+# A selector, or a string argument (label_replace's) outside one.
+SELECTOR_OR_STRING = re.compile(r'\{[^}]*\}|"[^"]*"')
 
 # The OTLP receiver's unit suffixes (prometheus/otlptranslator); an annotation unit
 # ({entry}) adds none, and unit 1 none but `_ratio` on a gauge.
@@ -172,6 +175,7 @@ def selectors(expr: str) -> tuple[list[tuple[str, str]], set[str]]:
     expression names in a matcher or a label list."""
     labels = {label.strip() for found in LABEL_LISTS.findall(expr) for label in found.split(",")}
     text = LABEL_LISTS.sub(" ", expr)
+    text = SELECTOR_OR_STRING.sub(lambda m: m[0] if m[0].startswith("{") else " ", text)
     text = re.sub(r"\[[^\]]*\]", " ", text)
     text = re.sub(r"\boffset\s+\w+", " ", text)
     found = []
