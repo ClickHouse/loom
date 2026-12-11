@@ -234,7 +234,6 @@
 15c48e67a57a	SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt, toString(created_at) AS created_at, toString(valid_at) AS valid_at, version FROM loom.memory_embeddings FINAL WHERE org = {
 15d1dc74cf9e	SELECT served, labels, elsewhere, ambiguous, outside, runs, passed, failed, ungraded, reported, retrieved_only, reliance_unknown, untimed, durations, arraySlice(arraySort(v -> (-toInt64(v.?), v.?), ar
 15ee0c6d12dd	SELECT count() AS n FROM loom.procedure_runs WHERE org = {org:String} AND namespace IN {ns:Array(String)}
-1605cf757779	SELECT ? AS served FROM loom.memory_served_daily WHERE org = {org:String} AND namespace = {ns:String} AND day > {since:Date} LIMIT ?
 16120939c0e2	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, toString(value_json), value) AS value, -- The stored bytes, for version rows
 161726b6fb23	SELECT chunk_id, path, scope, kind, start_line, end_line, content, symbol_ids, context_description, arraySum(arrayMap((tok, idf) -> idf * countSubstrings(concat(?, lexemes, ?), concat(?, tok, ?)), {to
 167fa87844b1	ALTER TABLE loom.entity_summaries DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
@@ -2156,6 +2155,7 @@ bb02b0e3dee7	SELECT symbol_id, qualified_name, name, signature, path, start_line
 bb1ec4207cff	SELECT target_kind, if(target_copy = ?, target_key, ?) AS shown_key, target_copy != ? AS mirrored, if(target_kind = ?, agent, ?) AS at_agent, if(target_kind = ?, user_id, ?) AS at_user, if(target_kind
 bb4052d88cae	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 bb4566fa0eb8	SELECT namespace, toString(owner_email) AS owner, active, tags, password_hash = ? AS sso FROM loom.namespaces FINAL WHERE org = {org:String} AND contact_email = {ident:String}
+bb6e1659d625	WITH served AS ( SELECT item_key, run_id, max(ts) AS last_served, count() OVER (PARTITION BY item_key) AS runs FROM loom.read_receipts WHERE org = {org:String} AND namespace = {ns:String} AND kind = {
 bb6fa8c530e2	SELECT toString(candidate_id) AS cid, source_kind FROM loom.learnings_queue FINAL WHERE org = {org:String} AND namespace = {ns:String} AND candidate_id IN {ids:Array(UUID)} LIMIT {n:UInt32}
 bb769ea3df2c	ALTER TABLE loom.knowledge_reports UPDATE assignee = if(has({spellings:Array(String)}, lowerUTF8(assignee)), ?, assignee), reason = if(has({spellings:Array(String)}, lowerUTF8(reason_by)), ?, reason),
 bb81d0979653	SELECT count() AS n FROM loom.knowledge_schema_checks WHERE org = {org:String} AND actor IN {label_actors:Array(String)}

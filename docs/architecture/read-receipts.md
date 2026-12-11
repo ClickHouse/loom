@@ -470,6 +470,22 @@ readers and sessions of each memory key's recall reads of the last 7 days
 ([curator status](curator.md#pin)). `run.reliance` does not filter on the consumer: it lists what was read
 under a run's label, whichever client read.
 
+`namespace.worklist` reads the table once a call, for the keys of the memory rows it
+lists and for nothing else
+([what each number on an item proves](../features/namespaces-and-sharing.md#what-each-number-on-an-item-proves)).
+For each key it counts the distinct run labels of the key's served receipts over the
+answer's window, exactly, and joins the newest 50 of them to the run rows of the same
+namespace for their grades (`runs_behind_keys`). It leaves out what `run.revision_runs`
+leaves out of its `runs`: a receipt under no run, a receipt under an MCP session's own
+run, and a receipt of an inspecting consumer (`SERVED`). The bound of 50 keeps the run
+rows one call reads to 50 a listed key, where an uncapped join would read most of a
+namespace's run rows on every call; the answer says when a key has more runs than were
+examined. A run label whose row is in another namespace is counted and never looked up
+there. Each key is one range of the table's sort key in the window's monthly parts, so
+the rows read grow with the receipts of the listed keys and not with the table. While
+`read_receipts_enabled` is off the read is not made and the answer says the run numbers
+were not recorded.
+
 What a run read:
 
 ```sql

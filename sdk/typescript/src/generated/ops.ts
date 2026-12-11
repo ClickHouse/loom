@@ -11985,6 +11985,14 @@ export interface WorklistItem {
   harm_count: number;
   verified_by?: string;
   verified_at?: string | null;
+  steward?: string | null;
+  responsible?: string | null;
+  steward_problem?: string | null;
+  runs?: number | null;
+  runs_examined?: number | null;
+  runs_readable?: number | null;
+  grades?: Record<string, number> | null;
+  runs_sampled?: boolean | null;
 }
 
 export interface WorklistEntry {
@@ -11997,6 +12005,9 @@ export interface WorklistEntry {
   state: string;
   label: string;
   waiting_since: string; // date-time
+  steward?: string | null;
+  responsible?: string | null;
+  steward_problem?: string | null;
 }
 
 export interface WorklistNotListed {
@@ -12018,6 +12029,11 @@ export interface NamespaceWorklistOutput {
   unknown_kinds?: string[];
   served_recorded: boolean;
   served_covers: string;
+  served_total?: number | null;
+  runs_evidence?: "recorded" | "not_recorded" | "unavailable" | null;
+  graded_covers?: string;
+  fallback_steward?: string | null;
+  fallback_problem?: string | null;
 }
 
 export interface ObserveCrystallizeInput {

@@ -1100,9 +1100,25 @@ listed" when more wait than the card lists; a count the server could only bound 
 least M". A section shows five rows, and **Show the other N listed** shows the rest of
 what the card read. A kind the dashboard does not know yet shows under its
 own name, and its rows open nothing. A memory row names its key, its writer (the agent, and the
-user or session it is filed under) and a high sensitivity, then how often its key was
-recalled and by how many agents over the window, the row's own used and harm totals, when
-it was last written and, under Stale verifications, who verified it and when. It shows no
+user or session it is filed under) and a high sensitivity. Under the key a steward line
+has one of four forms: "Steward <name>", followed by what keeps the steward from acting
+and by "falls to <name>" or "nobody can act"; "No steward; the namespace's fallback is
+<name>" when a fallback steward can act; "No steward"; or "Steward: not available" when
+the stewards could not be read. A review, a report or another entry about a memory or a
+document carries the same line. Two lines of numbers follow. The first holds the window's
+numbers, which are the key's: "Served N× by A agents, of the namespace's M reads in the
+last D days", then the runs the key was served to, "R runs: P passed, F failed, U ungraded
+of K readable here", with "(newest E examined)" when the key has more runs than were
+examined and "K of E examined runs are stored in this namespace" when some are stored
+elsewhere. "runs: not recorded" means the deployment records no read receipts, and "runs:
+not available" that the read failed; neither is a count of 0, which reads "no run". The
+second line holds the row's own all-time used and harm totals, when it was last written
+and, under Stale verifications, who verified it and when. A row whose key was served to a
+run has a **Runs** link, which opens the memory drawer on its Served revisions section. A
+legend under the sections says what served, runs, used and harm count, with the server's
+sentences on what the served count and a grade cover; what each number proves is on
+[the worklist](namespaces-and-sharing.md#what-each-number-on-an-item-proves). The card
+shows each number as the server answered it and computes none. It shows no
 value and no version, and the live copies of one key are separate rows told apart by their
 writer. A conflict or a stale verification opens in the memory drawer under its writer's
 identity; a proposal opens in the Review queue's Proposals tab. A waiting thing that is

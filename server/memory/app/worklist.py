@@ -2,12 +2,18 @@
 
 A kind of live memory rows is read by the ranking statement, the most served key first.
 Three statements make that part of the answer: the ranking read, the listed rows' own
-usage totals, and, when no ranked row was served, one probe for whether the namespace
-recorded any served read in the window. A failed statement fails the call: a list ordered
-without its counts would be a wrong answer. A kind that is not a memory row is read by
-its lister, after the statements and one lister after another; a lister that fails
-makes its own kind unavailable and the others answer. A kind above the caller's role is
-not read at all. Nothing is written.
+usage totals, and the sum of the served reads the namespace recorded in the window. A
+failed statement fails the call: a list ordered without its counts would be a wrong
+answer, and a zero for a sum that failed would say no read was recorded. The runs the
+listed keys were served to are read next, from the read receipts, where the deployment
+records them; that read failing leaves the run numbers unread and the list whole. A kind
+that is not a memory row is read by its lister, after the statements and one lister
+after another; a lister that fails makes its own kind unavailable and the others answer.
+A kind above the caller's role is not read at all. Nothing is written.
+
+The `review` kind's lister reads the stewardship derivation, and its answer carries the
+stewards that derivation names: every item and entry is given its steward from them, so
+a call makes one stewardship read. Where that read did not answer, no steward is known.
 
 A call holds one ClickHouse statement at a time, whatever kinds the table has: as many
 calls as the pool has slots run at once with none waiting for a slot, and a kind added
@@ -25,11 +31,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import date, datetime, timedelta
+from dataclasses import replace
+from datetime import date, datetime, time, timedelta
 
 from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import LoomServerError
+from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
@@ -40,20 +48,27 @@ from server.memory.domain.definition_disputes import BOTH_STAND
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
     KINDS,
+    RUNS_EXAMINED,
     Caller,
     Counted,
     Entry,
     Kind,
     Listed,
     NotListed,
+    RunsEvidence,
+    Steward,
+    Stewards,
     Waiting,
     may_list,
+    run_numbers,
+    steward_fields,
 )
-from server.memory.store import served, usage
+from server.memory.store import receipt_reads, served, usage
 from server.memory.store import worklist as store
 from server.memory.store.lifecycle import served_rows
 from server.memory.store.rows import version_time
 from server.observability import degradations
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -80,13 +95,20 @@ def _waits_since(item: StewardshipItem) -> datetime:
     return to_naive_utc(since)
 
 
-async def _reviews(
-    org: str, namespace: str, limit: int, caller: Caller
-) -> tuple[int, bool, list[Entry]]:
+class _Reviews(tuple[int, bool, list[Entry]]):
+    """The `review` kind's answer with the stewards its derivation names: the one
+    stewardship read of a call answers the kind and every steward field."""
+
+    stewards: Stewards
+
+
+async def _reviews(org: str, namespace: str, limit: int, caller: Caller) -> _Reviews:
     """The namespace's items under stewardship whose review waits for a person, in the
     order `stewardship.list` keeps. Every item is derived, so the count is exact; a read
     the list would fail (a head that moved, a namespace past the read's cap) fails here
-    and leaves the kind unavailable."""
+    and leaves the kind unavailable. An item with a state is under stewardship, and the
+    answer names its steward as the list does; an ended stewardship has no state and
+    names none."""
     now = naive_utc_now()
     derived = await stewardship.listed_attention(org, namespace, now)
     waits = sorted(
@@ -107,7 +129,19 @@ async def _reviews(
         )
         for i in waits[:limit]
     ]
-    return len(waits), False, entries
+    answer = _Reviews((len(waits), False, entries))
+    answer.stewards = Stewards(
+        by_target={
+            (i.target_kind, i.target_key, i.agent): Steward(
+                i.steward, i.responsible, i.problem or ""
+            )
+            for i in derived.items
+            if i.state
+        },
+        fallback=derived.fallback,
+        fallback_problem=derived.fallback_problem or "",
+    )
+    return answer
 
 
 # The longest label of a disputed name's entry, in characters.
@@ -171,9 +205,9 @@ async def _rows(
     limit: int,
     scope: ReadFilters,
     listed: frozenset[str],
-) -> tuple[dict[str, int], list[Listed], bool]:
+) -> tuple[dict[str, int], list[Listed], int]:
     """The memory-row kinds: each kind's whole count, the rows of the kinds in `listed`
-    under the limit, and whether the namespace recorded a served read in the window."""
+    under the limit, and the served reads the namespace recorded in the window."""
     # The statement has no count-only form: each kind's first row carries the kind's
     # whole count, so one row a kind answers the totals.
     ranked = await store.ranked(org, namespace, since, limit if listed else 1, scope=scope)
@@ -182,12 +216,9 @@ async def _rows(
     # version leaves the list and stays in its kind's count.
     kept = await served_rows([r for r in ranked if r["kind"] in listed])
     totals_by_id = await usage.used_harm_totals(org, namespace, [str(r["id"]) for r in kept])
-    # A served count on any ranked row, listed or not, shows the namespace records served
-    # reads; with none, the probe tells an unserved list from a namespace that records
-    # nothing.
-    recorded = any(int(r["served_count"]) > 0 for r in ranked) or await served.any_served(
-        org, namespace, since
-    )
+    # Every served read of the window, of any key: what a row's served count is a share
+    # of, and what tells an unserved list from a namespace that records nothing.
+    served_total = await served.served_sum(org, namespace, since)
     items: list[Listed] = []
     for r in kept:
         used, harm = totals_by_id.get(str(r["id"]), (0, 0))
@@ -212,7 +243,36 @@ async def _rows(
                 harm_count=harm,
             )
         )
-    return totals, items, recorded
+    return totals, items, served_total
+
+
+async def _with_runs(
+    org: str, namespace: str, since: date, items: list[Listed]
+) -> tuple[RunsEvidence, list[Listed]]:
+    """The items with the runs their keys were served to on the days after `since`, and
+    whether those numbers could be read. One read answers every listed key; no item
+    makes none. Where the deployment records no read receipt, or the read fails, the
+    items keep no run number: a zero would say no run was served."""
+    if not settings.read_receipts_enabled:
+        return "not_recorded", items
+    if not items:
+        return "recorded", items
+    try:
+        by_key = await receipt_reads.runs_behind_keys(
+            org,
+            namespace,
+            [i.memory_key for i in items],
+            # The first second of the window's first UTC day: the days the served rows
+            # cover.
+            since=datetime.combine(since + timedelta(days=1), time.min),
+            examined=RUNS_EXAMINED,
+        )
+    except Exception as e:  # noqa: BLE001 — the run evidence must not hide the list
+        log.warning("worklist run evidence could not be read: %s", type(e).__name__)
+        # The answer says so in `runs_evidence`; the note says it is smaller than the whole.
+        degradations.partial("namespace.worklist", "runs_unavailable")
+        return "unavailable", items
+    return "recorded", [replace(i, **run_numbers(by_key.get(i.memory_key))) for i in items]
 
 
 # What one read of a lister answers for: the kind, the arguments the lister's answer
@@ -338,7 +398,8 @@ async def waiting(
     rows = frozenset(k.kind for k in readable if k.row and k.kind in named)
     # The memory rows, then the listers: one statement at a time. A failed row statement
     # fails the call before any lister reads.
-    totals, items, recorded = await _rows(org, namespace, since, limit, scope, rows)
+    totals, items, served_total = await _rows(org, namespace, since, limit, scope, rows)
+    runs_evidence, items = await _with_runs(org, namespace, since, items)
     answers = [
         await _entries(k, org, namespace, limit if k.kind in named else 0, caller) for k in listers
     ]
@@ -346,6 +407,8 @@ async def waiting(
     counted: list[Counted] = []
     entries: list[Entry] = []
     not_listed: list[NotListed] = []
+    # None until the stewardship derivation answers: no steward is known without it.
+    stewards: Stewards | None = None
     for k in KINDS:
         answer = read.get(k.kind)
         if k not in readable:
@@ -357,14 +420,39 @@ async def waiting(
         elif answer is not None:
             counted.append(Counted(k, answer[0], answer[1]))
             entries.extend(answer[2])
+            if isinstance(answer, _Reviews):
+                stewards = answer.stewards
     order = {k.kind: n for n, k in enumerate(KINDS)}
     return Waiting(
         kinds=counted,
         # The statement orders by served reads across kinds; the sort is stable, so a
         # kind keeps the statement's order.
-        items=sorted(items, key=lambda item: order[item.kind]),
-        entries=entries,
+        items=sorted(
+            (
+                replace(
+                    i,
+                    **steward_fields(
+                        stewards,
+                        "memory",
+                        i.memory_key,
+                        i.agent,
+                        shared=i.user_id == SENTINEL and i.session_id == SENTINEL,
+                    ),
+                )
+                for i in items
+            ),
+            key=lambda item: order[item.kind],
+        ),
+        # A lister's answer is shared by the calls it answers: an entry is copied, never
+        # written to.
+        entries=[
+            replace(e, **steward_fields(stewards, e.target_kind, e.target_key, e.agent))
+            for e in entries
+        ],
         not_listed=not_listed,
         unknown_kinds=list(dict.fromkeys(n for n in kinds or () if n not in known)),
-        served_recorded=recorded,
+        served_total=served_total,
+        runs_evidence=runs_evidence,
+        fallback_steward=stewards.fallback if stewards else None,
+        fallback_problem=stewards.fallback_problem if stewards else None,
     )

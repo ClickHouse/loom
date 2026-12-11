@@ -8086,6 +8086,31 @@ fn namespace_worklist() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "namespace.worklist:unknown_kinds"
     );
+    assert_eq!(
+        encoded["served_total"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.worklist:served_total"
+    );
+    assert_eq!(
+        encoded["runs_evidence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.worklist:runs_evidence"
+    );
+    assert_eq!(
+        encoded["graded_covers"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "namespace.worklist:graded_covers"
+    );
+    assert_eq!(
+        encoded["fallback_steward"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "namespace.worklist:fallback_steward"
+    );
+    assert_eq!(
+        encoded["fallback_problem"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "namespace.worklist:fallback_problem"
+    );
 }
 #[test]
 fn namespace_findings_history() {

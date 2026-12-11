@@ -62684,6 +62684,22 @@ pub struct WorklistItem {
     pub verified_by: String,
     #[serde(default = "default_worklist_item_verified_at")]
     pub verified_at: Option<String>,
+    #[serde(default = "default_worklist_item_steward")]
+    pub steward: Option<String>,
+    #[serde(default = "default_worklist_item_responsible")]
+    pub responsible: Option<String>,
+    #[serde(default = "default_worklist_item_steward_problem")]
+    pub steward_problem: Option<String>,
+    #[serde(default = "default_worklist_item_runs")]
+    pub runs: Option<Integer>,
+    #[serde(default = "default_worklist_item_runs_examined")]
+    pub runs_examined: Option<Integer>,
+    #[serde(default = "default_worklist_item_runs_readable")]
+    pub runs_readable: Option<Integer>,
+    #[serde(default = "default_worklist_item_grades")]
+    pub grades: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_worklist_item_runs_sampled")]
+    pub runs_sampled: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62700,6 +62716,12 @@ pub struct WorklistEntry {
     pub state: String,
     pub label: String,
     pub waiting_since: String,
+    #[serde(default = "default_worklist_entry_steward")]
+    pub steward: Option<String>,
+    #[serde(default = "default_worklist_entry_responsible")]
+    pub responsible: Option<String>,
+    #[serde(default = "default_worklist_entry_steward_problem")]
+    pub steward_problem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62709,6 +62731,17 @@ pub struct WorklistNotListed {
     pub cause: String,
     pub listing_role: String,
     pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceWorklistOutputRunsEvidence {
+    #[serde(rename = "recorded")]
+    Recorded,
+    #[serde(rename = "not_recorded")]
+    NotRecorded,
+    #[serde(rename = "unavailable")]
+    Unavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62728,6 +62761,16 @@ pub struct NamespaceWorklistOutput {
     pub unknown_kinds: Vec<String>,
     pub served_recorded: bool,
     pub served_covers: String,
+    #[serde(default = "default_namespace_worklist_output_served_total")]
+    pub served_total: Option<Integer>,
+    #[serde(default = "default_namespace_worklist_output_runs_evidence")]
+    pub runs_evidence: Option<NamespaceWorklistOutputRunsEvidence>,
+    #[serde(default = "default_namespace_worklist_output_graded_covers")]
+    pub graded_covers: String,
+    #[serde(default = "default_namespace_worklist_output_fallback_steward")]
+    pub fallback_steward: Option<String>,
+    #[serde(default = "default_namespace_worklist_output_fallback_problem")]
+    pub fallback_problem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -86558,6 +86601,39 @@ fn default_worklist_item_verified_by() -> String {
 fn default_worklist_item_verified_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_worklist_item_steward() -> Option<String> {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worklist_item_responsible() -> Option<String> {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worklist_item_steward_problem() -> Option<String> {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worklist_item_runs() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_item_runs_examined() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_item_runs_readable() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_item_grades() -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_item_runs_sampled() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_entry_steward() -> Option<String> {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worklist_entry_responsible() -> Option<String> {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worklist_entry_steward_problem() -> Option<String> {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_namespace_worklist_output_entries() -> Vec<WorklistEntry> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -86566,6 +86642,22 @@ fn default_namespace_worklist_output_not_listed() -> Vec<WorklistNotListed> {
 }
 fn default_namespace_worklist_output_unknown_kinds() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_worklist_output_served_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_worklist_output_runs_evidence() -> Option<NamespaceWorklistOutputRunsEvidence>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_worklist_output_graded_covers() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_worklist_output_fallback_steward() -> Option<String> {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_worklist_output_fallback_problem() -> Option<String> {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_observe_crystallize_output_enqueued() -> Integer {
     serde_json::from_str("0").expect("schema default")

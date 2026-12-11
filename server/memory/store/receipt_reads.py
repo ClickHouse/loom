@@ -8,7 +8,9 @@ and `run_tally` joins the run labels of those receipts to the run rows of the na
 it is given, as `run_comparison` does for two revisions, by the set of them each label
 was served; `broad_readers` counts the readers of every memory key of a namespace. `readers_by_key`
 names the readers of some memory keys at one content each for a copy rule's `served_to`
-condition, which counts every reader, whichever client made the read.
+condition, which counts every reader, whichever client made the read. `runs_behind_keys`
+counts the runs some memory keys were served to and the grades of the newest of them,
+from the run rows of the keys' own namespace.
 """
 
 from __future__ import annotations
@@ -19,9 +21,11 @@ from typing import Any
 
 from server.core.ch import caller_shaped, statement_ceilings, statement_timeout
 from server.core.ch_params import chunks_multi, rendered_width
-from server.core.repo_base import _CHClient, _default_client
+from server.core.naming import SENTINEL
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.copy_rules import MAX_SERVED_READERS
 from server.memory.domain.read_receipts import (
+    MEMORY,
     ComparedRuns,
     RevisionCounts,
     RunTally,
@@ -229,6 +233,40 @@ _BROAD_READERS_SQL = """
     ORDER BY readers DESC, item_key
     LIMIT {lim:UInt32}
 """
+
+
+# The runs some memory keys were served to since `since`, and the grades of the newest
+# of them. A run is a label a served receipt of the key carries: a read under no run and
+# a read under an MCP session's own run are left out. The window function counts a key's
+# runs after the grouping and before the cut, so `runs` is exact while the join looks
+# for at most `examined` run rows a key, in the namespace alone: a run stored elsewhere
+# joins to an empty `run_id` and takes no grade. Each key is one range of the sort key.
+_RUNS_BEHIND_KEYS_SQL = """
+    WITH served AS (
+        SELECT item_key, run_id, max(ts) AS last_served,
+               count() OVER (PARTITION BY item_key) AS runs
+        FROM loom.read_receipts
+        WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String}
+          AND item_key IN {keys:Array(String)}
+          AND ts >= {since:DateTime}
+          AND run_id != {no_run:String} AND NOT match(run_id, {session_form:String})
+          AND {served}
+        GROUP BY item_key, run_id
+        ORDER BY last_served DESC, run_id
+        LIMIT {examined:UInt32} BY item_key
+    )
+    SELECT s.item_key AS memory_key, any(s.runs) AS runs, count() AS runs_examined,
+           countIf(r.run_id != '') AS runs_readable,
+           countIf(r.grade = 'pass') AS passed, countIf(r.grade = 'fail') AS failed
+    FROM served AS s
+    LEFT JOIN (
+        SELECT run_id, grade FROM loom.agent_runs FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND run_id IN (SELECT run_id FROM served)
+    ) AS r ON r.run_id = s.run_id
+    GROUP BY s.item_key
+    SETTINGS join_use_nulls = 0
+""".replace("{served}", SERVED)
 
 
 def served_params() -> dict[str, Any]:
@@ -532,3 +570,37 @@ async def readers_by_key(
                 pair = (str(r["item_key"]), str(r["content_sha256"]))
                 readers[pair] = frozenset(str(n) for n in r["readers"])
     return readers
+
+
+async def runs_behind_keys(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    since: datetime,
+    examined: int,
+    ch: _CHClient | None = None,
+) -> dict[str, dict[str, Any]]:
+    """For each of `keys`, a memory key of the namespace, the runs its served receipts
+    name since `since`: `runs` (every such run, exact), `runs_examined` (the newest of
+    them whose run rows were looked for, at most `examined`), `runs_readable` (the
+    examined runs with a run row in the namespace) and, of those, `passed` and `failed`.
+    A key no run was served has no entry, and no keys send no statement. The keys go a
+    slice a statement: a key is in one slice, which answers its whole count."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        _RUNS_BEHIND_KEYS_SQL,
+        {
+            "org": org,
+            "ns": namespace,
+            "kind": MEMORY,
+            "keys": sorted(set(keys)),
+            "since": since,
+            "no_run": SENTINEL,
+            "session_form": SESSION_RUN_ID_SQL,
+            "examined": int(examined),
+            **served_params(),
+        },
+        "keys",
+    )
+    return {str(r["memory_key"]): r for r in rows}
