@@ -37,14 +37,15 @@ Run `loom-source-worker`, or build the image from the repository root with
 socket. Put a TLS proxy in front of that socket and limit it to the authorized
 Loom service. Disable proxy access, header, body and trace logging and response
 caching. Forward only `POST /v1/live`, `POST /v1/check-access`,
-`POST /v1/list` and `POST /v1/capabilities`, with enrollment on `POST /v1/enroll`,
-and for a worker whose
+`POST /v1/list`, `POST /v1/capabilities` and `POST /v1/watch`, with enrollment on
+`POST /v1/enroll`, and for a worker whose
 profile has an [authorization block](#a-persons-own-authorization)
 `POST /v1/authorize/start`, `POST /v1/authorize/finish` and
-`POST /v1/authorize/revoke`; the bundled `proxy.conf` forwards all eight, and a
+`POST /v1/authorize/revoke`; the bundled `proxy.conf` forwards all nine, and a
 worker that does not serve one answers `404` itself. No read, listing, capabilities or
 authorization route accepts a query string or request body; the enrollment route accepts no query string and
-only the body `{}` as `application/json`. The worker verifies an issuer-pinned,
+only the body `{}` as `application/json`, and the [watch](#watching) route no query
+string and a JSON array of ids as `application/json`. The worker verifies an issuer-pinned,
 short-lived Ed25519 grant in the authorization header, scoped to the worker, operation,
 requester, connection and tenant, and to the selected resource for a read or to
 the query and cursor for a [listing](#listing-and-search). Do not forward this
@@ -104,8 +105,9 @@ key for this worker alone: startup refuses one whose public key is the grant
 verifier. Give Loom only its public half, as the worker's enrollment verifier.
 
 `read_limits` sets `concurrent` (1 to 256 reads), `concurrent_per_org` (1 to
-`concurrent`), `timeout_seconds` (at most 30) and `content_bytes` (1 to
-4,000,000). A document's text is capped by the smaller of `content_bytes` and
+`concurrent`), `timeout_seconds` (at most 30), `content_bytes` (1 to
+4,000,000) and `watch_sessions` (0 to 256, default 32: the upstream sessions kept
+open for [watching](#watching), where 0 turns watching off). A document's text is capped by the smaller of `content_bytes` and
 the profile's `max_content_bytes`, and each text string in a reply by
 `data_policy.max_string_bytes` (at most 1,000,000); a larger one, or an empty
 document, returns `unsupported`. Text over 1,000,000 bytes therefore arrives
@@ -594,6 +596,145 @@ answers `search: "unsupported"`, as does a server that advertises no tools when
 the profile has no `read` mapping. The worker keeps nothing of the answer, so two
 calls ask the server twice.
 
+## Watching
+
+`POST /v1/watch` names the resources of one source to watch and answers, in the
+same call, which of them the server said changed since the source's last call.
+The worker subscribes to each resource on one upstream session a connection and
+remembers the addresses the server notifies. A notice is a hint to read a
+resource early: the worker reads nothing for it, confirms no access and writes
+nothing, and the source's interval refresh stays what keeps a copy current.
+
+**The grant.** It is signed by the issuer key of a read grant, for the same
+audience and at most 30 seconds. Its `grant` holds `version` (1), `request_id`,
+`operation` (`watch`), `binding` (the account binding of a
+[listing](#listing-and-search) grant), `source_id`, `selection_generation` (1 or
+more), `lease_seconds` (1 to 3,600) and `ids_sha256` (64 lowercase hexadecimal
+digits). The source id and the selection generation are Loom's own keys: the
+worker cannot check them and only keeps what it remembers apart by them. The
+lease is how long the worker goes on watching for the source after the call, not
+the grant's life. A read, listing or capabilities grant is `denied` on this
+route, and this grant on every other.
+
+**The body.** This is the one route whose body carries data: a JSON array of 1
+to 240 distinct ids as `application/json`, each 1 to 2,048 UTF-8 bytes with no
+control character, in 2 to 524,288 bytes, read within 5 seconds. `ids_sha256` is
+the SHA-256 of the body's bytes as sent; the worker normalizes nothing. A body
+past a bound, of another shape or with another digest answers `400 invalid` and
+changes nothing: no id of it is watched and nothing remembered is forgotten. An
+id that contains the connection's bearer token is `denied`, as a read's is.
+
+**The answer.**
+
+```json
+{
+  "status": "ok",
+  "request_id": "0b9f6a0e-2a3f-4c50-9b0e-6d1f5f0e9a11",
+  "watching": true,
+  "resumed": true,
+  "changed": ["urn:example:handbook"],
+  "list_changed": false
+}
+```
+
+- `watching` is `false`, with the other three fields `false` or empty, when
+  `watch_sessions` is 0, when the profile has a `read` mapping (a subscription
+  names a resource address, and such a profile's ids are not addresses), when the
+  server did not advertise `resources.subscribe`, and when the server names no
+  session or answers the notification stream's `GET` with `405`. For a server
+  that advertised no subscriptions, named no session or refused the stream, the
+  worker closes the session it opened and asks no server of that profile again
+  for an hour.
+- `resumed` is `true` when this worker process was already watching the source
+  under the same selection generation before the call. It is `false` for the call
+  that starts the watch: the source's first call, the first after its lease
+  passed, after another selection generation, after its session ended, after a
+  restart, or on another replica. Such a call could have heard nothing, so its
+  empty `changed` is no hint and never means that nothing changed. An id a body
+  adds is watched from that call on, whatever `resumed` says.
+- `changed` lists the ids of this body, in the body's order, that the server
+  named in a resource-updated notification since the source's last answered call.
+  The source then forgets them. An address counts only when it equals an id; a
+  sub-resource's address, and one no source holds, is dropped.
+- `list_changed` is `true` when the server sent a resource-list-changed
+  notification since the source's last answered call. The worker lists nothing
+  for it.
+
+**The session.** The worker keeps one session a connection, opened with the
+credential a read resolves, for up to 8 sources. A call for a ninth source, or
+for a connection past `watch_sessions`, answers `overloaded` and changes
+nothing. One call, in order:
+
+1. Ends the sources of the session whose lease has passed, and starts the
+   caller's source again when its selection generation changed.
+2. Subscribes each id of the session's sources that is not subscribed
+   (`resources/subscribe`), then withdraws each subscription no source holds
+   (`resources/unsubscribe`), one request at a time. An id that is not a
+   resource address a read would send is left unsubscribed. The server's error
+   reply to one subscribe leaves that id unsubscribed, to be tried at the
+   source's next call, and the session open.
+3. Answers what the source remembers.
+
+The call holds one read slot while it runs; the session it leaves open holds
+none. Its deadline is the smaller of `timeout_seconds` and the grant's remaining
+life. A call past its deadline stops between two requests and answers `timeout`:
+it keeps what it subscribed, and the next call subscribes the rest. A request in
+flight at the deadline runs to its own `request_seconds`, and the call does not
+end when Loom disconnects, because the session is shared by every source of the
+connection.
+
+The only requests a watching session sends are `initialize`, `ping`,
+`resources/subscribe` and `resources/unsubscribe`, beside the notification that
+follows `initialize`, the `GET` that opens the notification stream and the
+closing `DELETE`, all under the address check, header allowlist and record check
+of a read. The transport refuses any other request before it is sent, so a
+watching session calls no tool and reads no resource. It may send 4,096 HTTP
+requests and receive the profile's `max_wire_bytes` in its whole life; past
+either it ends.
+
+Every 30 seconds the worker ends the sources whose lease has passed, withdraws
+the subscriptions no source holds and sends `ping`. A session ends, with
+everything it remembered:
+
+- when no source is left;
+- when the connection's record no longer passes the check a read makes: the
+  record is read before every upstream request, so a revoked, replaced or
+  expired record ends the session at the next keep-alive at the latest;
+- when a call arrives under another connection generation;
+- when `POST /v1/authorize/revoke` names the connection: the session is closed
+  before the revocation reads the credential, whatever kind the record is;
+- when the server refuses the notification stream;
+- on any failure of the session, such as a transport failure, a spent budget or
+  the upstream's `401`;
+- 3,600 seconds after it opened, whatever its leases;
+- when the worker stops.
+
+The next call for the connection then opens a new session and answers
+`resumed: false`. A call whose binding differs from the session's in anything
+but the connection generation, such as another namespace, is `denied` while
+that session lives.
+
+**Sizing.** Everything a watch keeps is memory of one worker process and is
+lost at a restart, which costs a late hint and nothing else.
+
+- Memory: a source holds its ids, so the sources of all sessions hold at most
+  `watch_sessions` × 8 × 524,288 bytes of ids, 128 MiB at the default, and the
+  sessions' subscription sets at most as much again. Lower `watch_sessions` to
+  lower it.
+- Upstream: each replica opens its own session for a connection it is asked to
+  watch, so a server sees at most `watch_sessions` sessions a replica.
+- Credential backend: each keep-alive reads the connection's record three times
+  a session, around its `ping`, and each subscribe and unsubscribe request does
+  the same.
+- Replicas: with several worker replicas behind one address, a notice reaches
+  the replica that holds the session, and the next call may reach another. A
+  hint can then be late or lost, and `resumed` says whether the answering
+  replica was watching.
+- Proxy: the bundled `proxy.conf` has an exact location for the route that
+  requires a content length, passes a body of at most 524,288 bytes and passes
+  the `Authorization`, `Content-Type` and `Content-Length` headers alone. A proxy
+  or a worker build without the route answers `404`.
+
 ## Enrollment
 
 Enrollment lets Loom link an account to a record the operator wrote, without the
@@ -914,6 +1055,13 @@ with the same codes. It never sends the reason: an upstream 403 to its
 because a listing names no resource. A profile that lacks the operation, a reply
 of another shape and a page past a limit answer `unsupported`.
 
+The [watch](#watching) handler answers the read handler's statuses with the
+same codes and never the reason: `429 overloaded` when no read slot is free, no
+session is left under `watch_sessions` or the session holds 8 other sources,
+`unsupported` for a server reply of another shape or a limit, and `400 invalid`
+for a query string, a body that fails its checks, another content type, a
+content or transfer encoding, or a body not sent within 5 seconds.
+
 The enrollment handler answers the same statuses for a refused grant
 or record, `429 overloaded` when its slots are full, and `400 invalid` for a
 query string, a body other than `{}`, another content type, a content or
@@ -934,11 +1082,12 @@ limit is reached, the listener returns a plain-text `503` that the TLS proxy
 passes through. Callers must handle that `503` without expecting the worker's
 JSON envelope. The TLS proxy also answers with nginx's HTML error page, without
 that envelope: `404` for any request other than an HTTP/1.1 `POST` to one of the
-eight routes, query strings included, `413` for a body over one byte on a read,
-listing, capabilities or authorization route or over two on the enrollment route,
-`400` for a one-byte body on a read, listing, capabilities or authorization route or
-an enrollment request whose declared length is not two bytes, chunked transfer
-encoding, a duplicate `Authorization` header, an oversized header or a missing,
+nine routes, query strings included, `413` for a body over one byte on a read,
+listing, capabilities or authorization route, over two on the enrollment route or
+over 524,288 on the watch route,
+`400` for a one-byte body on a read, listing, capabilities or authorization route,
+an enrollment request whose declared length is not two bytes, a watch request
+that declares no length or a length of 0, chunked transfer encoding, a duplicate `Authorization` header, an oversized header or a missing,
 untrusted or expired client certificate (some TLS stacks see a handshake alert
 for the last two instead), `414` for a request line over the header buffer, and
 `502` while the worker is stopped or restarting.
