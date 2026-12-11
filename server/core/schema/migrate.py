@@ -7,7 +7,7 @@ Usage:
     loom migrate --dry-run           # what would apply, with SHA-256 and ledger drift
     loom migrate --dry-run --strict  # as above; exit 1 on ledger-only rows or drift
     loom migrate --target N          # apply through migration N only
-    python -m server.core.schema.migrate   # the same, from Make and CI
+    python -m server.cli migrate     # the same, from Make and CI
 
 Invariants:
 - A file is recorded (filename + SHA-256) only after every statement ran and
@@ -979,9 +979,19 @@ def _check_server(args: argparse.Namespace) -> None:
         print(f"  ! {warning}", file=sys.stderr)
 
 
-def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
+def _unfenced(apply: Callable[[], int]) -> int:
+    return apply()
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    check_server: bool = True,
+    fence: Callable[[Callable[[], int]], int] | None = None,
+) -> int:
     """The `loom migrate` command. `check_server=False` for the server's boot,
-    which ran the ClickHouse preflight before its first connect."""
+    which ran the ClickHouse preflight before its first connect. `fence` runs the
+    apply of pending files (`loom migrate`'s provider fence; a boot fences before)."""
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1084,11 +1094,14 @@ def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
     # The apply path is serialised across containers by the KeeperMap lock; the file lock in
     # server/main.py stays the intra-container fast path.
     try:
-        return _apply_under_lease(ch, files, to_apply)
+        return (fence or _unfenced)(lambda: _apply_under_lease(ch, files, to_apply))
     except KeeperRequired as e:
         print(f"  ✗ {e}", file=sys.stderr)
         return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(
+        "run `loom migrate` (`python -m server.cli migrate`): it applies the files under "
+        "the provider fence"
+    )
