@@ -244,7 +244,7 @@ EXTENSIONS = {
     "source_schema_check": "registered_database_source",
     "required_suite": "required_suite_stage",
     "audience": "--case two-source",
-    "disputes": "dispute_case",
+    "disputes": "--case dispute",
     "use_guidance": "use_guidance_stage",
 }
 

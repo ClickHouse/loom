@@ -80,6 +80,13 @@ receipts; `cleanup` deletes the collections. The
 [cases page](../../../docs/guides/knowledge-factory-cases.md) has the commands and what
 the result holds.
 
+The folder `knowledge_factory_fixture/dispute/` holds a `case.json` with two definitions
+of one name that say different things, which `knowledge_factory_dispute.py` loads and
+checks. `run --case dispute` reads the name as a suspected dispute of both definitions,
+has an administrator record that both apply, and edits one of them: the name reads
+`suspected`, `allowed` and `suspected` again, and a run is served the same revision of
+the published definition before and after the allow.
+
 `run --stage NAME` adds an opt-in stage after the stages of the default loop, each in a
 module of its own. `run --stage stewardship` runs `knowledge_factory_stage_stewardship.py`:
 the corrected definition gets a steward and a dated review that names the hash of the

@@ -280,7 +280,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "dispute_case"
+        "needs": "--case dispute"
       },
       "use_guidance": {
         "kind": "extension",
@@ -834,7 +834,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "dispute_case"
+        "needs": "--case dispute"
       },
       "use_guidance": {
         "kind": "extension",
