@@ -192,9 +192,9 @@ named the pair, at any of its values, is neither deleted nor rejected nor a prop
 pairs are served at no time. A pair that only a value written before rows were linked to pairs named is not served
 at a past time when that value was replaced before the `graph_relink` worker linked its row.
 
-A namespace follows every open pair until the first sweep of the `graph_relink` worker has gone past it
-([workers](../reference/workers.md)), so a deployment that runs no worker never applies the test. The switch is read
-from the worker's newest status row and kept by each process. The row is kept for 30 days: where no worker ran for
+A namespace follows every open pair until a sweep of the `graph_relink` worker that gives each link the key of its
+memory has gone past it ([workers](../reference/workers.md)), so a deployment that runs no worker never applies the
+test. The switch is read from the worker's newest status rows and kept by each process. The row is kept for 30 days: where no worker ran for
 that long, a process started afterwards reads a namespace as before the sweep until the worker's next sweep has gone
 past it. A walk or a path that cannot read that row fails. A walk over typed triples (`labeled`, `relations`) follows
 every open triple.
@@ -204,9 +204,8 @@ arguments, and dropped when the namespace's graph is written. An insert into a g
 a memory write that changes what a row holds: a delete or any other retirement, a rejection, a proposal, a revision
 of the value or of a row that held no pair (an expired one made live again), a touch that extends an expired row, a
 restore, a rollback, a demotion by the expiry sweep and an accepted proposal. A memory write over a live row that
-retires nothing and changes no value records none, so the remembered walks stay. A row that expires, whose validity
-ends or that passes the retention window does so with no write: a remembered walk can serve its pairs until the walk's
-own lifetime ends.
+retires nothing and changes no value records none, so the remembered walks stay. A row that expires or whose
+validity ends does so with no write: a remembered walk can serve its pairs until the walk's own lifetime ends.
 
 **Hubs.** Generic entities ("user", "pr") co-occur with everything. A hub is reported (`hub: true`, listed in `hubs`)
 but not expanded. The seed always expands, so seed from a hub to see its neighbourhood. `hub_share` is the default
@@ -290,13 +289,8 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
   hold it as a hub.
 - **An erasure reads a pair's owner by key name.** A user's erasure removes the graph links of the keys that user
   holds and of the summaries built from that user's memories. Where another user's memory under the same key name
-  names a pair, a walk no longer follows the pair on that memory's support, until a new value names the pair.
-- **A memory past its retention window supports no pair.** Under a retention window a key's stored versions leave at
-  the key's first write plus the window, and a memory with a later `expires_at` stays until it expires. From the end
-  of the window a walk follows none of the pairs that memory alone names, whether or not its versions were removed
-  yet, and a later write of the key does not bring them back. A key deleted and written again starts a new window.
-  When the window is lengthened or removed, a memory it had passed supports its pairs again only where no merge had
-  removed its versions, or from the next write of its key.
+  names a pair and no other key name links it, the pair is removed with them: no walk reaches it until a new value
+  names the pair.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
 - **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
   `as_of`, and which rows stand behind a pair is read now. An answer to a
