@@ -1670,14 +1670,19 @@ instance transfer's stored bundle and older versions.
   content.
 
 - **The retired-version purge** (`knowledge_retired_purge`,
-  `server/knowledge/workers/retired_purge.py`) deletes the chunk rows of versions an
-  import replaced. Hourly, it walks `loom.chunk_supersessions FINAL` by its sort key from
-  the pass cursor, 5,000 rows a read, for the versions retired longer ago than
+  `server/knowledge/workers/retired_purge.py`) deletes the chunk rows of the replaced
+  versions of documents of class `imported`. Hourly, it walks
+  `loom.chunk_supersessions FINAL` by its sort key from the pass cursor, 5,000 rows a
+  read, for the versions retired longer ago than
   `knowledge_retired_version_purge_seconds`. For each `(org, namespace)` of a batch it
   reads `loom.documents FINAL` at the batch's addresses and keeps the versions of every
-  document that has no row, was not written by an import (`source_class` other than
-  `imported`), or was deleted less than 90 days ago, the time `knowledge.restore`
-  reaches plus a day. For the rest it runs two lightweight deletes with the same
+  document that has no row, has a `source_class` other than `imported`, was deleted
+  less than 90 days ago (the time `knowledge.restore` reaches plus a day), or was
+  written in the ten minutes before the pass began. The last rule covers a
+  `knowledge.restore` that lands between the two reads: it stamps the document's row
+  with its clock, removes the supersession rows of the delete it undoes and then
+  writes the row, so the version the walk read as retired is live under a row stamped
+  inside that time. For the rest it runs two lightweight deletes with the same
   predicate, each waiting for every replica (`lightweight_deletes_sync = 2`):
 
   ```sql
@@ -1699,7 +1704,10 @@ instance transfer's stored bundle and older versions.
   It sends at most 16 delete statements to each table, across every namespace. It
   starts no batch past 80% of its deadline. The cursor is the last key whose deletes
   were sent, kept on the pass's `worker_status` row, and the start of the table once the
-  walk is done. With the setting at 0 the pass sends no statement.
+  walk is done. After a pass that stopped at its delete statements or its deadline, the
+  next one starts `knowledge_retired_purge_behind_interval_seconds` (300) later instead
+  of an hour later; a pass that an unfinished mutation ended waits the hour. With the
+  setting at 0 the pass sends no statement.
 
   The deletes mask rows: every read stops returning them at once, and their bytes leave
   when a merge rewrites the part or when `erasure_reclaim` applies the deleted mask of

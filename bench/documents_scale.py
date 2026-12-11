@@ -92,6 +92,10 @@ VECTOR = "ORDER BY distance ASC"  # the vector leg's statement
 LEXICAL = "ORDER BY lexical DESC"  # the ranked lexical leg's statement
 SEARCH = "knowledge.search"
 PURGE_WORKER = "knowledge_retired_purge"
+# The purge's first pass starts up to an hour after the server did. A pass deletes about
+# 16,000 of `b`'s 120,000 retired versions (16 statements of 64 KiB of version keys),
+# and the next follows five minutes later: eight passes in all.
+PURGE_DRAIN_S = 2 * 3600
 UPLOAD_OP = "knowledge.source.worker.put"
 
 
@@ -721,8 +725,9 @@ def _merged_text_indexes(run: Run) -> str:
 
 
 def _drained(run: Run) -> str:
-    """Wait for the purge to drain `b`'s supersession rows, up to thirty minutes."""
-    for _ in range(180):
+    """Wait for the purge to drain `b`'s supersession rows, up to `PURGE_DRAIN_S`."""
+    waited = 0
+    while True:
         left = run.ch.query(
             "SELECT count() FROM loom.chunk_supersessions FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String}",
@@ -730,8 +735,11 @@ def _drained(run: Run) -> str:
         ).result_rows[0][0]
         if not left:
             return ""
+        if waited >= PURGE_DRAIN_S:
+            break
         time.sleep(10)
-    return f"the purge left {left:,} supersession rows of b after thirty minutes"
+        waited += 10
+    return f"the purge left {left:,} supersession rows of b after {PURGE_DRAIN_S // 60} minutes"
 
 
 def _mask_applied(run: Run) -> str:

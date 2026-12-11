@@ -425,7 +425,9 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     versions = [("fake-ngram-1024", "doc://a", 7)]
     await store.retired_before(ch, before, store.START, 10)
     await store.retired_before(ch, before, (ORG, NS, *versions[0]), 10)
-    await store.purgeable_documents(ch, ORG, NS, ["doc://a"], before)
+    await store.purgeable_documents(
+        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=1_900_000_000 * 10**9
+    )
     await store.delete_chunks(ch, ORG, NS, versions)
     await store.delete_supersessions(ch, ORG, NS, versions)
     await store.unfinished_mutations(ch)

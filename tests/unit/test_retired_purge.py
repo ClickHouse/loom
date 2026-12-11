@@ -8,7 +8,8 @@ in a list and records every statement.
 
 A defect these fail on: a purge of a document a caller wrote, of a version replaced
 inside the window, of a deleted document `knowledge.restore` can still bring back, or
-of a version whose document has no row; a retirement row deleted while its chunks are
+of a version whose document has no row; a purge of the version a restore made live
+between the pass's two reads; a retirement row deleted while its chunks are
 readable; retirement rows a stopped pass left that no later pass removes; a delete
 that reaches a version stored under another embedding model; a delete sent while a
 mutation of the table is unfinished; more than 16 delete statements a table in one
@@ -26,13 +27,14 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from server.core.past_time import record_bound_ns
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store import retired_purge as store
 from server.knowledge.store.retired_purge import START, Key
 from server.knowledge.workers import retired_purge as worker
 from server.settings import Settings, settings
 from server.settings._live import coerce
-from server.workers import pass_context, registry
+from server.workers import pass_context, registry, supervisor
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
 
 NOW = datetime(2030, 1, 1, 12, 0, 0)
@@ -51,12 +53,14 @@ def _ago(**delta: float) -> str:
     return (NOW - timedelta(**delta)).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _document(namespace: str, uri: str, *, source_class: str, deleted: str | None = None) -> str:
+def _document(
+    namespace: str, uri: str, *, source_class: str, deleted: str | None = None, version: int = 9
+) -> str:
     stamp = f"'{deleted}'" if deleted else "NULL"
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version,"
         " superseded_at, source_class) VALUES"
-        f" ('{ORG}', '{namespace}', '{uri}', 'text', [], 9, {stamp}, '{source_class}')"
+        f" ('{ORG}', '{namespace}', '{uri}', 'text', [], {version}, {stamp}, '{source_class}')"
     )
 
 
@@ -265,6 +269,67 @@ def test_a_crash_between_the_two_deletes_is_healed_by_the_next_pass(tmp_path: Pa
     assert (result.purged, result.swept) == (2, True)
 
 
+class _RestoredAfterTheWalk:
+    """A client through which a `knowledge.restore` of `uri` lands right after the walk's
+    read: the retirement row of the version its delete retired is removed, then the
+    document is written live under the stamp of the time the pass runs at."""
+
+    def __init__(self, ch: KeptCH, namespace: str, uri: str) -> None:
+        self._ch, self._namespace, self._uri = ch, namespace, uri
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._ch, name)
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        rows = await self._ch.query_all(sql, params)
+        if "FROM loom.chunk_supersessions FINAL" in sql and rows:
+            where = f"org = '{ORG}' AND namespace = '{self._namespace}'"
+            await self._ch.execute(
+                f"DELETE FROM loom.chunk_supersessions WHERE {where} AND source_uri = '{self._uri}'"
+            )
+            await self._ch.execute(
+                _document(
+                    self._namespace,
+                    self._uri,
+                    source_class="imported",
+                    version=record_bound_ns(NOW),
+                )
+            )
+        return rows
+
+
+@needs_clickhouse
+def test_a_restore_between_the_walk_and_the_document_read_keeps_its_version(
+    tmp_path: Path,
+) -> None:
+    """Fails when the purge judges a version from a document row written after the walk
+    read the version as retired: the restore's document is live and imported, and its
+    chunks would be deleted."""
+    kept = _database(
+        tmp_path,
+        # Deleted 30 days ago: a restore still reaches it, and the version its delete
+        # retired is past the window.
+        _document("ns", "doc://d", source_class="imported", deleted=_ago(days=30)),
+        *_version("ns", "doc://d", 1, retired=_ago(days=30)),
+        # Written a microsecond before the time a pass leaves documents from: judged.
+        _document(
+            "ns",
+            "doc://settled",
+            source_class="imported",
+            version=record_bound_ns(NOW - worker._UNSETTLED) - 1000,
+        ),
+        *_version("ns", "doc://settled", 1, retired=_ago(days=30)),
+        *_version("ns", "doc://settled", 2, retired=None),
+    )
+    result = asyncio.run(
+        worker.purge(_RestoredAfterTheWalk(kept, "ns", "doc://d"), now=NOW, window_s=WINDOW_S)
+    )
+    assert (result.read, result.purged, result.kept) == (2, 1, 1)
+    live = {(M1, "doc://d", 1), (M1, "doc://settled", 2)}
+    assert asyncio.run(_stored(kept, "ns")) == (live, set())
+    assert asyncio.run(_live(kept, "ns")) == live
+
+
 @needs_clickhouse
 def test_the_mutation_read_runs_on_the_tables_it_names(tmp_path: Path) -> None:
     assert asyncio.run(store.unfinished_mutations(_replaced_twice(tmp_path))) == 0
@@ -418,6 +483,33 @@ def test_the_pass_resumes_from_its_cursor(monkeypatch: pytest.MonkeyPatch) -> No
     assert tuple(walk[0]["after"]) == keys[1]
     assert table.retired == []
     assert worker.parse_cursor(second.cursor) == START
+
+
+@pytest.mark.parametrize(
+    ("max_deletes", "seconds", "stopped", "wait"),
+    [(1, 3600.0, "deletes", 300.0), (16, 0.0, "budget", 300.0), (16, 3600.0, "", 3600.0)],
+    ids=["out of delete statements", "out of time", "the walk is done"],
+)
+def test_a_pass_that_left_versions_is_followed_by_the_next_one_soon(
+    monkeypatch: pytest.MonkeyPatch, max_deletes: int, seconds: float, stopped: str, wait: float
+) -> None:
+    """Fails when a pass that stopped at a bound of its own waits the hourly interval,
+    so a backlog leaves at 16 statement pairs an hour, or when a pass that reached the
+    end of the walk asks for the next one early."""
+    table = _Table(_keys(5))
+    monkeypatch.setattr(settings, SETTING, 3600)
+    monkeypatch.setattr(worker, "_BATCH", 2)
+    monkeypatch.setattr(worker, "MAX_DELETES", max_deletes)
+    monkeypatch.setattr(registry, "pass_deadline_seconds", lambda name: seconds)
+    ctx = pass_context.begin(worker.WORKER)
+    try:
+        outcome = asyncio.run(_supervised(table))
+    finally:
+        pass_context.clear()
+    assert outcome["stopped"] == stopped
+    spec = registry.worker_spec(worker.WORKER)
+    assert settings.knowledge_retired_purge_behind_interval_seconds == 300
+    assert supervisor.next_interval_seconds(spec, ctx) == wait
 
 
 def test_a_cursor_holds_any_key_or_a_point_before_it() -> None:

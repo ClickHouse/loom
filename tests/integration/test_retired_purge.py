@@ -53,8 +53,9 @@ async def ch() -> Any:
 
 
 def _load(ch_client: Any, ns: str) -> int:
-    """Copy the seed document into `DOCS` imported documents, each with a live version
-    (the seed's own stamp) and two retired 30 days ago; the live stamp."""
+    """Copy the seed document into `DOCS` imported documents written an hour ago, each
+    with a live version (the seed's own stamp) and two retired 30 days ago; the live
+    stamp."""
     params = {"org": ORG, "ns": ns, "seed": SEED, "docs": DOCS}
     seed = "org = {org:String} AND namespace = {ns:String} AND source_uri = {seed:String}"
     uri = "concat('doc/', leftPad(toString(d), 5, '0'))"
@@ -63,9 +64,12 @@ def _load(ch_client: Any, ns: str) -> int:
             f"SELECT max(doc_version) FROM loom.chunks WHERE {seed}", parameters=params
         ).result_rows[0][0]
     )
+    # A copy's row is stamped an hour before the seed's: a pass leaves the versions of a
+    # document written in its last minutes, which a restore may have made live.
     ch_client.command(
         f"INSERT INTO loom.documents SELECT s.* REPLACE ({uri} AS source_uri, "
-        "generateUUIDv4() AS doc_id, 'imported' AS source_class) "
+        "generateUUIDv4() AS doc_id, 'imported' AS source_class, "
+        "toUInt64(s.version - 3600000000000) AS version) "
         f"FROM (SELECT * FROM loom.documents FINAL WHERE {seed}) AS s "
         "CROSS JOIN (SELECT number AS d FROM numbers({docs:UInt32})) AS n",
         parameters=params,

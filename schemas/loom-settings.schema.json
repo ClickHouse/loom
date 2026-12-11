@@ -3804,11 +3804,18 @@
           "type": "number",
           "description": "Seconds the repository-docs read for a brief may take."
         },
+        "knowledge_retired_purge_behind_interval_seconds": {
+          "default": 300,
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that stopped at its 16 delete statements a table or at its time budget (1 to 3600)."
+        },
         "knowledge_retired_version_purge_seconds": {
           "default": 604800,
           "minimum": 0,
           "type": "integer",
-          "description": "Seconds a replaced chunk version of an imported document is kept before the knowledge_retired_purge worker deletes it; 0 keeps every version, and a non-zero value under 3600 is refused. A deleted imported document's versions are kept at least 90 days after the delete. A caller's document keeps every version."
+          "description": "Seconds a replaced chunk version of a document of class `imported` is kept before knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version."
         },
         "knowledge_search_fanout_kinds": {
           "default": "memory,collection,personal",

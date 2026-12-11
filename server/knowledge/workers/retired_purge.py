@@ -1,20 +1,31 @@
-"""Retired-version purge: deletes the chunks of versions an import replaced, once past
-`knowledge_retired_version_purge_seconds`; its pass record counts the versions read,
-purged and kept.
+"""Retired-version purge: deletes the replaced chunk versions of documents of class
+`imported`, once past `knowledge_retired_version_purge_seconds`; its pass record counts
+the versions read, purged and kept.
 
-A sync that replaces a document lists the version it replaced in
+A write that replaces a document lists the version it replaced in
 `loom.chunk_supersessions` and leaves that version's chunk rows where they are, so a
 source that rewrites its documents grows the table a vector scan reads. One pass walks
 the versions retired longer ago than the window, in the side table's sort order from
 the pass cursor, and deletes the chunk rows of those whose document
 
-- has a row in `loom.documents`, written by an import (`source_class = 'imported'`), and
+- has a row in `loom.documents` whose class is `imported`,
 - is live, or was deleted more than 90 days ago: `knowledge.restore` brings a deleted
-  document back for 89 days, with the versions its delete retired.
+  document back for 89 days, with the versions its delete retired, and
+- was last written more than ten minutes before the pass began.
 
-A version of a document a caller wrote, of one with no row and of one deleted inside
-that time is read and left. The live version of a document is never read: it has no
-row in the side table.
+A version of a document of another class, of one with no row, of one deleted inside
+that time and of one written since is read and left. The live version of a document is
+never read: it has no row in the side table.
+
+**A restore during the pass.** The walk and the document read are two statements, and
+`knowledge.restore` takes no lock the pass takes: it stamps the document's new row,
+removes the retirement rows of the delete it undoes, then writes the row. A version the
+walk read as retired may be live by the time its document is read, and its document
+live and imported. That document's row carries a stamp of the restore's clock, so the
+pass leaves every document stamped inside `_UNSETTLED` of its start. The next pass
+finds the restored version's retirement row gone and does not read it. A document
+rewritten more often than `_UNSETTLED` keeps its retired versions until a pass begins
+that long after one of its writes.
 
 **Two deletes, chunks first.** `DELETE FROM loom.chunks`, then the same versions from
 `loom.chunk_supersessions`, each statement waiting for every replica. The other order
@@ -28,8 +39,11 @@ when `erasure_reclaim` applies the table's deleted mask.
 `system.mutations` and ends while a mutation of either table is unfinished. It sends
 at most 16 delete statements a table, across every namespace, and ends at its time
 budget. It leaves the key it stopped at as its cursor, and the start of the table
-once the walk is done. With the setting at 0 it sends no statement, and with no
-version past the window none after the walk's first read.
+once the walk is done. After a pass that stopped at its delete statements or its time
+budget the next one starts `knowledge_retired_purge_behind_interval_seconds` later
+instead of an hour later, so a backlog leaves in bounded passes a few minutes apart.
+With the setting at 0 it sends no statement, and with no version past the window none
+after the walk's first read.
 
 The pass record holds `read`, `purged` and `kept` (versions), `deletes` (statements
 sent to each table), `stopped` (`mutation`, `deletes`, `budget`, or empty) and `swept`
@@ -50,6 +64,7 @@ from typing import Any
 from server.core import ch_params
 from server.core.ch import set_query_tag
 from server.core.datetimes import naive_utc_now
+from server.core.past_time import record_bound_ns
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.app.restore import RESTORE_WINDOW
 from server.knowledge.store import retired_purge as store
@@ -70,6 +85,14 @@ MAX_DELETES = 16  # not a setting: bounds the mutations one pass queues
 # How long after its delete a document's versions are kept: past the last day
 # `knowledge.restore` brings it back.
 DELETED_KEPT = RESTORE_WINDOW + timedelta(days=1)
+# How long before the pass a document's row must have been stamped for its versions to
+# be judged by it: more than a restore takes from stamping its row to removing the
+# delete's retirement rows, plus the clock difference between two hosts.
+_UNSETTLED = timedelta(minutes=10)
+# The stops that leave versions the next pass can delete at once, so it comes after
+# `knowledge_retired_purge_behind_interval_seconds`. A pass stopped by another writer's
+# mutation waits the interval: that mutation may run for as long.
+_OWN_BOUNDS = ("deletes", "budget")
 # The share of the pass deadline spent starting batches: the rest is for the one in hand.
 _BUDGET_SHARE = 0.8  # not a setting: derived from the pass deadline
 
@@ -98,6 +121,16 @@ class Purged:
             "stopped": self.stopped,
             "swept": self.swept,
         }
+
+
+@dataclass(frozen=True)
+class _Bounds:
+    """Which document rows one pass judges a version by."""
+
+    # A deleted document's versions go once its delete is older than this.
+    deleted_before: datetime
+    # A row stamped at or after this document version (epoch nanoseconds) is left.
+    written_before: int
 
 
 def cursor_text(key: Key) -> str:
@@ -151,7 +184,7 @@ async def _purge_namespace(
     org: str,
     namespace: str,
     keys: list[Key],
-    deleted_before: datetime,
+    bounds: _Bounds,
     result: Purged,
 ) -> bool:
     """Delete the namespace's versions of this batch that may go, chunks first. False
@@ -160,7 +193,14 @@ async def _purge_namespace(
     uris = sorted({k[3] for k in keys})
     purgeable: set[str] = set()
     for addresses in ch_params.chunks(uris):
-        purgeable |= await store.purgeable_documents(ch, org, namespace, addresses, deleted_before)
+        purgeable |= await store.purgeable_documents(
+            ch,
+            org,
+            namespace,
+            addresses,
+            deleted_before=bounds.deleted_before,
+            written_before=bounds.written_before,
+        )
     versions: list[Version] = [k[2:] for k in keys if k[3] in purgeable]
     result.kept += len(keys) - len(versions)
     for part in ch_params.chunks(versions):
@@ -188,7 +228,9 @@ async def purge(
     """Walk the versions retired more than `window_s` seconds before `now`, from the
     key after `after`, and delete those that may go, for at most `seconds`."""
     cutoff = now - timedelta(seconds=window_s)
-    deleted_before = now - DELETED_KEPT
+    bounds = _Bounds(
+        deleted_before=now - DELETED_KEPT, written_before=record_bound_ns(now - _UNSETTLED)
+    )
     stop_at = time.monotonic() + seconds
     result = Purged(after=after)
     while not result.stopped and not result.swept:
@@ -201,7 +243,7 @@ async def purge(
             break
         result.read += len(rows)
         for org, namespace, keys in _by_namespace(rows):
-            if not await _purge_namespace(ch, org, namespace, keys, deleted_before, result):
+            if not await _purge_namespace(ch, org, namespace, keys, bounds, result):
                 break
         result.swept = not result.stopped and len(rows) < _BATCH
         # After every batch, so a pass cut at its deadline resumes where it stopped.
@@ -230,6 +272,8 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     # is a key too, never an empty cursor: a restarted process is handed the newest
     # cursor that is not empty, which would be one inside a finished walk.
     pass_context.set_cursor(cursor_text(START if result.swept else result.after))
+    if result.stopped in _OWN_BOUNDS:
+        pass_context.mark_behind()
     if result.purged:
         log.info(
             "knowledge_retired_purge: %d retired versions purged, %d kept, stopped=%r",

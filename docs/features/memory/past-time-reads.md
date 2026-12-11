@@ -610,7 +610,8 @@ ingestion by its number and is not combined with a time
 - **Gaps.** `todays` counts the answers whose text is an earlier ingestion's.
   `before_retained_history`: the time is before the namespace's oldest stored
   ingestion. `retention_window`: the time is older than the chunk retention window,
-  the audit log's, or the time a replaced version of an imported document is kept
+  the audit log's, or, in a namespace that has held a document of class `imported`,
+  the time a replaced version of such a document is kept
   (`LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, seven days by default), so a chunk
   or a restore's record of then may be gone.
   `below_precision`: a retirement is stamped in the second asked, the precision a

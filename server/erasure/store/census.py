@@ -857,8 +857,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "cursor names an org, a namespace and a document source, no document; the "
         "knowledge_source_retire cursor "
         "names a queued source's id and its org's hash, and for the copy age scan an org's "
-        "hash, a namespace and an assigned document source, no document; no user axis, no "
-        "memory row; 30-day TTL."
+        "hash, a namespace and an assigned document source, no document; the "
+        "knowledge_retired_purge cursor is a loom.chunk_supersessions key: an org, a "
+        "namespace, an embedding model, a document's address and an ingestion stamp, no "
+        "text; no user axis, no memory row; 30-day TTL."
     ),
     "loom.qa_link_candidates": (
         "issue and PR numbers of the public tracker record with scores and titles, keyed by "

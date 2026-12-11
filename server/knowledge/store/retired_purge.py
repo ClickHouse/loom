@@ -34,9 +34,10 @@ ORDER BY org, namespace, embedding_model, source_uri, doc_version
 LIMIT {batch:UInt32}
 """
 
-# The documents of a namespace whose retired versions may go: the row exists, an import
-# wrote it, and it is live or was deleted before the restore window began. A document a
-# caller asserted, one with no row and one deleted inside the window are not returned.
+# The documents of a namespace whose retired versions may go: the row exists, its class
+# is `imported`, it is live or was deleted before the restore window began, and it was
+# stamped before `written_before`. A document of another class, one with no row, one
+# deleted inside the window and one written since are not returned.
 _PURGEABLE = """
 SELECT source_uri
 FROM loom.documents FINAL
@@ -44,6 +45,7 @@ WHERE org = {org:String} AND namespace = {namespace:String}
   AND source_uri IN {uris:Array(String)}
   AND source_class = 'imported'
   AND (superseded_at IS NULL OR superseded_at < {deleted_before:DateTime})
+  AND version < {written_before:UInt64}
 """
 
 _OF_VERSIONS = (
@@ -72,10 +74,17 @@ async def retired_before(
 
 
 async def purgeable_documents(
-    ch: _CHClient, org: str, namespace: str, uris: Sequence[str], deleted_before: datetime
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    deleted_before: datetime,
+    written_before: int,
 ) -> set[str]:
     """Which of these addresses hold an imported document that is live, or was deleted
-    before `deleted_before`. `uris` fits one bound parameter (`ch_params.chunks`)."""
+    before `deleted_before`, in a row stamped before `written_before` (a document
+    version, epoch nanoseconds). `uris` fits one bound parameter (`ch_params.chunks`)."""
     rows = await ch.query_all(
         _PURGEABLE,
         params={
@@ -83,6 +92,7 @@ async def purgeable_documents(
             "namespace": namespace,
             "uris": list(uris),
             "deleted_before": deleted_before,
+            "written_before": written_before,
         },
     )
     return {str(r["source_uri"]) for r in rows}
