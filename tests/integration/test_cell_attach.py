@@ -76,9 +76,8 @@ async def _admin(sql: str, *args: Any) -> Any:
 
 @contextlib.asynccontextmanager
 async def _other_client() -> AsyncIterator[Any]:
-    """A session of another client of the cell's database. It takes no place under this
-    process's dedicated-session cap, which the Postgres CI job sets to one: the case's own
-    `pg.dedicated()` session holds that place."""
+    """Another client's session on the cell's database: it takes no place under this
+    process's dedicated-session cap, which the Postgres CI job sets to one."""
     import asyncpg
 
     conn = await asyncpg.connect(settings.pg_dsn)
