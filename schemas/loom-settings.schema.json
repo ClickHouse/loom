@@ -5836,6 +5836,13 @@
           "type": "string",
           "description": "Comma list of source_class values whose rows may earn the user-derived rank terms (preference, prior group, reinforcement); \"\" = every row. Leaving out \"extracted\" keeps an inference from outranking a statement by its priors."
         },
+        "memory_search_spelling_count_cap": {
+          "default": 64,
+          "maximum": 64,
+          "minimum": 2,
+          "type": "integer",
+          "description": "Maximum identifier-spelling rows sampled per query word. A lower cap can keep more words as typed. The range preserves the minimum vote and the row budget."
+        },
         "memory_search_spelling_lookup_timeout_s": {
           "default": 0.4,
           "exclusiveMinimum": 0,

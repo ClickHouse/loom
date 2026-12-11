@@ -5102,6 +5102,10 @@ settings:
   # fail-open. 0 = off. [live]
   # memory_search_query_spelling_max_words: 6
 
+  # Maximum identifier-spelling rows sampled per query word. A lower cap can keep more
+  # words as typed. The range preserves the minimum vote and the row budget. [restart]
+  # memory_search_spelling_count_cap: 64
+
   # Body length (chars) for bodies="excerpt" (the MCP search default); a decision or
   # constraint row keeps its stored excerpt. [live]
   # memory_search_excerpt_chars: 200

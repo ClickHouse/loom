@@ -16,7 +16,6 @@ import pytest
 
 from server.core.paths import MIGRATIONS_DIR
 from server.memory.domain.query_spelling import (
-    COUNT_CAP,
     MIN_ROWS,
     MIN_WORD_LEN,
     pick_spellings,
@@ -24,6 +23,9 @@ from server.memory.domain.query_spelling import (
 )
 from server.memory.domain.search_types import SearchQuery
 from server.memory.store.query_spellings import spelling_rows
+from server.settings import settings
+
+COUNT_CAP = settings.memory_search_spelling_count_cap
 
 TOK = "json"
 SPELLINGS = ["json", "Json", "JSON", "JSon", "jSON"]
@@ -54,7 +56,7 @@ class CorpusCH:
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if "content_excerpt_cased" in sql:
-            limit = int(re.search(r"LIMIT (\d+)\)", sql).group(1))
+            limit = params["cased_limit"]
             if self.stop_at is not None:
                 limit = min(limit, self.stop_at)
             return [
@@ -136,6 +138,14 @@ def test_capped_counts_pick_as_full_counts_below_the_cap():
         assert pick_spellings([TOK], _capped(CorpusCH(rows, stale))) == pick_spellings(
             [TOK], _full(rows, stale)
         ), seed
+
+
+def test_a_lower_cap_leaves_a_word_as_typed_when_its_lead_is_below_two_to_one(monkeypatch):
+    ch = CorpusCH([{"JSON"}] * 6 + [{"json"}] * 2)
+    assert pick_spellings([TOK], _capped(ch)) == {TOK: "JSON"}
+
+    monkeypatch.setattr(settings, "memory_search_spelling_count_cap", 3)
+    assert pick_spellings([TOK], _capped(ch)) == {}
 
 
 def test_two_spellings_with_stale_rows_pick_as_full_counts():

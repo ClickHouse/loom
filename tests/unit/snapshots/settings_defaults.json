@@ -1018,6 +1018,7 @@
  "memory_search_set_expansion_max_added": 5,
  "memory_search_set_expansion_min_similarity": 0.5,
  "memory_search_source_class_boost_eligible": "",
+ "memory_search_spelling_count_cap": 64,
  "memory_search_spelling_lookup_timeout_s": 0.4,
  "memory_search_tier_stop_similarity": 0.4,
  "memory_search_top_k_ceiling_viewer": 0,
