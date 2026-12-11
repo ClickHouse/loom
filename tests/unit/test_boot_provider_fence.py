@@ -34,12 +34,7 @@ def setup(monkeypatch):
     monkeypatch.setattr(
         provider_barrier,
         "enroll_before_migrations",
-        AsyncMock(side_effect=lambda _ch: events.append("enrolled") or True),
-    )
-    monkeypatch.setattr(
-        provider_barrier,
-        "retire_at_shutdown",
-        AsyncMock(side_effect=lambda _ch: events.append("retired") or True),
+        AsyncMock(side_effect=lambda _ch: events.append("enrolled")),
     )
     client.events = events
     rows = AsyncMock(return_value=[])
@@ -80,8 +75,8 @@ async def test_pending_rebuild_never_runs_boot_ddl(setup, missing):
     if missing:
         with pytest.raises(RuntimeError, match="A model change is pending"):
             await boot.run_fenced_boot_migrations(client, migrate, enabled=True, pending=pending)
-        # A refused boot retires its participant, which would block the drain it asks for.
-        assert client.events == ["enrolled", "lock", "retired"]
+        # Refused before enrolling: no participant blocks the drain the refusal asks for.
+        assert client.events == []
     else:
         assert (
             await boot.run_fenced_boot_migrations(client, migrate, enabled=True, pending=pending)
@@ -187,4 +182,14 @@ async def test_a_lock_still_missed_after_the_wait_fails_the_start(setup, monkeyp
     with pytest.raises(provider_lock.ConfigurationLockUnavailable):
         await boot.run_fenced_boot_migrations(client, migrate, enabled=True, pending=pending)
     pending.assert_called_once()
+    execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_change_saved_between_the_checks_still_refuses_under_the_lock(setup):
+    client, migrate, pending, rows, execute, _ = setup
+    rows.side_effect = [[], [{"state": "queued"}]]
+    with pytest.raises(RuntimeError, match="A model change is pending"):
+        await boot.run_fenced_boot_migrations(client, migrate, enabled=True, pending=pending)
+    assert client.events == ["enrolled", "lock"]
     execute.assert_not_called()

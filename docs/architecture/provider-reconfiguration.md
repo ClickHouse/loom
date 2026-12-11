@@ -89,7 +89,8 @@ provider-lock clear --holder <holder>` frees a key whose holder has no
 participant row, and refuses while the holder renews, heartbeats or has a query
 running. Boot migrations never run under this key: a boot holds it only to check
 that no rebuild is unfinished, after enrolling, so a reconfiguration started while it
-migrates waits for it; a refused boot retires its participant before it exits. `loom
+migrates waits for it. A boot checks once before it enrolls too, so a refused boot leaves
+no participant behind. `loom
 migrate` makes the same check and holds the key until its files end instead of
 enrolling. A participant frozen for over 60 s may count as stopped;
 it re-enrolls with its next heartbeat and closes its gate on its next refresh.
