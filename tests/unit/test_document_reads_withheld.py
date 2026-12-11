@@ -143,6 +143,7 @@ def now(monkeypatch: pytest.MonkeyPatch) -> datetime:
     monkeypatch.setattr(past_time, "namespace_retention_days", AsyncMock(return_value=0))
     monkeypatch.setattr(past_time.ledger_reads, "unfinished_reaching", AsyncMock(return_value=[]))
     monkeypatch.setattr(past_store, "retained_from", AsyncMock(return_value=0))
+    monkeypatch.setattr(past_store, "holds_imported", AsyncMock(return_value=False))
     monkeypatch.setattr(past_store, "restores_after", AsyncMock(return_value=[]))
     return held
 

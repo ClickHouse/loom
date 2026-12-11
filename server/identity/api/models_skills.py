@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.past_time import Coverage
@@ -27,20 +27,67 @@ class SkillFile(BaseModel):
     text: str = Field(max_length=400_000)
 
 
+class SkillDraftEvidence(BaseModel):
+    """One memory a built draft copies, shaped as an entry of `evidence` on
+    `skill.save`."""
+
+    # Always `memory`.
+    kind: Literal["memory"] = "memory"
+    # The namespace that holds the memory.
+    namespace: str
+    # The memory's `memory_id`.
+    id: str
+
+
+class SkillMemoryRef(BaseModel):
+    """One memory a draft is built from, named by its namespace and key."""
+
+    # The namespace that holds the memory.
+    namespace: str = Field(min_length=1, max_length=NAMESPACE_MAX_LEN)
+    # The memory's key, whichever agent wrote it.
+    key: str = Field(min_length=1, max_length=1024)
+
+
 class SkillCheckInput(BaseModel):
     """Report whether a skill folder passes the package rules (not whether its text is
     safe to follow) and which operations it names.
 
     The answer is always a report: a package that breaks a rule answers `ok=false` with
     every refusal, never an error. No content rule reads text past a size limit.
-    Nothing is stored, no file is run and no model is called."""
+    Nothing is stored, no file is run and no model is called.
+
+    With `from_memories` and no `files`, the server builds a `SKILL.md` from the named
+    memories and checks it: `draft` is that text and `evidence` names the rows it was
+    built from, for a `skill.save` to send. A memory the caller cannot use is a refusal
+    and no draft is built."""
 
     org: str
     # The namespace the folder is checked for. Its own name written out in the text is
     # the finding `literal_namespace`.
     namespace: str
-    # Every file of the folder: `SKILL.md` at the root and the text files beside it.
+    # Every file of the folder: `SKILL.md` at the root and the text files beside it;
+    # empty with `from_memories`.
     files: list[SkillFile] = Field(max_length=256)
+    # The memories to build a draft from, each read as the caller reads it, at most 50;
+    # empty (the default) checks `files`.
+    from_memories: list[SkillMemoryRef] = Field(default_factory=list, max_length=50)
+    # With `from_memories`: the `name` of the draft's frontmatter.
+    name: str = Field(default="", max_length=512)
+    # With `from_memories`: the `description` of the draft's frontmatter.
+    description: str = Field(default="", max_length=4096)
+
+    @model_validator(mode="after")
+    def _files_or_memories(self) -> SkillCheckInput:
+        if not self.from_memories:
+            if self.name or self.description:
+                raise ValueError("name and description go with from_memories")
+            return self
+        if self.files:
+            raise ValueError("send files or from_memories, not both")
+        pairs = [(ref.namespace, ref.key) for ref in self.from_memories]
+        if len(set(pairs)) != len(pairs):
+            raise ValueError("from_memories names a memory twice")
+        return self
 
 
 class SkillNote(BaseModel):
@@ -52,7 +99,8 @@ class SkillNote(BaseModel):
     line: int = 0
     # The file, the line and the rule in words. It quotes no value of the package, except
     # a printable frontmatter key and, for `unknown_argument`, the names of the operation
-    # and of the argument, each shaped as an identifier.
+    # and of the argument, each shaped as an identifier. A note about a memory named in
+    # `from_memories` quotes its namespace and key as sent.
     message: str
 
 
@@ -81,7 +129,11 @@ class SkillCheckOutput(BaseModel):
     # Whether the package rules pass (`refusals` is empty), never whether the text is
     # safe to follow.
     ok: bool
-    # Every rule the package breaks. A package with one is not accepted.
+    # Every rule the package breaks. A package with one is not accepted. With
+    # `from_memories`, also one note for each memory no draft is built from:
+    # `memory_not_found` (no such memory that the caller reads: one that does not
+    # exist and one in a namespace the caller cannot read answer the same note),
+    # `memory_sensitivity_high` and `memory_filed_under_user`.
     refusals: list[SkillNote] = Field(default_factory=list)
     # What a reviewer may want to read; a finding refuses nothing.
     findings: list[SkillNote] = Field(default_factory=list)
@@ -107,6 +159,13 @@ class SkillCheckOutput(BaseModel):
     # mention; empty for a package over its byte or file limit, whose text is not read.
     # A report: it refuses nothing and does not change `ok`.
     operations: list[SkillOperation] = Field(default_factory=list)
+    # With `from_memories`: the `SKILL.md` built from the named memories, which the
+    # other fields report on. Empty when a memory was refused, and when the text is
+    # over the size of one file.
+    draft: str = ""
+    # With `from_memories`: one entry a memory of `draft`, in the order named, for the
+    # `evidence` of a `skill.save`. Empty when `draft` is.
+    evidence: list[SkillDraftEvidence] = Field(default_factory=list)
 
 
 class SkillListInput(BaseModel):

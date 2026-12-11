@@ -548,10 +548,11 @@ dashboard keeps the producer it was added with and has no `scip_extra_producers`
 note says that selecting the tiers means removing the repository, which purges its index,
 and adding it again with no producer. Each tier works in its own tree: the named producer
 (C/C++ when the entry names none) in `scip_checkout_dir`, every other one in
-`<scip_checkout_dir>.<producer>`. On Loom Lite a tier that is switched off is noted with
-the variable that turns it on, with or without a watermark, unless `code_scip_apply` runs:
-each upload through `code.scip_ingest` moves the watermark of the tier it names, so a tier
-with no local job may still be fed.
+`<scip_checkout_dir>.<producer>`. On Loom Lite with `code_scip_apply` off, a tier that is
+switched off is noted with the variable that turns it on, with or without a watermark. While
+`code_scip_apply` runs, each upload it applies moves the watermark of the tier it names: a
+switched-off tier with a watermark gets no note, and one without is noted as having no
+applied upload, with `code.scip_status` named for a batch already sent.
 
 All the workers are enabled by default (Loom Lite starts with them off: its
 [defaults](../architecture/loom-lite.md#defaults)), and the Docker image carries every
@@ -1667,6 +1668,40 @@ On Loom Lite a compiler tier whose record's worker is switched off is left out o
 these: no other process opens its data directory, so the tier runs nowhere and its last
 record is not a live failure. Turning the tier back on shows the record until its next
 pass.
+
+Any other record stays until a run of its tier rewrites or drops it, so a tier that
+nothing runs any more keeps its last failure: it stays a `code_tier_failing` problem,
+and the ingest pass keeps counting its frozen watermark's lag, so it can turn `error`.
+Once the worker's switch-off has rolled out to every instance, stop the tier's cron jobs
+(`loom code scip-delta`, `loom code scip-full`, `loom code entry-lock --tier`) and run
+`loom code forget-tier --tier <tier>`. It drops the tier's failing records on every
+configured entry (`--org` and `--namespace` narrow it) through the record's own writer,
+each under the entry's lock, and leaves ok records alone. It skips an org this cell does
+not admit (suspended, offboarding, deleted or with no registry row), a namespace being
+erased and an entry whose lock another pass holds, and counts an entry whose lock cannot
+be taken (no writable `LOOM_CODE_SCIP_LOCK_DIR` on this host, say) as failed; either
+exits 1, and a rerun drops what is left. It exits 2, with nothing declared or written,
+when `--org` and `--namespace` name no configured entry. A `code.refresh` call runs the
+fetch and ingest tiers of its entry again, so a record it writes after the drop is a
+live result.
+
+The command exits 4 while the tier's worker finished a supervisor pass, on any instance,
+within two of its intervals plus pass deadlines: about 34 minutes for fetch and ingest
+and about 28.5 hours for `clang_full` at the default settings. Only finished supervisor
+passes count, and a later manual pass on the same instance (`loom code backfill`, `loom
+code scip-delta`) does not hide one. A worker held at admission (by a model change, say)
+or still in its first pass on an instance writes no pass row and does not hold the
+command back, which is why the switch-off must reach every instance first. On Loom Lite,
+run it with the server stopped; it refuses at once while the configuration still enables
+the tier's worker, since the server's next start would record the tier again. Running
+servers stop reporting the dropped records at their next code repository refresh.
+
+Each dropped record costs a handful of statements in a row: the entry's lease taken and
+released, one erasure-ledger read, the record read, its next version and a one-row
+insert. That is the cost of one failing pass of the tier on that entry, which wrote the
+record the same way; on a cell where thousands of entries failed, the command runs for
+minutes and adds one part per record to `loom.code_index_state`, merged as a pass's
+writes are.
 
 The kinds (`_KINDS`) and their fixes (`fix_for`) are in
 [`server/code/domain/index/tier_health.py`](../../server/code/domain/index/tier_health.py).

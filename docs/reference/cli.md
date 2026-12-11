@@ -255,6 +255,7 @@ python scripts/codegen/docs_reference.py
 | `loom code scip-full` | Full compiler-tier re-index by hand (the code_scip_full worker runs it weekly by default: heals the TU-cap degrades of per-merge deltas and any drift). | `--checkout`, `--jobs`, `--keep-delta`, `--apply-delta`, `--org`, `--namespace` |
 | `loom code scip-lock-path` | Print the entry's compiler-tier lock file on this host. | `--org`, `--namespace` |
 | `loom code entry-lock` | Run a command under the entry's compiler-tier lock (this host's file and the deployment's lease): exit 75 when another pass holds it, 3 when the lease is lost mid-run (the command is stopped). | `--org`, `--namespace`, `--tier`, `<command>` |
+| `loom code forget-tier` | Drop the failing health records of a tier nothing runs any more (its worker off on every instance), on every configured entry or those --org and --namespace name. | `--tier`, `--org`, `--namespace` |
 | `loom code scip-delta` | One compiler-tier delta pass (same code as the code_scip_delta worker), by hand: git_head vs scip_commit per configured repo, scip-clang over the changed TUs, apply. |  |
 | `loom code entries` | One line per configured repository: org namespace checkout lock-file (the lock path resolved; a manual run takes it through `loom code entry-lock`). |  |
 | `loom code warm` | Pre-seed the code.ask answer cache from a question list (one question per line, or JSONL with a 'question' field). | `<file>`, `--org`, `--namespace` |
@@ -414,7 +415,7 @@ python scripts/codegen/docs_reference.py
 | `loom token` | Make, list and revoke your own tokens for CI and agents (`loom token --help`). |  |
 | `loom connect` | Print the dashboard link to connect your own Google, Notion or Linear account. |  |
 | `loom pointers` | Print the code pointer block for the task prompt on standard input. |  |
-| `loom curator` | Report what in a namespace needs a person, set its curator mode and name its reminders inbox (`loom curator --help`). |  |
+| `loom curator` | Report what in a namespace needs a person, ask a model about chosen proposals, set its curator mode and name its reminders inbox (`loom curator --help`). |  |
 | `loom skill` | List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, report which revisions were fetched, and fork… |  |
 | `loom copy-rule` | Preview a namespace's copy rule or run it to propose each new match, consent to its schedule, and list a namespace's rules (`loom copy-rule --help`). |  |
 | `loom proposals` | List a namespace's pending proposals, read one whole, and accept or reject by the hash of the text that was read (`loom proposals --help`). |  |

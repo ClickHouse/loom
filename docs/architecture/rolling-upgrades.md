@@ -3515,16 +3515,50 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_conflict_resolver_ch.py` check N's side, and the
      mixed-version gate does not check this rule.
 
-188. **A walk over pairs reads row links** (`loom.entity_edge_rows`, `loom.memory`; no
-     migration): N's `facts.traverse` without `labeled` or `relations`, and its
-     `facts.path` over pairs, follow a pair only while a live row links it at the value
-     the row holds now, in a namespace the `graph_relink` worker's first sweep has gone
-     past (rule 126). N-1 follows every open pair, so the two builds can answer one walk
+188. **A skill draft built from memories** (`from_memories`, `name` and `description`
+     on `skill.check`, and `draft` and `evidence` on its answer; no migration, nothing
+     stored): N-1 reads none of the three fields. `skill.check` changes no state, so
+     N-1 serves the call as a check of the files sent, which are none, names the three
+     fields in `ignored_args` and answers no `draft`. `loom skill save --from-memory`
+     reads `ignored_args` before anything else of the answer: it prints "this server
+     does not render drafts yet", exits 2 and sends no save, so the check of an empty
+     folder is never saved as a draft. A caller of the op does the same check. A draft
+     N built is saved by `skill.save` as any folder is, and rule 157 covers its
+     evidence. A rollback needs no step.
+     `tests/unit/test_sdk_skill_from_memory.py` checks the command against an answer
+     that names the field, and the mixed-version gate does not check this rule.
+
+189. **The name-in-use lookup reads one tenant's rows** (migration
+     `187_name_lookup_projections.sql`: the projections `by_namespace` on
+     `loom.sso_links` and `loom.sql_access` and `by_scope` on `loom.erasure_requests`).
+     Each table gets the two settings a projection needs,
+     `deduplicate_merge_projection_mode` and `lightweight_mutation_projection_mode`,
+     both `rebuild`, and a copy of its parts' key columns sorted by the name. It adds no
+     column and no statement to a write: ClickHouse writes the projection with every
+     part, whichever build inserts. N's lookup lists the name's keys from the
+     projection, then reads those keys through the table's own key; N-1's reads the
+     whole table. Both answer alike. `MATERIALIZE PROJECTION` is a mutation that writes
+     the sorted copy into each stored part in the background, and the migration waits
+     for it as rule 124 says. A part that does not hold the projection yet is read in
+     the table's order, so it changes the rows a lookup reads and never its answer.
+     After a rollback the projections and the settings stay and N-1 keeps writing
+     through them. No gate holds the rollout. `tests/unit/test_signup_name_in_use.py`
+     and `tests/integration/test_name_in_use_scale.py` check N's side.
+
+190. **A walk over pairs reads row links** (`loom.entity_edge_rows`,
+     `loom.entity_edge_memories`, `loom.memory_versions`, `loom.memory`; no migration):
+     N's `facts.traverse` without `labeled` or `relations`, and its `facts.path` over
+     pairs, follow a pair only while a live row links it at the value the row holds
+     now, in a namespace the `graph_relink` worker's first sweep has gone past
+     (rule 126). N-1 follows every open pair, so the two builds can answer one walk
      differently until N-1 stops serving. A pair an N-1 revision leaves linked at the
      replaced value (rule 126) is not followed by N until the worker's next sweep links
-     it at the current value. The change adds no column and no stored shape; the graph
-     write marks N records for memory writes are rows N-1 already reads. After a
-     rollback N-1 follows every open pair again.
+     it at the current value. N finds the rows of the links through the key links,
+     which N-1 writes with every pair as N does, and the `by_key` projection of
+     rule 180; a part of `loom.memory_versions` that does not hold the projection yet
+     is read through the key's skip index, with the same answer. The change adds no
+     column and no stored shape; the graph write marks N records for memory writes are
+     rows N-1 already reads. After a rollback N-1 follows every open pair again.
      `tests/integration/test_graph_walk_support.py` checks N's side; the mixed-version
      gate does not check this rule.
 

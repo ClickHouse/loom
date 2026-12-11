@@ -807,6 +807,22 @@
    }
   },
   {
+   "behind_interval_seconds": 300,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 3600,
+   "max_pass_seconds": null,
+   "name": "knowledge_retired_purge",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.retired_purge:run_pass"
+   }
+  },
+  {
    "behind_interval_seconds": null,
    "deadline_seconds()": 420.0,
    "due_scope": null,
@@ -1721,6 +1737,22 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_retirements:run_pass"
+   }
+  },
+  {
+   "behind_interval_seconds": 300,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 3600,
+   "max_pass_seconds": null,
+   "name": "knowledge_retired_purge",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.retired_purge:run_pass"
    }
   },
   {
@@ -2849,6 +2881,22 @@
    }
   },
   {
+   "behind_interval_seconds": 300,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 3600,
+   "max_pass_seconds": null,
+   "name": "knowledge_retired_purge",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.retired_purge:run_pass"
+   }
+  },
+  {
    "behind_interval_seconds": null,
    "deadline_seconds()": 420.0,
    "due_scope": null,
@@ -3843,6 +3891,22 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.source_retirements:run_pass"
+   }
+  },
+  {
+   "behind_interval_seconds": 300,
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 3600,
+   "max_pass_seconds": null,
+   "name": "knowledge_retired_purge",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.retired_purge:run_pass"
    }
   },
   {

@@ -17,36 +17,17 @@ import json
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 from loom import cli, cli_skill
 
 from server.core.paths import REPO_ROOT
-from server.identity.api.models_skills import (
-    SkillCheckInput,
-    SkillDeleteInput,
-    SkillGetInput,
-    SkillListInput,
-    SkillSaveInput,
-)
-from server.identity.app.skill_delete import handle_skill_delete
+from server.identity.api.models_skills import SkillGetInput, SkillSaveInput
 from server.identity.app.skill_save import handle_skill_save
-from server.identity.app.skills import handle_skill_check, handle_skill_get, handle_skill_list
+from server.identity.app.skills import handle_skill_get
 from server.identity.domain import skill_drafts
-from tests.unit import skill_store
-from tests.unit.principals import acting_as, principal
-from tests.unit.skill_store import Skills
+from tests.unit.skill_cli_server import HANDLERS, wired
+from tests.unit.skill_cli_server import Server as _Server
 
-HANDLERS = {
-    "skill.check": (SkillCheckInput, handle_skill_check),
-    "skill.list": (SkillListInput, handle_skill_list),
-    "skill.get": (SkillGetInput, handle_skill_get),
-    "skill.save": (SkillSaveInput, handle_skill_save),
-    "skill.delete": (SkillDeleteInput, handle_skill_delete),
-}
-ALICE = principal(
-    "writer", org="dev", namespaces=("team",), subject="alice@example.com", service_account=False
-)
 SKILL_MD = "---\nname: deploy-notes\ndescription: How this team deploys.\n---\n\n{body}\n"
 # The description writes out `team`, the namespace the folder is saved to: every save of
 # it answers this finding, and a save that wrote prints it first.
@@ -57,50 +38,9 @@ NAMED = (
 )
 
 
-class _Server:
-    """A deployment that serves the skill ops to a writer of the namespace `team`."""
-
-    def __init__(self, store: Skills) -> None:
-        self.store = store
-        self.serves = set(HANDLERS)
-        self.calls: list[tuple[str, dict[str, Any]]] = []
-
-    async def __call__(self, request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        op = request.url.path.removeprefix("/v1/")
-        if op == "ops.capabilities":
-            ops = [{"name": n, "required_role": "VIEWER"} for n in sorted(self.serves)]
-            return httpx.Response(
-                200, json={"build_commit": "abc1234", "schema_version": "1", "ops": ops}
-            )
-        self.calls.append((op, body))
-        model, handler = HANDLERS[op]
-        with acting_as(ALICE):
-            answer = await handler(model(**body))
-        return httpx.Response(200, content=answer.model_dump_json())
-
-    def ops(self) -> list[str]:
-        return [op for op, _ in self.calls]
-
-
 @pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Server:
-    wire = _Server(skill_store.install(monkeypatch))
-    for name in ("LOOM_PROFILE", "LOOM_MENTOR_BRIEF", "LOOM_AUTO_RUN"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("LOOM_BASE_URL", "http://example.invalid")
-    monkeypatch.setenv("LOOM_API_KEY", "private-pipeline-bearer")
-    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
-    monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp_path / "token")
-    real_client = httpx.AsyncClient
-
-    def client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
-        kwargs["transport"] = httpx.MockTransport(wire)
-        kwargs.pop("http2", None)
-        return real_client(*args, **kwargs)
-
-    monkeypatch.setattr("loom.transport.httpx.AsyncClient", client)
-    return wire
+    return wired(monkeypatch, tmp_path)
 
 
 @pytest.fixture
@@ -264,6 +204,87 @@ def test_save_needs_a_namespace(server: _Server, folder: Path) -> None:
     with pytest.raises(SystemExit) as refused:
         cli.main(["skill", "save", str(folder)])
     assert refused.value.code == 2 and server.calls == []
+
+
+LABELS = ["--name", "deploy-rules", "--description", "Rules to read before a deploy"]
+
+
+def _refused(server: _Server, capsys: pytest.CaptureFixture[str], *flags: str) -> str:
+    """The reason a `save` invoked with `flags` gave, before any request."""
+    for apply in ((), ("--apply",)):
+        assert cli.main(["skill", "save", *flags, "--namespace", "team", *apply]) == 2
+        err = capsys.readouterr().err
+        assert err.startswith("loom skill save: ") and err.endswith("; nothing was sent\n")
+    assert server.calls == []
+    return err.removeprefix("loom skill save: ").removesuffix("; nothing was sent\n")
+
+
+def test_from_memory_with_a_folder_exits_2(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    said = _refused(server, capsys, str(folder), "--from-memory", "team/a", *LABELS)
+    assert said == "give a skill folder or --from-memory, not both"
+
+
+def test_save_with_neither_exits_2(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _refused(server, capsys) == "give a skill folder, or --from-memory <namespace>/<key>"
+
+
+def test_a_fifty_first_memory_exits_2(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails if a 51st memory is cut and not refused, or if the `--evidence` flags are
+    not counted with the memories."""
+    fifty = [part for n in range(50) for part in ("--from-memory", f"team/k{n}")]
+    said = _refused(server, capsys, *fifty, "--from-memory", "team/k50", *LABELS)
+    assert said == "a draft cites at most 50 entries"
+    said = _refused(server, capsys, *fifty, "--evidence", "run:team:r1", *LABELS)
+    assert said == "a draft cites at most 50 entries"
+
+
+def test_name_without_from_memory_exits_2(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for label in (LABELS[:2], LABELS[2:]):
+        assert _refused(server, capsys, str(folder), *label) == (
+            "--name and --description go with --from-memory: a folder's are in its SKILL.md"
+        )
+    for label in (LABELS[:2], LABELS[2:], []):
+        assert _refused(server, capsys, "--from-memory", "team/a", *label) == (
+            "--from-memory needs --name and --description: the draft's frontmatter"
+        )
+
+
+def test_a_memory_named_twice_exits_2(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
+    twice = ["--from-memory", "team/a", "--from-memory", "team/b", "--from-memory", "team/a"]
+    assert _refused(server, capsys, *twice, *LABELS) == "team/a is named twice"
+
+
+@pytest.mark.parametrize("value", ["team", "team/", "/key"])
+def test_a_malformed_memory_exits_2(
+    server: _Server, capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    said = _refused(server, capsys, "--from-memory", value, *LABELS)
+    assert said == "name a memory <namespace>/<key>"
+
+
+def test_a_source_with_from_memory_exits_2(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The text comes from memories: a repository is no source of it."""
+    said = _refused(server, capsys, "--from-memory", "team/a", *LABELS, "--source-commit", "c0")
+    assert said == "--source-repo, --source-path and --source-commit go with a folder"
+
+
+def test_a_folder_save_is_unchanged(server: _Server, folder: Path) -> None:
+    """The requests of a folder's plan and of its save carry no field of a draft built
+    from memories."""
+    assert _save(folder) == 0
+    assert _save(folder, "--apply") == 0
+    (_, checked), (_, listed), (_, saved) = server.calls
+    assert server.ops() == ["skill.check", "skill.list", "skill.save"]
+    identity = {"org", "namespace", "agent", "user_id", "session_id", "run_id"}
+    assert set(checked) - identity == {"files"}
+    assert set(listed) - identity == {"namespace_scope", "kind", "state", "query", "limit"}
+    assert set(saved) - identity == {"files", "expected_revision"}
 
 
 def test_list_sends_the_state_and_the_draft_filter_and_marks_a_team_row(
