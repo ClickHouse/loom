@@ -809,6 +809,108 @@ def test_the_lean_mcp_result_keeps_the_dispute_object() -> None:
     )
 
 
+_NOT_RUN = {"results": [], "skipped": "reviewed_only"}
+
+
+def _reviewed_payload(hits: int = 2) -> dict[str, Any]:
+    """A `reviewed_only` answer as the fan-out assembles it: memory hits, and the three
+    sections that did not run."""
+    return {
+        "memory": {
+            "results": [
+                {"memory_key": f"k{i}", "content_excerpt": f"reviewed text {i}"}
+                for i in range(hits)
+            ]
+        },
+        **{name: dict(_NOT_RUN) for name in ("knowledge", "profile", "conversations")},
+    }
+
+
+def test_the_mcp_search_tool_schema_names_reviewed_only() -> None:
+    """Fails when the search tool's hand-written schema lacks the argument: a model that
+    cannot see the field cannot ask for reviewed rows."""
+    from server.transport import mcp_tools
+
+    for toolset in ("core", "coding", "atomic", "all"):
+        tools = asyncio.run(mcp_tools._tools_descriptor(toolset=toolset))
+        (search,) = [d for d in tools if d["name"] == "loom_search"]
+        # Named and typed; the listing's ceiling leaves no room for a description.
+        assert search["inputSchema"]["properties"]["reviewed_only"] == {"type": "boolean"}, toolset
+        assert "reviewed_only" not in search["inputSchema"]["required"]
+        (pack,) = [d for d in tools if d["name"] == "loom_context_pack"] or [None]
+        if pack is not None:
+            assert pack["inputSchema"]["properties"]["reviewed_only"]["type"] == "boolean"
+
+
+def test_the_text_names_the_sections_not_searched() -> None:
+    """Fails when the text prints a zero count for a section that did not run, leaves a
+    section out of the line, or names the live sources for a call that did not ask."""
+    from server.transport.mcp_tools import search_answer
+
+    def lines(payload: dict[str, Any], **arguments: Any) -> list[str]:
+        out = search_answer(payload, {"query": "freeze", **arguments}, "team", "")
+        return str(out["content"][0]["text"]).splitlines()
+
+    text = lines(_reviewed_payload(), reviewed_only=True)
+    assert text[:2] == [
+        "loom_search 'freeze': 2 memory hits verified by another person.",
+        "Not searched (reviewed_only): knowledge, profile, conversations, tracker",
+    ]
+    assert not any(" 0 " in line for line in text[:2])
+    assert lines(_reviewed_payload(1), reviewed_only=True)[0] == (
+        "loom_search 'freeze': 1 memory hit verified by another person."
+    )
+    assert lines(_reviewed_payload(0), reviewed_only=True, live=True) == [
+        "loom_search 'freeze': 0 memory hits verified by another person.",
+        "Not searched (reviewed_only): knowledge, profile, conversations, tracker, live sources",
+    ]
+    # An answer whose sections ran keeps the four counts and has no such line.
+    plain = lines({**_reviewed_payload(), **{k: {"results": []} for k in _NOT_RUN_SECTIONS}})
+    assert (
+        plain[0] == "loom_search 'freeze': 2 memory, 0 profile, 0 knowledge, 0 conversation hits."
+    )
+    assert not any(line.startswith("Not searched") for line in plain)
+
+
+_NOT_RUN_SECTIONS = ("knowledge", "profile", "conversations")
+
+
+@pytest.mark.parametrize("explain", [False, True])
+def test_the_lean_result_keeps_skipped(explain: bool) -> None:
+    """Fails when the structured result drops `skipped` from a section with no results:
+    a client that reads no text would take the section for searched and empty."""
+    from server.transport.mcp_tools import search_answer
+
+    arguments = {"query": "freeze", "reviewed_only": True, "explain": explain}
+    out = search_answer(_reviewed_payload(), arguments, "team", "")
+    structured = out["structuredContent"]
+    for name in _NOT_RUN_SECTIONS:
+        assert structured[name]["skipped"] == "reviewed_only", name
+    assert [h["memory_key"] for h in structured["memory"]["results"]] == ["k0", "k1"]
+
+
+def test_the_lean_pack_keeps_the_line() -> None:
+    """Fails when the pack tool's result loses the line that names the sections a
+    `reviewed_only` pack left out: `rendered` is all an MCP client reads of a pack."""
+    from server.transport.lean_results import lean_pack
+
+    line = "Left out (reviewed_only): working_memory, profile"
+    pack = {
+        "rendered": f"<memories>\n- [memory:team/k0] reviewed text\n</memories>\n\n{line}",
+        "sections": {"memories": "- [memory:team/k0] reviewed text"},
+        "section_meta": {
+            "working_memory": {"skipped": "reviewed_only"},
+            "profile": {"skipped": "reviewed_only"},
+            "memories": {"citations": ["memory:team/k0"]},
+        },
+        "blocks": [{"section": "memories", "citations": ["memory:team/k0"]}],
+    }
+    assert lean_pack(pack)["rendered"].endswith(line)
+    # A pack that served no section is the line alone, with `memories` among the named.
+    alone = {"rendered": line, "section_meta": {"memories": {"skipped": "reviewed_only"}}}
+    assert lean_pack(alone) == {"rendered": line}
+
+
 if __name__ == "__main__" and "--write" in sys.argv:
     mp = pytest.MonkeyPatch()
     FIXTURE.parent.mkdir(exist_ok=True)

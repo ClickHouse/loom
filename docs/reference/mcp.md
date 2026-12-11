@@ -428,6 +428,15 @@ result. `Operation.mcp_tool` names it, so no second `loom_search_query` tool is
 listed or callable. See
 [unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks).
 
+`reviewed_only: true` keeps only the memory rows a person other than their writer
+verified. The listing names the argument with its type and no description; the answer's
+text counts the memory hits as verified by another person and names what was not
+searched, `Not searched (reviewed_only): knowledge, profile, conversations, tracker`
+([reviewed rows only](../features/unified-search.md#reviewed-rows-only)). The
+`loom_context_pack` tool takes the same argument, and the last line of its text names
+the sections left out
+([a pack of reviewed rows only](../features/unified-search.md#a-pack-of-reviewed-rows-only)).
+
 The text prints the other definitions of a disputed definition under it, each as an
 item with its own writer and a lead that prefers none, and the first such item names
 `memory.definitions.disputes`, the read that lists every definition of the name. When

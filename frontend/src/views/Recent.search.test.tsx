@@ -1613,3 +1613,203 @@ describe("Recent search with a hit that names no session", () => {
     expect(screen.queryByText("tea_pref")).toBeNull();
   });
 });
+
+// The Status choice "Verified by another person": the page asks the search for the filter
+// and shows that answer's rows alone. Nothing the server did not filter stands under it.
+describe("Recent search under Verified by another person", () => {
+  // Click UI's Select items carry no option role; they are addressed by value.
+  const item = (value: string) => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
+  const toolbar = () => screen.getByLabelText("Search and filters");
+  async function pickStatus(value: string) {
+    await userEvent.click(within(toolbar()).getByRole("button", { name: "Status" }));
+    await waitFor(() => expect(item(value)).not.toBeNull());
+    await userEvent.click(item(value) as HTMLElement);
+  }
+  const hit = (memory_key: string, over: Record<string, unknown> = {}) => ({
+    ...writer,
+    memory_key,
+    memory_type: "semantic",
+    content_excerpt: `excerpt of ${memory_key}`,
+    distance: 0.3,
+    similarity: 0.7,
+    rank_score: 0.8,
+    confidence: 0.9,
+    ...over,
+  });
+  const answer = (over: Record<string, unknown> = {}) =>
+    ({ results: [hit("coffee_pref")], embedding_model: "fake", ...over }) as never;
+  const keywordReads = () => vi.mocked(listMemories).mock.calls.filter(([, , opts]) => opts?.contains);
+  const lastSearch = () => must(vi.mocked(searchMemory).mock.calls.at(-1), "last searchMemory call")[2];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetNamespaceRoleCache();
+    // The keyword read holds a row the filtered search does not: it must never show.
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.contains
+        ? { entries: [entry("tea_pref")], total: 1, today: 0, truncated: false }
+        : { entries: [entry("coffee_pref"), entry("tea_pref")], total: 2, today: 2, truncated: false },
+    );
+    vi.mocked(searchMemory).mockImplementation(async () => answer());
+    useStore.setState({
+      authed: true,
+      whoami: admin,
+      myNamespaces: [row("alice", "admin")],
+      identity: { org: "dev", namespace: "alice", agent: "loom-ui" },
+      view: "memories",
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  });
+
+  it("the choice sends reviewed_only and hides keyword rows", async () => {
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickStatus("reviewed");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
+    expect(lastSearch()).toMatchObject({ reviewed_only: true, top_k: 50, explain: true, legs: ["memory"] });
+    // The ranked hit is the list; the row that only holds the word is not read or shown.
+    expect(await screen.findByText("coffee_pref")).toBeInTheDocument();
+    await waitFor(() => expect(toolbar()).toHaveTextContent("1 match"));
+    expect(screen.queryByText("tea_pref")).toBeNull();
+    expect(keywordReads()).toHaveLength(0);
+    expect(screen.getByText("Keyword matches are hidden while this filter is on")).toBeInTheDocument();
+  });
+
+  it("says the filter was not applied when the server ignored it and shows no row", async () => {
+    vi.mocked(searchMemory).mockImplementation(async () => answer({ ignored_args: ["reviewed_only"] }));
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickStatus("reviewed");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    const notice = await screen.findByText("This server did not apply the filter.", undefined, { timeout: 3000 });
+    expect(notice.closest("[role=status]")).toHaveTextContent(
+      'Its search does not know "Verified by another person" yet.',
+    );
+    // No ranked row of the unfiltered answer is rendered, counted or selectable.
+    expect(screen.queryByText("coffee_pref")).toBeNull();
+    expect(screen.queryByText("tea_pref")).toBeNull();
+    expect(toolbar()).not.toHaveTextContent("match");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByText("No memory here was verified by another person")).toBeNull();
+  });
+
+  it("says reviews could not be checked and offers retry", async () => {
+    vi.mocked(searchMemory).mockImplementationOnce(async () =>
+      answer({ degraded: ["memory.search: review_check_rows_dropped (TimeoutError)"] }),
+    );
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickStatus("reviewed");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    const said = await screen.findByText("Reviews could not be checked, so no memory is shown.", undefined, {
+      timeout: 3000,
+    });
+    expect(screen.queryByText("coffee_pref")).toBeNull();
+    const calls = vi.mocked(searchMemory).mock.calls.length;
+    await userEvent.click(within(must(said.parentElement, "notice")).getByRole("button", { name: "Retry" }));
+    // Retry runs the search again; its answer is filtered, so its row shows.
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(calls + 1), { timeout: 3000 });
+    expect(lastSearch()).toMatchObject({ reviewed_only: true });
+    expect(await screen.findByText("coffee_pref")).toBeInTheDocument();
+    expect(screen.queryByText("Reviews could not be checked, so no memory is shown.")).toBeNull();
+  });
+
+  it("the empty state names the filter", async () => {
+    vi.mocked(searchMemory).mockImplementation(async () => answer({ results: [] }));
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickStatus("reviewed");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    expect(
+      await screen.findByText("No memory here was verified by another person", undefined, { timeout: 3000 }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("coffee_pref")).toBeNull();
+    // Clearing the search keeps the choice, which then asks for a search.
+    await userEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(await screen.findByText("Search to see the memories another person verified")).toBeInTheDocument();
+    expect(within(toolbar()).getByRole("button", { name: "Status" })).toHaveTextContent("Verified by another person");
+  });
+
+  it("switching the choice runs the search again", async () => {
+    // Unfiltered, the search ranks both rows; filtered, only the reviewed one.
+    vi.mocked(searchMemory).mockImplementation(async (_id, _q, opts) =>
+      answer({ results: opts?.reviewed_only ? [hit("coffee_pref")] : [hit("coffee_pref"), hit("tea_pref")] }),
+    );
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.contains
+        ? { entries: [], total: 0, today: 0, truncated: false }
+        : { entries: [entry("coffee_pref"), entry("tea_pref")], total: 2, today: 2, truncated: false },
+    );
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+    await waitFor(() => expect(toolbar()).toHaveTextContent("2 matches"), { timeout: 3000 });
+    expect(lastSearch()).not.toHaveProperty("reviewed_only");
+    const before = vi.mocked(searchMemory).mock.calls.length;
+
+    await pickStatus("reviewed");
+    // The unfiltered answer's rows leave at once, before the filtered search answers.
+    expect(screen.queryByText("tea_pref")).toBeNull();
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(before + 1), { timeout: 3000 });
+    expect(lastSearch()).toMatchObject({ reviewed_only: true });
+    await waitFor(() => expect(toolbar()).toHaveTextContent("1 match"));
+    expect(screen.getByText("coffee_pref")).toBeInTheDocument();
+    expect(screen.queryByText("tea_pref")).toBeNull();
+
+    // And back: the filtered answer is not reused for the unfiltered list.
+    await pickStatus("live");
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(before + 2), { timeout: 3000 });
+    expect(lastSearch()).not.toHaveProperty("reviewed_only");
+    await waitFor(() => expect(toolbar()).toHaveTextContent("2 matches"));
+  });
+
+  it("shows the hit's writer's row when two writers share a key", async () => {
+    // Two rows under one key: the writer's own, which another person verified, and another
+    // session's, which nobody did. A third hit names no writer at all.
+    const reviewed = { ...entry("shared_pref"), session_id: "two", value: "the reviewed value" };
+    const other = { ...entry("shared_pref"), value: "the unreviewed value" };
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.contains
+        ? { entries: [other], total: 1, today: 0, truncated: false }
+        : { entries: [other, reviewed, entry("tea_pref")], total: 3, today: 3, truncated: false },
+    );
+    vi.mocked(searchMemory).mockImplementation(async () =>
+      answer({
+        results: [
+          hit("shared_pref", { session_id: "two" }),
+          hit("tea_pref", { agent: undefined, user_id: undefined, session_id: undefined }),
+        ],
+      }),
+    );
+    render(<Recent />);
+    await screen.findByText("the reviewed value");
+    await pickStatus("reviewed");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    await waitFor(() => expect(toolbar()).toHaveTextContent("1 match"), { timeout: 3000 });
+    expect(screen.getByText("the reviewed value")).toBeInTheDocument();
+    expect(screen.queryByText("the unreviewed value")).toBeNull();
+    // A hit that names no writer could only be matched by its key: it is not shown.
+    expect(screen.queryByText("tea_pref")).toBeNull();
+    expect(keywordReads()).toHaveLength(0);
+  });
+
+  it("a search without the choice sends no reviewed_only", async () => {
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
+    expect(lastSearch()).not.toHaveProperty("reviewed_only");
+    // The keyword half runs as it does for any search.
+    await waitFor(() => expect(keywordReads().length).toBeGreaterThan(0));
+    expect(screen.queryByText("Keyword matches are hidden while this filter is on")).toBeNull();
+  });
+});

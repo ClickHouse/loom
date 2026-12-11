@@ -10557,6 +10557,7 @@ class ContextPackInput(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
 
 
@@ -10605,6 +10606,7 @@ class ContextPackBody(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
 
 
@@ -25728,6 +25730,7 @@ class SearchQueryInput(TypedDict, total=False):
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     page: NotRequired[str]
 
 
@@ -25750,6 +25753,7 @@ class SearchQueryBody(TypedDict, total=False):
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     page: NotRequired[str]
 
 

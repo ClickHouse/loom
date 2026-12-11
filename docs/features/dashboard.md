@@ -140,6 +140,22 @@ opening a memory reads no check, and one user's or one session's memory and a se
 memory have no such section. See
 [schema checks](../architecture/schema-checks.md#in-the-dashboard).
 
+The **Status** filter of Memories has **Verified by another person**: the memories a
+person other than their writer verified at their current text
+([reviewed rows only](memory/search-and-ask.md#reviewed-rows-only)). The search applies
+this filter, so the choice shows rows only for a search:
+
+- **No search typed.** The list shows no row and reads "Search to see the memories another
+  person verified".
+- **A search.** The list holds the ranked hits that pass. Keyword matches are hidden while
+  the filter is on, and a line under the search box says so; the list has no pages.
+- **Nothing passes.** "No memory here was verified by another person", with **Clear search**.
+- **Not applied.** A server a release behind names the filter in `ignored_args`. The page
+  shows none of its hits and says "This server did not apply the filter."
+- **Reviews not read.** When the search could not check the reviews, the page shows no
+  memory, says "Reviews could not be checked, so no memory is shown." and offers **Retry**.
+  A search that failed offers **Retry** too.
+
 A search hit that is a definition whose name another live definition holds with different
 text shows a badge: on its row of a ranked search in Memories, beside its suggested use in
 the header search and in the Recall tab, and under **Why this result**. The badge reads

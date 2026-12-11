@@ -439,7 +439,7 @@
           },
           "page": {
             "type": "string",
-            "description": "`memory.next_page` of a previous response: the next slice of that ranked list."
+            "description": "`memory.next_page` of a previous response."
           },
           "explain": {
             "type": "boolean",
@@ -447,7 +447,10 @@
           },
           "live": {
             "type": "boolean",
-            "description": "Search the asker's connected sources without storing results; disabled by default."
+            "description": "Search the asker's connected sources without storing results."
+          },
+          "reviewed_only": {
+            "type": "boolean"
           },
           "known_as_of": {
             "type": "string",
@@ -466,7 +469,7 @@
               "unit"
             ],
             "default": "excerpt",
-            "description": "Memory: excerpt (default, 200 chars), full (1,200 chars; a summary its head), unit (whole values within 4,000 tokens)"
+            "description": "Memory: excerpt (200 chars), full (1,200 chars; a summary its head), unit (whole values within 4,000 tokens)"
           }
         },
         "required": [

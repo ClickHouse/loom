@@ -2996,6 +2996,12 @@ pub struct ContextPackInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub reviewed_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub deadline_ms: Option<Integer>,
 }
 impl Default for ContextPackInput {
@@ -3031,6 +3037,7 @@ impl ContextPackInput {
             session_block: None,
             only_sections: None,
             include_decisions: None,
+            reviewed_only: None,
             deadline_ms: None,
         }
     }
@@ -3146,6 +3153,10 @@ impl ContextPackInput {
     }
     pub fn include_decisions(mut self, include_decisions: bool) -> Self {
         self.include_decisions = Some(include_decisions);
+        self
+    }
+    pub fn reviewed_only(mut self, reviewed_only: bool) -> Self {
+        self.reviewed_only = Some(reviewed_only);
         self
     }
     pub fn deadline_ms(mut self, deadline_ms: impl Into<Integer>) -> Self {
@@ -69471,6 +69482,12 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub reviewed_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub page: Option<String>,
 }
 impl SearchInput {
@@ -69490,6 +69507,7 @@ impl SearchInput {
             bodies: None,
             explain: None,
             live: None,
+            reviewed_only: None,
             page: None,
         }
     }
@@ -69555,6 +69573,10 @@ impl SearchInput {
     }
     pub fn live(mut self, live: bool) -> Self {
         self.live = Some(live);
+        self
+    }
+    pub fn reviewed_only(mut self, reviewed_only: bool) -> Self {
+        self.reviewed_only = Some(reviewed_only);
         self
     }
     pub fn page(mut self, page: impl Into<String>) -> Self {
