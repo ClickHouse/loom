@@ -509,6 +509,17 @@ async def live_versions_by_ids(org: str, namespace: str, ids: list[str]) -> dict
     return await memory_repo.versions_by_ids(org, namespace, ids, scope=request_scope())
 
 
+async def rows_by_keys(org: str, namespace: str, keys: list[str]) -> list[Any]:
+    """The row of each of `keys` the caller reads in `namespace`, whichever agent, user
+    or session wrote it, in one read: the row `memory.bulk_get` answers under the
+    wildcard agent, inside the request's read scope. A key with no such row is absent.
+    No receipt, audit row or exposure is recorded: the caller records what it serves."""
+    import server.memory.store as memory_repo
+
+    wide = memory_repo.Identity(org=org, namespace=namespace, agent="*")
+    return await memory_repo.get_many_by_keys(wide, keys, scope=request_scope())
+
+
 async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     from server.operations import read_projection
 

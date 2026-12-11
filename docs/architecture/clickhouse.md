@@ -1658,7 +1658,8 @@ Loom deletes memory by writing a tombstone version (`tombstoned_at` set, every o
 carried). It is visible to the next `FINAL` read, keeps prior versions in
 `memory_versions`. Only automatic retirement without permanent refusal has a restore window. Physical removal is for erasure
 with `purge=true`, stale vector caches, runner state, the supersession rows
-`knowledge.restore` removes, and an instance transfer's stored bundle and older versions.
+`knowledge.restore` removes, the retired chunk versions of imported documents, and an
+instance transfer's stored bundle and older versions.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -1669,6 +1670,58 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   takes itself back under a purge that may cover the document, it also deletes the one
   `loom.documents` row it wrote (by its `version`), so the purge leaves no copy of the
   content.
+
+- **The retired-version purge** (`knowledge_retired_purge`,
+  `server/knowledge/workers/retired_purge.py`) deletes the chunk rows of the replaced
+  versions of documents of class `imported`. Hourly, it walks
+  `loom.chunk_supersessions FINAL` by its sort key from the pass cursor, 5,000 rows a
+  read, for the versions retired longer ago than
+  `knowledge_retired_version_purge_seconds`. For each `(org, namespace)` of a batch it
+  reads `loom.documents FINAL` at the batch's addresses and keeps the versions of every
+  document that has no row, has a `source_class` other than `imported`, was deleted
+  less than 90 days ago (the time `knowledge.restore` reaches plus a day), or was
+  written in the ten minutes before the pass began. The last rule covers a
+  `knowledge.restore` that lands between the two reads: it stamps the document's row
+  with its clock, removes the supersession rows of the delete it undoes and then
+  writes the row, so the version the walk read as retired is live under a row stamped
+  inside that time. For the rest it runs two lightweight deletes with the same
+  predicate, each waiting for every replica (`lightweight_deletes_sync = 2`):
+
+  ```sql
+  DELETE FROM loom.chunks
+  WHERE org = {org:String} AND namespace = {namespace:String}
+    AND (embedding_model, source_uri, doc_version) IN {rows:Array(Tuple(String, String, UInt64))}
+  ```
+
+  then the same on `loom.chunk_supersessions`. Chunks go first: a supersession row
+  removed while its chunks are readable would make them live through
+  [the live-chunk predicate](#the-live-chunk-predicate). A pass that stops between the
+  two leaves supersession rows that name no chunk, and a later pass reads and removes
+  them. The predicate names the embedding model, so a version stored under another model
+  at the same address stays. A list of addresses or versions is cut to 64 KiB a
+  statement.
+
+  A pass is bounded three ways. After it reads a batch and before it deletes any of it,
+  it reads `system.mutations` and ends while a mutation of either table is unfinished.
+  It sends at most 16 delete statements to each table, across every namespace. It
+  starts no batch past 80% of its deadline. The cursor is the last key whose deletes
+  were sent, kept on the pass's `worker_status` row, and the start of the table once the
+  walk is done. After a pass that stopped at its delete statements or its deadline, the
+  next one starts `knowledge_retired_purge_behind_interval_seconds` (300) later instead
+  of an hour later; a pass that an unfinished mutation ended waits the hour. With the
+  setting at 0 the pass sends no statement.
+
+  The deletes mask rows: every read stops returning them at once, and their bytes leave
+  when a merge rewrites the part or when `erasure_reclaim` applies the deleted mask of
+  `loom.chunks`, which it does once the table's masked rows pass
+  `LOOM_ERASURE_RECLAIM_MIN_DEAD_FRACTION` (0.3) and
+  `LOOM_ERASURE_RECLAIM_MIN_DEAD_BYTES` (1 GiB). A build that does not run the worker
+  reads the tables as the worker left them. In a namespace whose vector search method is
+  `hnsw`, the `chunk_vectors` rows of a purged version stay: the candidate statement no
+  longer flags them retired, the keyed read of `chunks` finds no row for them, and each
+  costs a spare key or a fallback to the scan until the index's audit, which counts
+  them as dead rows, builds the index again
+  ([a search through the index](#a-search-through-the-index)).
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
   `chunk_vectors.drop` step reads the `_partition_id` of the rows in scope and issues one

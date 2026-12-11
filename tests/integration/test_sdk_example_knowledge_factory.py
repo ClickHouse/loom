@@ -62,15 +62,19 @@ class Setup:
     keys: dict[str, str] = field(default_factory=dict)
     code: int = -1
     result: dict[str, Any] = field(default_factory=dict)
-    # The case `run` names with `--case`; '' runs the default one.
+    # The case `run` names with `--case`, '' runs the default one, and its flags.
     case: str = ""
+    options: tuple[str, ...] = ()
+    # The two namespaces of the run: runs that share an org name their own.
+    team: str = TEAM
+    own: str = OWN
 
     def __post_init__(self) -> None:
         self.org = self.org or unique_org("kf")
         made = {
-            "reviewer": token(self.org, SUBJECTS["reviewer"], [TEAM], "admin", human=True),
-            "curator": token(self.org, SUBJECTS["curator"], [TEAM], "writer"),
-            "reporter": token(self.org, SUBJECTS["reporter"], [TEAM, OWN], "writer"),
+            "reviewer": token(self.org, SUBJECTS["reviewer"], [self.team], "admin", human=True),
+            "curator": token(self.org, SUBJECTS["curator"], [self.team], "writer"),
+            "reporter": token(self.org, SUBJECTS["reporter"], [self.team, self.own], "writer"),
         }
         self.keys = {**made, **self.keys}
 
@@ -81,8 +85,9 @@ class Setup:
         return out
 
     async def run(self, example: ModuleType) -> Setup:
-        names = ["--org", self.org, "--team-namespace", TEAM, "--reporter-namespace", OWN]
-        chosen = ["--case", self.case] if self.case else []
+        names = ["--org", self.org, "--team-namespace", self.team]
+        names += ["--reporter-namespace", self.own]
+        chosen = ["--case", self.case, *self.options] if self.case else []
         self.code = await example.main(["run", *self.flags(*SUBJECTS), *names, *chosen])
         self.result = read(self.path)
         return self
@@ -95,7 +100,7 @@ class Setup:
 
     async def send(self, who: str, op: str, /, **body: Any) -> httpx.Response:
         """One op with `who`'s token, in the team namespace unless the body names one."""
-        identity = {"org": self.org, "namespace": TEAM, "agent": f"kf-{who}"}
+        identity = {"org": self.org, "namespace": self.team, "agent": f"kf-{who}"}
         headers = {"Authorization": f"Bearer {self.keys[who]}"}
         async with httpx.AsyncClient(base_url=self.base, timeout=120, headers=headers) as client:
             return await client.post(f"/v1/{op}", json={**identity, **body})

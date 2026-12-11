@@ -413,6 +413,26 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pg_publish.held_documents(ORG, NS, [("a", "-", "-", "k1", 7)], ch=ch)
 
 
+async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The retired-version purge's statements: the keyset walk over the retired versions,
+    the documents of a namespace whose versions may go, the two deletes and the read of
+    unfinished mutations."""
+    from datetime import datetime
+
+    from server.knowledge.store import retired_purge as store
+
+    before = datetime(2031, 5, 1)
+    versions = [("fake-ngram-1024", "doc://a", 7)]
+    await store.retired_before(ch, before, store.START, 10)
+    await store.retired_before(ch, before, (ORG, NS, *versions[0]), 10)
+    await store.purgeable_documents(
+        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=1_900_000_000 * 10**9
+    )
+    await store.delete_chunks(ch, ORG, NS, versions)
+    await store.delete_supersessions(ch, ORG, NS, versions)
+    await store.unfinished_mutations(ch)
+
+
 async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The relink pass's reads: the namespaces holding key links, a page of key links
     with the rows that lack a link (the first page, one after a key link and one inside
@@ -534,6 +554,22 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _source_exclusions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.knowledge.store import source_exclusions as lists
+    from server.knowledge.store import sources
+
+    # The lists of a namespace's sources in one read by key, and one list's write.
+    await lists.read(ORG, NS, ["decks", "runbooks"], ch=ch)
+    await lists.write(
+        ORG, NS, "decks", source_id="00000000-0000-0000-0000-000000000001", detail="", ch=ch
+    )
+    # The copies an exclusion names, each a point of the documents' sort key inside
+    # (org, namespace): an assigned source's by its key range, any other's by its tag.
+    uri = "source-doc:00000000-0000-0000-0000-000000000001:" + "a" * 64
+    await sources.copies_named(ORG, NS, [uri], prefix=uri[:-64], ch=ch)
+    await sources.copies_named(ORG, NS, ["https://docs.example.com/d/1"], tag="source:decks", ch=ch)
+
+
 async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import source_requests as markers
 
@@ -629,6 +665,12 @@ def cases() -> list[Case]:
             {},
         ),
         Case(
+            "workers.source_exclusions",
+            "server.knowledge.store.source_exclusions",
+            _source_exclusions,
+            {},
+        ),
+        Case(
             "workers.decision_records",
             "server.memory.store.records",
             _decision_records,
@@ -637,6 +679,7 @@ def cases() -> list[Case]:
         Case("workers.audit_publish", "server.memory.store.pg_publish", _audit_publish, {}),
         Case("workers.held_documents", "server.memory.store.pg_publish", _held_documents, {}),
         Case("workers.graph_relink", "server.memory.store.graph_relink", _graph_relink, {}),
+        Case("workers.retired_purge", "server.knowledge.store.retired_purge", _retired_purge, {}),
         Case(
             "workers.vector_retirement",
             "server.memory.store.embeddings",

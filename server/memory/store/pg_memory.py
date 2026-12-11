@@ -45,6 +45,7 @@ from server.memory.domain.redaction_lineage import (
     is_content_hash,
     later_copies,
 )
+from server.memory.domain.review_policy import Rules
 from server.memory.domain.search_types import RowKey
 from server.memory.store import dedup, suite_gate
 from server.memory.store.rows import (
@@ -907,6 +908,8 @@ async def commit_versions(
     rows: Sequence[Mapping[str, Any]],
     audits: Sequence[Mapping[str, Any]],
     *,
+    writer: str,
+    rules: Rules,
     targets: int | Sequence[int] = MEMORY_ROW | AUDIT_ROW,
     admission: Admission | None = None,
     request_id: str = "",
@@ -923,7 +926,9 @@ async def commit_versions(
     LOOM_PG_REQUEST_LEASE_SECONDS under `COMMIT_TOKEN`; with `publisher_lease` False
     nobody does, and the delivery worker may claim them at once. Raises AdmissionMoved when
     a generation the admission captured has moved; the admission's `recheck` raises
-    whatever refusal the head at commit calls for."""
+    whatever refusal the head at commit calls for. `writer` and `rules`: who the request
+    writes as and the review rules read for the rows' namespaces before this call, which
+    the admission judges under each head's lock (`review_policy.enforce_policy`)."""
     started = time.monotonic()
     stored = [encode_row(r) for r in rows]
     if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
@@ -967,7 +972,7 @@ async def commit_versions(
         recheck = admission.recheck if admission is not None else None
         locked = await conn.fetch(_LOCK_HEADS, *_key_arrays(check_keys))
         current = {identity_key(h): decode_row(h["row"]) for h in locked}
-        admit(stored, current, suite=required)
+        admit(stored, current, writer=writer, rules=rules, suite=required)
         for k in check_keys:
             head = current.get(k)
             if recheck is not None:

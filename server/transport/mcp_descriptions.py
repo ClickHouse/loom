@@ -1231,6 +1231,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Use stored document search for indexed copies. Send it alone, not in a "
         "JSON-RPC batch."
     ),
+    "knowledge.source.worker_resources": (
+        "List or search the resources of your own account on an approved source worker, in "
+        "a protected session: ids and titles only. Nothing is imported or stored; a worker "
+        "source is registered from the ids you choose (knowledge.source.worker_preview). "
+        "Send it alone, not in a JSON-RPC batch."
+    ),
     "knowledge.get": (
         "WHAT: Fetch one whole document by `source_uri` (the latest version; "
         "`include_superseded=true` reads a soft-deleted one).\n"
@@ -1735,7 +1741,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.context_pack": (
         "Briefing at the START of a task, instead of exploring file by file. "
-        "`task` (the change about to be made, e.g. 'add a new tracker op'): "
+        "`task` (a change to make, e.g. 'add a new tracker op', or a whole issue): "
         "where it lives, the files such a change also touches, merged PRs "
         "that made one, related tests. `pr_number`: a merged PR's precomputed "
         "pack (files, callers, tests). Neither: a repo orientation map."

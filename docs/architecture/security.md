@@ -747,6 +747,42 @@ can be switched off.
 | `LOOM_RESTRICTED_SERVE`        | `true`  | `false` refuses every restricted read while ingest continues.     |
 | `LOOM_RESTRICTED_AUDIT_INLINE` | `true`  | `false` writes the audit row beside the answer (a kill loses it). |
 
+### The review rule
+
+A namespace's `review_policy` (`loom.namespaces.review_policy`: `''` is off, `independent`
+is on, and any other stored value reads as on) refuses new shared memory from a writer
+who is not a person. It is enforced in one place, the admission every memory commit
+passes (`server/memory/domain/admission.py::admit`, called by `checked_write` under
+ClickHouse and by `commit_versions` under the Postgres memory authority), so a write
+operation added later is covered without being listed.
+
+- **The writer** is the request's (`provenance.writer_actor`): the token's actor, else
+  the actor of the running job. Only an actor that begins `human:` is a person; a
+  service account, a pipeline, a command, a call with no identity and a process whose
+  writer seam is not wired are not. No body field and no stored column is read.
+- **The check** (`review_policy.enforce_policy`) judges each row the whole namespace
+  would be served. It passes a row that serves what its key's head serves, compared by
+  the hash of the served value, and a row the review handler granted its exact permit;
+  it refuses every other with 403 `AUTH_INSUFFICIENT`, `reason: "review_required"`, and
+  nothing of the batch is stored.
+- **Fail closed.** The commit function reads the rule before its commit section
+  (`server/memory/store/review_gate.py`), with sequential consistency and no cache. A
+  read that fails, and a row whose namespace the read did not answer, refuse the write
+  with 503 `OVERLOADED`, in a namespace with the rule on or off.
+- **The cost** is one point read of `loom.namespaces` on its key `(org, namespace)` for
+  every namespace-wide write by a writer who is not a person, in every namespace. A
+  person's write sends the statements it sent before.
+- **The restore permit.** `loom instance import` restores rows that were served in the
+  instance they came from, and writes them inside `review_policy.restoring()`; nothing
+  else enters it.
+
+Only a person who administers the namespace changes the rule, and it turns on only on a
+server that requires sign-in, once every live replica runs the migration that adds the
+column ([rolling-upgrade rule 191](rolling-upgrades.md#the-rules)). The change is
+inserted with `wait_for_async_insert`, leaves an audit row `namespace.review_policy`,
+and moves the organisation's grant watermark and, under the Postgres memory authority,
+its policy generation.
+
 ### History policy
 
 `LOOM_POLICY_MODE` (`off` by default, `shadow`, `enforce`) turns on rules written with
@@ -1335,19 +1371,24 @@ there (`steps_pg.pg_holds_namespace`). Every other table keyed by namespace is e
 with a reason (`tests/unit/test_in_use_coverage.py`), which a new table cannot skip. A
 namespace can hold such rows without a registry row when auto-registration failed or was
 off, for data older than it, and for a grant made before the first write. The ClickHouse
-read is one statement that stops at the first row in each table
-(`server/identity/store/namespace_census.py`, `in_use`), read under the name's claim and
-the account's (`account_change`, which `namespace.register` and `namespace.restore` hold
-too) with sequential consistency; when it cannot be read the sign-up fails and nothing
-is provisioned. The personal-namespace auto-claim passes over a name in use to its
-fallback name, a workload trust's exchange refuses an agent name in use, and a first
-write's auto-registration names no owner on a name in use (rows a read or a run leaves
-aside, `namespace_autoregister.READ_TRACES`, which a fresh `namespace.register` still
-counts), so only an admin of the name completes the registration, a writer that is one
-included. It names none either for a token of another org (a platform administrator's,
-`namespace_autoregister.maybe_autoregister`): a name in a tenant org is that org's to
-own. The exchange sets aside the rows a request writes about itself under the name it
-names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
+read is one statement with a branch per table (`server/identity/store/namespace_census.py`,
+`in_use`). A branch stops at its first row; a fresh name matches none, so each branch reads
+to the end of the name's range, or of the org's for the few tables keyed by org alone, and
+never another org's rows. `sso_links`, `sql_access` and `erasure_requests` are not sorted by
+the name: their branches list the name's keys from a projection sorted by it, then read
+those keys through the table's own key. The statement is read under the name's claim and the
+account's (`account_change`, which `namespace.register` and `namespace.restore` hold too)
+with sequential consistency, which costs one Keeper round trip per table read on a
+replicated or shared table and nothing on a plain MergeTree table; when it cannot be read
+the sign-up fails and nothing is provisioned. The personal-namespace auto-claim passes
+over a name in use to its fallback name, a workload trust's exchange refuses an agent name
+in use, and a first write's auto-registration names no owner on a name in use (rows a read
+or a run leaves aside, `namespace_autoregister.READ_TRACES`, which a fresh
+`namespace.register` still counts), so only an admin of the name completes the registration,
+a writer that is one included. It names none either for a token of another org (a platform
+administrator's, `namespace_autoregister.maybe_autoregister`): a name in a tenant org is
+that org's to own. The exchange sets aside the rows a request writes about itself under the
+name it names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
 trace), so a lookup of an agent's name before its first exchange does not take the name
 from the agent; a run's ledger row counts there. Every other path that registers a name
 as new and makes its caller admin (`namespace.register`, `namespace.restore` into a

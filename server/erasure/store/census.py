@@ -649,6 +649,11 @@ _CENSUS: tuple[Substrate, ...] = (
 # so a new code table is classified the day it lands. Not counted
 # by the census: they hold names, ids, counters and cursors derived from the
 # two content tables above, and every one of them is a plain mutation.
+# One kind of row is not derived from them: a document source's exclusion list
+# (`knowledge_source_exclusions:<source name>` in `loom.code_index_state`) holds
+# each excluded document's address, upstream id and title. The step deletes it
+# with the table's other rows, and it stays uncounted: a table this step owns
+# has one home, and the census rows are the lightweight-delete tables.
 CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
     "loom.code_call_sites_unresolved",
     "loom.code_caller_guards",
@@ -857,8 +862,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "cursor names an org, a namespace and a document source, no document; the "
         "knowledge_source_retire cursor "
         "names a queued source's id and its org's hash, and for the copy age scan an org's "
-        "hash, a namespace and an assigned document source, no document; no user axis, no "
-        "memory row; 30-day TTL."
+        "hash, a namespace and an assigned document source, no document; the "
+        "knowledge_retired_purge cursor is a loom.chunk_supersessions key: an org, a "
+        "namespace, an embedding model, a document's address and an ingestion stamp, no "
+        "text; no user axis, no memory row; 30-day TTL."
     ),
     "loom.qa_link_candidates": (
         "issue and PR numbers of the public tracker record with scores and titles, keyed by "

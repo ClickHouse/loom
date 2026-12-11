@@ -481,6 +481,54 @@ async def page_documents(
     ]
 
 
+class StoredCopy(NamedTuple):
+    """What a comparison reads of one live document under an address prefix: its
+    address, who wrote it, and the revision, link and commit its `metadata` names
+    (`source_revision`, `source_link`, `repo_commit`; '' for none)."""
+
+    source_uri: str
+    actor: str
+    revision: str
+    link: str
+    commit: str
+
+
+async def copies_under(
+    org: str,
+    namespace: str,
+    prefix: str,
+    after: str,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[StoredCopy]:
+    """One page of the live documents of `namespace` whose address starts with
+    `prefix`, whoever wrote them, in address order past `after`, at most `limit`: one
+    range of the sort key, and no document text is read."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, actor, "
+        "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        "source_link AS link, "
+        "JSONExtractString(metadata, 'repo_commit') AS commit "
+        "FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String} "
+        "AND superseded_at IS NULL "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={"org": org, "ns": namespace, "prefix": prefix, "after": after, "limit": limit},
+    )
+    return [
+        StoredCopy(
+            source_uri=str(r["source_uri"]),
+            actor=str(r.get("actor") or ""),
+            revision=str(r.get("source_revision") or ""),
+            link=str(r.get("link") or ""),
+            commit=str(r.get("commit") or ""),
+        )
+        for r in rows
+    ]
+
+
 class RevisionHead(NamedTuple):
     """A live document's identifiers: its revision, its row version and the UTF-8 bytes
     of its stored text."""
@@ -725,6 +773,7 @@ async def list_with_chunk_counts(
     *,
     include_superseded: bool = False,
     tag_filter: TagFilter | None = None,
+    tags_none: Sequence[str] = (),
     dated: DateRange | None = None,
     uri_prefixes: list[str] | None = None,
     order: str = "ingested",
@@ -734,7 +783,8 @@ async def list_with_chunk_counts(
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """Paginated listing of the documents of one or more namespaces, newest first,
-    with per-doc live-chunk counts. `dated` keeps the documents whose `dated_at` (the
+    with per-doc live-chunk counts. `tags_none` leaves out a document carrying any one
+    of its tags, as written. `dated` keeps the documents whose `dated_at` (the
     source's date, or the write time of a document without one) is inside the range.
     `exclude` sets its values in the statement's parameters and returns a term over
     `namespace` and `source_uri` that the documents read must also hold; '' adds none.
@@ -757,6 +807,10 @@ async def list_with_chunk_counts(
         extra_where += " AND superseded_at IS NULL"
     if tag_filter is not None:
         extra_where += f" AND {tag_where(tag_filter, params)}"
+    left_out = [t for t in tags_none if t]
+    if left_out:
+        extra_where += " AND NOT hasAny(tags, {tags_none:Array(String)})"
+        params["tags_none"] = left_out
     if dated is not None and dated.since is not None:
         extra_where += " AND dated_at >= {dated_since:DateTime}"
         params["dated_since"] = dated.since

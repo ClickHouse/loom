@@ -54,6 +54,30 @@ class CodeReposInput(_CodeIdentity):
         return v
 
 
+class CodeRepoDocuments(BaseModel):
+    """A repository's Markdown files as documents: the option, where the documents are
+    and what the last ingest pass left."""
+
+    # Whether the ingest pass keeps one document a selected Markdown file.
+    enabled: bool = False
+    # The globs, relative to the repository root, that select the files.
+    paths: list[str] = Field(default_factory=list)
+    # The template of each document's link; '' writes documents with no link.
+    link_template: str = ""
+    # The namespace the documents are in: the repository's trunk code namespace.
+    # `knowledge.search` reads them with this namespace in `namespaces`.
+    namespace: str = ""
+    # How many file documents the last pass that brought the tree over left.
+    count: int = 0
+    # The commit the documents were brought to; '' before the first such pass, and
+    # while the option is off.
+    head: str = ""
+    # Selected files that are not documents because the repository selects more than
+    # the deployment's bound on one source's documents, counted from the end of the
+    # path order.
+    left_out: int = 0
+
+
 class CodeRepoSummary(ProjectedRow):
     org: str
     namespace: str
@@ -143,6 +167,10 @@ class CodeRepoSummary(ProjectedRow):
     # caller maintains; None (absent) otherwise — a restricted tracker's name is not
     # said to a reader.
     bound_trackers: list[str] | None = None
+    # The repository's Markdown files as documents (`code.repo.set_documents`), the same
+    # on every branch row; None (absent) on a row the caller may not read, and on a
+    # branch row whose trunk the caller may not read.
+    documents: CodeRepoDocuments | None = None
     # Set only when the call named `repos` candidates. `candidate` = the row's
     # repository is one of them; `fork_of` = a candidate is a GitHub fork of the row's
     # repository. `checkout_slug` is the candidate (lower-case owner/name) that led to
@@ -354,6 +382,47 @@ class CodeRepoSetSourceOutput(BaseModel):
     # One clause per `not_covering` tracker naming the repositories it reads, and one naming
     # the registered branches that read these links too; '' when neither.
     warning: str = ""
+
+
+class CodeRepoSetDocumentsInput(BaseModel):
+    """A maintainer turns a repository's Markdown files into documents, or off again.
+    `namespace` is the repository's trunk code namespace, where the documents are
+    written; `code.repos` names it in `documents.namespace`. The ingest pass then keeps
+    one document a selected file, with the date of the commit that last changed it,
+    and retires the document of a file that left the tree or the selection. Off
+    retires the documents the pass wrote."""
+
+    org: str
+    namespace: str
+    # True keeps one document for each selected Markdown file; false retires the
+    # documents the pass wrote.
+    enabled: bool
+    # Globs relative to the repository root, at most 20; [] (the default) selects every
+    # file whose name ends in `.md`. That default is the glob `**/*.md`: `**/` matches any run
+    # of directories, `*` and `?` stay inside one path segment. Only Markdown files (`.md`,
+    # `.markdown`) become documents.
+    paths: list[str] = Field(default_factory=list, max_length=20)
+    # The template of each document's link to the code host, an https URL with
+    # `{branch}`, `{path}` and `{commit}` (the commit the file was read at), such as
+    # `https://github.com/owner/name/blob/{commit}/{path}`. '' writes no link.
+    link_template: str = Field(default="", max_length=2048)
+
+
+class CodeRepoSetDocumentsOutput(BaseModel):
+    org: str
+    namespace: str
+    # The option as written.
+    enabled: bool
+    # The globs as stored.
+    paths: list[str] = Field(default_factory=list)
+    # The link template as stored; '' for none.
+    link_template: str = ""
+    # The option before this call; the defaults when it was never set.
+    previous_enabled: bool = False
+    # The globs before this call; the default when the option was never set.
+    previous_paths: list[str] = Field(default_factory=list)
+    # The link template before this call; '' when the option was never set.
+    previous_link_template: str = ""
 
 
 class CodeRepoRemoveOutput(BaseModel):

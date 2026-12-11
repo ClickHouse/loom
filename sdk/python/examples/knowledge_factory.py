@@ -199,12 +199,14 @@ STAGES = (
 
 @dataclass(frozen=True)
 class Case:
-    """One case `run --case` takes: what it does in one line, its stages in run order
-    and the file beside the entry that holds its stages, '' when the entry does."""
+    """One case `run --case` takes: what it does in one line, its stages in run order,
+    the file beside the entry that holds its stages, '' when the entry does, and the
+    flags `run` takes with this case alone, each with its line of help."""
 
     line: str
     stages: tuple[str, ...]
     module: str = ""
+    flags: tuple[tuple[str, str], ...] = ()
 
 
 DEFAULT_CASE = "correction"
@@ -212,11 +214,18 @@ CASES: dict[str, Case] = {
     DEFAULT_CASE: Case("a correction through report, review and publication", STAGES),
     "two-source": Case(
         "a report that needs two collections, with a third outside the reply's audience",
-        ("preflight", "setup"),
+        ("preflight", "setup", "report_run", "wider_reply"),
         "knowledge_factory_two_source.py",
+        (
+            (
+                "--source-unavailable",
+                "create the named collection empty, as a source that did not deliver",
+            ),
+        ),
     ),
 }
 LOOP = f"--case {DEFAULT_CASE}"
+TWO_SOURCE = "--case two-source"
 
 
 def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict[str, Any]:
@@ -247,11 +256,12 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "duplicate_publication_guard": _entry("criterion", needs="curation_pass"),
     "real_agent_run": _entry("criterion", gates=False, needs="agent_runner"),
     "mcp_path": _entry("criterion", gates=False, needs="mcp_client"),
+    "two_source_report": _entry("criterion", TWO_SOURCE, gates=False),
     "skills": _entry("extension", gates=False, needs="skill_stage"),
     "stewardship": _entry("extension", gates=False, needs="stewardship_stage"),
     "source_schema_check": _entry("extension", gates=False, needs="registered_database_source"),
     "required_suite": _entry("extension", gates=False, needs="required_suite_stage"),
-    "audience": _entry("extension", gates=False, needs="two_source_case"),
+    "audience": _entry("extension", TWO_SOURCE, gates=False),
     "disputes": _entry("extension", gates=False, needs="dispute_case"),
     "use_guidance": _entry("extension", gates=False, needs="use_guidance_stage"),
 }
@@ -760,6 +770,10 @@ class Factory:
         when the wait is spent, which the check that follows then fails on."""
         value, _, _ = await self.until(read, done)
         return value
+
+    def say(self, line: str) -> None:
+        """One line of what the stage that runs found, on standard error."""
+        say("  " + line)
 
     def check(self, name: str, passed: bool, detail: str = "", request_id: str = "") -> bool:
         self.result["checks"].append(
@@ -1797,12 +1811,36 @@ class Factory:
         say(f"{name}: {entry['status']}" + (f" ({entry['detail']})" if "detail" in entry else ""))
 
 
+def flag_name(flag: str) -> str:
+    """The name the parsed command line holds a flag's value under."""
+    return flag[2:].replace("-", "_")
+
+
+def flag_miss(args: argparse.Namespace, module: ModuleType, case: dict[str, Any]) -> str:
+    """The usage error for a flag of the run's case whose value the case's fixture does
+    not take, '' when there is none. The module words it from the fixture's names and
+    never from the word typed, which may be a token."""
+    for flag, _ in CASES[args.case].flags:
+        typed = getattr(args, flag_name(flag))
+        refused = module.flag_miss(flag, typed, case) if typed else ""
+        if refused:
+            return f"{flag}: {refused}"
+    return ""
+
+
 async def run(args: argparse.Namespace) -> int:
     say("This run checks Loom's contract with scripted roles; it does not measure an agent.")
     # A module is loaded only when its case is chosen.
     file_name = CASES[args.case].module
     module = sibling(file_name) if file_name else None
     fixture, misses = load_fixture(module)
+    if module is not None and not misses:
+        # A flag of the case takes values the fixture names, so it is checked once the
+        # fixture loaded and before a client is built or a file is written.
+        refused = flag_miss(args, module, fixture[module.FIXTURE_FILES[0]])
+        if refused:
+            say(f"{Path(__file__).name} run: error: {refused}")
+            return 2
     factory = Factory(args, fixture, misses, module)
     result = factory.result
     try:
@@ -2169,11 +2207,16 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     runner.formatter_class = argparse.RawDescriptionHelpFormatter
     runner.epilog = "cases:\n" + "\n".join(
         f"  {name}: {case.line}\n    stages: {', '.join(case.stages)}"
+        + "".join(f"\n    {flag} NAME: {text}" for flag, text in case.flags)
         for name, case in CASES.items()
     )
     # No environment variable: a selection left in a shell would change a later run.
     chosen = f"the case to run, {DEFAULT_CASE} unless given; the cases are listed below"
     runner.add_argument("--case", default=DEFAULT_CASE, help=chosen)
+    for name, case in CASES.items():
+        for flag, text in case.flags:
+            note = f"with --case {name}: {text}"
+            runner.add_argument(flag, default="", metavar="NAME", help=note)
     runner.add_argument("--org", default=os.environ.get("LOOM_ORG", ""), help="a disposable org")
     for name in ("team", "reporter"):
         variable = f"LOOM_{name.upper()}_NAMESPACE"
@@ -2196,6 +2239,10 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     if args.command == "run" and args.case not in CASES:
         # The names are the registry's: the word typed may be a token.
         parser.error("argument --case: not a case; valid: " + ", ".join(CASES))
+    for name, case in CASES.items() if args.command == "run" else ():
+        for flag, _ in case.flags:
+            if getattr(args, flag_name(flag)) and args.case != name:
+                parser.error(f"argument {flag}: taken only with --case {name}")
     return args
 
 

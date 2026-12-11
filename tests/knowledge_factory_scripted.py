@@ -35,6 +35,7 @@ READS = frozenset(
         "memory.definitions.list",
         "memory.lineage",
         "knowledge.get",
+        "knowledge.search",
         "knowledge.reports.get",
         "run.get",
         "run.reliance",
@@ -721,9 +722,11 @@ def patched_example(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     return example
 
 
-def scripted_server(monkeypatch: pytest.MonkeyPatch) -> ScriptedLoom:
-    """A scripted server that answers every client the example builds."""
-    loom = ScriptedLoom()
+def scripted_server(
+    monkeypatch: pytest.MonkeyPatch, kind: type[ScriptedLoom] = ScriptedLoom
+) -> ScriptedLoom:
+    """A scripted server of `kind` that answers every client the example builds."""
+    loom = kind()
     client = functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(loom))
     monkeypatch.setattr(httpx, "AsyncClient", client)
     return loom
@@ -766,11 +769,12 @@ async def run(
     keys: dict[str, str] | None = None,
     base: str = BASE,
     case: str = "",
+    flags: tuple[str, ...] = (),
 ) -> tuple[int, dict[str, Any]]:
-    """Run the example, its default case unless `case` names one; return its exit code
-    and the result file."""
+    """Run the example, its default case unless `case` names one, with the `flags` of
+    that case; return its exit code and the result file."""
     names = ["--org", ORG, "--team-namespace", TEAM, "--reporter-namespace", OWN]
-    chosen = ["--case", case] if case else []
+    chosen = ["--case", case, *flags] if case else []
     code = await kf.main(["run", *arguments(path, keys, base), *names, *chosen])
     return code, read(path)
 
