@@ -251,8 +251,10 @@ The rule is read at every write by a writer who is not a person and is never cac
 a write that begins after the rule was turned on is not served through any replica. When
 the rule cannot be read, such a write answers 503 `OVERLOADED` with `retry_after_s: 1`
 and stores nothing, whether the rule is on or off; a person's write is stored. A
-`conflicts.bulk_accept` pair answers `failed` in place of the 503, with a reason that says
-to [send it again](./conflicts-and-refusal.md#resolving-conflicts).
+`conflicts.bulk_accept` pair and a `namespace.tune_apply` guide draft answer `failed` in
+place of the 503: the pair with a reason that says to
+[send it again](./conflicts-and-refusal.md#resolving-conflicts), the draft with
+`code: "OVERLOADED"` and the 503's message in `detail`.
 
 ## Racing writers: `if_match_sha256`
 

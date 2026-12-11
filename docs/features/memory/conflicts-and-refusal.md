@@ -171,8 +171,9 @@ a decision over two definitions included, when the row or a peer it settles has 
 `conflicts.bulk_accept` answers such a pair `failed` with the same message. When the rule
 cannot be read, `conflicts.resolve` answers 503 `OVERLOADED`, and `conflicts.bulk_accept`
 answers the pair `failed` with a reason that says so, writes nothing for it and settles the
-other pairs of the call: send the pair again. A conflict between one user's own rows is
-settled as before.
+other pairs of the call. Send the pair again in a new call: one repeated with the same
+`Idempotency-Key` and body replays the stored answer. A conflict between one user's own
+rows is settled as before.
 
 `conflicts.resolve(memory_id, decision)`:
 
