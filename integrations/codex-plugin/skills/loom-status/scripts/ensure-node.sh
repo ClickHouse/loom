@@ -63,19 +63,15 @@ download_setup() {
 # Claude Code's hooks run the `node` on its PATH. Started from the Dock it has
 # no shell profile, only HOME, the system PATH and its settings `env`: the
 # user's settings.json, then the settings.json and settings.local.json of the
-# directory it started in, a later file winning, each file read once.
+# directory it started in, a later file winning.
 gui_check() {
   set -- HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin
   settings=$(sh "$LAUNCHER" -e '
     const fs = require("fs");
     const env = {};
-    const seen = new Set();
     for (const file of process.argv.slice(1)) {
       try {
-        const real = fs.realpathSync(file);
-        if (seen.has(real)) continue;
-        seen.add(real);
-        Object.assign(env, JSON.parse(fs.readFileSync(real, "utf8")).env || {});
+        Object.assign(env, JSON.parse(fs.readFileSync(file, "utf8")).env || {});
       } catch {}
     }
     for (const [k, v] of Object.entries(env))
@@ -109,7 +105,7 @@ codex_helper_check() {
   env -i "$@" sh "$LAUNCHER" --check >/dev/null 2>&1
 }
 
-GUI_FIX='set PATH in the env block of '"$CLAUDE_SETTINGS"' to the whole search path with that Node'"'"'s directory first, such as "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin".'
+GUI_FIX='set PATH in the env block of '"$CLAUDE_SETTINGS"' to the whole search path with that Node'"'"'s directory first, such as "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin". A PATH in the .claude/settings.json or settings.local.json of the directory Claude Code starts in wins over it.'
 
 if [ "${1:-}" = '--check' ]; then
   if claude_code; then

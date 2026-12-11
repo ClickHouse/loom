@@ -34,7 +34,7 @@ function fixture() {
   };
   // Only what the test builds: no fixed directories.
   const env = { HOME: dir, PATH: bin, LOOM_NODE_SYSTEM_DIRS: "", TEST_BIN: bin, TMPDIR: dir };
-  const runAt = (script, ...args) => spawnSync("/bin/sh", [script, ...args], { encoding: "utf8", env });
+  const runAt = (script, ...args) => spawnSync("/bin/sh", [script, ...args], { encoding: "utf8", env, cwd: dir });
   const run = (...args) => runAt(helper, ...args);
   // The helper and the launcher it calls run under these.
   for (const command of ["sh", "dirname", "env"]) fs.symlinkSync(whichSync(command), path.join(bin, command));
@@ -152,7 +152,7 @@ test("loom-status Node check warns when only this shell's environment finds Node
     assert.equal(shellOnly.status, 0, shellOnly.stderr);
     assert.match(
       shellOnly.stdout,
-      /ready: .*\nFound only with this shell's environment: Claude Code .*such as "\/opt\/homebrew\/bin:\/usr\/bin:\/bin:\/usr\/sbin:\/sbin"\.\n$/,
+      /ready: .*\nFound only with this shell's environment: Claude Code .*such as "\/opt\/homebrew\/bin:\/usr\/bin:\/bin:\/usr\/sbin:\/sbin"\. A PATH in the \.claude\/settings\.json or settings\.local\.json of the directory Claude Code starts in wins over it\.\n$/,
     );
     // Claude Code's settings env reaches a GUI-started agent: a PATH there
     // counts; LOOM_NODE does not, since its hooks run the node on PATH.
@@ -197,10 +197,13 @@ test("loom-status Node check applies the settings of the directory Claude Code s
     // A later file wins: the project's settings.json under its settings.local.json.
     write(path.join(project, ".claude"), "settings.json", { PATH: "/nowhere" });
     assert.doesNotMatch(at(project), /Found only/);
-    // Started in the home directory, its settings.json is the user's own, read once,
-    // and its settings.local.json applies.
+    // Started in the home directory, its settings.local.json applies.
     write(path.join(f.dir, ".claude"), "settings.local.json", { PATH: f.bin });
     assert.doesNotMatch(at(f.dir), /Found only/);
+    // A project's settings.json wins over the user's settings.json.
+    write(path.join(f.dir, ".claude"), "settings.json", { LOOM_NODE_SYSTEM_DIRS: "", PATH: f.bin });
+    write(path.join(elsewhere, ".claude"), "settings.json", { PATH: "/nowhere" });
+    assert.match(at(elsewhere), /Found only/);
   } finally {
     fs.rmSync(f.dir, { recursive: true, force: true });
   }
