@@ -3788,6 +3788,9 @@ type SkillListInput = wire.SkillListInput
 // SkillListOutput is the response from skill.list.
 type SkillListOutput = wire.SkillListOutput
 
+// SkillMemoryRef is a model used by Loom operations.
+type SkillMemoryRef = wire.SkillMemoryRef
+
 // SkillNote is a model used by Loom operations.
 type SkillNote = wire.SkillNote
 

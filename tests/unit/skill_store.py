@@ -10,7 +10,8 @@ seams of a save, a fork, a delete, a decision, a listing or a usage report that 
 other stores: the fleet gate, the namespace kinds, the namespace's claim, the role
 gate, the alias directory, the namespaces the caller took up, the audit log, the
 request ledger, the namespace's retention, the count of the namespace's admin grants,
-and the run ledger and the memory store a revision's evidence is read from. The role
+the run ledger and the memory store a revision's evidence is read from, and the
+memory rows and the exposure ledger of a draft built from memories. The role
 gate answers from the token's role claims, as
 `tests/unit/test_reviewer_rule.py` does, and so does the check a fork or a save with
 evidence makes of another namespace (`authz.row_in_scope`).
@@ -24,13 +25,16 @@ ClickHouse finishes a mutation nobody waits for.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+import server.memory.app.handlers as memory_handlers
 from server.auth import aliases, authz
 from server.auth.context import current_auth
 from server.auth.fanout import Split
@@ -39,6 +43,7 @@ from server.identity.app import (
     namespace_membership,
     skill_delete,
     skill_evidence,
+    skill_from_memories,
     skill_save,
     skill_usage,
     skills,
@@ -173,6 +178,34 @@ class Skills:
         self.admins: list[str] = [OTHER_ADMIN]
         self.admins_asked: list[tuple[tuple[str, ...], bool]] = []
         self.admins_fail = False
+        # The memory rows a draft is built from, by namespace and key, the keys each
+        # read of them asked of a namespace, whether that read fails, and the keys each
+        # exposure row named of a namespace.
+        self.memory_rows: dict[tuple[str, str], Any] = {}
+        self.keys_asked: list[tuple[str, list[str]]] = []
+        self.keys_fail = False
+        self.exposed: list[tuple[str, list[str]]] = []
+
+    def remember(
+        self,
+        namespace: str,
+        key: str,
+        value: Any,
+        *,
+        sensitivity: str = "",
+        user_id: str = "-",
+    ) -> str:
+        """A memory `namespace` holds under `key`, which exists as evidence; its id."""
+        memory_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{namespace}/{key}"))
+        self.memory_rows[(namespace, key)] = SimpleNamespace(
+            memory_id=memory_id,
+            memory_key=key,
+            value=value,
+            sensitivity=sensitivity,
+            user_id=user_id,
+        )
+        self.memories.add((namespace, memory_id))
+        return memory_id
 
     def add(self, name: str, seq: int, act: str, revision: int, sha: str, **fields: Any) -> None:
         """A row another call, or a later build, wrote."""
@@ -492,6 +525,17 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
         left_out = {subject.lower() for subject in excluding}
         return sum(subject.lower() not in left_out for subject in store.admins)
 
+    async def rows_by_keys(org: str, namespace: str, keys: list[str]) -> list[Any]:
+        store.keys_asked.append((namespace, list(keys)))
+        if store.keys_fail:
+            raise RuntimeError("the memory read failed")
+        return [row for key in keys if (row := store.memory_rows.get((namespace, key)))]
+
+    def record_exposure(*, operation: str, org: str, namespace: str, keys: list[str]) -> None:
+        store.exposed.append((namespace, list(keys)))
+
+    monkeypatch.setattr(memory_handlers, "rows_by_keys", rows_by_keys)
+    monkeypatch.setattr(skill_from_memories, "record_exposure", record_exposure)
     monkeypatch.setattr(skill_evidence.runs, "existing_run_ids", existing_run_ids)
     monkeypatch.setattr(skill_evidence.id_liveness, "live_or_merged", live_or_merged)
     monkeypatch.setattr(skill_fetches, "fetch_groups", store.fetch_groups)

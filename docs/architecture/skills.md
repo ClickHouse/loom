@@ -23,6 +23,18 @@ The request's own bounds (`files` at most 256 entries, `path` at most 512 charac
 
 The path and size rules read no text and the frontmatter has its own limit, so those rules answer either way. A package answered `file_too_large`, `skill_too_large` or `too_many_files` can therefore break content rules the report does not name: check it again once it is within the limits.
 
+### A draft built from memories
+
+`skill.check` with `from_memories` builds the `SKILL.md` it checks. The call names at most 50 memories as `{namespace, key}` pairs with a `name` and a `description`, and sends no `files`; a request with both, or one that names a pair twice, is a 422. The op stays a read at `viewer` with the reach it has: nothing is stored, and a `skill.save` of the answer is a separate call by a writer.
+
+- **Each memory is read as its caller reads it.** The caller needs `viewer` on the pair's namespace (`authz.row_in_scope`, asked once a namespace), and the row is the one `memory.bulk_get` answers for the key under the wildcard agent, inside the request's read scope: one read a namespace, whichever agent wrote the row. A token narrowed to one user or session is refused before the handler, as for every `skill.check`.
+- **A missing memory and an unreadable one are one answer.** A pair in a namespace the caller cannot read is not read, and it answers the note of a key that does not exist: `memory_not_found`, in the same words, in a 200. No code or status confirms that a key exists in a namespace the caller cannot read.
+- **Two kinds of row fill no draft.** A row labelled `high` (`memory_sensitivity_high`): a published skill is served to every reader of its namespace. A row filed under a user (`memory_filed_under_user`): `loom.skills` has no user axis, so a copy would outlive that user's erasure. Both apply to rows the caller can read, and the note carries no value.
+- **One refused memory builds no draft.** The answer is `ok=false` with a note for each refused pair, and no `draft` or `evidence`.
+- **The template is code.** `render` in `server/identity/domain/skill_from_memories.py` writes the frontmatter (`description` as a JSON string, which is a YAML double-quoted scalar) and one `## <key>` section a memory: a string value as it is without trailing white space, any other value as a fenced JSON block. No model is called. A number with a zero fraction inside such a block is written as `1.0`.
+- **The built text is checked as a sent file is.** The answer's `ok`, `refusals`, `findings`, `content_sha256` and `operations` report on it, `draft` is the text and `evidence` holds one `{kind: "memory", namespace, id}` for each row read, in the order named. A text the package rules refuse is answered with its refusals, except one over the file limit, which no save takes.
+- **What the answer served is recorded.** An answered draft writes one row a namespace to the exposure ledger under `skill.check`, with the keys, as a read that serves them does. It notes no read receipt: composing a draft is not a session using the memory.
+
 ## The rules
 
 Each rule is one of two kinds. A rule of the open skill format is one any reader of the format applies. A rule of Loom's own is stricter than the format: it refuses what a skills library must not carry.
@@ -484,6 +496,8 @@ So the report says "fetched", gives every count as a lower bound, and never says
 
 The `evidence` of a revision holds identifiers too: a kind, a namespace and an id for each entry, at most 50, and no content of the rows they name. Erasing a namespace an entry names, or a user whose memory an entry names, leaves ids that resolve to nothing: the draft is then refused at a publish until it is saved again without them, and no skill row is deleted.
 
+A draft built from memories holds text: a copy that the namespace the draft is saved to owns, erased with that namespace or by `skill.delete`. The render copies no memory filed under a user and none labelled `high`, so no user's erasure has a copy to reach. Erasing a memory the draft cites blocks the draft through its evidence and removes no text.
+
 ### Invariants of a decision
 
 - **Identity tuple.** `agent`, `user_id` and `session_id` are `-` on the `publish`, `reject` and `archive` rows. `actor` comes from the token and `source_class` is `asserted`.
@@ -533,6 +547,7 @@ These hold for `skill.check`. The ones of a save and of a fork are [above](#inva
 - `server/identity/domain/skill_format.py`: `check_package`, `content_sha256`, `operation_mentions`, `package_mentions`, `NAMESPACE_TOKEN`, and every limit as a constant.
 - `server/identity/app/skills.py`: `handle_skill_check`, `operations_report`, `taken_arguments`; `handle_skill_list`, `handle_skill_get`.
 - `server/identity/domain/skill_arguments.py`: `argument_findings`, `ARGUMENT_FINDINGS_MAX`; `server/identity/domain/skill_format.py`: `code_spans`, `code_blocks`; `server/operations/arguments.py`: `known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`. Tests: `tests/unit/test_skill_check_arguments.py`, `tests/unit/test_skill_finding_docs_links.py`, and the argument cases of `tests/unit/test_skill_operations_measured.py`, `tests/unit/test_sdk_skill_save_command.py` and `frontend/src/views/skills/CheckFolder.test.tsx`.
+- `server/identity/app/skill_from_memories.py`: `build`, `note_served`; `server/identity/domain/skill_from_memories.py`: `render`, `refusal`; `server/memory/app/handlers.py`: `rows_by_keys`; `sdk/python/loom/cli_skill_from_memory.py`: the command. Tests: `tests/unit/test_skill_from_memories.py`, `tests/unit/test_sdk_skill_from_memory.py`, `tests/integration/test_skill_draft_from_memories.py`.
 - `server/identity/app/skill_save.py`: `handle_skill_save`, `lease_name`, `save_audit_subject`. `server/identity/domain/skill_state.py`: `fold`. `server/identity/domain/skill_drafts.py`: `bound_refusal`, `contributors`, and every bound as a constant. `server/identity/store/skills.py`: every statement on `loom.skills`.
 - `server/identity/app/skill_fork.py`: `handle_skill_fork`, `fork_audit_subject`; `server/identity/app/skill_save.py`: `save_files`; `server/identity/domain/skill_state.py`: `lineage_of`, `nearest_import`, `forked_from_of`; `server/identity/domain/skill_format.py`: `original_namespace_findings`; `sdk/python/loom/cli_skill_fork.py`: the command and its plan; `sdk/python/loom/cli_skill.py`: `lineage_line`. Tests: `tests/unit/test_skill_fork.py`, `tests/unit/test_sdk_skill_fork_command.py`, the lineage cases of `tests/unit/test_skill_state_fold.py`, `tests/integration/test_skill_fork.py`, and the fork cases of `tests/integration/test_cross_principal_leakage.py` and `frontend/src/api/skills.test.ts`.
 - `server/identity/app/skill_delete.py`: `handle_skill_delete`. `server/identity/domain/skill_delete.py`: `planned`, `recorded_seq`, `left`.

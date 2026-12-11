@@ -5,6 +5,8 @@ rules are `server.identity.domain.skill_format`; this module adds what only the 
 build knows: which of the names are its operations and MCP tools, the role each needs
 and how MCP serves it, and which arguments each takes (`taken_arguments`), so an example
 call that passes another is reported (`server.identity.domain.skill_arguments`).
+With `from_memories` the op first builds the `SKILL.md` it checks from memories its
+caller names, and answers that text and its evidence (`skill_from_memories.py`).
 
 `skill.list` and `skill.get` catalog two kinds of skill. A built-in one is held by the
 server image: the agent guide (`AGENT_GUIDE_DIR`) and the skills the MCP transport
@@ -92,7 +94,7 @@ from server.identity.api.models_skills import (
     SkillRow,
     SkillSource,
 )
-from server.identity.app import past_reads, skill_evidence
+from server.identity.app import past_reads, skill_evidence, skill_from_memories
 from server.identity.domain import skill_catalog
 from server.identity.domain.skill_arguments import argument_findings
 from server.identity.domain.skill_decide import evidence_of, no_publisher
@@ -101,6 +103,7 @@ from server.identity.domain.skill_drafts import by_skill
 # `_load_frontmatter` is the rules' one frontmatter loader. A read answers the mapping
 # it builds, so a check and a read never load one text two ways.
 from server.identity.domain.skill_format import (
+    FILE_BYTES_MAX,
     NAMESPACE_TOKEN,
     SKILL_FILE,
     Mention,
@@ -249,7 +252,29 @@ def asks_to_be_listed(content: str) -> bool:
     return (loaded_frontmatter(content) or {}).get("disable-model-invocation") is not True
 
 
+async def _drafted(input: SkillCheckInput) -> SkillCheckOutput:
+    """The check of the `SKILL.md` built from `input.from_memories`, with that text and
+    its evidence. A refused memory answers its refusals alone. A text over the size of
+    one file is refused by the package rules and is not answered: no save takes it."""
+    built = await skill_from_memories.build(
+        input.org, input.from_memories, name=input.name, description=input.description
+    )
+    if built.refusals:
+        return SkillCheckOutput(ok=False, refusals=built.refusals)
+    # Not validated as a request's file is: the text may be over a file's bound, and
+    # that refusal is the package rules' to make.
+    files = [SkillFile.model_construct(path=SKILL_FILE, text=built.text)]
+    plain = SkillCheckInput.model_construct(org=input.org, namespace=input.namespace, files=files)
+    answer = await handle_skill_check(plain)
+    if len(_utf8(built.text)) > FILE_BYTES_MAX:
+        return answer
+    skill_from_memories.note_served(input.org, input.from_memories)
+    return answer.model_copy(update={"draft": built.text, "evidence": built.evidence})
+
+
 async def handle_skill_check(input: SkillCheckInput) -> SkillCheckOutput:
+    if input.from_memories:
+        return await _drafted(input)
     report, operations = await checked(input.files, input.namespace)
     content = next((f.text for f in input.files if f.path == SKILL_FILE), "")
     return SkillCheckOutput(

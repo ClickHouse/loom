@@ -14949,9 +14949,12 @@ type SkillBinding struct {
 
 // SkillCheckInput is the request to skill.check.
 type SkillCheckInput struct {
-	Org       string      `json:"org"`
-	Namespace string      `json:"namespace"`
-	Files     []SkillFile `json:"files"`
+	Org          string            `json:"org"`
+	Namespace    string            `json:"namespace"`
+	Files        []SkillFile       `json:"files"`
+	FromMemories *[]SkillMemoryRef `json:"from_memories,omitempty"`
+	Name         *string           `json:"name,omitempty"`
+	Description  *string           `json:"description,omitempty"`
 }
 
 // SkillCheckOutput is the response from skill.check.
@@ -14970,6 +14973,8 @@ type SkillCheckOutput struct {
 	Bytes         *int64             `json:"bytes,omitempty"`
 	FileCount     *int64             `json:"file_count,omitempty"`
 	Operations    *[]SkillOperation  `json:"operations,omitempty"`
+	Draft         *string            `json:"draft,omitempty"`
+	Evidence      *[]SkillEvidence   `json:"evidence,omitempty"`
 }
 
 // SkillCurrent is a model used by Loom operations.
@@ -15207,6 +15212,12 @@ type SkillListOutput struct {
 	NextCursor          *string            `json:"next_cursor,omitempty"`
 	NamespacesSkipped   *[]string          `json:"namespaces_skipped,omitempty"`
 	NamespacesNotListed *[]string          `json:"namespaces_not_listed,omitempty"`
+}
+
+// SkillMemoryRef is a model used by Loom operations.
+type SkillMemoryRef struct {
+	Namespace string `json:"namespace"`
+	Key       string `json:"key"`
 }
 
 // SkillNote is a model used by Loom operations.

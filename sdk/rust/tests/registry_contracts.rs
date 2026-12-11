@@ -15155,6 +15155,16 @@ fn skill_check() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "skill.check:operations"
     );
+    assert_eq!(
+        encoded["draft"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.check:draft"
+    );
+    assert_eq!(
+        encoded["evidence"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.check:evidence"
+    );
 }
 #[test]
 fn skill_list() {

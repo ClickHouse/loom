@@ -13328,10 +13328,18 @@ export interface SkillFile {
   text: string;
 }
 
+export interface SkillMemoryRef {
+  namespace: string;
+  key: string;
+}
+
 export interface SkillCheckInput {
   org: string;
   namespace: string;
   files: SkillFile[];
+  from_memories?: SkillMemoryRef[];
+  name?: string;
+  description?: string;
 }
 
 export interface SkillNote {
@@ -13352,6 +13360,12 @@ export interface SkillOperation {
   line: number;
 }
 
+export interface SkillEvidence {
+  kind: "run" | "memory";
+  namespace: string;
+  id: string;
+}
+
 export interface SkillCheckOutput {
   ok: boolean;
   refusals?: SkillNote[];
@@ -13363,6 +13377,8 @@ export interface SkillCheckOutput {
   bytes?: number;
   file_count?: number;
   operations?: SkillOperation[];
+  draft?: string;
+  evidence?: SkillEvidence[];
 }
 
 export interface SkillDecideInput {
@@ -13569,12 +13585,6 @@ export interface SkillListOutput {
   next_cursor?: string;
   namespaces_skipped?: string[];
   namespaces_not_listed?: string[];
-}
-
-export interface SkillEvidence {
-  kind: "run" | "memory";
-  namespace: string;
-  id: string;
 }
 
 export interface SkillSaveInput {

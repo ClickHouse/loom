@@ -3463,6 +3463,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_pg_refusal_hints.py` checks N's side, and the
      mixed-version gate does not check this rule.
 
+186. **A skill draft built from memories** (`from_memories`, `name` and `description`
+     on `skill.check`, and `draft` and `evidence` on its answer; no migration, nothing
+     stored): N-1 reads none of the three fields. `skill.check` changes no state, so
+     N-1 serves the call as a check of the files sent, which are none, names the three
+     fields in `ignored_args` and answers no `draft`. `loom skill save --from-memory`
+     reads `ignored_args` before anything else of the answer: it prints "this server
+     does not render drafts yet", exits 2 and sends no save, so the check of an empty
+     folder is never saved as a draft. A caller of the op does the same check. A draft
+     N built is saved by `skill.save` as any folder is, and rule 157 covers its
+     evidence. A rollback needs no step.
+     `tests/unit/test_sdk_skill_from_memory.py` checks the command against an answer
+     that names the field, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
