@@ -1753,11 +1753,14 @@ makes that one read again every 15 seconds, and once more when a request has bee
 for 20 minutes; it reads no more once the request ended. The opinions appear on the rows
 with the read that says the request is done, and on the rows listed after the first 100
 with the reads that follow it. A read of the opinions that fails, whichever rows it
-named, leaves every row the opinion it showed, and the line says that a read failed and
-offers **Retry**, which reads the opinions of every row listed again, under a request
-that is queued or running too. A request that ended is shown for an hour after it was
-filed. A namespace with no request shows no line unless a read failed, and then the line
-is that failure and **Retry**; an empty list and a role below admin show none.
+named, leaves every row the opinion it showed, and the line says that the opinions could
+not be loaded, with the reason, and offers **Retry**. Retry, and the next 15-second read
+under a request that is queued or running, read the opinions of every row listed again,
+and the failure leaves the line once all of those reads answered. While the list itself
+could not be read, the tab shows the list's failure and its **Retry** alone. A request
+that ended is shown for an hour after it was filed. A namespace with no request shows no
+line unless a read failed, and then the line is that failure and **Retry**; an empty list
+and a role below admin show none.
 
 The **Learnings** tab (`?tab=learnings`) shows a namespace admin each
 [answer the curator drafted](memory/writing.md#a-drafted-answer-to-a-repeated-question)

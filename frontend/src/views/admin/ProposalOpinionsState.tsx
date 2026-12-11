@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import type { CuratorRequest } from "../../api/curator";
+import { errorLine } from "../../lib/errorWords";
 import { parseChTime, timeOfDay } from "../../lib/format";
 import { useVisiblePoll } from "../../lib/hooks";
 
@@ -13,8 +14,6 @@ export const QUEUED_AGE_MS = 20 * 60_000;
 export const ENDED_SHOWN_MS = 60 * 60_000;
 
 const ASK_AGAIN = "Ask again; if it happens again, an administrator of the deployment checks the curator worker.";
-// True of every read the tab makes: the one that brings the request and each later page's.
-export const OPINIONS_UNREAD = "A read of the model's opinions failed.";
 
 /** "1 proposal", "37 proposals". */
 export const counted = (n: number) => `${n.toLocaleString()} ${n === 1 ? "proposal" : "proposals"}`;
@@ -49,18 +48,22 @@ function lineOf(request: CuratorRequest): string | null {
  * with the panel's opinions read, and `onPoll` asks the panel to make that read again:
  * every 15 seconds while the request is queued or running and the page is visible. A
  * request still queued once the server's queued age has passed since it was filed is read
- * one last time. A request that ended is shown for an hour after it was filed. `unread`
- * says a read of the opinions failed: the line stays and says so, with Retry, which asks
- * the panel as a poll does. With no request to show, the failure and Retry are the line.
+ * one last time. A request that ended is shown for an hour after it was filed. `failure`
+ * is what a read of the opinions failed with, null when none did: the line stays and says
+ * why, with Retry, which calls `onRetry`. With no request to show, the failure and Retry
+ * are the line. Its words are true of every read the tab makes, the one that brings the
+ * request and each later page's.
  */
 export function ProposalOpinionsState({
   request,
-  unread,
+  failure,
   onPoll,
+  onRetry,
 }: {
   request: CuratorRequest | null;
-  unread: boolean;
+  failure: unknown;
   onPoll: () => void;
+  onRetry: () => void;
 }) {
   const state = request?.state;
   const filed = parseChTime(request?.filed_at)?.getTime() ?? null;
@@ -79,15 +82,18 @@ export function ProposalOpinionsState({
   const ended = state !== "queued" && state !== "running";
   const old = ended && filed !== null && Date.now() - filed > ENDED_SHOWN_MS;
   const line = request && !old ? lineOf(request) : null;
+  const failed = failure != null;
+  const why = failed ? `Couldn't load the model's opinions: ${errorLine(failure, { read: true })}` : null;
   return (
-    <div className={line || unread ? "mb-2 flex flex-wrap items-center gap-2 text-sm text-text-muted" : undefined}>
+    <div className={line || failed ? "mb-2 flex flex-wrap items-center gap-2 text-sm text-text-muted" : undefined}>
       {/* Mounted empty, so a change of state is announced once. */}
       <span role="status" data-testid="opinions-request-state">
         {line}
-        {unread && `${line ? " " : ""}${OPINIONS_UNREAD}`}
+        {line && failed && " "}
+        {why}
       </span>
-      {unread && (
-        <Button type="secondary" htmlType="button" onClick={onPoll}>
+      {failed && (
+        <Button type="secondary" htmlType="button" onClick={onRetry}>
           Retry
         </Button>
       )}

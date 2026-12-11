@@ -87,7 +87,7 @@ const CURSOR_IGNORED = "More proposals wait. This deployment lists only the firs
 // The most proposals one read of the model's opinions names (`curator.status`).
 const OPINION_IDS_MAX = 100;
 // No request for opinions read yet, or none in the namespace.
-const NO_REQUEST = { row: null, unread: false };
+const NO_REQUEST = { row: null, failure: null };
 
 /** The complete row of a proposal once it is read, and why it cannot be shown. */
 interface Read {
@@ -221,15 +221,15 @@ export function ProposalsPanel() {
   // when the list is read again, and a read that fails changes none of them.
   const readsOpinions = callReason("curator.status", roleRead, whoami, identity.namespace) === null;
   const [opinions, setOpinions] = useState<Map<string, OpinionOnProposal>>(new Map());
-  // The namespace's newest request for opinions, which the same read answers, and whether
-  // a read has failed since the last one that named the first rows answered. Counting up
-  // `opinionsRead` makes the reads again.
-  const [request, setRequest] = useState<{ row: CuratorRequest | null; unread: boolean }>(NO_REQUEST);
+  // The namespace's newest request for opinions, which the same read answers, and what a
+  // read of the opinions last failed with: null when none failed, or once every row listed
+  // was read again after it. Counting up `opinionsRead` makes the reads again.
+  const [request, setRequest] = useState<{ row: CuratorRequest | null; failure: unknown }>(NO_REQUEST);
   const [opinionsRead, setOpinionsRead] = useState(0);
   // Reads the opinions on `page`'s rows. The read that `leads` is the one whose request the
   // line shows: no other sets it, so the poll does not stop on a read that named other
-  // rows. A read that fails, whichever it was, keeps what its rows held and marks the line
-  // unread, which offers Retry; the next leading read that answers takes the mark off.
+  // rows. A read that fails, whichever it was, keeps what its rows held and puts its
+  // failure on the line, which offers Retry; no read that answers takes it off by itself.
   // Answers what the read found of the request: "open" while it is queued or running,
   // which stores no opinion before it ends, "ended" otherwise, and null when the read did
   // not answer.
@@ -253,11 +253,11 @@ export function ProposalsPanel() {
         if (signal.aborted) return null;
         land(opinionsByProposal(r));
         const row = r.opinions?.request ?? null;
-        if (leads) setRequest({ row, unread: false });
+        if (leads) setRequest((held) => ({ ...held, row }));
         return row?.state === "queued" || row?.state === "running" ? "open" : "ended";
       })
-      .catch(() => {
-        if (!signal.aborted) setRequest((held) => ({ ...held, unread: true }));
+      .catch((failure: unknown) => {
+        if (!signal.aborted) setRequest((held) => ({ ...held, failure }));
         return null;
       });
   };
@@ -301,7 +301,8 @@ export function ProposalsPanel() {
   // The opinions of the first rows listed, in the one read an open request is polled
   // with. Once that read finds no request queued or running, the rows after it are read
   // too, so a request's opinions reach the rows Load more added. After a read that failed
-  // they are read under an open request as well: Retry reads every row listed. A first
+  // they are read under an open request as well: Retry and the next tick read every row
+  // listed, and the failure comes off the line once all of those reads answered. A first
   // page with no row, and a role that reads none, hold no line and no request.
   useAbortableEffect(
     (signal) => {
@@ -310,11 +311,18 @@ export function ProposalsPanel() {
         return void setOpinions(new Map());
       }
       const all = rows ?? firstPage;
-      const again = request.unread;
-      void readOpinions(all.slice(0, OPINION_IDS_MAX), signal, true).then((found) => {
+      // As of this run, and no dependency: a failure must not start a read by itself.
+      const again = request.failure != null;
+      void readOpinions(all.slice(0, OPINION_IDS_MAX), signal, true).then(async (found) => {
         if (found === null || (found === "open" && !again)) return;
+        const later: ReturnType<typeof readOpinions>[] = [];
         for (let at = OPINION_IDS_MAX; at < all.length; at += OPINION_IDS_MAX)
-          void readOpinions(all.slice(at, at + OPINION_IDS_MAX), signal, false);
+          later.push(readOpinions(all.slice(at, at + OPINION_IDS_MAX), signal, false));
+        // Every row listed when this run began answered: the failure comes off the line. A
+        // run that began with none leaves the line alone, so it hides no failure of a read
+        // made beside it.
+        if (again && (await Promise.all(later)).every((read) => read !== null) && !signal.aborted)
+          setRequest((held) => ({ ...held, failure: null }));
       });
     },
     [firstPage, readsOpinions, opinionsRead],
@@ -713,8 +721,14 @@ export function ProposalsPanel() {
           </ListToolbar>
           <ProposalOpinionsState
             request={request.row}
-            unread={request.unread}
+            // A list that could not be read says so below, with the one Retry on the tab.
+            failure={error ? null : request.failure}
             onPoll={() => setOpinionsRead((n) => n + 1)}
+            // Retry leaves when the reads answer: the panel takes the focus it held.
+            onRetry={() => {
+              panel.current?.focus({ preventScroll: true });
+              setOpinionsRead((n) => n + 1);
+            }}
           />
           {error ? (
             <ListState kind="error" things="proposals" error={error} onRetry={() => setReload((n) => n + 1)} />

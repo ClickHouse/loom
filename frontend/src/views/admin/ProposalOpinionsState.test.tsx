@@ -1,7 +1,9 @@
 import { act, cleanup, render, screen } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../lib/errors";
 import type { CuratorRequest } from "../../api/curator";
+import { errorLine } from "../../lib/errorWords";
 import { timeOfDay } from "../../lib/format";
 import { axeViolations } from "../../test/axe";
 import { ENDED_SHOWN_MS, POLL_MS, ProposalOpinionsState, QUEUED_AGE_MS } from "./ProposalOpinionsState";
@@ -28,12 +30,19 @@ const request = (over: Partial<CuratorRequest> = {}): CuratorRequest => ({
 
 const ASK_AGAIN = "Ask again; if it happens again, an administrator of the deployment checks the curator worker.";
 
-function show(row: CuratorRequest | null, unread = false) {
+/** What a read of the opinions failed with, and the line's words for it. */
+const FAILURE = new Error("no answer");
+const WHY = "Couldn't load the model's opinions: no answer";
+
+function show(row: CuratorRequest | null, failure: unknown = null) {
   const onPoll = vi.fn();
-  const view = render(<ProposalOpinionsState request={row} unread={unread} onPoll={onPoll} />);
-  const redraw = (next: CuratorRequest | null, failed = false) =>
-    view.rerender(<ProposalOpinionsState request={next} unread={failed} onPoll={onPoll} />);
-  return { onPoll, redraw, line: () => screen.getByRole("status") };
+  const onRetry = vi.fn();
+  const draw = (request: CuratorRequest | null, failed: unknown) => (
+    <ProposalOpinionsState request={request} failure={failed} onPoll={onPoll} onRetry={onRetry} />
+  );
+  const view = render(draw(row, failure));
+  const redraw = (next: CuratorRequest | null, failed: unknown = null) => view.rerender(draw(next, failed));
+  return { onPoll, onRetry, redraw, line: () => screen.getByRole("status") };
 }
 
 function hide(hidden: boolean) {
@@ -94,12 +103,27 @@ describe("The state of a request for opinions", () => {
 
   it("a failed read keeps the last line and offers Retry", async () => {
     // Fails when a read that failed blanks the line, or leaves no way to read again.
-    const { line, redraw, onPoll } = show(request({ state: "running" }));
+    const { line, redraw, onPoll, onRetry } = show(request({ state: "running" }));
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    redraw(request({ state: "running" }), true);
-    expect(line().textContent).toBe("The model is reading 3 proposals. A read of the model's opinions failed.");
+    redraw(request({ state: "running" }), FAILURE);
+    expect(line().textContent).toBe(`The model is reading 3 proposals. ${WHY}`);
+    // Retry is the panel's to answer, which moves the focus; a tick is not.
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(onPoll).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onPoll).not.toHaveBeenCalled();
+  });
+
+  it("a failed read says why, in the server's words", () => {
+    // Fails when the line says only that a read failed: the reason and whether to try
+    // again are the server's to give.
+    const refused = new ApiError({
+      status: 503,
+      code: "BACKEND_UNAVAILABLE",
+      message: "the curator's report is not available",
+    });
+    const { line } = show(null, refused);
+    expect(line().textContent).toBe(`Couldn't load the model's opinions: ${errorLine(refused, { read: true })}`);
+    expect(line()).toHaveTextContent("the curator's report is not available");
   });
 
   it.each<[string, CuratorRequest | null]>([
@@ -109,10 +133,10 @@ describe("The state of a request for opinions", () => {
   ])("a failed read with %s says so, names no request and offers Retry", async (_what, row) => {
     // Fails when a read that failed with no request line to keep leaves the tab silent,
     // or when the failure is worded as a request's.
-    const { line, redraw, onPoll } = show(row, true);
-    expect(line().textContent).toBe("A read of the model's opinions failed.");
+    const { line, redraw, onRetry } = show(row, FAILURE);
+    expect(line().textContent).toBe(WHY);
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(onPoll).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledTimes(1);
     expect(await axeViolations(document.body)).toEqual([]);
     // The read that answers takes the line and the button away.
     redraw(row);
@@ -192,7 +216,7 @@ describe("The state of a request for opinions", () => {
   it("the line has no accessibility violation", async () => {
     const { redraw } = show(request());
     expect(await axeViolations(document.body)).toEqual([]);
-    redraw(request({ state: "running" }), true);
+    redraw(request({ state: "running" }), FAILURE);
     expect(await axeViolations(document.body)).toEqual([]);
   });
 });
