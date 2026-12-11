@@ -1433,6 +1433,35 @@ def test_a_disabled_clickhouse_loom_is_told_to_enable(
     assert "Connected:" not in result.stdout
 
 
+def test_a_clickhouse_loom_that_failed_to_load_is_told_to_reinstall(
+    install, installer_env: dict[str, str]
+) -> None:
+    run, _ = install
+    _start_stubs(installer_env)
+    listing = _OLD_PLUGIN.replace("loom@loom", "clickhouse-loom@loom").format(
+        status="✘ failed to load\\n    Error: Plugin clickhouse-loom not found in marketplace loom"
+    )
+    _agent_cli(installer_env, "claude", listing)
+    result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code", LOOM_PORT="7777")
+    assert result.returncode == 0, result.stderr
+    assert "claude plugin enable" not in result.stdout
+    assert "claude plugin uninstall clickhouse-loom@loom && claude plugin install" in result.stdout
+
+
+def test_an_installed_clickhouse_loom_names_a_failed_loom_at_loom(
+    install, installer_env: dict[str, str]
+) -> None:
+    run, _ = install
+    _start_stubs(installer_env)
+    new = "  ❯ clickhouse-loom@loom\\n    Version: 1.2.237\\n    Scope: user\\n    Status: ✔ enabled\\n\\n"
+    old = _OLD_PLUGIN.format(status="✘ failed to load").removeprefix("Installed plugins:\\n\\n")
+    _agent_cli(installer_env, "claude", "Installed plugins:\\n\\n" + new + old)
+    result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code", LOOM_PORT="7777")
+    assert result.returncode == 0, result.stderr
+    assert "the Loom plugin is installed already" in result.stdout
+    assert "`claude plugin uninstall loom@loom` removes it" in result.stdout
+
+
 def test_both_claude_plugins_listed_name_the_old_one(
     install, installer_env: dict[str, str]
 ) -> None:

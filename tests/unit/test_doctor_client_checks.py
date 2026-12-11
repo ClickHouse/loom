@@ -422,6 +422,9 @@ def test_a_loom_at_loom_install_is_told_to_reinstall(tmp_path: Path, ids: list[s
         assert "`claude plugin enable clickhouse-loom@loom`" in _detail(
             off, "client:claude-code:plugin"
         )
+        # the MCP check does not contradict it with "not installed"
+        assert "not installed" not in _detail(off, "client:claude-code:mcp")
+        assert "is disabled" in _detail(off, "client:claude-code:mcp")
     (tmp_path / ".claude" / "settings.json").unlink()
     record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
     assert (

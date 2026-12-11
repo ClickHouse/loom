@@ -705,17 +705,25 @@ main() {
     [ "$major" -ge 18 ]
   }
 
-  # Whether `claude plugin list` (saved in claude.plugins) shows plugin $1
-  # loaded: the Status line under its name, read before the next plugin's
-  # name, says enabled (not disabled or failed to load). One id is listed once
-  # per scope; any enabled block counts, and one with no Status line does too.
-  claude_plugin_on() {
-    awk -v id="$1" '
-      $NF == id { if (cur) on = 1; cur = 1; next }
-      cur && /Status:/ { if ($0 ~ /enabled/) on = 1; cur = 0; next }
-      cur && /@/ && !/:/ { on = 1; cur = 0 }
-      END { if (cur) on = 1; exit !on }
+  # Whether `claude plugin list` (saved in claude.plugins) lists plugin $1
+  # with a Status of $2: `enabled`, `disabled` or `failed to load`, read under
+  # its name before the next plugin's name. One id is listed once per scope, and
+  # any block counts. A block with no Status line counts as enabled.
+  claude_plugin_is() {
+    awk -v id="$1" -v want="$2" '
+      $NF == id { if (cur && want == "enabled") on = 1; cur = 1; next }
+      cur && /Status:/ { if (index($0, want)) on = 1; cur = 0; next }
+      cur && /@/ && !/:/ { if (want == "enabled") on = 1; cur = 0 }
+      END { if (cur && want == "enabled") on = 1; exit !on }
     ' "$tmp_dir/claude.plugins"
+  }
+
+  # A listed loom@loom past the branch that keeps a loaded one loads nothing:
+  # disabled, or failed to load once the marketplace no longer lists it.
+  old_plugin_hint() {
+    if grep -Eq '(^|[[:space:]])loom@loom$' "$tmp_dir/claude.plugins"; then
+      printf 'Claude Code: loom@loom, the old plugin, loads nothing; `claude plugin uninstall loom@loom` removes it\n'
+    fi
   }
 
   # Agents on this machine, connected the way the README does it, with no token:
@@ -743,17 +751,21 @@ main() {
       # Claude Code's config starts nothing.
       if ! bounded 60 claude plugin list >"$tmp_dir/claude.plugins"; then
         printf 'Claude Code: could not list its plugins (above), so it is left as it is\n'
-      elif claude_plugin_on loom@loom; then
+      elif claude_plugin_is loom@loom enabled; then
         # Checked first: beside clickhouse-loom@loom, this one loads too. One
         # disabled or failed to load loads nothing and is left to the branches below.
         printf 'Claude Code: loom@loom is installed already and is left as it is; beside clickhouse-loom@loom, both load. To use this server (its options do not carry over): claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_endpoint"
         kept=1
       elif grep -Eq '(^|[[:space:]])clickhouse-loom@loom$' "$tmp_dir/claude.plugins"; then
-        if claude_plugin_on clickhouse-loom@loom; then
+        if claude_plugin_is clickhouse-loom@loom enabled; then
           printf 'Claude Code: the Loom plugin is installed already; `claude mcp list` shows the server it uses, and `claude plugin install clickhouse-loom@loom --config "server_url=%s"` points it here\n' "$claude_endpoint"
-        else
+        elif claude_plugin_is clickhouse-loom@loom disabled; then
           printf 'Claude Code: the Loom plugin is installed but disabled, so it loads nothing; `claude plugin enable clickhouse-loom@loom` turns it on, and `claude plugin install clickhouse-loom@loom --config "server_url=%s"` points it here\n' "$claude_endpoint"
+        else
+          # Failed to load: enabling does not repair it, a reinstall does.
+          printf 'Claude Code: the Loom plugin is installed but failed to load (`claude plugin list` says why); to reinstall it for this server: claude plugin marketplace update loom && claude plugin uninstall clickhouse-loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_endpoint"
         fi
+        old_plugin_hint
         kept=1
       elif grep -q '"loom"[[:space:]]*:' "$claude_config" 2>/dev/null; then
         printf 'Claude Code: a loom MCP server is set up already, for every project or for one (%s), and is left as it is; to use the plugin instead: claude mcp remove loom, then claude plugin marketplace add ClickHouse/loom; claude plugin marketplace update loom; claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_config" "$claude_endpoint"
@@ -772,11 +784,7 @@ main() {
         if bounded 60 claude plugin install clickhouse-loom@loom --config "server_url=$claude_endpoint" >/dev/null; then
           printf 'Claude Code: connected to %s (the plugin'"'"'s other settings are optional)\n' "$server_url"
           agents="$agents, Claude Code"
-          # An old install the branches above passed loads nothing: disabled, or
-          # failed to load once the marketplace no longer lists it.
-          if grep -Eq '(^|[[:space:]])loom@loom$' "$tmp_dir/claude.plugins"; then
-            printf 'Claude Code: loom@loom, the old plugin, loads nothing; `claude plugin uninstall loom@loom` removes it\n'
-          fi
+          old_plugin_hint
         else
           printf 'Claude Code: could not install the plugin (above); to try again: claude plugin marketplace add ClickHouse/loom; claude plugin marketplace update loom; claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_endpoint"
         fi
