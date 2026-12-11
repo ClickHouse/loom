@@ -13636,6 +13636,44 @@ fn code_repo_set_source() {
     );
 }
 #[test]
+fn code_repo_set_documents() {
+    let value: clickhouse_loom::CodeRepoSetDocumentsInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"enabled\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeRepoSetDocumentsOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"enabled\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["paths"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_documents:paths"
+    );
+    assert_eq!(
+        encoded["link_template"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_documents:link_template"
+    );
+    assert_eq!(
+        encoded["previous_enabled"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.repo.set_documents:previous_enabled"
+    );
+    assert_eq!(
+        encoded["previous_paths"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_documents:previous_paths"
+    );
+    assert_eq!(
+        encoded["previous_link_template"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_documents:previous_link_template"
+    );
+}
+#[test]
 fn code_index_errors() {
     let value: clickhouse_loom::CodeIndexErrorsInput = serde_json::from_str("{}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();

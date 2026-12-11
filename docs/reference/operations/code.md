@@ -1393,6 +1393,31 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | `directory_updated` | `bool` | True when the namespace's directory row got the new access too, a branch added from the page with no row yet getting its first one; False for an operator entry with no directory row. |
 | `effective_within_s` | `int` | every process re-reads the access row within this many seconds |
 
+## `code.repo.set_documents`
+
+A maintainer turns a repository's Markdown files into documents, or off again.
+
+`POST /v1/code.repo.set_documents` · MCP `loom_code_repo_set_documents` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `enabled` | `bool` | required | True keeps one document for each selected Markdown file; false retires the documents the pass wrote. |
+| `paths` | `list[str]` | *(computed)* | Globs relative to the repository root, at most 20; [] (the default) selects every file whose name ends in `.md`. |
+| `link_template` | `str` | `''` | The template of each document's link to the code host, an https URL with `{branch}`, `{path}` and `{commit}` (the commit the file was read at), such as `https://github.com/owner/name/blob/{commit}/{path}`. '' writes no link. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `enabled` | `bool` | The option as written. |
+| `paths` | `list[str]` | The globs as stored. |
+| `link_template` | `str` | The link template as stored; '' for none. |
+| `previous_enabled` | `bool` | The option before this call; the defaults when it was never set. |
+| `previous_paths` | `list[str]` | The globs before this call; the default when the option was never set. |
+| `previous_link_template` | `str` | The link template before this call; '' when the option was never set. |
+
 ## `code.repo.set_source`
 
 A maintainer sets the trackers this repository reads (records of issues, PRs, tests and incidents registered with `tracker.source.add`), in order.
