@@ -493,7 +493,9 @@ async def test_the_sweep_deletes_every_expired_key_with_point_deletes(store: Any
             done = await claims.sweep_keys(
                 _OwnTable(ch, f"loom.{name}"), stop_at=time.monotonic() + 450
             )
-        assert (done.seen, done.deleted, done.voided, done.short) == (1201, 3, 0, False)
+        assert done == claims.Swept(
+            expired_seen=1201, batches_deleted=3, batches_voided=0, reads=1, stopped_short=0
+        )
         rows = await ch.query_all(f"SELECT claim_key FROM loom.{name} ORDER BY claim_key")
         assert [r["claim_key"] for r in rows] == ["new:0", "new:1", "new:2"]
         log = await _sweep_statements(ch, name, tag)
@@ -509,7 +511,7 @@ async def test_the_sweep_rounds_reach_every_expired_key_on_keeper(
 ) -> None:
     from server.core.ch import get_client, query_tag
 
-    monkeypatch.setattr(claims, "_SWEEP_ROUND", 600)
+    monkeypatch.setattr(claims, "_KEYS_PER_ROUND", 600)
     ch, name = get_client(), f"signin_rounds_{uuid.uuid4().hex[:12]}"
     await _sweep_table(ch, name, expired=1201, fresh=3)
     tag = f"test.signin_sweep.{name}"
@@ -518,7 +520,9 @@ async def test_the_sweep_rounds_reach_every_expired_key_on_keeper(
             done = await claims.sweep_keys(
                 _OwnTable(ch, f"loom.{name}"), stop_at=time.monotonic() + 450
             )
-        assert (done.seen, done.deleted, done.reads, done.short) == (1201, 5, 3, False)
+        assert done == claims.Swept(
+            expired_seen=1201, batches_deleted=5, batches_voided=0, reads=3, stopped_short=0
+        )
         row = await ch.query_one(
             f"SELECT count() AS n FROM loom.{name} WHERE expires_at < toUInt32(now())"
         )
@@ -557,7 +561,7 @@ async def test_a_key_renewed_after_the_sweep_read_it_stays(store: Any) -> None:
     own = _RenewsAfterRead(ch, f"loom.{name}")
     try:
         done = await claims.sweep_keys(own, stop_at=time.monotonic() + 450)
-        assert (done.seen, done.voided) == (1201, 0)
+        assert (done.expired_seen, done.batches_voided) == (1201, 0)
         rows = await ch.query_all(f"SELECT claim_key, value FROM loom.{name}")
         assert [(r["claim_key"], r["value"]) for r in rows] == [(own.renewed, "renewed")]
     finally:

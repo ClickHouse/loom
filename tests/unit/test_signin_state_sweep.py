@@ -109,20 +109,22 @@ async def test_a_pass_reads_the_expired_keys_once_and_deletes_them_500_to_a_stri
         assert "claim_key IN {keys:Array(String)}" in sql
         assert "expires_at < toUInt32(now())" in sql
         assert "keeper_map_strict_mode = 1" in sql
-    assert (done.seen, done.deleted, done.voided, done.reads, done.short) == (1200, 3, 0, 1, False)
+    assert done == claims.Swept(
+        expired_seen=1200, batches_deleted=3, batches_voided=0, reads=1, stopped_short=0
+    )
 
 
 async def test_with_no_expired_key_a_pass_sends_only_its_read(clock: ManualClock) -> None:
     ch = _Client(clock, [[]])
     done = await claims.sweep_keys(ch, stop_at=450)
     assert len(ch.selects) == 1 and ch.deletes == []
-    assert (done.seen, done.short) == (0, False)
+    assert (done.expired_seen, done.stopped_short) == (0, 0)
 
 
 async def test_the_read_runs_under_the_time_left_to_the_stop_capped_at_the_ddl_bound(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(claims, "_SWEEP_ROUND", 600)
+    monkeypatch.setattr(claims, "_KEYS_PER_ROUND", 600)
     monkeypatch.setattr(settings, "ch_timeout_ddl_s", 300.0)
     ch = _Client(clock, [_keys(600), _keys(10, "b")])
     await claims.sweep_keys(ch, stop_at=450)
@@ -144,7 +146,7 @@ async def test_a_read_cut_by_its_deadline_before_the_stop_raises(clock: ManualCl
 async def test_a_read_cut_at_the_stop_ends_the_pass_with_the_batches_that_landed(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(claims, "_SWEEP_ROUND", 600)
+    monkeypatch.setattr(claims, "_KEYS_PER_ROUND", 600)
 
     # The second read's scope is the time left to the stop: it runs out there.
     def run_out(n: int) -> None:
@@ -154,18 +156,29 @@ async def test_a_read_cut_at_the_stop_ends_the_pass_with_the_batches_that_landed
     ch = _Client(clock, [_keys(600), BackendTimeoutError("cut")], on_read=run_out)
     done = await claims.sweep_keys(ch, stop_at=450)
     assert len(ch.selects) == 2 and len(ch.deletes) == 2
-    assert (done.seen, done.deleted, done.short) == (600, 2, True)
+    assert (done.expired_seen, done.batches_deleted, done.stopped_short) == (600, 2, 1)
 
 
 @pytest.mark.parametrize("race", [BAD_VERSION, NO_NODE])
 async def test_a_key_changed_under_a_batch_voids_only_that_batch(
-    clock: ManualClock, race: str, caplog: pytest.LogCaptureFixture
+    clock: ManualClock, race: str
 ) -> None:
     ch = _Client(clock, [_keys(1200)], fail=_once(2, race))
     done = await claims.sweep_keys(ch, stop_at=450)
     assert [len(b) for b in _batches(ch)] == [500, 500, 200]
-    assert (done.seen, done.deleted, done.voided, done.short) == (1200, 2, 1, True)
+    assert (done.batches_deleted, done.batches_voided, done.stopped_short) == (2, 1, 1)
     assert clock.sleeps == []
+
+
+async def test_a_voided_batch_a_later_round_deletes_does_not_stop_the_pass_short(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(claims, "_KEYS_PER_ROUND", 1000)
+    first = _keys(1000)
+    ch = _Client(clock, [first, first[500:]], fail=_once(2, BAD_VERSION))
+    done = await claims.sweep_keys(ch, stop_at=450)
+    assert len(ch.selects) == 2 and _batches(ch)[-1] == first[500:]
+    assert (done.batches_deleted, done.batches_voided, done.stopped_short) == (2, 1, 0)
 
 
 @pytest.mark.parametrize("error", [SESSION_EXPIRED, CONNECTION_LOSS, NO_ZOOKEEPER])
@@ -177,7 +190,7 @@ async def test_a_transient_failure_of_a_batch_is_sent_again_and_lands(
     batches = _batches(ch)
     assert [len(b) for b in batches] == [500, 500, 500, 200] and batches[1] == batches[2]
     assert clock.sleeps == [1.0]
-    assert (done.seen, done.deleted, done.voided, done.short) == (1200, 3, 0, False)
+    assert (done.batches_deleted, done.batches_voided, done.stopped_short) == (3, 0, 0)
 
 
 async def test_a_transient_failure_of_a_read_is_sent_again_within_the_read_budget(
@@ -187,7 +200,7 @@ async def test_a_transient_failure_of_a_read_is_sent_again_within_the_read_budge
     done = await claims.sweep_keys(ch, stop_at=450)
     assert len(ch.selects) == 2 and len(ch.deletes) == 1
     assert clock.sleeps == [1.0]
-    assert (done.seen, done.reads, done.short) == (3, 2, False)
+    assert (done.expired_seen, done.reads, done.stopped_short) == (3, 2, 0)
 
 
 async def test_reads_that_keep_failing_raise_at_the_budget_of_five(clock: ManualClock) -> None:
@@ -195,8 +208,21 @@ async def test_reads_that_keep_failing_raise_at_the_budget_of_five(clock: Manual
     ch = _Client(clock, [DatabaseError(SESSION_EXPIRED)] * 20)
     with pytest.raises(DatabaseError, match="Session expired"):
         await claims.sweep_keys(ch, stop_at=450)
-    assert len(ch.selects) == claims._SWEEP_ROUNDS == 5
+    assert len(ch.selects) == claims._READS_PER_PASS == 5
     assert ch.deletes == [] and clock.sleeps == [1.0] * 4
+
+
+async def test_a_transient_failure_of_the_last_read_ends_a_pass_that_deleted_keys(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(claims, "_KEYS_PER_ROUND", 600)
+    reads: list[list[str] | BaseException] = [_keys(600, f"r{i}") for i in range(4)]
+    ch = _Client(clock, [*reads, DatabaseError(SESSION_EXPIRED)])
+    done = await claims.sweep_keys(ch, stop_at=10_000)
+    assert len(ch.selects) == 5 and len(ch.deletes) == 8 and clock.sleeps == []
+    assert done == claims.Swept(
+        expired_seen=2400, batches_deleted=8, batches_voided=0, reads=5, stopped_short=1
+    )
 
 
 async def test_a_transient_failure_that_persists_raises_once_the_stop_is_near(
@@ -228,27 +254,29 @@ async def test_a_full_round_starts_another_and_a_short_one_ends_the_pass(
     ch = _Client(clock, [_keys(100_000), _keys(7, "b"), _keys(5, "c")])
     done = await claims.sweep_keys(ch, stop_at=10_000)
     assert len(ch.selects) == 2 and len(ch.deletes) == 201
-    assert (done.seen, done.short) == (100_007, False)
+    assert (done.expired_seen, done.stopped_short) == (100_007, 0)
 
 
 async def test_a_full_round_whose_every_batch_was_voided_ends_the_pass(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(claims, "_SWEEP_ROUND", 1000)
+    monkeypatch.setattr(claims, "_KEYS_PER_ROUND", 1000)
     ch = _Client(clock, [_keys(1000), _keys(1000), _keys(1000)], fail=lambda n: BAD_VERSION)
     done = await claims.sweep_keys(ch, stop_at=450)
     assert len(ch.selects) == 1 and len(ch.deletes) == 2
-    assert (done.deleted, done.voided, done.short) == (0, 2, True)
+    assert (done.batches_deleted, done.batches_voided, done.stopped_short) == (0, 2, 1)
 
 
 async def test_a_pass_reads_the_table_at_most_five_times(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(claims, "_SWEEP_ROUND", 600)
+    monkeypatch.setattr(claims, "_KEYS_PER_ROUND", 600)
     ch = _Client(clock, [_keys(600, f"r{i}") for i in range(7)])
     done = await claims.sweep_keys(ch, stop_at=10_000)
     assert len(ch.selects) == 5 and len(ch.deletes) == 10
-    assert (done.seen, done.voided, done.reads, done.short) == (3000, 0, 5, True)
+    assert done == claims.Swept(
+        expired_seen=3000, batches_deleted=10, batches_voided=0, reads=5, stopped_short=1
+    )
 
 
 async def test_the_stop_ends_the_pass_before_a_batch(clock: ManualClock) -> None:
@@ -256,27 +284,27 @@ async def test_the_stop_ends_the_pass_before_a_batch(clock: ManualClock) -> None
     done = await claims.sweep_keys(ch, stop_at=1.5)
     # The checks before the batches read 0, 1 and 2 s.
     assert [len(b) for b in _batches(ch)] == [500, 500]
-    assert (done.seen, done.deleted, done.short) == (1200, 2, True)
+    assert (done.expired_seen, done.batches_deleted, done.stopped_short) == (1200, 2, 1)
 
 
 async def test_the_stop_ends_the_pass_before_a_round(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(claims, "_SWEEP_ROUND", 600)
+    monkeypatch.setattr(claims, "_KEYS_PER_ROUND", 600)
     ch = _Client(clock, [_keys(600), _keys(10, "b")])
     done = await claims.sweep_keys(ch, stop_at=1.5)
-    assert len(ch.selects) == 1 and len(ch.deletes) == 2 and done.short
+    assert len(ch.selects) == 1 and len(ch.deletes) == 2 and done.stopped_short == 1
     clock.t = 0
     ch = _Client(clock, [_keys(600), _keys(10, "b")])
     done = await claims.sweep_keys(ch, stop_at=100)
-    assert len(ch.selects) == 2 and len(ch.deletes) == 3 and not done.short
+    assert len(ch.selects) == 2 and len(ch.deletes) == 3 and done.stopped_short == 0
 
 
 async def test_with_the_stop_already_past_a_pass_sends_nothing(clock: ManualClock) -> None:
     ch = _Client(clock, [_keys(10)])
     done = await claims.sweep_keys(ch, stop_at=0)
     assert ch.selects == [] and ch.deletes == []
-    assert (done.seen, done.voided, done.reads) == (0, 0, 0)
+    assert done == claims.Swept(stopped_short=1)
 
 
 async def test_a_stopped_pass_sends_no_further_statement(clock: ManualClock) -> None:
@@ -305,7 +333,7 @@ async def test_a_stop_during_a_retry_sends_no_resend(clock: ManualClock) -> None
 async def test_a_stop_after_a_full_round_sends_no_second_read(
     clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(claims, "_SWEEP_ROUND", 600)
+    monkeypatch.setattr(claims, "_KEYS_PER_ROUND", 600)
     with pass_context.ensure_pass("oauth_signin_state_sweep") as ctx:
 
         def stop_on_last(n: int) -> None:
@@ -375,4 +403,8 @@ async def test_the_worker_pass_stops_at_half_its_deadline_and_records_its_counts
         "reads": 1,
         "stopped_short": 1,
     }
-    assert "1 batch" in caplog.text and "next pass" in caplog.text
+    lines = [r.getMessage() for r in caplog.records if r.name == claims.log.name]
+    assert lines == [
+        "oauth claims: sweep pass expired_seen=1200 batches_deleted=2 batches_voided=1 "
+        "reads=1 stopped_short=1"
+    ]

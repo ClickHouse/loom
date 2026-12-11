@@ -1084,10 +1084,10 @@ async def test_the_sign_in_state_sweep_deletes_expired_keys_on_the_embedded_keep
             f"{now - 60} FROM numbers(600)"
         )
         await client.execute(f"INSERT INTO loom.signin_sweep VALUES ('new:0', 'y', {now + 600})")
-        done = await claims.sweep_keys(
-            _OwnTable(chdb.sync_client()), stop_at=time.monotonic() + 450
+        done = await claims.sweep_keys(_OwnTable(client.client), stop_at=time.monotonic() + 450)
+        assert done == claims.Swept(
+            expired_seen=600, batches_deleted=2, batches_voided=0, reads=1, stopped_short=0
         )
-        assert (done.seen, done.deleted, done.voided, done.short) == (600, 2, 0, False)
         rows = await client.query_all("SELECT claim_key FROM loom.signin_sweep")
         assert [r["claim_key"] for r in rows] == ["new:0"]
     finally:

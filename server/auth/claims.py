@@ -26,7 +26,7 @@ import contextlib
 import logging
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from server.core import shielded
@@ -42,10 +42,9 @@ UNDO_S = 5  # an undo Keeper does not finish by then is left to the key's expiry
 # timed out has put its credential back or another has called it abandoned.
 _BOUNDED = "max_execution_time = 5"
 _KEYS_PER_STATEMENT = 500  # not a setting: bounds one statement's parameters and one Keeper multi
-# Expired keys one round of the sweep reads; each read lists the whole table in Keeper.
-_SWEEP_ROUND = 100_000  # not a setting: bounds the keys one round holds in the worker's memory
-# Reads one sweep sends, a re-sent one included.
-_SWEEP_ROUNDS = 5  # not a setting: bounds the full lists of the table one pass sends Keeper
+_KEYS_PER_ROUND = 100_000  # not a setting: bounds the keys one round holds in the worker's memory
+# Each read lists the whole table in Keeper; a re-sent read counts.
+_READS_PER_PASS = 5  # not a setting: bounds the full lists of the table one pass sends Keeper
 _RETRY_WAIT_S = 1.0  # not a setting: the pass's stop bounds the retries, not the wait
 # The clock the sweep's stop reads and its wait between retries (seams for the tests).
 _clock = time.monotonic
@@ -226,11 +225,17 @@ async def _drop(ch: Any, key: str, value: str) -> None:
 
 @dataclass
 class Swept:
-    seen: int = 0  # expired keys the reads returned
-    deleted: int = 0  # batches that landed
-    voided: int = 0  # batches a key changed under: their keys wait for the next pass
+    """One sweep pass's counts, as the worker's status row shows them."""
+
+    expired_seen: int = 0  # keys the reads returned; a voided batch's keys again if re-read
+    batches_deleted: int = 0  # batches that landed
+    batches_voided: int = 0  # batches a key changed under: left for a later round or pass
     reads: int = 0  # reads sent, a re-sent one included
-    short: bool = True  # the pass may have left expired keys: the stop, the cap or a void
+    stopped_short: int = 0  # 1 when the pass may have left expired keys
+
+    def short(self) -> Swept:
+        self.stopped_short = 1
+        return self
 
 
 async def sweep() -> None:
@@ -243,33 +248,22 @@ async def sweep() -> None:
     stop_at = _clock() + pass_deadline_seconds("oauth_signin_state_sweep") / 2
     with record_pass("oauth_signin_state_sweep") as rec:
         done = await sweep_keys(get_client(), stop_at=stop_at)
-        rec.outcome = {
-            "expired_seen": done.seen,
-            "batches_deleted": done.deleted,
-            "batches_voided": done.voided,
-            "reads": done.reads,
-            "stopped_short": int(done.short),
-        }
+        rec.outcome = asdict(done)
         pass_context.public_counts(**rec.outcome)
-    if done.voided:
-        log.info(
-            "oauth claims: a key changed under %d batch(es) of the sweep; "
-            "their keys wait for the next pass",
-            done.voided,
-        )
-    if done.short:
-        log.info("oauth claims: the sweep left expired keys for the next pass: %s", done)
+    if done.stopped_short or done.batches_voided:
+        counts = " ".join(f"{k}={v}" for k, v in rec.outcome.items())
+        log.info("oauth claims: sweep pass %s", counts)
 
 
 async def sweep_keys(ch: Any, *, stop_at: float) -> Swept:
-    """Delete expired keys in rounds of up to `_SWEEP_ROUND`, `_KEYS_PER_STATEMENT` to a
+    """Delete expired keys in rounds of up to `_KEYS_PER_ROUND`, `_KEYS_PER_STATEMENT` to a
     strict statement, until a round comes back short or has no batch that landed, the
-    pass has sent `_SWEEP_ROUNDS` reads, or `stop_at` (monotonic) passes."""
+    pass has sent `_READS_PER_PASS` reads, or `stop_at` (monotonic) passes."""
     from server.core.ch import statement_timeout
     from server.settings import settings
 
     done = Swept()
-    while done.reads < _SWEEP_ROUNDS and _going(stop_at):
+    while done.reads < _READS_PER_PASS and _going(stop_at):
         done.reads += 1
         # The ddl class's deadline that a single ALTER of the whole table had, not the
         # read class's: a table of live keys is read whole before LIMIT fills.
@@ -280,29 +274,33 @@ async def sweep_keys(ch: Any, *, stop_at: float) -> Swept:
                 rows = await ch.query_all(
                     "SELECT claim_key FROM loom.oauth_signin_state "
                     "WHERE expires_at < toUInt32(now()) LIMIT {n:UInt32}",
-                    {"n": _SWEEP_ROUND},
+                    {"n": _KEYS_PER_ROUND},
                 )
         except Exception as e:  # a read that clears by itself is sent again, within the budget
             if _clock() >= stop_at and (isinstance(e, BackendTimeoutError) or error_code(e) == 159):
-                return done  # its deadline was the stop
-            if done.reads >= _SWEEP_ROUNDS or not _may_retry(e, stop_at):
-                raise
-            await _wait()
-            continue
+                return done.short()  # its deadline was the stop
+            if done.reads < _READS_PER_PASS and _may_retry(e, stop_at):
+                await _wait()
+                continue
+            if done.reads == _READS_PER_PASS and done.batches_deleted and _transient(e):
+                return done.short()  # the read budget is spent: what landed stands
+            raise
         keys = [str(r["claim_key"]) for r in rows]
-        done.seen += len(keys)
-        before = done.deleted
+        done.expired_seen += len(keys)
+        deleted, voided = done.batches_deleted, done.batches_voided
         for i in range(0, len(keys), _KEYS_PER_STATEMENT):
             if not _going(stop_at):
-                return done
+                return done.short()
             if await _delete_expired(ch, keys[i : i + _KEYS_PER_STATEMENT], stop_at):
-                done.deleted += 1
+                done.batches_deleted += 1
             else:
-                done.voided += 1
-        if len(keys) < _SWEEP_ROUND or done.deleted == before:
-            done.short = done.voided > 0
+                done.batches_voided += 1
+        if len(keys) < _KEYS_PER_ROUND or done.batches_deleted == deleted:
+            # Short only if this round left keys: an earlier round's voided keys were
+            # read again here.
+            done.stopped_short = int(done.batches_voided > voided)
             return done
-    return done
+    return done.short()  # the stop, or the read budget with the last round full
 
 
 async def _delete_expired(ch: Any, keys: list[str], stop_at: float) -> bool:
@@ -334,11 +332,14 @@ def _going(stop_at: float) -> bool:
     return _clock() < stop_at
 
 
+def _transient(e: BaseException) -> bool:
+    """A failure that clears by itself: Keeper lost or expired, no answer, too many queries."""
+    return is_connection_failure(e) or is_passing_state(e)
+
+
 def _may_retry(e: BaseException, stop_at: float) -> bool:
-    """A failure that clears by itself (Keeper lost or expired, no answer, too many
-    queries), with time for a wait before the stop."""
-    transient = is_connection_failure(e) or is_passing_state(e)
-    return transient and _clock() + _RETRY_WAIT_S < stop_at
+    """A transient failure with time for a wait before the stop."""
+    return _transient(e) and _clock() + _RETRY_WAIT_S < stop_at
 
 
 async def _wait() -> None:

@@ -999,10 +999,10 @@ Past 1,000,000, half the limit:
 At the limit, a sign-in or a machine token request that needs a new key answers 503 until
 the sweep drops expired keys. A signed-in session keeps refreshing, since a refresh
 changes its session's key in place. The sweep deletes expired keys 500 to a statement, up
-to 500,000 a pass, and a key changed meanwhile delays only its batch to the next pass.
-`/v1/admin/workers.status` shows the newest pass's counts for `oauth_signin_state_sweep`:
-`stopped_short` of 1 on pass after pass means the sweep is falling behind before the table
-fills. `oauth_signin_state_full` on `/v1/health` means a
+to 500,000 a pass, and a key changed meanwhile delays only its batch, to a later round or
+the next pass. `/v1/admin/workers.status` shows the newest pass's counts for
+`oauth_signin_state_sweep`: `stopped_short` of 1 on pass after pass means the sweep is
+falling behind before the table fills. `oauth_signin_state_full` on `/v1/health` means a
 request the answering process served found the table full in the last 15 minutes, so
 sign-ins have already failed; another process may have found it full while this one shows
 nothing, so watch the count, not the flag. A flood of device sign-ins is one way there:
