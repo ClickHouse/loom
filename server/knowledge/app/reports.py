@@ -58,6 +58,8 @@ REPORTS_MIGRATION = 137  # tests/unit/test_knowledge_reports.py ties it to the f
 # version without them, so no reference is written while one serves.
 REFERENCE_MIGRATION = 149  # tests/unit/test_knowledge_reports.py ties it to the file
 
+# The most correction requests a dispute read lists on one claim.
+CLAIM_REPORTS = 20  # not a setting: the bound the claim's wire field states
 # The columns of a resolution: the revision, and for a report with no target the reference.
 _RESOLUTION = ("resolution_revision", "resolution_kind", "resolution_key", "resolution_agent")
 
@@ -104,11 +106,11 @@ async def _check_cited(row: dict[str, Any], refs: list[str]) -> None:
 
 
 async def _administers(org: str, namespace: str) -> bool:
-    """Whether the caller administers the namespace now, for the queue, where the answer
-    decides whose reports are listed. A role that could not be verified fails the call:
-    read as admin it would list other people's reports, and read as less it would answer a
-    maintainer a short queue. `record_writes.maintainer` hides instead, for a read
-    addressed by an id."""
+    """Whether the caller administers the namespace now, where the answer decides whose
+    reports are listed: the queue and the requests on a dispute's claims. A role that
+    could not be verified fails the call: read as admin it would list other people's
+    reports, and read as less it would answer a maintainer a short list.
+    `record_writes.maintainer` hides instead, for a read addressed by an id."""
     from server.auth.authz import row_reach
     from server.operations.base import Role
 
@@ -598,6 +600,47 @@ async def reports_on_item(
     if kind not in ("memory", "document") or not await record_writes.maintainer(org, namespace):
         return None
     return await reports_store.item_report_refs(org, namespace, kind, key, limit=limit, ch=ch)
+
+
+class ClaimRequests(NamedTuple):
+    """The open correction requests the caller reads on one claim: up to
+    `CLAIM_REPORTS` rows (`report_id`, `kind`, `state`, `updated_at`), newest change
+    first, and whether the caller may read more."""
+
+    rows: list[dict[str, Any]]
+    more: bool
+
+
+async def open_requests_on_claims(
+    org: str, namespace: str, claims: list[tuple[str, str]]
+) -> dict[str, ClaimRequests]:
+    """The open correction requests on each of `claims`, a namespace-wide memory row's
+    `(memory_key, content_sha256)`, by key, as a report is read: every one for a
+    maintainer, and for anyone else the ones they filed. A caller who is no maintainer
+    and whose token names no person reads none. A key with none is in no answer. A
+    role that cannot be verified, or a person that cannot be resolved, raises."""
+    if not claims:
+        return {}
+    reporter: str | None = None
+    if not await _administers(org, namespace):
+        reporter = await record_writes.person(org)
+        # An empty person is every report's reporter (`_is_reporter`).
+        if not reporter:
+            return {}
+    rows = await reports_store.open_on_memory_claims(
+        org, namespace, claims, reporter=reporter, per_claim=CLAIM_REPORTS + 1
+    )
+    by_key: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        # The statement's reporter filter, held again on what it returned.
+        if reporter is None or _is_reporter(row, reporter):
+            by_key.setdefault(row["target_key"], []).append(
+                {k: row[k] for k in ("report_id", "kind", "state", "updated_at")}
+            )
+    return {
+        key: ClaimRequests(found[:CLAIM_REPORTS], len(found) > CLAIM_REPORTS)
+        for key, found in by_key.items()
+    }
 
 
 async def handle_knowledge_reports_get(

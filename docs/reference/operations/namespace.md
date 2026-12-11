@@ -758,5 +758,10 @@ List what waits for a person's decision in one namespace, by kind.
 | `unknown_kinds` | `list[str]` | The names the call gave in `kinds` that the server does not know. |
 | `served_recorded` | `bool` | False when the namespace recorded no served read in the window: every count is 0 and the order is by last write. |
 | `served_covers` | `str` | What the served count holds and what it leaves out. |
+| `served_total` | `int \| None` | Every served read the namespace recorded in the window, of any key: what an item's `served_count` is a share of. |
+| `runs_evidence` | `Literal['recorded', 'not_recorded', 'unavailable'] \| None` | Whether the items' run numbers could be read. |
+| `graded_covers` | `str` | What a grade on an item says and which runs were graded. |
+| `fallback_steward` | `str \| None` | The namespace's fallback steward, who acts for a steward that cannot. '' when none is named; None when the stewards could not be read. |
+| `fallback_problem` | `str \| None` | What keeps the fallback steward from acting, in the words of an item's `steward_problem`. '' when nothing does; None when the stewards could not be read. |
 
 <!-- prettier-ignore-end -->

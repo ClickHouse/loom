@@ -1762,6 +1762,8 @@ One revision of a suite with its cases; the current one by default, and with it 
 | `revision` | `int` | The revision read; 0 when it does not exist. |
 | `memory_keys` | `list[str]` | The exact memory keys the revision covers. |
 | `memory_key_prefixes` | `list[str]` | The prefixes of memory keys the revision covers. |
+| `source_uris` | `list[str]` | The document addresses the suite covers as of the revision read. |
+| `source_uri_prefixes` | `list[str]` | The prefixes of document addresses the suite covers as of the revision read. |
 | `cases` | `list[SuiteCase]` | The revision's cases, sorted by id. |
 | `written_by` | `str` | The actor (`human:<subject>` or `process:<subject>`) that published the revision. |
 | `written_at` | `datetime \| None` | When the revision was published (UTC); None when it does not exist. |
@@ -1785,7 +1787,7 @@ The current revision of every suite of the namespace and how many drafts of it a
 
 ## `knowledge.suites.publish`
 
-Publish one frozen revision of a namespace's regression suite: the memory keys and key prefixes it covers, and the cases a change to those keys must not break.
+Publish one frozen revision of a namespace's regression suite: the memory keys, key prefixes and documents it covers, and the cases a change to them must not break.
 
 `POST /v1/knowledge.suites.publish` · not served over MCP · role `admin` · idempotent · audited
 
@@ -1797,6 +1799,8 @@ Publish one frozen revision of a namespace's regression suite: the memory keys a
 | `expected_revision` | `int` | required | The revision this document was made from; 0 creates the suite. |
 | `memory_keys` | `list[str]` | required | Exact memory keys the suite covers, at most 200. |
 | `memory_key_prefixes` | `list[str]` | required | Prefixes of memory keys the suite covers, at most 50. |
+| `source_uris` | `list[str] \| None` | `None` | Addresses of documents the suite covers, at most 200, each a document's `source_uri` exactly as it is stored; omitted keeps the suite's addresses, and a list, an empty one included, replaces them. |
+| `source_uri_prefixes` | `list[str] \| None` | `None` | Prefixes of document addresses the suite covers, at most 50, each covering every address that starts with it; omitted keeps the suite's prefixes, and a list, an empty one included, replaces them. |
 | `cases` | `list[SuiteCase]` | required | The whole set of cases of the new revision, at most 200. |
 | `required` | `bool \| None` | `None` | Whether accepting a proposal on a covered key needs satisfied checks for its exact content at this revision; omitted keeps the suite's value, and a new suite is not required. |
 

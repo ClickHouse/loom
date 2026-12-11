@@ -19,7 +19,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from tests.integration._eventually import eventually
+from tests.integration._eventually import acl_change_adopted_async, eventually
 from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration.test_sdk_example_knowledge_factory import (
     OWN,
@@ -511,6 +511,9 @@ async def test_a_grant_written_while_the_search_runs_changes_no_first_reply(
     # A fourth collection that no question names, created and deleted here by its name.
     unrelated = f"col-kf-{first.result['run']['id']}-unrelated"
     await first.call("reviewer", "collection.create", namespace=unrelated)
+    # The reviewer is its admin on every server process within one watermark poll of the
+    # create, and any of them may take a grant below.
+    await acl_change_adopted_async()
     searching = True
     written = 0
 

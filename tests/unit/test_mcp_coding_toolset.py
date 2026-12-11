@@ -298,8 +298,10 @@ def test_activation_triggers_are_one_list_on_both_tiers():
 def test_coding_descriptions_stay_under_budget():
     """Each coding description stays under the per-tool budget; the listing's
     total ceiling is in test_mcp_listing_budget.py."""
+    # The budget of test_mcp_listing_budget.py: the write tool's text is the longest,
+    # with the sentence on a namespace's review rule (36 tokens).
     for t in _listing("coding", False):
-        assert len(t["description"]) // 4 <= 480, f"{t['name']} description is over budget"
+        assert len(t["description"]) // 4 <= 516, f"{t['name']} description is over budget"
     # a derived text is never longer than the core text it is built from
     for op, text in CODING_TOOL_DESCRIPTIONS.items():
         if op in TOOL_DESCRIPTIONS:
