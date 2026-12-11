@@ -1436,6 +1436,34 @@ describe("RepositoryCard — Markdown files as documents", () => {
     expect(screen.queryByText(/are searched as documents and are not listed here/)).toBeNull();
   });
 
+  it("a row older than a save does not undo it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({}));
+    const { section, reread, code } = mountWith(OFF);
+    await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    // One process answers with the saved option; another still serves the status it cached before.
+    reread(ON);
+    reread(OFF);
+    expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
+    expect(within(section()).getByLabelText("Paths")).toHaveValue("docs/**/*.md");
+
+    // A second save: a row from before either save does not undo it.
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ link_template: TEMPLATE }));
+    reread(ON);
+    await user.clear(within(section()).getByLabelText("Link template"));
+    await user.click(within(section()).getByLabelText("Link template"));
+    await user.paste(TEMPLATE);
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(2));
+    reread(OFF);
+    expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
+    expect(within(section()).getByLabelText("Link template")).toHaveValue(TEMPLATE);
+    reread(ON);
+    expect(within(section()).getByLabelText("Link template")).toHaveValue(TEMPLATE);
+  });
+
   it("turning it off asks for confirmation", async () => {
     const user = userEvent.setup();
     vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ enabled: false }));

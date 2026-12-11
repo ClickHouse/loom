@@ -89,7 +89,7 @@ export function RepoMarkdownDocuments({
 }) {
   // The stored option. The repositories listing serves it from a cached status, so after a
   // save the form keeps the op's answer instead of the row, and the card hands the answer
-  // back in `entry` until the row says the same.
+  // back in `entry` while the row says an option a save here replaced.
   const [saved, setSaved] = useState<Option>(() => optionOf(entry));
   const [draft, setDraft] = useState<Option>(saved);
   const [saving, setSaving] = useState(false);

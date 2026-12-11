@@ -950,15 +950,17 @@ export const RepositoryCard = memo(function RepositoryCard({
   const docsNs = card.code?.branches.find((b) => b.docs_namespace)?.docs_namespace ?? "";
   const docs = docsNs ? (card.code?.branches.find((b) => b.namespace === docsNs) ?? null) : null;
   const whoami = useStore((s) => s.whoami);
-  // The Markdown files option a save here stored, until the row says the same: the row serves
-  // the option from a cached status and follows later, and the section's own state goes when
-  // the card folds.
-  const [stored, setStored] = useState<StoredOption | null>(null);
+  // The Markdown files option a save here stored, and the options the saves here replaced.
+  // Each server process serves the option from its own cached status, so a row that says a
+  // replaced option is an old answer; a row that says anything else is another writer's. The
+  // section's own state goes when the card folds.
+  const [stored, setStored] = useState<{ answer: StoredOption; replaced: StoredOption[] } | null>(null);
   const row = docs?.documents ?? null;
+  const old = !!row && !!stored && stored.replaced.some((o) => sameOption(row, o));
   useEffect(() => {
-    if (stored && row && sameOption(stored, row)) setStored(null);
-  }, [stored, row]);
-  const documents = row && stored ? { ...row, ...stored } : row;
+    if (stored && row && !old && !sameOption(row, stored.answer)) setStored(null);
+  }, [stored, row, old]);
+  const documents = row && stored && old ? { ...row, ...stored.answer } : row;
   const settings = card.maintained || (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin"));
 
   return (
@@ -1031,7 +1033,8 @@ export const RepositoryCard = memo(function RepositoryCard({
                     editable={canCallOn("code.repo.set_documents", docs, whoami)}
                     busy={anyBusy}
                     onSaved={(answer) => {
-                      setStored(answer);
+                      // What the save replaced: the row, and the answer the card showed over it.
+                      if (row) setStored({ answer, replaced: [...(stored?.replaced ?? []), row, documents] });
                       code.onDocumentsChanged?.();
                     }}
                   />
