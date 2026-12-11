@@ -3733,8 +3733,9 @@ still reads their own words, and a maintainer's reason is shown to nobody while 
 cannot be read.
 
 A person reports a problem from the dashboard with **Report a problem…**: in a memory's
-**More** menu, on each hit of the Library's **Find a passage**, and on each memory and
-document row of a run's [read list](runs.md#what-a-run-read). The dialog asks whether the
+**More** menu, on each hit of the Library's **Find a passage**, on each memory and
+document row of a run's [read list](runs.md#what-a-run-read), and on each definition of a
+name that differs on the Review queue's Definitions tab. The dialog asks whether the
 item is incorrect or out of date, what is wrong and, optionally, what it should say. It
 files the report in the namespace that holds the item, about the revision on screen, and
 changes nothing else. It then says whether the report was filed, was already filed and is

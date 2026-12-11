@@ -11,8 +11,12 @@ const ReportProblemDialog = lazy(() =>
 
 /** "Report a problem…" on one row of a list: it opens the report dialog for the row's item.
  *  It stays in view for a person who cannot write the namespace that holds the item,
- *  unavailable with the role a report needs there. */
-export function ReportProblemButton(report: Omit<ReportProblemProps, "onClose">) {
+ *  unavailable with the role a report needs there. `onClosed` hears the dialog close, for a
+ *  list that shows the item's reports. */
+export function ReportProblemButton({
+  onClosed,
+  ...report
+}: Omit<ReportProblemProps, "onClose"> & { onClosed?: () => void }) {
   const { target } = report;
   const reason = useOpReason("knowledge.reports.submit", report.place.namespace);
   const [open, setOpen] = useState(false);
@@ -26,7 +30,13 @@ export function ReportProblemButton(report: Omit<ReportProblemProps, "onClose">)
       </Unavailable>
       {open && (
         <Suspense fallback={null}>
-          <ReportProblemDialog {...report} onClose={() => setOpen(false)} />
+          <ReportProblemDialog
+            {...report}
+            onClose={() => {
+              setOpen(false);
+              onClosed?.();
+            }}
+          />
         </Suspense>
       )}
     </>

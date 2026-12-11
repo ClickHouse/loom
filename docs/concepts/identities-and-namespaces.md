@@ -465,7 +465,14 @@ string, so two definitions that say the same in another case or spacing do not d
 
 Each dispute carries its `names` (names held by the same definitions are one dispute), its
 `state` and its `claims` in key order: each definition's key, id, version, content hash,
-term, aliases, `body` and `applies_to`. None is preferred: the read marks no row, writes
+term, aliases, `body` and `applies_to`, then where it came from (`actor`, `source_class`
+and `source_resource_id`, as its current version stores them) and the open reports that
+ask for its correction (`reports`, at most twenty, and `reports_incomplete` when more
+exist). An administrator of the namespace reads every open report on a claim's current
+text and anyone else the ones they filed; `reports_unread` on the answer is true when
+the reports could not be read, and every `reports` is then empty
+([disputes on reads](../features/memory/conflicts-and-refusal.md#disputes-on-reads)).
+None is preferred: the read marks no row, writes
 nothing and changes no search ranking, so a caller shows both or asks which applies. The
 claim an admin approved is the one whose key a `governed: true` search hit carries. `term`
 narrows the answer to the dispute that holds one name. A name whose dispute is neither
