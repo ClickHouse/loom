@@ -33,8 +33,8 @@ The journal, numbering, runner directives and the rules for writing a migration 
   verify) can instead go with the upgrade: `loom migrate --discard-failed-model-change`
   applies every pending file and then discards it under the same lock, so no retry
   runs between the two. It goes without `--status`, `--dry-run`, `--target` and
-  `--migrations-dir`, and, like any other CLI write, refuses stores that another
-  deployment or cell holds before it takes the lock. One that stopped at publish or later
+  `--migrations-dir`, and runs the CLI write gate before it takes the lock: with
+  `LOOM_CELL` set, it refuses stores another cell holds. One that stopped at publish or later
   is retried to the end first.
 - **A container killed while it migrates or reconfigures** blocks the others only for a
   while. The migration lock is taken over once its holder stops renewing it (`ttl_s`).
@@ -42,8 +42,8 @@ The journal, numbering, runner directives and the rules for writing a migration 
   holder's participant row expired too: no heartbeat for 60 s (one every 10 s) and no
   query tagged with its id in `system.processes` on any node. A boot or `loom migrate`
   waits for the provider lock up to `LOOM_BOOT_MIGRATE_LEASE_WAIT_S` (default 900 s)
-  instead of failing, and names each holder it waits on, as does the refusal when the
-  wait runs out. A lock whose holder has no participant row, such as a killed
+  instead of failing, and names each holder it waits on; `loom migrate`'s refusal when the
+  wait runs out names the last. A lock whose holder has no participant row, such as a killed
   `loom migrate`, is freed with `loom provider-lock clear --holder <holder>` once that
   process is confirmed stopped; the command refuses while the holder renews, heartbeats
   or has a query running.

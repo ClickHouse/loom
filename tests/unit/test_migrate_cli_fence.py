@@ -323,25 +323,6 @@ def test_a_refused_discard_says_never_to_retry(fence, monkeypatch, capsys) -> No
     assert "copies in use" in err and "never retry it" in err
 
 
-@pytest.mark.asyncio
-async def test_a_lost_lock_is_reported_and_leaves_ctrl_c_alone(monkeypatch, capsys) -> None:
-    import signal
-
-    handlers: list = []
-    monkeypatch.setattr(signal, "signal", lambda sig, h: handlers.append((sig, h)))
-    done = threading.Event()
-    run = asyncio.ensure_future(asyncio.to_thread(lambda: done.wait(5) and 0))
-    task = asyncio.ensure_future(_ch._to_the_end(run, lost=lambda: True))
-    await asyncio.sleep(0.01)
-    task.cancel()
-    await asyncio.sleep(0.01)
-    done.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert handlers == []
-    assert "lock was lost" in capsys.readouterr().err
-
-
 def test_a_discard_cut_short_after_the_files_says_never_to_retry(
     fence, monkeypatch, capsys
 ) -> None:
@@ -379,8 +360,8 @@ async def test_a_lock_lost_after_ctrl_c_is_still_reported(monkeypatch, capsys) -
     assert "lock was lost" in capsys.readouterr().err
 
 
-def test_a_plain_run_reports_a_lost_lock_not_a_ctrl_c(fence, monkeypatch, capsys) -> None:
-    """Lost, the lease cancels the block: that is no interrupt to ignore."""
+def test_a_plain_run_reports_a_lost_lock(fence, monkeypatch, capsys) -> None:
+    """Lost, the lease cancels the block: reported, and Ctrl-C ignored until the files end."""
     import signal
 
     handlers: list = []
@@ -406,8 +387,7 @@ def test_a_plain_run_reports_a_lost_lock_not_a_ctrl_c(fence, monkeypatch, capsys
     # The real lease turns this cancellation into LeaseLost; the fake lock leaves it.
     with pytest.raises(asyncio.CancelledError):
         _ch.run_fenced_migrations(apply, wait_s=7)
-    # asyncio's runner may install its own handler; Ctrl-C is never turned off.
-    assert (signal.SIGINT, signal.SIG_IGN) not in handlers
+    assert (signal.SIGINT, signal.SIG_IGN) in handlers
     assert "lock was lost" in capsys.readouterr().err
 
 
@@ -554,8 +534,9 @@ def test_a_busy_lock_refusal_names_the_holder(fence, monkeypatch, capsys) -> Non
 
 
 @pytest.mark.asyncio
-async def test_ctrl_c_after_a_lost_lock_waits_and_is_then_ignored(monkeypatch, capsys) -> None:
-    """After a loss the key still names this command; a second Ctrl-C would only put a
+@pytest.mark.parametrize("cancels", [1, 2])  # the loss and Ctrl-C as one, or one after
+async def test_a_lost_lock_waits_and_ignores_ctrl_c(monkeypatch, capsys, cancels) -> None:
+    """After a loss the key still names this command; a Ctrl-C would only put a
     traceback where the exit code goes, since the file's thread is joined at exit."""
     import signal
 
@@ -564,7 +545,7 @@ async def test_ctrl_c_after_a_lost_lock_waits_and_is_then_ignored(monkeypatch, c
     done = threading.Event()
     run = asyncio.ensure_future(asyncio.to_thread(lambda: done.wait(5) and 0))
     task = asyncio.ensure_future(_ch._to_the_end(run, lost=lambda: True))
-    for _ in range(2):  # the loss, then Ctrl-C
+    for _ in range(cancels):
         await asyncio.sleep(0.01)
         task.cancel()
     await asyncio.sleep(0.01)
@@ -573,4 +554,4 @@ async def test_ctrl_c_after_a_lost_lock_waits_and_is_then_ignored(monkeypatch, c
         await task
     assert handlers == [(signal.SIGINT, signal.SIG_IGN)]
     err = capsys.readouterr().err
-    assert "lock was lost" in err and "… waiting for the running migration files" in err
+    assert err.count("lock was lost; waiting for the running migration files") == 1

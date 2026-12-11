@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from server.core.background import register_deferred_task
+from server.core.logging_config import log_value
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -495,8 +496,8 @@ def _boot_waits_on(holder: str) -> None:
     logging.getLogger(__name__).warning(
         "boot waits for the provider configuration lock held by %s (one whose process "
         "ended: `loom provider-lock clear --holder %s`)",
-        holder,
-        holder,
+        log_value(holder),
+        log_value(holder),
     )
 
 

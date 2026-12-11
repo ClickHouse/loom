@@ -568,16 +568,18 @@ async def _then_discard(run: asyncio.Future[int], fenced: Fenced) -> int:
 
 async def _to_the_end(run: asyncio.Future[int], *, lost: Callable[[], bool]) -> int:
     """`run`'s result, awaited through every cancellation, which is raised once it ends.
-    A lost lock cancels once and is reported at once; the key still names this command,
-    which no takeover can prove stopped, until it releases it after the files. Any
-    other cancellation is a Ctrl-C: the files are waited out and Ctrl-C is ignored after
-    it, since a second would stop the loop, and with it the lock's renewal, while a
-    file runs."""
-    told_lost = waiting = False
+    A cancellation is a lost lock or a Ctrl-C, maybe both at once. A lost lock is reported;
+    the key still names this command, which no takeover can prove stopped, until it
+    releases it after the files. From the first cancellation Ctrl-C is ignored, since a
+    second would stop the loop, and with it the lock's renewal, while a file runs."""
+    cancelled = told_lost = False
     while not run.done():
         try:
             await asyncio.shield(run)
         except asyncio.CancelledError:
+            if not cancelled:
+                with suppress(ValueError):  # not the main thread: no handler to replace
+                    signal.signal(signal.SIGINT, signal.SIG_IGN)
             if lost() and not told_lost:
                 print(
                     "  ! the provider configuration lock was lost; waiting for the running "
@@ -585,12 +587,10 @@ async def _to_the_end(run: asyncio.Future[int], *, lost: Callable[[], bool]) -> 
                     file=sys.stderr,
                 )
                 told_lost = True
-            elif not waiting:
-                with suppress(ValueError):  # not the main thread: no handler to replace
-                    signal.signal(signal.SIGINT, signal.SIG_IGN)
+            elif not cancelled:
                 print("  … waiting for the running migration files to end", file=sys.stderr)
-                waiting = True
-    if told_lost or waiting:
+            cancelled = True
+    if cancelled:
         raise asyncio.CancelledError
     return run.result()
 
