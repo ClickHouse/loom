@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Literal
 
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+
 # The roles a kind may be listed at, lowest first; a caller lists a kind whose role is
 # not above its own.
 LISTING_ROLES: tuple[str, ...] = ("viewer", "writer", "admin")
@@ -30,13 +32,19 @@ class Kind:
     rule_version: int = 1
 
 
+# The kind of the served facts whose cited document changed or is gone. Its rows are not
+# found by a predicate over the row: the citing rule names them
+# (`server.memory.app.curator_citing.stale_citing`), and the ranking statement lists
+# those ids.
+EVIDENCE_CHANGED = "evidence_changed"
+
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
 OWNER_SETTLES = "in an agent's own namespace that agent settles it too"
 
 # One entry per kind, in the order every answer keeps: what is served wrong first, then
 # what waits unserved. `server.memory.store.worklist.KIND_SQL` holds the predicate of
-# each `row` kind under the same name, in the same order.
+# each `row` kind but `EVIDENCE_CHANGED` under the same name, in the same order.
 KINDS: tuple[Kind, ...] = (
     Kind(
         kind="conflict",
@@ -59,6 +67,16 @@ KINDS: tuple[Kind, ...] = (
         settle_op="memory.update_by_id",
         settle_role="writer",
         row=False,
+    ),
+    Kind(
+        kind=EVIDENCE_CHANGED,
+        reason=(
+            "The fact cites a document whose title or text has changed since it was "
+            "cited, or that was deleted. Read the document and save the fact's text, "
+            "changed or not: the save stands behind the text as it is now."
+        ),
+        settle_op="memory.update_by_id",
+        settle_role="writer",
     ),
     Kind(
         kind="report",
@@ -108,6 +126,18 @@ KINDS: tuple[Kind, ...] = (
         ),
         settle_op="memory.proposal_decide",
         settle_role="admin",
+    ),
+    Kind(
+        kind=CURATOR_DRAFT_KIND,
+        reason=(
+            "The curator drafted an answer to a repeated question from a shared document. "
+            "It is a candidate, not a fact, and no reader is served it until an admin "
+            "accepts or rejects it."
+        ),
+        settle_op="learnings.review",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
     ),
     Kind(
         kind="skill_draft",
@@ -245,6 +275,9 @@ class Listed:
     last_served_at: datetime | None
     used_count: int
     harm_count: int
+    # Under `EVIDENCE_CHANGED`, the citing rule's code for the row's cited document:
+    # `source_changed` or `source_gone`. '' under every other kind.
+    state: str = ""
     # Who looks after the row (`steward_fields`).
     steward: str | None = ""
     responsible: str | None = ""

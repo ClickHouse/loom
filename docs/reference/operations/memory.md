@@ -107,6 +107,8 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `skipped_locked` | `list[str]` | Keys whose live row is locked read_only: skipped (result version=0), where memory.set would answer 423 LOCKED. |
 | `skipped_blacklisted` | `list[str]` | Keys whose entry the blacklist refused or could not check in the request's budget: not written (result version=0), where memory.set would answer 422 BLACKLISTED. |
 | `skipped_checks_required` | `list[ChecksHeld]` | Entries whose text a required regression suite holds: not written (result version=0), where memory.set would answer 409 CHECKS_REQUIRED. |
+| `skipped_review_required` | `list[str]` | Where the namespace requires independent review, for a batch from a writer who is not a person: the keys that hold an accepted fact, whose entries are not written (result version=0), where memory.set would answer 409 KEY_HOLDS_FACT. |
+| `proposed` | `list[str]` | The keys of the entries stored as a proposal (`status=proposed`), in entry order: under the same rule every other entry of such a batch, served once an admin accepts it. |
 | `merged` | `list[str]` | Conflict verdicts, the same four memory.set produces: canonical restatement of an existing row → not inserted, existing row reinforced; close to a pinned peer → not inserted; same fact in other words → inserted as status=duplicate… |
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
 | `rejected_pinned` | `list[str]` | Keys not inserted because they are too close to a pinned row. |
@@ -435,6 +437,8 @@ Insert many memory entries in one batched CH insert.
 | `skipped_locked` | `list[str]` | Keys whose live row is locked read_only: skipped (result version=0), where memory.set would answer 423 LOCKED. |
 | `skipped_blacklisted` | `list[str]` | Keys whose entry the blacklist refused or could not check in the request's budget: not written (result version=0), where memory.set would answer 422 BLACKLISTED. |
 | `skipped_checks_required` | `list[ChecksHeld]` | Entries whose text a required regression suite holds: not written (result version=0), where memory.set would answer 409 CHECKS_REQUIRED. |
+| `skipped_review_required` | `list[str]` | Where the namespace requires independent review, for a batch from a writer who is not a person: the keys that hold an accepted fact, whose entries are not written (result version=0), where memory.set would answer 409 KEY_HOLDS_FACT. |
+| `proposed` | `list[str]` | The keys of the entries stored as a proposal (`status=proposed`), in entry order: under the same rule every other entry of such a batch, served once an admin accepts it. |
 | `merged` | `list[str]` | Conflict verdicts, the same four memory.set produces: canonical restatement of an existing row → not inserted, existing row reinforced; close to a pinned peer → not inserted; same fact in other words → inserted as status=duplicate… |
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
 | `rejected_pinned` | `list[str]` | Keys not inserted because they are too close to a pinned row. |
@@ -1752,7 +1756,7 @@ WHAT: Save a standing fact and protect it.
 | `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.pin on a merge the store has seen before, "" otherwise. |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
-| `advisories` | `list[str]` | One line per thing the server noticed about the VALUE that the agent should fix on its side — currently only "base64-encoded". |
+| `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), and `review_required: ...` when the namespace's review rule stored the write as… |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
 
 ## `memory.promote`
@@ -2442,7 +2446,7 @@ Save a fact to Loom — shared across every AI tool the user runs; native memory
 | `next` | `str` | A short machine hint naming the op to reach for: memory.update(key) on a conflict, memory.pin on a merge the store has seen before, "" otherwise. |
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
-| `advisories` | `list[str]` | One line per thing the server noticed about the VALUE that the agent should fix on its side — currently only "base64-encoded". |
+| `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), and `review_required: ...` when the namespace's review rule stored the write as… |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
 
 ## `memory.set_from_messages`
@@ -2481,7 +2485,8 @@ Run LLM extraction on `messages` and write the extracted facts.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `written` | `list[_BulkSetResult]` | Key and version of each extracted fact written; empty on a deferred call. |
-| `refused` | `list[_RefusedFact]` | The extracted facts the write refused (a blacklisted or unchecked value, a pinned or locked key, a pinned row close by, a value its writer deleted, or a key a required regression suite covers), with the verdict; not in `written` or the… |
+| `refused` | `list[_RefusedFact]` | The extracted facts the write refused (a blacklisted or unchecked value, a pinned or locked key, a pinned row close by, a value its writer deleted, a key a required regression suite covers, or a key that holds a fact where the namespace… |
+| `proposed` | `list[str]` | The keys among `written` stored as a proposal, in order: where the namespace requires independent review, a new fact from a writer who is not a person is served once an admin accepts it. |
 | `tokens_in` | `int` | Prompt tokens of the extraction LLM calls. |
 | `tokens_out` | `int` | Completion tokens of the extraction LLM calls. |
 | `llm_provider` | `str` | The LLM provider that ran the extraction; '' when deferred. |

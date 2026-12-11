@@ -34,15 +34,18 @@ READS = frozenset(
         "memory.get",
         "memory.definitions.list",
         "memory.lineage",
+        "memory.history",
         "knowledge.get",
         "knowledge.search",
         "knowledge.reports.get",
+        "knowledge.reports.list",
         "knowledge.corrections.get",
         "knowledge.corrections.list",
         "run.get",
         "run.reliance",
         "audit.list",
         "memory.search",
+        "search.query",
         "memory.proposals",
         "memory.provenance",
         "erasure.status",
@@ -127,6 +130,53 @@ def actor(who: dict[str, Any]) -> str:
     return ("process:" if who["sa"] else "human:") + str(who["sub"])
 
 
+MCP_PATH = "/mcp"
+# The integers a client that holds numbers as doubles reads whole.
+JS_SAFE = 2**53 - 1
+
+
+def lean(value: Any, top: bool = True) -> Any:
+    """An answer as the MCP transport serves it: without the keys whose value is None,
+    an empty string, an empty list or an empty object, at every depth, and with an
+    integer no double holds as decimal text. A list at the top level stays."""
+    if isinstance(value, dict):
+        out = {}
+        for name, item in value.items():
+            kept = lean(item, False)
+            if kept not in (None, "", [], {}) or (top and isinstance(item, list)):
+                out[name] = kept
+        return out
+    if isinstance(value, list):
+        return [lean(item, False) for item in value]
+    if isinstance(value, int) and not isinstance(value, bool) and abs(value) > JS_SAFE:
+        return str(value)
+    return value
+
+
+def session_run(subject: str, session: str) -> str:
+    """The id of the run the server opens for the MCP session `session` of `subject`."""
+    return "mcp-" + sha256(f"{ORG}|{subject}|{session}".encode()).hexdigest()[:40]
+
+
+def tool_result(body: dict[str, Any], error: bool = False) -> dict[str, Any]:
+    """The result of a `tools/call`: the answer as text and as structured content."""
+    content = [{"type": "text", "text": json.dumps(body)}]
+    return {"content": content, "structuredContent": body, **({"isError": True} if error else {})}
+
+
+def tool_refusal(code: str, **more: Any) -> httpx.Response:
+    """Scripted for a call over MCP: `loom_op` refuses the op before it runs, with a
+    code and no status."""
+    result = tool_result({"error": code.lower(), "code": code, **more}, error=True)
+    return httpx.Response(200, json={"jsonrpc": "2.0", "id": 0, "result": result})
+
+
+def error_frame(number: int = -32603, **data: Any) -> httpx.Response:
+    """Scripted for a call over MCP: a JSON-RPC error frame, with `data` when given."""
+    error = {"code": number, "message": "Internal error", **({"data": data} if data else {})}
+    return httpx.Response(200, json={"jsonrpc": "2.0", "id": 0, "error": error})
+
+
 class ScriptedLoom:
     """Plays Loom for the ops the example calls. `script[(op, n)]` replaces the answer to
     the n-th call of `op` with a response or an error, or runs a function after it, whose
@@ -135,17 +185,30 @@ class ScriptedLoom:
     the server which stage runs: a call added to one stage does not shift another's.
     `lag` serves one subject's reads of one op from the state before the last write.
     `wrong` names what this server gets wrong: an op whose role gate is off, or one of
-    the behaviours of `FAULTS`. `served` holds the receipts: for each run that labelled a
-    read, the versions of each key it was served, by content hash."""
+    the behaviours of `FAULTS`. `replays` makes an accept of an applied plan answer the
+    stored outcomes, where the server refuses it with them. `served` holds the receipts:
+    for each run that labelled a read, the versions of each key it was served, by
+    content hash.
+
+    `POST /mcp` answers `initialize` and routes a `tools/call` of `loom_op` or
+    `loom_search` to the handler of the op it names, under the same role checks and
+    the same script keys, and frames the answer as the MCP transport does. Such a call
+    is in `calls` with its `tool` and its `session`, and each post is in `posts`.
+    `script[(stage, "/mcp", n)]` replaces the n-th post of a stage, `initialize`
+    included."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        # Each `POST /mcp`: its stage, session id, subject and JSON-RPC envelope.
+        self.posts: list[dict[str, Any]] = []
+        self.lacks_mcp = False
         self.script: dict[tuple[Any, ...], Any] = {}
         # The stage that runs, '' until `follow_stages` names one, and the collections
         # one `collection.list` page holds.
         self.stage = ""
         self.page = 500
         self.wrong: set[str] = set()
+        self.replays = False
         self.lacks_ops: set[str] = set()
         self.lacks_fields: set[tuple[str, str]] = set()
         self.trace_log = False
@@ -160,7 +223,7 @@ class ScriptedLoom:
         self.erasure: dict[str, Any] = {"status": "completed", "residue_count": 0}
         tables = ("namespaces", "grants", "rows", "shared", "documents", "runs", "reports")
         # A collection by name, and the names of the deleted ones, which are never free.
-        tables += ("collections", "deleted", "corrections")
+        tables += ("collections", "deleted", "corrections", "history")
         self.state: dict[str, Any] = {name: {} for name in (*tables, "erasures")} | {"audit": []}
         self.before = copy.deepcopy(self.state)
         self.lagging: dict[tuple[str, str], list[Any]] = {}
@@ -186,15 +249,15 @@ class ScriptedLoom:
         if request.url.path == "/v1/whoami":
             names = {"subject": who["sub"], "org": who["org"], "is_service_account": who["sa"]}
             return httpx.Response(200, json={"authenticated": True, **names})
+        if request.url.path == MCP_PATH:
+            return self.mcp(request, who)
         op = request.url.path.removeprefix("/v1/")
         request_id = request.headers["x-request-id"]
         call = {"op": op, "subject": who["sub"], "body": json.loads(request.content)}
         call.update(run=request.headers.get("x-loom-run-id", ""), request_id=request_id)
         call["stage"] = self.stage
         self.calls.append(call)
-        staged = sum(1 for sent in self.ops(op) if sent["stage"] == self.stage)
-        scripted = self.script.get((op, len(self.ops(op))))
-        scripted = self.script.get((self.stage, op, staged), scripted)
+        scripted = self.scripted(op)
         if isinstance(scripted, Exception):
             raise scripted
         if isinstance(scripted, httpx.Response):
@@ -204,6 +267,83 @@ class ScriptedLoom:
         if isinstance(replaced, httpx.Response):
             return replaced
         return httpx.Response(status, json=body, headers={"X-Request-Id": request_id})
+
+    def scripted(self, op: str) -> Any:
+        """What the script holds for the call of `op` that was just recorded: the key
+        of its stage first, then the key of the op alone."""
+        staged = sum(1 for sent in self.ops(op) if sent["stage"] == self.stage)
+        found = self.script.get((op, len(self.ops(op))))
+        return self.script.get((self.stage, op, staged), found)
+
+    # ---- the MCP endpoint --------------------------------------------------------------
+
+    def mcp(self, request: httpx.Request, who: dict[str, Any]) -> httpx.Response:
+        """One `POST /mcp`: `initialize`, or a `tools/call` routed to the op's handler."""
+        envelope = json.loads(request.content)
+        session = request.headers.get("mcp-session-id", "")
+        post = {"stage": self.stage, "session": session, "subject": who["sub"]}
+        self.posts.append({**post, "envelope": envelope})
+        staged = sum(1 for sent in self.posts if sent["stage"] == self.stage)
+        scripted = self.script.get((self.stage, MCP_PATH, staged))
+        if isinstance(scripted, Exception):
+            raise scripted
+        if isinstance(scripted, httpx.Response):
+            return scripted
+        if self.lacks_mcp:
+            return not_routed()
+        params = envelope["params"]
+        if envelope["method"] == "initialize":
+            served = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}}}
+            served["serverInfo"] = {"name": "loom", "version": "scripted"}
+            return httpx.Response(
+                200, json={"jsonrpc": "2.0", "id": envelope["id"], **{"result": served}}
+            )
+        assert envelope["method"] == "tools/call", envelope["method"]
+        tool, arguments = params["name"], params["arguments"]
+        assert tool in ("loom_op", "loom_search"), tool
+        op = arguments["op"] if tool == "loom_op" else "search.query"
+        call = {"op": op, "subject": who["sub"], "stage": self.stage, "request_id": ""}
+        call["body"] = arguments["arguments"] if tool == "loom_op" else arguments
+        # The server labels a session's search with the session's own run.
+        call["run"] = session_run(who["sub"], session) if op == "search.query" else ""
+        call.update(tool=tool, session=session)
+        self.calls.append(call)
+        scripted = self.scripted(op)
+        if isinstance(scripted, Exception):
+            raise scripted
+        if isinstance(scripted, httpx.Response):
+            return self.framed(envelope, scripted)
+        status, body = self.answer(op, who, call)
+        replaced = scripted(self) if callable(scripted) else None
+        if isinstance(replaced, httpx.Response):
+            return self.framed(envelope, replaced)
+        return self.framed(envelope, httpx.Response(status, json=body))
+
+    def framed(self, envelope: dict[str, Any], answer: httpx.Response) -> httpx.Response:
+        """An op's HTTP answer as the MCP transport frames it: a 200 as a result without
+        its empty values, a 4xx as a result with the error flag, its code and its
+        status, a 404 that names no code as `UNKNOWN_OP`, and a 401 or a 5xx as a
+        JSON-RPC error frame. An answer that is no JSON object, or is a frame already,
+        is sent as it is."""
+        try:
+            body = answer.json()
+        except ValueError:
+            return answer
+        if not isinstance(body, dict) or "jsonrpc" in body:
+            return answer
+        status = answer.status_code
+        detail = body.get("detail") if isinstance(body.get("detail"), dict) else {}
+        frame: dict[str, Any] = {"jsonrpc": "2.0", "id": envelope["id"]}
+        if status == 200:
+            frame["result"] = tool_result(lean(body))
+        elif status == 404 and not detail:
+            frame["result"] = tool_result({"error": "no op", "code": "UNKNOWN_OP"}, error=True)
+        elif status < 500 and status != 401:
+            frame["result"] = tool_result({**detail, "status": status}, error=True)
+        else:
+            data = {**detail, "status": status}
+            frame["error"] = {"code": -32000, "message": "tool execution failed", "data": data}
+        return httpx.Response(200, json=frame)
 
     def role(self, who: dict[str, Any], namespace: str) -> int:
         flat = namespace in who["namespaces"] and not who.get("ns_roles")
@@ -292,6 +432,9 @@ class ScriptedLoom:
         held = self.state["rows"].get(key)
         row["memory_id"] = held["memory_id"] if held else self.new_id()
         self.state["rows"][key] = row
+        names = ("memory_id", "version", "content_sha256", "source_trace")
+        version = {name: row[name] for name in names} | {"version_text": str(row["version"])}
+        self.state["history"].setdefault(key, []).append(version)
         return row
 
     def stale(self, what: str, held: str) -> tuple[int, Any] | None:
@@ -323,9 +466,13 @@ class ScriptedLoom:
         """Keep the revision of the stored row a read labelled with a run served. A
         lagging read leaves its receipt too, so receipts are no part of the state a lag
         replays."""
-        if call["run"]:
-            held = self.served.setdefault(call["run"], {}).setdefault(row["memory_key"], {})
-            held.setdefault(row["content_sha256"], set()).add(row["version"])
+        version, over_mcp = row["version"], bool(call.get("tool"))
+        if not call["run"] or (over_mcp and "an MCP search writes no receipt" in self.wrong):
+            return
+        if over_mcp and "an MCP search is served the copy before" in self.wrong:
+            version = self.copies[-2]
+        held = self.served.setdefault(call["run"], {}).setdefault(row["memory_key"], {})
+        held.setdefault(row["content_sha256"], set()).add(version)
 
     def on_memory_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         row = self.row(body)
@@ -335,6 +482,12 @@ class ScriptedLoom:
         # As the server answers: the row's fields, and not the key the request named.
         served = {name: value for name, value in row.items() if name != "memory_key"}
         return 200, {"found": True, **served, "version_text": str(row["version"])}
+
+    def on_memory_history(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """Every version written of the row a body names, the newest first."""
+        key = "|".join((body["namespace"], body["agent"], body["memory_key"]))
+        rows = self.state["history"].get(key, [])
+        return 200, {"rows": copy.deepcopy(rows[::-1]), "next_cursor": None}
 
     def on_memory_promote(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         row = self.row(body)
@@ -434,6 +587,17 @@ class ScriptedLoom:
         leg = "timed_out" if "the term leg times out" in self.wrong else "complete"
         return 200, {"results": hits, "term_leg": leg}
 
+    def on_search_query(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The search across sources, of this namespace: its memory section is the
+        memory search's, each hit without a version, and the other sections are empty."""
+        assert body["namespace_scope"] == "this", body
+        asked = {"query": body["query"], "namespace": body["namespace"]}
+        _, found = self.on_memory_search(who, asked, call)
+        hits = [{k: v for k, v in hit.items() if k != "version"} for hit in found["results"]]
+        memory = {"results": hits, "term_leg": found["term_leg"]}
+        empty = {name: {"results": []} for name in ("knowledge", "conversations")}
+        return 200, {"memory": memory, **empty, "profile": None}
+
     def on_memory_proposals(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         rows = self.state["rows"].items()
         listed = [r for k, r in rows if k.startswith(body["namespace"] + "|")]
@@ -478,8 +642,12 @@ class ScriptedLoom:
     # ---- documents, runs, audit and erasure -------------------------------------------
 
     def on_knowledge_upsert(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
-        document = {"doc_id": self.new_id(), "revision": 1, "content": body["content"]}
-        self.state["documents"][body["namespace"] + "|" + body["source_uri"]] = document
+        """A first publication is revision 1; an edit of the address is the next
+        revision, under an id of its own."""
+        key = body["namespace"] + "|" + body["source_uri"]
+        revision = self.state["documents"].get(key, {}).get("revision", 0) + 1
+        document = {"doc_id": self.new_id(), "revision": revision, "content": body["content"]}
+        self.state["documents"][key] = document
         return 200, {"doc_id": document["doc_id"]}
 
     def on_knowledge_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
@@ -551,8 +719,10 @@ class ScriptedLoom:
 
     def on_knowledge_reports_submit(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         basis = [body[name] for name in ("namespace", "kind", "target_key", "problem")]
-        if "a second submit files a second report" in self.wrong:
-            basis.append(call["request_id"])
+        twice = "a second submit files a second report" in self.wrong
+        if twice:
+            # A call over MCP holds no request id: its place among the calls names it.
+            basis.append(call["request_id"] or str(len(self.calls)))
         report_id = sha256(json.dumps([who["sub"], *basis]).encode()).hexdigest()[:32]
         reports = self.state["reports"]
         if report_id not in reports:
@@ -562,7 +732,8 @@ class ScriptedLoom:
             if row is None:
                 return 404, refusal("RESOURCE_NOT_FOUND")
             read = (int(body["target_version"]), body["target_sha256"])
-            if read != (row["version"], row["content_sha256"]):
+            # The server that files a repeat as a new report also checks no revision.
+            if read != (row["version"], row["content_sha256"]) and not twice:
                 return 409, refusal("PRECONDITION_FAILED")
             # The body's `run_id` is cited too, unless it names no run.
             run = named(body["run_id"])
@@ -609,6 +780,20 @@ class ScriptedLoom:
         shown["target_version_text"] = str(held["target_version"])
         shown["target_changed"] = row is None or row["version"] != held["target_version"]
         return 200, {"found": True, "report": shown}
+
+    def on_knowledge_reports_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The namespace's reports about one target: all of them for an administrator,
+        the caller's own for anyone else."""
+        every = self.role(who, body["namespace"]) >= RANK["admin"]
+        about = (body["namespace"], body["target_kind"], body["target_key"])
+        listed = []
+        for held in self.state["reports"].values():
+            if (held["namespace"], held["target_kind"], held["target_key"]) != about:
+                continue
+            if every or held["reporter"] == who["sub"]:
+                names = ("report_id", "state", "kind", "target_key", "reporter", "version")
+                listed.append({name: held[name] for name in names})
+        return 200, {"reports": listed, "truncated": False}
 
     def on_knowledge_reports_update(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         held = self.state["reports"].get(body["report_id"])
@@ -816,22 +1001,53 @@ class ScriptedLoom:
         self.audited("knowledge.corrections.cancel", who, call)
         return 200, {"correction": self.correction(who, held)}
 
+    def superseded(self, held: dict[str, Any]) -> list[dict[str, Any]]:
+        """The `stale` outcome of each item of a plan one of whose citations names a
+        revision that is no longer its document's newest."""
+        documents, moved = self.state["documents"], []
+        for asked in held["asked"]:
+            for ref in (cited["ref"] for cited in asked["citations"]):
+                head = documents.get(held["namespace"] + "|" + ref["key"])
+                if head is None or head["revision"] != ref["version"]:
+                    moved.append({"item": asked["item"], "state": "stale", "reason": "superseded"})
+                    break
+        return moved
+
     def on_knowledge_corrections_apply(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         """The accept: by a person who administers the namespace and did not write the
-        plan, of a plan that awaits review, by its hash. Each item is written as the
-        reviewer's own row with the correction as its trace, and promoted."""
+        plan, of a plan that awaits review, by its hash. A plan that cites a superseded
+        revision is stored `stale` and refused. Each item of any other is written as
+        the reviewer's own row with the correction as its trace, and promoted. An
+        accept of a plan that takes no decision is refused with its state and outcomes."""
         held = self.state["corrections"].get(body["correction_id"])
         if held is None or held["namespace"] != body["namespace"]:
             return 404, refusal("RESOURCE_NOT_FOUND")
         if not self.accepts(who, held):
             return 403, refusal("AUTH_INSUFFICIENT")
         waits = held["plan_state"] == "awaiting_review"
-        if not waits and "a rejected plan is accepted" not in self.wrong:
+        applied = held["plan_state"] == "applied"
+        if applied and self.replays and body["approved_sha256"] == held["plan_sha256"]:
+            self.audited("knowledge.corrections.apply", who, call)
+            served = self.correction(who, held)
+            return 200, {"correction": served, "outcomes": served["outcomes"], "reports": []}
+        again = applied and "a second accept publishes again" in self.wrong
+        if not (waits or again) and "a rejected plan is accepted" not in self.wrong:
             stored = {"state": held["state"], "plan_state": held["plan_state"]}
+            stored["outcomes"] = copy.deepcopy(held["outcomes"])
             return 409, refusal("PRECONDITION_FAILED", reason="state", **stored)
         refused = self.stale("stale accept", held["plan_sha256"])
         if refused and body["approved_sha256"] != held["plan_sha256"]:
             return refused
+        moved = self.superseded(held)
+        if moved and "a stale plan is accepted" not in self.wrong:
+            if "a stale accept leaves the plan waiting" not in self.wrong:
+                held.update(plan_state="stale", outcomes=moved)
+                for item in held["plan"]:
+                    for cited in item["citations"]:
+                        cited.update(verdict="unchecked", reason="superseded")
+            items = [{"item": found["item"], "reason": found["reason"]} for found in moved]
+            stored = {"reason": "stale", "plan_state": "stale", "items": items}
+            return 409, refusal("PRECONDITION_FAILED", **stored)
         for asked in held["asked"]:
             held["outcomes"].append(self.publish(who, held, asked))
         held["plan_state"] = "applied"
@@ -860,6 +1076,10 @@ class ScriptedLoom:
     def on_run_begin(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         run_id = uuid.UUID(self.new_id()).hex
         run = {"namespace": body["namespace"], "status": "active", "grade": "", "searched": []}
+        # A run begun in an MCP session names the run the server opened for the session.
+        session = call.get("session") and "a run names no session run" not in self.wrong
+        metadata = {"session_run": session_run(who["sub"], call["session"])} if session else {}
+        run.update(run_id=run_id, metadata=metadata)
         self.state["runs"][run_id] = {**run, "grade_source": "", "memories_used": []}
         return 200, {"run_id": run_id}
 
@@ -875,13 +1095,27 @@ class ScriptedLoom:
         return 200, {**credit, "procedure_runs_recorded": 0}
 
     def on_run_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
-        run = self.state["runs"][body["run_id"]]
+        run = self.state["runs"].get(body["run_id"])
+        if run is None or run["namespace"] != body["namespace"]:
+            return 200, {"found": False, "run": None, "recalled": -1, "recalled_keys": []}
         # A trace row is written after its search answered: the first reads lack it.
         late = self.trace_log and self.trace_late > 0
         self.trace_late -= int(late)
         keys = list(dict.fromkeys(run["searched"])) if self.trace_log and not late else []
         recalled = len(keys) if self.trace_log else -1
-        return 200, {"run": run, "recalled": recalled, "recalled_keys": keys}
+        return 200, {"found": True, "run": run, "recalled": recalled, "recalled_keys": keys}
+
+    def receipts(self, run_id: str, run: dict[str, Any]) -> dict[str, dict[str, set[int]]]:
+        """The receipts of one run: those filed under its own id and those filed under
+        the run of the MCP session it was begun in."""
+        own = "reliance reads the run's own id alone" in self.wrong
+        under = [run_id, *([] if own else [run["metadata"].get("session_run", "")])]
+        merged: dict[str, dict[str, set[int]]] = {}
+        for name in under:
+            for key, held in self.served.get(name, {}).items():
+                for content, versions in held.items():
+                    merged.setdefault(key, {}).setdefault(content, set()).update(versions)
+        return merged
 
     def on_run_reliance(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         run = self.state["runs"].get(body["run_id"])
@@ -890,7 +1124,7 @@ class ScriptedLoom:
         # A receipt is written after its read answered: the first reads lack it.
         late = self.receipts_late > 0
         self.receipts_late -= int(late)
-        served = {} if late else self.served.get(body["run_id"], {})
+        served = {} if late else self.receipts(body["run_id"], run)
         reported = list(dict.fromkeys(run["memories_used"]))
         items = []
         # Reported keys first, in the order reported; one content is one revision under
@@ -926,7 +1160,7 @@ class ScriptedLoom:
         namespace = body["scope_value"]
         if self.role(who, namespace) < RANK["admin"]:
             return 403, refusal("AUTH_INSUFFICIENT")
-        for table in ("rows", "shared", "documents"):
+        for table in ("rows", "shared", "documents", "history"):
             kept = self.state[table].items()
             self.state[table] = {k: v for k, v in kept if not k.startswith(namespace + "|")}
         for table in ("runs", "reports", "corrections"):
@@ -1015,7 +1249,7 @@ async def run(
     """Run the example, its default case unless `case` names one, with the `flags` of
     that case; return its exit code and the result file."""
     names = ["--org", ORG, "--team-namespace", TEAM, "--reporter-namespace", OWN]
-    chosen = ["--case", case, *flags] if case else []
+    chosen = [*(["--case", case] if case else []), *flags]
     code = await kf.main(["run", *arguments(path, keys, base), *names, *chosen])
     return code, read(path)
 

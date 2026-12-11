@@ -43,7 +43,8 @@ _WIRE = json.loads((Path(__file__).parent / "fixtures" / "worker_ops.json").read
 # What starts the tags a copy carries as its source's: the server refuses a put with one.
 _RESERVED = ("source:", "source-id:", "source-kind:")
 _NO_COUNTS = dict.fromkeys(
-    ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget"), 0
+    ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget", "absent"),
+    0,
 )
 
 
@@ -139,6 +140,13 @@ class _Server:
         # behind leaves the field out.
         self.excluded: list[str] = []
         self.sends_excluded = True
+        # Whether the turn's `absent` observations are over the share one turn may
+        # retire: none is applied, and every later commit answers the declared total as
+        # `absent_held`. A build one release behind leaves that field out
+        # (`answers_held` off).
+        self.holds_absent = False
+        self.answers_held = True
+        self.held = 0
         self.copies: dict[str, dict[str, Any]] = {}
         # How many times each (document id, revision) was written.
         self.writes: Counter[tuple[str, str]] = Counter()
@@ -209,7 +217,7 @@ class _Server:
             waiting = {"namespace": "team", "name": "wiki", "status": "blocked", "reason": "x"}
             return _ok({"status": "none", "retry_after_s": 45, "attention": [waiting]})
         self.claims += 1
-        self.seq = 0
+        self.seq = self.held = 0
         self.claim = f"w1.1.secret-claim-{self.claims}"
         source = {
             "namespace": "team",
@@ -297,14 +305,21 @@ class _Server:
             and not arguments["error"]
             and arguments["counts"]["listed"] > 0
         )
-        if len(seen) > 40 or (any(one["kind"] == "absent" for one in seen) and not whole):
+        absent = [one for one in seen if one["kind"] == "absent"]
+        if len(seen) > 40 or (absent and not whole):
             return _refused("VALIDATION_FAILED")
+        if absent and self.holds_absent:
+            self.held = arguments["counts"]["absent"]
+            seen = [one for one in seen if one["kind"] != "absent"]
         retired = sum(self.copies.pop(one["document_id"], None) is not None for one in seen)
         self.checkpoint = arguments["checkpoint"]
         self.commits.append(arguments)
         if arguments["done"]:
             self.claim = ""
-        return _ok({"status": "ok", "next_due_s": 0, "source_id": "source-1", "retired": retired})
+        answer = {"status": "ok", "next_due_s": 0, "source_id": "source-1", "retired": retired}
+        if self.answers_held:
+            answer["absent_held"] = self.held
+        return _ok(answer)
 
 
 class _Upstream:
@@ -605,7 +620,8 @@ async def test_absent_is_still_computed_from_the_whole_list() -> None:
 
     assert sorted(server.observed()) == [(f"held-{n:05d}", "absent") for n in range(600)]
     assert sorted(server.copies) == ["a", "b", "c", "d"] and report.retired == 600
-    assert report.counts == {**_NO_COUNTS, "listed": 4, "uploaded": 3, "unchanged": 1}
+    counted = {"listed": 4, "uploaded": 3, "unchanged": 1, "absent": 600}
+    assert report.counts == {**_NO_COUNTS, **counted}
     # No page asked about a copy it did not list.
     assert [ids for ids, _ in _asked(server)] == [["a", "b"], ["c", "d"], None, None]
 
@@ -854,6 +870,35 @@ async def test_absent_is_reported_only_after_a_full_complete_listing() -> None:
     assert all(commit["listing"] == "complete" and not commit["done"] for commit in reporting)
     assert sorted(server.copies) == ["a", "b", "c", "d"]
     assert report.retired == 45 and report.listing == "complete"
+    # The two commits of the listing's pages declare no total; every commit after the
+    # listing completed, the last included, declares every copy the listing lacks.
+    assert [commit["counts"]["absent"] for commit in server.commits] == [0, 0, 45, 45, 45]
+    assert report.counts["absent"] == 45
+
+
+@pytest.mark.parametrize("answers_held", [True, False])
+async def test_a_held_retirement_sends_no_further_absent_observation(answers_held: bool) -> None:
+    """Fails when the engine goes on reporting copies absent after the server answered
+    that it holds them, ends that turn as anything but a complete listing without an
+    error, or stops sending them to a server whose answer has no `absent_held`."""
+    upstream, server = _four(), _Server()
+    server.holds_absent, server.answers_held = answers_held, answers_held
+    for n in range(90):
+        server.hold(f"old-{n:02d}", "r-1", "text")
+
+    report = await _turn(server, upstream)
+
+    reporting = [commit for commit in server.commits if commit["observations"]]
+    last = server.commits[-1]
+    assert (last["done"], last["listing"], last["error"]) == (True, "complete", "")
+    assert last["counts"]["absent"] == 90 and report.counts["absent"] == 90
+    assert (report.outcome, report.listing, report.error) == ("done", "complete", "")
+    if answers_held:
+        assert [len(commit["observations"]) for commit in reporting] == [40]
+        assert len(server.copies) == 94 and report.retired == 0
+    else:
+        assert [len(commit["observations"]) for commit in reporting] == [40, 40, 10]
+        assert sorted(server.copies) == ["a", "b", "c", "d"] and report.retired == 90
 
 
 async def test_a_later_full_turn_reports_what_left_the_listing() -> None:

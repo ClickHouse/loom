@@ -591,22 +591,24 @@ async def handle_knowledge_source_worker_commit(
         if state.status == schedule.REVOKED and state.decided_version == src.version:
             raise _lost()  # no commit clears `revoked`: only a new row version does
         full_interval = int(settings.knowledge_source_sync_full_interval_seconds)
-        if refusal := observations.absent_refusal(
-            [seen.kind for seen in input.observations],
-            full=schedule.claimed_full(
-                state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
-            ),
-            selection=turn.config.selection,
-            listing=input.listing,
-            error=input.error,
-            listed=input.counts.listed,
-        ):
-            raise ValidationError(refusal)
+        full = schedule.claimed_full(
+            state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
+        )
+        whole = _whole_listing(turn, input, full=full)
+        same_turn = state.turn == turn_id
+        absent = await _absent_share(
+            turn,
+            input,
+            before=state.absent_seen if same_turn else 0,
+            measured=(state.absent_held, state.copies),
+            accepted=schedule.accepts_absent(state, turn.claimed_at),
+        )
+        answer.absent_held = absent.held
         # Before the checkpoint: a commit never moves the cursor past a removal it did
         # not apply, so a retirement that fails fails the commit.
-        answer.retired = await _retire_observed(turn, input)
+        answer.retired = await _retire_observed(turn, input, absent_held=absent.held > 0)
         # What the source's readers are shown as removed: the turn's total so far.
-        retired = (state.retired if state.turn == turn_id else 0) + answer.retired
+        retired = (state.retired if same_turn else 0) + answer.retired
         held = await _queue_revoked(turn) if revoked else 0
         after = dict(detail)
         if input.done:
@@ -628,6 +630,7 @@ async def handle_knowledge_source_worker_commit(
             counts=input.counts.model_dump(),
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
+            **_absent_state(absent, turn_id, listed_all=input.done and whole),
         )
         await store.write_state(
             src.org,
@@ -657,12 +660,101 @@ def _retirement(src: KnowledgeSource, reason: str) -> retirement_queue.Retiremen
     )
 
 
-async def _retire_observed(turn: Turn, input: KnowledgeSourceWorkerCommitInput) -> int:
+def _whole_listing(turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full: bool) -> bool:
+    """Whether the commit's listing is evidence about every copy of the source: a full,
+    complete listing of a `listed` source, without an error, that names at least one
+    document. A commit that carries an `absent` observation without it is refused
+    whole."""
+    refusal = observations.absent_refusal(
+        [observations.ABSENT],
+        full=full,
+        selection=turn.config.selection,
+        listing=input.listing,
+        error=input.error,
+        listed=input.counts.listed,
+    )
+    if refusal and any(seen.kind == observations.ABSENT for seen in input.observations):
+        raise ValidationError(refusal)
+    return not refusal
+
+
+class _Absent(NamedTuple):
+    """What the share guard makes of a commit's `absent` observations."""
+
+    # `absent` observations the turn's commits carried so far, this commit's included.
+    seen: int
+    # The turn's absent total while its `absent` observations are held; 0 when they
+    # are applied.
+    held: int
+    # The copies the share was measured against; None for a commit that carries no
+    # `absent` observation, which measures nothing.
+    copies: int | None
+
+
+async def _absent_share(
+    turn: Turn,
+    input: KnowledgeSourceWorkerCommitInput,
+    *,
+    before: int,
+    measured: tuple[int, int],
+    accepted: bool,
+) -> _Absent:
+    """Whether the commit's `absent` observations are held. `before` is how many the
+    turn's earlier commits carried, and `measured` what the last of those left: the
+    held total and the copies it was measured against. The turn's absent total is what
+    the engine declares (`counts.absent`), or the `absent` observations its commits
+    carried so far when that is more: an engine that declares none is held from the
+    commit that takes it over the share. The share is of the copies the source held
+    before the turn's first `absent` observation, counted once a turn, so every commit
+    of a turn is measured against the same source. A turn that started with an
+    acceptance (`accepted`) is never held. Nothing is written here."""
+    carried = sum(seen.kind == observations.ABSENT for seen in input.observations)
+    held_before, copies = measured
+    if not carried:
+        # A later commit of a turn that holds answers the held total again.
+        return _Absent(before, held_before if before else 0, None)
+    if not before:
+        src = turn.src
+        with sequential_reads():  # the turn's own uploads are counted
+            copies = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+    seen = before + carried
+    total = max(input.counts.absent, seen)
+    held = not accepted and observations.absent_over_share(
+        total, copies=copies, share_max=float(settings.knowledge_source_absent_share_max)
+    )
+    return _Absent(seen, total if held else 0, copies)
+
+
+def _absent_state(absent: _Absent, turn_id: str, *, listed_all: bool) -> dict[str, Any]:
+    """The state keys a commit of turn `turn_id` writes for the share guard.
+    `listed_all` says the commit ends a turn whose listing is evidence about every copy
+    (`_whole_listing`): a listing that could not report a copy absent, an empty one
+    included, clears no held count."""
+    # The turn the count is of: a commit a build without the guard recorded leaves the
+    # count of an earlier turn, which this turn does not read.
+    keys: dict[str, Any] = {"absent_seen": absent.seen, "absent_turn": turn_id}
+    if absent.copies is not None:
+        keys.update(absent_held=absent.held, copies=absent.copies)
+    elif listed_all and not absent.seen:
+        # A whole listing that reported no copy absent: nothing is held.
+        keys.update(absent_held=0, copies=0)
+    return keys
+
+
+async def _retire_observed(
+    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, absent_held: bool
+) -> int:
     """Retire the source's copies of the documents `input.observations` name, the rule
     for `absent` already passed: one bulk delete under the turn's lease, proved again
-    first. A document the source holds no copy of is ignored. How many were retired."""
+    first. With `absent_held` the `absent` ones are left out: over the share nothing a
+    listing lacks is retired. A document the source holds no copy of is ignored. How
+    many were retired."""
     src = turn.src
-    uris = [assigned_uri(src.source_id, seen.document_id) for seen in input.observations]
+    uris = [
+        assigned_uri(src.source_id, seen.document_id)
+        for seen in input.observations
+        if not (absent_held and seen.kind == observations.ABSENT)
+    ]
     if not uris:
         return 0
     item = _retirement(src, _REPORTED)
@@ -924,6 +1016,7 @@ def worker_commit_audit_subject(
         "error": input.error,
         "counts": input.counts.model_dump(),
         "retired": response.get("retired", 0),
+        "absent_held": response.get("absent_held", 0),
     }
 
 

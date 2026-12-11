@@ -10,6 +10,7 @@ from typing import Any
 
 from server.code.app.repo_scope import repo_namespace_in_scope
 from server.core.diagnostics import private_work
+from server.core.errors import ValidationError
 from server.core.past_time import Instants, Kind
 from server.core.request_work import mirror_marked
 from server.knowledge.app import live_search
@@ -76,6 +77,9 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     from server.auth.fanout import namespaces_to_search
     from server.observability.capture_consent import narrow_to
 
+    if input.reviewed_only and input.bodies == "unit":
+        # Refused before any read: a unit body is document text, which no review covers.
+        raise ValidationError("reviewed_only cannot be combined with bodies")
     # A time field reads the version history of the addressed namespace by its own
     # short path: nothing below serves a request that carries one.
     instants = past_time.instants_of(
@@ -87,6 +91,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             "live": input.live,
             "page": input.page.strip(),
             "bodies": input.bodies == "unit",
+            "reviewed_only": input.reviewed_only,
         },
     )
     if instants is not None:
@@ -103,7 +108,13 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     # Under a code scope the repository's documents and decisions are read too (on a later
     # page, its documents only).
     repo_namespace = await repo_namespace_in_scope(input.org)
-    tracker_plan = await prepare_tracker_search(input.query, org=input.org, top_k=input.top_k)
+    # Under `reviewed_only` only the memory section answers: no tracker plan is made and
+    # the live sources are not asked, so the answer holds no row the review does not cover.
+    tracker_plan = (
+        None
+        if input.reviewed_only
+        else await prepare_tracker_search(input.query, org=input.org, top_k=input.top_k)
+    )
     consent_namespaces = [*read, repo_namespace] if repo_namespace else list(read)
     if tracker_plan and tracker_plan.org == input.org:
         consent_namespaces.extend(
@@ -113,7 +124,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     if tracker_plan and tracker_plan.org != input.org:
         await narrow_to(tracker_plan.org, list(tracker_plan.namespaces))
     live_task = None
-    if input.live and not input.page.strip() and not input.tags:
+    if input.live and not input.reviewed_only and not input.page.strip() and not input.tags:
         live_task = asyncio.create_task(
             live_search.search(
                 input.org,
@@ -139,6 +150,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             explain=input.explain,
             repo_namespace=repo_namespace,
             tracker_plan=tracker_plan,
+            reviewed_only=input.reviewed_only,
         )
         result = await live_task if live_task is not None else None
         with private_work() if mirror_marked() else nullcontext():
@@ -182,6 +194,8 @@ def _record_gap_miss(input: SearchInput, payload: dict[str, Any], repo_namespace
 
     if not settings.knowledge_gaps_enabled:
         return
+    if input.reviewed_only:
+        return  # a filtered search that finds nothing is no gap in the namespace
     if payload.get("live"):
         return  # a live answer must not become a persisted unanswered-query contribution
     if input.page.strip() or input.tags:
