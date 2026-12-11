@@ -66740,6 +66740,19 @@ pub struct RunCompareRevisionsSideValues {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct RunCompareRevisionsCost {
+    #[serde(default = "default_run_compare_revisions_cost_agent_execution_usd")]
+    pub agent_execution_usd: Option<f64>,
+    #[serde(default = "default_run_compare_revisions_cost_turns")]
+    pub turns: Integer,
+    #[serde(default = "default_run_compare_revisions_cost_runs_with_cost")]
+    pub runs_with_cost: Integer,
+    #[serde(default = "default_run_compare_revisions_cost_runs_cost_unknown")]
+    pub runs_cost_unknown: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RunCompareRevisionsSide {
     pub versions: Vec<String>,
     pub runs: Integer,
@@ -66768,6 +66781,27 @@ pub struct RunCompareRevisionsSide {
     pub runs_ambiguous: Integer,
     #[serde(default = "default_run_compare_revisions_side_session_runs")]
     pub session_runs: Integer,
+    pub cost: RunCompareRevisionsCost,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunCompareRevisionsSuiteCounts {
+    pub sets: Integer,
+    pub passed: Integer,
+    pub failed: Integer,
+    pub unavailable: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunCompareRevisionsSuite {
+    pub suite: String,
+    pub revision: Integer,
+    #[serde(default = "default_run_compare_revisions_suite_baseline")]
+    pub baseline: Option<RunCompareRevisionsSuiteCounts>,
+    #[serde(default = "default_run_compare_revisions_suite_compared")]
+    pub compared: Option<RunCompareRevisionsSuiteCounts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66792,6 +66826,15 @@ pub struct RunCompareRevisionsOutput {
     pub outside_task_set: Integer,
     #[serde(default = "default_run_compare_revisions_output_differs")]
     pub differs: Vec<String>,
+    pub cost_not_included: Vec<String>,
+    #[serde(default = "default_run_compare_revisions_output_shared_preparation")]
+    pub shared_preparation: String,
+    #[serde(default = "default_run_compare_revisions_output_suites")]
+    pub suites: Option<Vec<RunCompareRevisionsSuite>>,
+    #[serde(default = "default_run_compare_revisions_output_suites_note")]
+    pub suites_note: String,
+    #[serde(default = "default_run_compare_revisions_output_suites_truncated")]
+    pub suites_truncated: bool,
     pub statement: String,
     #[serde(default = "default_run_compare_revisions_output_note")]
     pub note: String,
@@ -86530,6 +86573,18 @@ fn default_run_compare_revisions_side_runs_ambiguous() -> Integer {
 fn default_run_compare_revisions_side_session_runs() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_run_compare_revisions_cost_agent_execution_usd() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_compare_revisions_cost_turns() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_compare_revisions_cost_runs_with_cost() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_compare_revisions_cost_runs_cost_unknown() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_run_compare_revisions_output_baseline() -> Option<RunCompareRevisionsSide> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -86550,6 +86605,24 @@ fn default_run_compare_revisions_output_outside_task_set() -> Integer {
 }
 fn default_run_compare_revisions_output_differs() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_compare_revisions_output_shared_preparation() -> String {
+    serde_json::from_str("\"not attributed\"").expect("schema default")
+}
+fn default_run_compare_revisions_suite_baseline() -> Option<RunCompareRevisionsSuiteCounts> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_compare_revisions_suite_compared() -> Option<RunCompareRevisionsSuiteCounts> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_compare_revisions_output_suites() -> Option<Vec<RunCompareRevisionsSuite>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_compare_revisions_output_suites_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_compare_revisions_output_suites_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_run_compare_revisions_output_note() -> String {
     serde_json::from_str("\"The counts describe the runs listed. A difference between the two sides is an association, not a cause: the runs differ in more than the revision they were served.\"").expect("schema default")

@@ -10,26 +10,36 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import ValidationError
 from server.knowledge.app.readable import readable_namespaces
+from server.knowledge.app.suite_results import sets_for_contents
 from server.memory.app import receipt_reads
-from server.memory.domain.read_receipts import ComparedRuns
+from server.memory.domain.read_receipts import MEMORY, ComparedRuns, RunsCost
 from server.tasks.api.models_revision import (
+    RunCompareRevisionsCost,
     RunCompareRevisionsInput,
     RunCompareRevisionsInterval,
     RunCompareRevisionsOutput,
     RunCompareRevisionsSide,
     RunCompareRevisionsSideValues,
+    RunCompareRevisionsSuite,
+    RunCompareRevisionsSuiteCounts,
     RunCompareRevisionsValue,
     RunCompareRevisionsValues,
 )
 from server.tasks.domain.revision_comparison import (
     BASELINE,
     COMPARED,
+    COST_NOT_INCLUDED,
+    SUITES_NOTE,
     TASK_SET_FIELDS,
     VALUES_LISTED,
     Side,
+    SuiteCounts,
+    SuiteSets,
     comparison,
     missing_statement,
     named_revisions,
+    stored_hash,
+    suite_sets,
 )
 from server.tasks.domain.revision_outcomes import PAIR_CAP, entries_of, iso_ms, window_of
 
@@ -66,6 +76,19 @@ def _side(side: Side) -> RunCompareRevisionsSide:
         runs_elsewhere=side.runs_elsewhere,
         runs_ambiguous=side.runs_ambiguous,
         session_runs=side.session_runs,
+        cost=RunCompareRevisionsCost(**side.cost._asdict()),
+    )
+
+
+def _suite(entry: SuiteSets) -> RunCompareRevisionsSuite:
+    def counts(side: SuiteCounts | None) -> RunCompareRevisionsSuiteCounts | None:
+        return None if side is None else RunCompareRevisionsSuiteCounts(**side._asdict())
+
+    return RunCompareRevisionsSuite(
+        suite=entry.suite,
+        revision=entry.revision,
+        baseline=counts(entry.baseline),
+        compared=counts(entry.compared),
     )
 
 
@@ -87,6 +110,7 @@ def _not_found(
         until=iso_ms(window[1]),
         missing=[name for name, _ in missing],
         truncated=cut,
+        cost_not_included=list(COST_NOT_INCLUDED),
         statement=missing_statement([int(version) for _, version in missing], cut),
     )
 
@@ -97,8 +121,11 @@ async def handle_run_compare_revisions(
     """The runs served the baseline revision alone and the compared revision alone,
     counted. Two reads of the item's range of the record (its pairs, then the exact
     counts of the two revisions), then, when either was read under a run, one read that
-    joins their run labels to the run rows of the namespaces read. A failed read fails
-    the op: no answer carries zeros for a read that failed."""
+    joins their run labels to the run rows of the namespaces read and, when a side holds
+    a run, one that joins those run rows to the turns of their sessions. For a memory,
+    an administrator of its namespace is also answered the regression suites' result
+    sets of the two contents. A failed read fails the op: no answer carries zeros, an
+    unknown cost or no suites for a read that failed."""
     # Each named run namespace is checked as a read of its own before any read, so a
     # refusal does not depend on what the record holds.
     run_namespaces = await readable_namespaces(input.org, input.namespace, input.run_namespaces)
@@ -133,7 +160,9 @@ async def handle_run_compare_revisions(
     if len(counts) < len(groups):
         return _not_found(input, window, (1 in counts, 2 in counts), cut)
     rows: list[ComparedRuns] = []
+    costs: list[RunsCost] = []
     if any(row.runs for row in counts.values()):
+        task_set = input.task_set.model_dump()
         rows = await receipt_reads.run_comparison(
             ch,
             *item,
@@ -141,15 +170,40 @@ async def handle_run_compare_revisions(
             until=until,
             groups=groups,
             run_namespaces=run_namespaces,
-            task_set=input.task_set.model_dump(),
+            task_set=task_set,
             listed=VALUES_LISTED,
         )
+        # Cost is read for the sides' runs alone, under `viewer`, the role that reads a
+        # run's cost on `run.get`. With no run on either side no turn is read.
+        if any(row.runs for row in rows if row.served in (1, 2)):
+            costs = await receipt_reads.runs_cost(
+                ch,
+                *item,
+                since=since,
+                until=until,
+                groups=groups,
+                run_namespaces=run_namespaces,
+                task_set=task_set,
+                now=_now(),
+            )
+    suites = None
+    if input.kind == MEMORY:
+        hashes = (stored_hash(baseline), stored_hash(compared))
+        # None to a caller who is not an administrator of the item's namespace: the
+        # answer then says nothing of result sets, not that none exists.
+        sets = await sets_for_contents(
+            input.org, input.namespace, input.key, {sha256 for sha256 in hashes if sha256}, ch=ch
+        )
+        if sets is not None:
+            suites = suite_sets(sets, hashes)
     answer = comparison(
         input.kind,
         (baseline.versions, compared.versions),
         rows,
         (counts[1].session_runs, counts[2].session_runs),
         cut,
+        costs=costs,
+        suites=suites,
     )
     return RunCompareRevisionsOutput(
         found=True,
@@ -163,5 +217,9 @@ async def handle_run_compare_revisions(
         served_both=answer.served_both,
         outside_task_set=answer.outside_task_set,
         differs=list(answer.differs),
+        cost_not_included=list(COST_NOT_INCLUDED),
+        suites=None if suites is None else [_suite(entry) for entry in suites.listed],
+        suites_note=SUITES_NOTE if suites is not None else "",
+        suites_truncated=suites is not None and suites.truncated,
         statement=answer.statement,
     )

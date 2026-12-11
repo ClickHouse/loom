@@ -9,7 +9,11 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from server.knowledge.api.models_knowledge import NamedNamespaces
-from server.tasks.domain.revision_comparison import NOTE, TASK_SET_VALUES
+from server.tasks.domain.revision_comparison import (
+    NOTE,
+    SHARED_PREPARATION,
+    TASK_SET_VALUES,
+)
 
 
 class RunRevisionRunsInput(BaseModel):
@@ -305,6 +309,43 @@ class RunCompareRevisionsSideValues(BaseModel):
     consumer: RunCompareRevisionsValues
 
 
+class RunCompareRevisionsCost(BaseModel):
+    # What the turns of the side's runs with a known cost cost in USD, rounded to 6
+    # places; null means unknown: no run of the side has a known cost.
+    agent_execution_usd: float | None = None
+    # The recorded turns of the side's runs with a known cost.
+    turns: int = 0
+    # The side's runs whose cost is known: every turn recorded in the run's session
+    # from its start to its end has a price.
+    runs_with_cost: int = 0
+    # The side's runs whose cost is unknown; with `runs_with_cost` it sums to `runs`.
+    runs_cost_unknown: int = 0
+
+
+class RunCompareRevisionsSuiteCounts(BaseModel):
+    # The result sets the suite revision holds for the side's content.
+    sets: int
+    # The cases of the newest of those sets that passed.
+    passed: int
+    # The cases of the newest of those sets that failed.
+    failed: int
+    # The cases of the newest of those sets that could not run.
+    unavailable: int
+
+
+class RunCompareRevisionsSuite(BaseModel):
+    # The regression suite's name.
+    suite: str
+    # The suite's revision that the result sets were recorded for.
+    revision: int
+    # The result sets recorded for the baseline's content; null when the suite revision
+    # holds none.
+    baseline: RunCompareRevisionsSuiteCounts | None = None
+    # The result sets recorded for the compared content; null when the suite revision
+    # holds none.
+    compared: RunCompareRevisionsSuiteCounts | None = None
+
+
 class RunCompareRevisionsSide(BaseModel):
     # The stored versions of the revision's content, ascending, as decimal text.
     versions: list[str]
@@ -353,6 +394,8 @@ class RunCompareRevisionsSide(BaseModel):
     # Distinct MCP sessions that read the revision under the session's own run, which
     # holds no grade and is in no other count.
     session_runs: int = 0
+    # What the side's runs cost in agent execution, where that was recorded.
+    cost: RunCompareRevisionsCost
 
 
 class RunCompareRevisionsOutput(BaseModel):
@@ -387,6 +430,19 @@ class RunCompareRevisionsOutput(BaseModel):
     # The fields among `agent`, `environment`, `model` and `consumer`, in that order,
     # whose sets of values differ between the two sides; empty unless both hold a run.
     differs: list[str] = Field(default_factory=list)
+    # The work a side's `cost` leaves out: the figure is agent execution only.
+    cost_not_included: list[str]
+    # How work done once for both revisions is charged: `not attributed`, to neither.
+    shared_preparation: str = SHARED_PREPARATION
+    # For a memory, to an administrator of its namespace, each regression suite revision
+    # that holds a result set recorded for either content, by suite name then newest
+    # revision first, at most 50; empty when none holds one, and null for any other
+    # caller, a document, a skill and an answer that is not found.
+    suites: list[RunCompareRevisionsSuite] | None = None
+    # How result sets are matched to the two contents; empty when `suites` is null.
+    suites_note: str = ""
+    # True when more than 50 suite revisions hold a result set for either content.
+    suites_truncated: bool = False
     # The same facts in sentences.
     statement: str
     # What the counts can and cannot show: an association, not a cause.

@@ -1038,6 +1038,26 @@ groups by the set of the two revisions each label was served.
 - **A run the caller cannot read is one count.** The run rows are read in the item's
   namespace and the named ones the caller may read, so the answer is the same whether
   or not a row exists elsewhere, and it names no run.
+- **A side's cost is one more statement**, made when a side holds a run (`runs_cost`).
+  It reads the same run rows, keeps a side's runs that name a session, have ended and
+  share no part of their window with another run row read of their namespace and
+  session (two window functions over the rows of a session, in start order), and joins
+  them to `loom.agent_turn_usage FINAL` on the namespace and the session, a prefix of
+  that ledger's key. The runs kept never share a window, so an `ASOF` join gives each
+  turn the last run that started at or before it, and the turn counts when it is at or
+  before that run's end: no turn is counted under two runs. A run with no turn or with
+  an unpriced turn has no row, so its cost is unknown and never 0. The statement names
+  the run rows twice, once for the sessions and once for the windows. For 2,000 runs,
+  each in its own session of 256 characters, with 100,000 turns of those sessions among
+  1.1 million in the ledger, it reads about 112,000 rows
+  (`test_cost_over_two_thousand_sessions_of_256_characters_is_read`). Past the
+  caller-shaped ceilings it answers 422, which says to send a shorter window or a
+  narrower task set.
+- **Suite result sets are another plane's read.** For a memory, `sets_for_contents`
+  (`server/knowledge/app/suite_results.py`) answers the result-set groups of the key
+  under the two stored content hashes to an administrator of the namespace, the role
+  `knowledge.suites.results` takes, and nothing to any other caller. The hashes never
+  reach the answer.
 
 ## Cost
 
@@ -1355,8 +1375,8 @@ and the rows an older build wrote stay as they are.
 - `server/memory/store/read_receipts.py`
 - `server/memory/store/receipt_reads.py` (`READER`, `SERVED`, `served_params`: what
   every count of served reads shares; `revision_pairs`, `revision_counts`, `run_tally`: the
-  statements `run.revision_runs` runs over the record; `run_comparison`: the runs of two
-  revisions, for `run.compare_revisions`; `broad_readers`: the readers of every memory key
+  statements `run.revision_runs` runs over the record; `run_comparison` and `runs_cost`:
+  the runs of two revisions and what they cost, for `run.compare_revisions`; `broad_readers`: the readers of every memory key
   of a namespace, for the `pin` section of `curator.status`) and
   `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
@@ -1370,7 +1390,8 @@ and the rows an older build wrote stay as they are.
   `server/tasks/domain/revision_outcomes.py` (`entries_of`, `window_of`, `run_outcomes`,
   `listed_runs`, the statements' sentences)
 - `server/tasks/app/revision_compare.py` (`handle_run_compare_revisions`) and
-  `server/tasks/domain/revision_comparison.py` (`named_revisions`, `comparison`)
+  `server/tasks/domain/revision_comparison.py` (`named_revisions`, `comparison`,
+  `suite_sets`)
 
 ## Related
 

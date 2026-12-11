@@ -1283,6 +1283,18 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
         task_set={"agent": [], "environment": ["ci"], "model": ["m-large", ""], "consumer": []},
         listed=10,
     )
+    # Its read of what the two sides' runs cost, which it makes only when a side holds
+    # a run.
+    await receipt_reads.runs_cost(
+        ch,
+        *item,
+        since=_DT,
+        until=_DT,
+        groups=groups[:2],
+        run_namespaces=[NS, "team"],
+        task_set={"agent": [], "environment": ["ci"], "model": ["m-large", ""], "consumer": []},
+        now=_DT,
+    )
     # The pin section's count of the readers of every memory key of a namespace.
     await receipt_reads.broad_readers(
         ORG,

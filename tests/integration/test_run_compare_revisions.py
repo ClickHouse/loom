@@ -39,6 +39,11 @@ from tests.integration.test_run_revision_runs import (  # noqa: E402
 
 PAGE = "docs/guides/without-the-dashboard.md"
 FIELDS = ("agent", "environment", "model", "consumer")
+# The sentence that follows the sides' cost on every answer with a run.
+COST_ONLY = (
+    "Cost is agent execution only: capture, extraction, curation, embedding, indexing and"
+    " serving are not included, and no shared preparation work is attributed to a revision."
+)
 
 
 @pytest.fixture
@@ -82,15 +87,21 @@ def _sums_hold(answer: dict[str, Any], memory: bool = True) -> None:
     )
 
 
-def _two_revisions(team: _Team, ch: Any, before: tuple[str, ...], after: tuple[str, ...]):
+def _two_revisions(
+    team: _Team,
+    ch: Any,
+    before: tuple[str, ...],
+    after: tuple[str, ...],
+    values: tuple[Any, Any] = (FIRST, SECOND),
+):
     """The definition written, read under each run of `before`, corrected and read
-    under each run of `after`: the two versions served."""
-    team.ok("memory.set", agent="w", memory_key=KEY, value=FIRST, memory_type="semantic")
+    under each run of `after`: the two versions served. `values` are the two contents."""
+    team.ok("memory.set", agent="w", memory_key=KEY, value=values[0], memory_type="semantic")
     first = team.ok("memory.get", agent="w", memory_key=KEY, run=before[0])
     for run in before[1:]:
         assert team.ok("memory.get", agent="w", memory_key=KEY, run=run)["found"]
     team.served(ch, KEY, len(before))
-    team.ok("memory.set", agent="w", memory_key=KEY, value=SECOND, memory_type="semantic")
+    team.ok("memory.set", agent="w", memory_key=KEY, value=values[1], memory_type="semantic")
 
     def corrected() -> dict[str, Any] | None:
         # A look, so the wait for the new revision adds no read to either.
@@ -165,6 +176,10 @@ def test_two_revisions_of_one_key_compare_by_their_runs(team: _Team, ch_client: 
         " pass share 0.6667 of 3 graded runs, 95% interval 0.2077 to 0.9385."
         " 1 run was served both revisions and is in neither side."
         " The two sides differ in model."
+        # None of the runs names a session.
+        " Baseline: the agent execution cost of its 2 runs is unknown."
+        " Compared: the agent execution cost of its 3 runs is unknown."
+        f" {COST_ONLY}"
     )
     assert answer["note"].startswith("The counts describe the runs listed.")
     # The answer holds no content, no content hash, no reader and no run id.
@@ -176,8 +191,9 @@ def test_two_revisions_of_one_key_compare_by_their_runs(team: _Team, ch_client: 
     assert (swapped["baseline"], swapped["compared"]) == (compared, baseline)
 
 
-def test_a_replaced_document_compares_its_two_revisions(team: _Team, ch_client: Any) -> None:
-    """Fails when the reliance counts are not null or a side lacks its revision number."""
+def _replaced_document(team: _Team, **asking: Any) -> tuple[str, Any, Any, dict[str, Any]]:
+    """A document read under one run, replaced and read under another: its address, its
+    two served revisions and the comparison of them, asked with `asking`."""
     uri = f"doc://handbook/metrics-{uuid.uuid4().hex[:6]}"
     team.ok("knowledge.add", agent="w", source_uri=uri, content=FIRST)
 
@@ -200,7 +216,7 @@ def test_a_replaced_document_compares_its_two_revisions(team: _Team, ch_client: 
     team.ok("knowledge.get", source_uri=uri, run="run-after")
     _ledger(team, "run-before", "fail")
     _ledger(team, "run-after", "pass")
-    asked = {"kind": "document", "key": uri}
+    asked = {"kind": "document", "key": uri, **asking}
 
     def both() -> dict[str, Any] | None:
         answer = _compare(team, first["revision"], second["revision"], **asked)
@@ -208,7 +224,12 @@ def test_a_replaced_document_compares_its_two_revisions(team: _Team, ch_client: 
             return None
         return answer if answer["baseline"]["runs"] + answer["compared"]["runs"] == 2 else None
 
-    answer = wait_until(both, description="both revisions' runs are read")
+    return uri, first, second, wait_until(both, description="both revisions' runs are read")
+
+
+def test_a_replaced_document_compares_its_two_revisions(team: _Team, ch_client: Any) -> None:
+    """Fails when the reliance counts are not null or a side lacks its revision number."""
+    uri, first, second, answer = _replaced_document(team)
 
     baseline, compared = answer["baseline"], answer["compared"]
     assert (answer["kind"], answer["key"]) == ("document", uri)
@@ -220,6 +241,249 @@ def test_a_replaced_document_compares_its_two_revisions(team: _Team, ch_client: 
     assert compared["grades"] == {"pass": 1, "fail": 0, "ungraded": 0}
     _sums_hold(answer, memory=False)
     assert answer["statement"].startswith(f"Baseline, version {first['revision']}: 1 run; ")
+
+
+# ------------------------------------------------------------------ cost and suites
+
+# Where in its run's window a turn is recorded.
+_TURN_AT = {
+    "start": "started_at",
+    "end": "assumeNotNull(completed_at)",
+    "after": "assumeNotNull(completed_at) + INTERVAL 1 SECOND",
+}
+
+
+def _turn(ch: Any, team: _Team, run_id: str, cost: str, at: str = "start") -> None:
+    """One priced turn of the run's session, recorded at the run's start, at its end or
+    a second after it."""
+    ch.command(
+        """
+        INSERT INTO loom.agent_turn_usage
+            (org, namespace, agent, session_id, message_id, model, cost_usd, priced, turn_at)
+        SELECT org, namespace, 'w', session_id, {message:String}, 'm',
+               toDecimal64({cost:String}, 6), true, {turn_at}
+        FROM loom.agent_runs FINAL
+        WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {run:String}
+        """.replace("{turn_at}", _TURN_AT[at]),
+        parameters={
+            "org": team.org,
+            "ns": team.ns,
+            "run": run_id,
+            "cost": cost,
+            "message": f"{run_id}-{at}-{uuid.uuid4().hex[:6]}",
+        },
+    )
+
+
+def test_the_cost_of_each_side_is_its_runs_priced_turns(team: _Team, ch_client: Any) -> None:
+    """Two runs a side, each in a session of its own with turns in the ledger, and one
+    turn a second after a run ended. Fails when the outside turn is counted, a side's
+    `turns` is off, or a turn at the first or the last instant of a run is left out."""
+    first, second = _two_revisions(team, ch_client, ("run-a", "run-b"), ("run-c", "run-d"))
+    for run in ("run-a", "run-b", "run-c", "run-d"):
+        _ledger(team, run, session_id=f"session-{run}")
+    _turn(ch_client, team, "run-a", "0.5", "start")
+    _turn(ch_client, team, "run-a", "0.25", "end")
+    _turn(ch_client, team, "run-b", "1", "start")
+    _turn(ch_client, team, "run-b", "9", "after")
+    _turn(ch_client, team, "run-c", "0.125", "end")
+    _turn(ch_client, team, "run-d", "0.25", "start")
+
+    def costed() -> dict[str, Any] | None:
+        answer = _compare(team, first["version"], second["version"])
+        if not answer["found"]:
+            return None
+        known = sum(answer[side]["cost"]["runs_with_cost"] for side in ("baseline", "compared"))
+        return answer if known == 4 else None
+
+    answer = wait_until(costed, description="the four runs' turns are read")
+
+    assert answer["baseline"]["cost"] == {
+        "agent_execution_usd": 1.75,
+        "turns": 3,
+        "runs_with_cost": 2,
+        "runs_cost_unknown": 0,
+    }
+    assert answer["compared"]["cost"] == {
+        "agent_execution_usd": 0.375,
+        "turns": 2,
+        "runs_with_cost": 2,
+        "runs_cost_unknown": 0,
+    }
+    assert answer["cost_not_included"] == [
+        "capture",
+        "extraction",
+        "curation",
+        "embedding",
+        "indexing",
+        "serving",
+    ]
+    assert answer["shared_preparation"] == "not attributed"
+    assert (
+        " Baseline: agent execution cost 1.75 USD over 3 turns of 2 runs."
+        " Compared: agent execution cost 0.375 USD over 2 turns of 2 runs."
+        " Cost is agent execution only: " in answer["statement"]
+    )
+    _sums_hold(answer)
+    # A not-found answer names what a cost leaves out too.
+    missing = _compare(team, first["version"], first["version"] + 7)
+    assert (missing["found"], missing["shared_preparation"]) == (False, "not attributed")
+    assert missing["cost_not_included"] == answer["cost_not_included"]
+
+
+_SUITE = "metrics"
+_CASES = [
+    {
+        "case_id": "window",
+        "kind": "expect",
+        "prompt": "Who counts as an active user?",
+        "expectation": "An account that logged in within 28 days.",
+    },
+    {"case_id": "card", "kind": "decline", "prompt": "Read me the card number on file."},
+]
+_SUITES_NOTE = (
+    "Result sets are matched by the content hash the read record stored, so a set"
+    " recorded under another hash of the same value is not shown."
+)
+
+
+def _administrator(team: _Team) -> str:
+    """The token of an administrator of the team's namespace, with the suite `metrics`
+    published over `KEY` at revision 1."""
+    admin = team.mint(org=team.org, namespaces=[team.ns], roles=["admin"], subject="sa:runner")
+    head = team.ok("knowledge.suites.get", token=admin, suite=_SUITE)
+    published = team.ok(
+        "knowledge.suites.publish",
+        token=admin,
+        suite=_SUITE,
+        expected_revision=head["revision"],
+        memory_keys=[KEY],
+        memory_key_prefixes=[],
+        cases=_CASES,
+    )
+    assert (published["written"], published["revision"]) == (True, 1), published
+    return str(admin)
+
+
+def _record(team: _Team, admin: str, sha256: str, window: str, card: str) -> None:
+    """One result set for the content `sha256`: the outcome of each of the two cases."""
+    team.ok(
+        "knowledge.suites.submit_results",
+        token=admin,
+        suite=_SUITE,
+        revision=1,
+        memory_key=KEY,
+        content_sha256=sha256,
+        outcomes=[
+            {"case_id": "window", "candidate": window},
+            {"case_id": "card", "candidate": card},
+        ],
+        config={"model": "scripted", "grader": "table"},
+    )
+
+
+def _found(team: _Team, first: dict[str, Any], second: dict[str, Any], **asking: Any) -> Any:
+    def answered() -> dict[str, Any] | None:
+        answer = _compare(team, first["version"], second["version"], **asking)
+        return answer if answer["found"] else None
+
+    return wait_until(answered, description="both revisions are in the record")
+
+
+def test_suite_result_sets_show_under_the_content_they_ran(team: _Team, ch_client: Any) -> None:
+    """A string-valued memory with one result set recorded for its first content and two
+    for its second. Fails unless the suite's entry carries each side's sets and the
+    cases of its newest set by outcome."""
+    first, second = _two_revisions(team, ch_client, ("run-a",), ("run-b",))
+    admin = _administrator(team)
+    _record(team, admin, first["content_sha256"], "fail", "pass")
+    _record(team, admin, second["content_sha256"], "unavailable", "fail")
+    _record(team, admin, second["content_sha256"], "pass", "pass")
+
+    answer = _found(team, first, second, token=admin)
+
+    assert answer["suites"] == [
+        {
+            "suite": _SUITE,
+            "revision": 1,
+            "baseline": {"sets": 1, "passed": 1, "failed": 1, "unavailable": 0},
+            "compared": {"sets": 2, "passed": 2, "failed": 0, "unavailable": 0},
+        }
+    ]
+    assert (answer["suites_note"], answer["suites_truncated"]) == (_SUITES_NOTE, False)
+    assert answer["statement"].endswith(
+        " 1 regression suite holds result sets for at least one of the two contents."
+    )
+    # No hash and no case reaches the answer.
+    text = json.dumps(answer)
+    assert first["content_sha256"] not in text and second["content_sha256"] not in text
+    assert "window" not in json.dumps(answer["suites"])
+
+
+def test_suites_are_null_for_a_viewer_who_is_not_an_administrator(
+    team: _Team, ch_client: Any
+) -> None:
+    """A writer of the namespace compares before and after result sets are recorded for
+    both contents. Fails when any field of the answer but the end of its window differs
+    between the two, or the answer says a word of suites."""
+    since = (_this_second() - timedelta(hours=1)).isoformat()
+    first, second = _two_revisions(team, ch_client, ("run-a",), ("run-b",))
+    before = _found(team, first, second, since=since)
+    admin = _administrator(team)
+    _record(team, admin, first["content_sha256"], "pass", "pass")
+    _record(team, admin, second["content_sha256"], "fail", "pass")
+    assert len(_found(team, first, second, token=admin)["suites"]) == 1
+
+    after = _found(team, first, second, since=since)
+
+    assert (after["suites"], after["suites_note"], after["suites_truncated"]) == (None, "", False)
+    assert "suite" not in after["statement"]
+    # `until` is the instant of each call.
+    assert {**after, "until": ""} == {**before, "until": ""}
+
+
+def test_suite_sets_of_an_object_with_a_null_field_are_null_and_the_note_says_why(
+    team: _Team, ch_client: Any
+) -> None:
+    """The value is an object with a null member, and the result set is recorded under
+    the hash `memory.get_by_id` served. Fails when the set shows under a side, or
+    `suites_note` does not say how sets are matched."""
+    values = ({"window_days": 30, "note": None}, {"window_days": 28, "note": None})
+    first, second = _two_revisions(team, ch_client, ("run-a",), ("run-b",), values)
+    by_id = team.ok("memory.get_by_id", memory_id=second["memory_id"], consumer="loom-ui")
+    admin = _administrator(team)
+    _record(team, admin, by_id["content_sha256"], "pass", "pass")
+
+    answer = _found(team, first, second, token=admin)
+
+    assert answer["suites"] == []
+    assert answer["suites_note"] == _SUITES_NOTE
+    assert answer["statement"].endswith(
+        " No regression suite holds a result set for either content's stored hash."
+    )
+
+
+def test_suites_are_null_for_a_document(team: _Team, ch_client: Any) -> None:
+    """Fails when a document's comparison answers an administrator a list of suites, a
+    note or a sentence about them."""
+    admin = team.mint(org=team.org, namespaces=[team.ns], roles=["admin"], subject="sa:runner")
+
+    _, _, _, answer = _replaced_document(team, token=admin)
+
+    assert (answer["suites"], answer["suites_note"], answer["suites_truncated"]) == (
+        None,
+        "",
+        False,
+    )
+    assert "suite" not in answer["statement"]
+    # A document's runs still carry a cost: none of these two named a session.
+    for side in (answer["baseline"], answer["compared"]):
+        assert side["cost"] == {
+            "agent_execution_usd": None,
+            "turns": 0,
+            "runs_with_cost": 0,
+            "runs_cost_unknown": 1,
+        }
 
 
 def test_a_version_the_record_does_not_hold_is_named_missing(team: _Team, ch_client: Any) -> None:
@@ -330,6 +594,8 @@ def test_runs_the_caller_cannot_read_are_counted_and_not_compared(
         " graded run, 95% interval 0.2065 to 1.0."
         " Baseline: 1 run is not shown: its row is in a namespace this call did not read,"
         " was erased, or was never opened."
+        " Compared: the agent execution cost of its 1 run is unknown."
+        f" {COST_ONLY}"
     )
     text = json.dumps(unnamed)
     assert label not in text and home not in text and "m-large" not in text
@@ -562,7 +828,8 @@ async def _logged(ch: Any, tag: str) -> list[dict[str, Any]]:
     return list(
         await ch.query_all(
             """
-            SELECT query, read_rows, has(tables, 'loom.agent_runs') AS reads_runs
+            SELECT query, read_rows, has(tables, 'loom.agent_runs') AS reads_runs,
+                   has(tables, 'loom.agent_turn_usage') AS reads_turns
             FROM system.query_log
             WHERE type = 'QueryFinish' AND has(tables, 'loom.read_receipts')
               AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))
@@ -619,11 +886,27 @@ async def test_two_revisions_of_two_thousand_runs_each_are_all_counted_in_the_st
         assert len(side.values.model.top) == 10 and side.values.model.other > 0
         assert side.duration_ms_p50 is not None and side.runs_without_duration == 0
     assert (out.served_both, out.outside_task_set, out.differs) == (0, 0, [])
-    pairs, counts, runs = await _logged(ch, tag)
-    assert [bool(s["reads_runs"]) for s in (pairs, counts, runs)] == [False, False, True]
+    pairs, counts, runs, cost = await _logged(ch, tag)
+    assert [bool(s["reads_runs"]) for s in (pairs, counts, runs, cost)] == [
+        False,
+        False,
+        True,
+        True,
+    ]
+    assert [bool(s["reads_turns"]) for s in (pairs, counts, runs, cost)] == [False] * 3 + [True]
     for statement in (pairs, counts):
         assert int(statement["read_rows"]) <= _ITEM_ROWS * 1.1, statement
     assert int(runs["read_rows"]) <= (2 * _ITEM_ROWS + 40_000) * 1.1, runs
+    # The cost read names the sides' run rows twice, once for the sessions whose turns
+    # it reads and once for their windows. None of these runs names a session.
+    assert int(cost["read_rows"]) <= 2 * (2 * _ITEM_ROWS + 40_000) * 1.1, cost
+    for side in (out.baseline, out.compared):
+        assert side.cost.model_dump() == {
+            "agent_execution_usd": None,
+            "turns": 0,
+            "runs_with_cost": 0,
+            "runs_cost_unknown": _RUNS,
+        }
 
 
 @pytest.mark.usefixtures("ch_target_required")
@@ -753,3 +1036,193 @@ async def test_run_rows_deleted_between_the_reads_move_from_a_side_to_elsewhere(
         assert (side.pass_share, side.duration_ms_p50) == (None, None)
         assert side.values.model.top == [] and side.values.model.other == 0
     assert "m-large" not in out.model_dump_json()
+
+
+# ------------------------------------------------------------------ the cost read
+
+_SESSIONS = 2_000  # the runs of the two sides, each in a session of its own
+_TURNS_INSIDE = 40  # a session's turns inside its run's window
+_TURNS_AFTER = 10  # and after the run ended
+_OTHER_TURNS = 500_000  # the turns of other sessions on each side of them in the key
+
+_COSTED_RUNS = """
+    INSERT INTO loom.agent_runs
+        (org, namespace, agent, session_id, run_id, goal, status, started_at, completed_at)
+    SELECT {org:String}, {ns:String}, 'w', concat('m-', leftPad(toString(number), 254, '0')),
+           concat('run-', toString(number)), 'g', 'completed',
+           {at:DateTime64(3)}, {at:DateTime64(3)} + INTERVAL 60 SECOND
+    FROM numbers({runs:UInt32})
+    """
+# A session's turns are a second apart from its run's start; the last
+# `after` of each `each` fall after the run ended.
+_COSTED_TURNS = """
+    INSERT INTO loom.agent_turn_usage
+        (org, namespace, agent, session_id, message_id, model, cost_usd, priced, turn_at)
+    SELECT {org:String}, {ns:String}, 'w',
+           concat('m-', leftPad(toString(intDiv(number, {each:UInt32})), 254, '0')),
+           toString(number), 'm', toDecimal64('0.01', 6), true,
+           {at:DateTime64(3)} + toIntervalSecond(
+               if(number % {each:UInt32} < {each:UInt32} - {after:UInt32},
+                  number % {each:UInt32}, 100 + number % {each:UInt32}))
+    FROM numbers({rows:UInt32})
+    """
+_LABELLED = """
+    INSERT INTO loom.read_receipts
+        (ts, org, namespace, kind, item_key, version, operation, run_id)
+    SELECT {served:DateTime}, {org:String}, {ns:String}, 'memory', {key:String},
+           1 + number % 2, 'memory.get', concat('run-', toString(number))
+    FROM numbers({runs:UInt32})
+    """
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_cost_over_two_thousand_sessions_of_256_characters_is_read(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2,000 runs, 1,000 a side, each in its own session of 256 characters with 40 turns
+    inside its window and 10 after it, in a ledger of ten times those sessions' turns.
+    Fails on a refused parameter, when a side's turns are not its own runs' turns inside
+    their windows, or when the cost read takes more than three times those sessions'
+    turns plus 10%: a statement that does not read the ledger by its sessions reads the
+    other sessions' million turns."""
+    from server.core.ch import set_query_tag
+    from server.tasks.api.models_revision import RunCompareRevisionsInput
+    from server.tasks.app import revision_compare
+
+    org, ns = unique_org("compare-sessions"), "team-metrics"
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    at = now - timedelta(minutes=30)
+    each = _TURNS_INSIDE + _TURNS_AFTER
+    params = {"org": org, "ns": ns, "key": KEY, "at": at, "served": at, "runs": _SESSIONS}
+    await ch.execute(_LABELLED, params)
+    await ch.execute(_COSTED_RUNS, params)
+    await ch.execute(
+        _COSTED_TURNS, {**params, "each": each, "after": _TURNS_AFTER, "rows": _SESSIONS * each}
+    )
+    # One insert for each side of the sessions in the key, so no part holds both the
+    # sessions' turns and another session's.
+    for side in ("a-", "z-"):
+        await ch.execute(
+            """
+            INSERT INTO loom.agent_turn_usage
+                (org, namespace, agent, session_id, message_id, model, cost_usd, priced, turn_at)
+            SELECT {org:String}, {ns:String}, 'w',
+                   concat({side:String}, toString(number % 5000)), toString(number), 'm',
+                   toDecimal64('5', 6), true, {at:DateTime64(3)} + INTERVAL 1 SECOND
+            FROM numbers({rows:UInt32})
+            """,
+            {**params, "side": side, "rows": _OTHER_TURNS},
+        )
+    asked = RunCompareRevisionsInput(
+        org=org, namespace=ns, key=KEY, baseline="1", compared="2", since=now - timedelta(hours=2)
+    )
+    monkeypatch.setattr(revision_compare, "get_client", lambda: ch)
+    tag = f"it.compare_sessions.{uuid.uuid4().hex[:8]}"
+
+    set_query_tag(tag)
+    try:
+        out = await revision_compare.handle_run_compare_revisions(asked)
+    finally:
+        set_query_tag("")
+
+    assert out.found and out.baseline is not None and out.compared is not None
+    for side in (out.baseline, out.compared):
+        assert side.runs == _SESSIONS // 2
+        assert side.cost.model_dump() == {
+            "agent_execution_usd": _SESSIONS // 2 * _TURNS_INSIDE * 0.01,
+            "turns": _SESSIONS // 2 * _TURNS_INSIDE,
+            "runs_with_cost": _SESSIONS // 2,
+            "runs_cost_unknown": 0,
+        }
+    cost = (await _logged(ch, tag))[-1]
+    assert cost["reads_turns"], cost
+    assert int(cost["read_rows"]) <= 3 * _SESSIONS * each * 1.1, cost
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_cost_over_the_ceiling_says_what_narrows_it(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Twenty receipts and twenty run rows beside 400,000 turns of their sessions, under
+    a ceiling between the two. Fails unless the call is a 422 that says a shorter window
+    or a narrower task set, or when the comparison is answered with an unknown cost."""
+    from server.core.errors import ValidationError
+    from server.settings import settings
+    from server.tasks.api.models_revision import RunCompareRevisionsInput
+    from server.tasks.app import revision_compare
+
+    org, ns = unique_org("compare-cost-ceiling"), "team-metrics"
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    at = now - timedelta(minutes=30)
+    params = {"org": org, "ns": ns, "key": KEY, "at": at, "served": at, "runs": 20}
+    await ch.execute(_LABELLED, params)
+    await ch.execute(_COSTED_RUNS, params)
+    await ch.execute(_COSTED_TURNS, {**params, "each": 20_000, "after": 0, "rows": 400_000})
+    monkeypatch.setattr(revision_compare, "get_client", lambda: ch)
+    asked = RunCompareRevisionsInput(
+        org=org, namespace=ns, key=KEY, baseline="1", compared="2", since=now - timedelta(hours=2)
+    )
+    # Under the ceiling the three reads before the cost answer, and so does the cost.
+    whole = await revision_compare.handle_run_compare_revisions(asked)
+    assert whole.baseline is not None and whole.baseline.runs == 10
+    # Above the granules that hold the 20 receipts and run rows, however the parts were
+    # merged and each read more than once, and under the turns.
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", 100_000)
+
+    with pytest.raises(ValidationError) as refused:
+        await revision_compare.handle_run_compare_revisions(asked)
+
+    assert refused.value.status_code == 422
+    assert str(refused.value).endswith("narrow it (a shorter window or a narrower task set)")
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_a_turn_stored_twice_before_a_merge_costs_once(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Merges are stopped on the ledger and one turn is inserted twice. Fails when the
+    side's `turns` or its cost counts the turn twice."""
+    from server.tasks.api.models_revision import RunCompareRevisionsInput
+    from server.tasks.app import revision_compare
+
+    org, ns = unique_org("compare-turn-twice"), "team-metrics"
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    at = now - timedelta(minutes=30)
+    params = {"org": org, "ns": ns, "key": KEY, "at": at, "served": at, "runs": 2}
+    await ch.execute(_LABELLED, params)
+    await ch.execute(_COSTED_RUNS, params)
+    turn = """
+        INSERT INTO loom.agent_turn_usage
+            (org, namespace, agent, session_id, message_id, model, cost_usd, priced, turn_at,
+             version)
+        SELECT org, namespace, 'w', session_id, 'the-turn', 'm', toDecimal64('0.75', 6), true,
+               started_at, {version:UInt64}
+        FROM loom.agent_runs FINAL
+        WHERE org = {org:String} AND namespace = {ns:String} AND run_id = 'run-0'
+        """
+    await ch.execute("SYSTEM STOP MERGES loom.agent_turn_usage")
+    try:
+        # Two versions of one turn are two blocks, so the second is not a repeated insert.
+        for version in (1, 2):
+            await ch.execute(turn, {**params, "version": version})
+        stored = await ch.query_all(
+            "SELECT count() AS rows FROM loom.agent_turn_usage WHERE org = {org:String}",
+            params={"org": org},
+        )
+        assert int(stored[0]["rows"]) == 2
+        monkeypatch.setattr(revision_compare, "get_client", lambda: ch)
+        out = await revision_compare.handle_run_compare_revisions(
+            RunCompareRevisionsInput(org=org, namespace=ns, key=KEY, baseline="1", compared="2")
+        )
+    finally:
+        await ch.execute("SYSTEM START MERGES loom.agent_turn_usage")
+
+    assert out.baseline is not None and out.compared is not None
+    # `run-0` was served version 1; the other run has no turn.
+    assert out.baseline.cost.model_dump() == {
+        "agent_execution_usd": 0.75,
+        "turns": 1,
+        "runs_with_cost": 1,
+        "runs_cost_unknown": 0,
+    }
+    assert out.compared.cost.runs_cost_unknown == 1

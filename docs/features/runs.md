@@ -719,12 +719,15 @@ inside the task set:
 | `values`                                            | For each of `agent`, `environment`, `model` and `consumer`: `top`, up to ten values with the runs of each, the most frequent first, and `other`, the runs with any other value.      |
 | `runs_examined`, `runs_elsewhere`, `runs_ambiguous` | The run labels served this revision and not the other; those with no row in the namespaces read; and those that rows of two namespaces hold, which take no grade.                    |
 | `session_runs`                                      | The MCP sessions that read the revision under the session's own run, which holds no grade.                                                                                           |
+| `cost`                                              | What the side's runs cost in agent execution, where that was recorded: see [the cost of a side](#the-cost-of-a-side).                                                                |
 
 Beside the sides the answer holds `served_both`, the run labels that were served both
 revisions; `outside_task_set`, the runs with one readable row that the task set left
 out; `differs`, the fields among `agent`, `environment`, `model` and `consumer` whose
-sets of values are not equal on the two sides (empty unless both hold a run); a
-`statement` that says the same counts in sentences; and a `note`.
+sets of values are not equal on the two sides (empty unless both hold a run);
+`cost_not_included` and `shared_preparation`, which say what a side's cost leaves out;
+`suites`, the [regression suites' result sets](#suite-result-sets-of-the-two-contents)
+of the two contents; a `statement` that says the same counts in sentences; and a `note`.
 
 **The sums.** On each side `pass`, `fail` and `ungraded` sum to `runs`, and for a memory
 so do the three reliance counts. Over both sides, the `runs_examined` sum to the `runs`,
@@ -755,8 +758,69 @@ window may hold a version that is missing. Two versions of one content are refus
 422, and so is a version that two revisions hold: name another version of the revision.
 A named namespace the caller may not read refuses the whole call. The reads run under
 the caller-shaped caps: a record read past one answers 422 and says to send a shorter
-window, and the read of the run rows 422 and says to name fewer run namespaces or send
-a shorter window. A failed read fails the call.
+window, the read of the run rows 422 and says to name fewer run namespaces or send a
+shorter window, and the read of the cost 422 and says to send a shorter window or a
+narrower task set. A failed read fails the call: no answer carries an unknown cost or no
+suites for a read that failed.
+
+### The cost of a side
+
+Each side holds `cost`, what its runs cost in agent execution:
+
+| Field                 | Meaning                                                                                           |
+| --------------------- | ------------------------------------------------------------------------------------------------- |
+| `runs_with_cost`      | The side's runs whose cost is known.                                                              |
+| `runs_cost_unknown`   | The side's other runs. With `runs_with_cost` it sums to `runs`.                                   |
+| `turns`               | The recorded turns of the runs with a known cost.                                                 |
+| `agent_execution_usd` | What those turns cost in USD, rounded to 6 places. Null when no run of the side has a known cost. |
+
+**What it covers.** A run's cost is the priced turns recorded for the run's session, in
+the run's namespace, from the run's start to its end, both instants included: the turns
+[`run.get`](#budgets) sums for one run. A turn is counted under one run at most.
+
+**When a run's cost is unknown.** A missing cost is unknown and is never printed as 0. A
+run's cost is unknown when the run:
+
+1. names no session;
+2. has not ended;
+3. shares any part of its window, a single instant included, with another run of the
+   same namespace and session among the run rows the comparison read: a run on either
+   side, one served both revisions, one outside the task set, or a row of a label two
+   namespaces hold. A row that has not ended lasts until the call for this check;
+4. has no recorded turn in its window;
+5. has a turn in its window with no price.
+
+A run of the same session that was served neither revision is not seen by the
+comparison, so a known cost can include turns such a run made inside the window.
+
+**What it leaves out.** The figure is agent execution only. `cost_not_included` names
+the work it does not cover (`capture`, `extraction`, `curation`, `embedding`, `indexing`
+and `serving`), and `shared_preparation` is `not attributed`: work done once for both
+revisions is charged to neither. Both fields are on every answer, found or not. The
+answer holds no cost for one run, no average and no difference between the sides.
+
+### Suite result sets of the two contents
+
+For a memory, an administrator of the item's namespace is also answered `suites`: one
+entry for each [regression suite](regression-suites.md#result-sets-in-a-comparison-of-two-revisions)
+revision that holds a result set recorded for the content of either revision.
+
+| Field                  | Meaning                                                                                                                                                           |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `suite`, `revision`    | The suite's name and the suite revision the sets were recorded for.                                                                                               |
+| `baseline`, `compared` | For that side's content: `sets`, the result sets the suite revision holds, and `passed`, `failed` and `unavailable`, the cases of the newest set. Null when none. |
+
+Entries are ordered by suite name, then newest suite revision first. At most 50 are
+listed, and `suites_truncated` says when more exist. An empty list means no set matched.
+`suites_note` says how sets are matched on every answer that carries `suites`: by the
+content hash the read record stored for the revision, so a set recorded under another
+hash of the same value is not shown, and a revision whose hash the record does not hold
+has no sets.
+
+To any other caller, for a document or a skill, and on an answer that is not found,
+`suites` is null, `suites_note` is empty and no sentence mentions suites: the answer
+does not say whether a result set exists. The counts are all the comparison shows;
+`knowledge.suites.results` names the cases.
 
 ## What each client records
 
