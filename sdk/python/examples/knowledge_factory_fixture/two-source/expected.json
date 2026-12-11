@@ -214,7 +214,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "--case correction"
       },
       "revision_receipts": {
         "kind": "criterion",
@@ -232,19 +232,19 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "--case correction"
       },
       "stale_source_refusal": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "source_edit_before_accept"
       },
       "duplicate_publication_guard": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "second_accept"
       },
       "real_agent_run": {
         "kind": "criterion",
