@@ -227,8 +227,9 @@ async def build_step(
     if why := await _barred(cfg, base_ns):
         await _give_up(repo, cfg, why)
         return None
-    if phase in (EDGES, DEPENDENTS) and str(detail.get("head") or "") != head:
+    if phase in (EDGES, DEPENDENTS, FINISH) and str(detail.get("head") or "") != head:
         # The branch moved after its heal: it is healed again at the head it is published at.
+        # A resume at `finish` is covered too: its detail names the head the heal reconciled.
         phase, detail = HEAL, {"base": base_ns}
     if phase == COPY:
         copied = await _copy_phase(repo, cfg, base_ns)
@@ -888,7 +889,13 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
     await repo.set_state(cfg.org, cfg.namespace, CARRIED_FROM_KEY, "")
     # The head is written next: a cursor of `finish` with a head is this build publishing,
     # not another build's finish (`id_seed.refresh`).
-    await repo.set_state(cfg.org, cfg.namespace, CURSOR_KEY, FINISH)
+    await repo.set_state(
+        cfg.org,
+        cfg.namespace,
+        CURSOR_KEY,
+        FINISH,
+        detail=json.dumps({"base": base_ns, "head": head}),
+    )
     stage = await finish_first_index(repo, cfg.org, cfg.namespace, head, files, seeded=True)
     await repo.set_state(
         cfg.org,

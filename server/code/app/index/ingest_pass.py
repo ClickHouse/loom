@@ -164,6 +164,7 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     await sync_restricted_page_branches(repos, exhausted=budget.exhausted)
     repos = await _without_indexed_elsewhere(repos)
     repos = _without_unsandboxed(repos, result)
+    repos = _without_unread_seeds(repos, result)
     # Each phase starts at the entry the previous pass cut it
     # at (the cursor that pass left), so the entries after the cut are served
     # before the ones already served; the commit phase leaves the walk its
@@ -230,6 +231,19 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     result.elapsed_s = round(budget.elapsed(), 1)
     if result.partial:
         pass_context.set_cursor(result.resume)
+
+
+def _without_unread_seeds(repos: list[Any], result: CodeIngestResult) -> list[Any]:
+    """No entry while no read of the seed rows has ever succeeded in this process
+    (`id_seed.unknown`): an entry written now could lose the ids a copy gave its chunks.
+    Each waits, cut as a budget cut leaves it, and the next pass reads the seeds again."""
+    from server.code.app.index import id_seed
+
+    if not id_seed.unknown():
+        return repos
+    for cfg in repos:
+        result.cut(f"{cfg.namespace}:commits", cfg=cfg)
+    return []
 
 
 async def _load_entries(refresh_db_repos: Any) -> None:
