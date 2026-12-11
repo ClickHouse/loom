@@ -1,5 +1,5 @@
-"""The leader's sweep of `loom.instances` against a live ClickHouse
-(`server/core/instances.py`)."""
+"""`loom.instances` against a live ClickHouse: the leader's sweep and
+`read_recent`'s judgments (`server/core/instances.py`)."""
 
 from __future__ import annotations
 
