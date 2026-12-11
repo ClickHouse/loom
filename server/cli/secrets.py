@@ -87,13 +87,30 @@ async def _assistant_lease(ch: Any) -> AsyncIterator[None]:
 
 # The rows a boot writes under a cluster lease, which the reseal takes too.
 _LEASED = {"loom.analysis_secrets": _analysis_lease, "loom.assistant_service": _assistant_lease}
-# A rebuild in these states rewrites its configuration row from one it read
-# earlier, which would put back what the reseal replaced.
-_REBUILDING = ("queued", "rebuilding", "validating")
 
 
 class NotTheRoot(RuntimeError):
     pass
+
+
+async def _refuse_pending_model_change(ch: Any) -> None:
+    """A pending model change, failed included, rewrites its configuration row from one
+    read earlier (a rebuild step, a retry, a discard copying its parent's envelope),
+    which would put back what the reseal replaced. Read in order: a replica that has not
+    seen the pending row would let the reseal through."""
+    from server.core.ch import sequential_reads
+    from server.insights.domain.provider_setup import pending_configuration
+    from server.insights.store.provider_configuration import configurations
+
+    with sequential_reads():
+        pending = pending_configuration(await configurations(ch=ch))
+    if pending is None:
+        return
+    if pending["state"] == "failed":
+        raise RuntimeError(
+            "a failed model change is pending; retry or discard it in Admin > Models, then reseal"
+        )
+    raise RuntimeError("a model change is under way; reseal once it has finished")
 
 
 def _resealed_value(raw: str, path: tuple[str, ...], purpose: str) -> tuple[str | None, bool]:
@@ -148,12 +165,7 @@ async def reseal_all(
     last item says whether the previous root was checked against the recorded
     one; without that, a value neither root opens may mean a wrong previous root."""
     checked = await _check_previous(ch)
-    busy = await ch.query_all(
-        "SELECT config_id FROM loom.provider_configuration FINAL WHERE state IN {s:Array(String)}",
-        params={"s": list(_REBUILDING)},
-    )
-    if busy:
-        raise RuntimeError("a provider rebuild is under way; reseal once it has finished")
+    await _refuse_pending_model_change(ch)
     counts: dict[str, int] = {}
     lost: dict[str, list[str]] = {}
     for table, column, path, purpose, where in SEALED:

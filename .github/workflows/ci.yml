@@ -737,6 +737,10 @@ jobs:
       # The web pods switch every compiler tier off; the chart's list matches COMPILER_TIER_SWITCHES.
       - name: compiler tiers off the web pods
         run: python3 -m scripts.gates.helm_compiler_tiers
+      # The alert rules: one PrometheusRule, every rule scoped to the release's job, the
+      # chart values in place and the service name refused elsewhere.
+      - name: alert rules
+        run: python3 -m scripts.gates.helm_alerts
       - name: install promtool v3.5.0
         run: |
           curl -sSfL -o /tmp/prometheus.tgz https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz
@@ -746,9 +750,9 @@ jobs:
       # The server-fault SLO expression monitoring.md states, run as a recording rule.
       - name: server-fault SLO rule tests
         run: python3 -m scripts.gates.server_fault_promtool
-      # The code-tier fleet rules: each fires and stays quiet where it should.
-      - name: code-tier rule tests
-        run: python3 -m scripts.gates.code_tier_promtool
+      # Every alert rule, rendered: each fires and stays quiet where its tests say.
+      - name: alert rule tests
+        run: make check-alerts PYTHON=python3
 
   agent-plugins:
     needs: validate-ref

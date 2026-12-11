@@ -113,6 +113,16 @@ _BODIES: dict[str, dict[str, Any]] = {
     "memory.copy_rule.set": {"conditions": {"pinned": True}},
     # A snapshot id is a UUID, as the snapshot mints it.
     "namespace.restore": {"payload": {"snapshot_id": "00000000-0000-4000-8000-000000000002"}},
+    "conflicts.bulk_accept": {
+        "items": [
+            {
+                "memory_id": "a",
+                "peer_id": "b",
+                "memory_sha256": "a" * 64,
+                "peer_sha256": "b" * 64,
+            }
+        ]
+    },
     # A worker profile is named by its opaque id and digest; a generation is decimal text.
     "knowledge.source.worker_approve": {
         "worker_id": "00000000-0000-4000-8000-000000000003",

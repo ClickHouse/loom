@@ -173,6 +173,11 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     monkeypatch.setattr(repo, "allowlist_insert", _allow)
     monkeypatch.setattr(repo, "allowlist_pairs", _pairs)
     monkeypatch.setattr(repo, "count_review", _count)
+
+    async def backlog(org: str, namespace: str, **_: Any) -> dict[str, dict[str, int]]:
+        return {}
+
+    monkeypatch.setattr(repo, "count_conflict_backlog", backlog)
     h.reset_conflicts_count_cache()
     return t
 

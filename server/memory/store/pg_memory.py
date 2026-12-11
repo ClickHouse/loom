@@ -329,11 +329,13 @@ class Admission:
     """What a semantic write checked against, rechecked inside its commit.
 
     `generations`: each scope's generation the verdict was reached at. `recheck`
-    is called with each written key and its current head (a decoded row, or None)
+    is called with each written or guard key and its current head (a decoded row, or None)
     under the head's row lock, and raises to refuse or restart the write."""
 
     generations: dict[tuple[str, str], int] = field(default_factory=dict)
     recheck: Callable[[IdentityKey, dict[str, Any] | None], None] | None = None
+    # Heads read only to authorize another row's write, checked under the same row locks.
+    head_keys: Sequence[IdentityKey] = ()
     # Called inside the commit, under the namespace's generation lock, with the rows
     # committed after the captured generation: True when none can change the
     # verdict, so the commit goes ahead at the new generation. It does no I/O.
@@ -885,6 +887,23 @@ def _batch_indexes(
     return per_scope, scopes, heads, keys
 
 
+def _version_delivery_targets(
+    rows: Sequence[Mapping[str, Any]], targets: int | Sequence[int]
+) -> list[int]:
+    per_row = [targets] * len(rows) if isinstance(targets, int) else list(targets)
+    return [
+        target | (DECISION_RECORD if deleted_decision(row) else 0)
+        for target, row in zip(per_row, rows, strict=True)
+    ]
+
+
+def _checked_keys(keys: list[IdentityKey], admission: Admission | None) -> list[IdentityKey]:
+    """The written keys and the admission's guard heads, each head locked once."""
+    if admission is None or not admission.head_keys:
+        return keys
+    return sorted(set(keys) | set(admission.head_keys))
+
+
 async def commit_versions(
     rows: Sequence[Mapping[str, Any]],
     audits: Sequence[Mapping[str, Any]],
@@ -916,12 +935,9 @@ async def commit_versions(
         # A namespace's generation shares its key with the policy generations.
         raise ValidationError("'*' and '' are not namespace names")
     sparse = [sparse_row(r) for r in stored]
-    per_row = [targets] * len(stored) if isinstance(targets, int) else list(targets)
-    per_row = [
-        t | (DECISION_RECORD if deleted_decision(r) else 0)
-        for t, r in zip(per_row, stored, strict=True)
-    ]
+    per_row = _version_delivery_targets(stored, targets)
     per_scope, scopes, heads, keys = _batch_indexes(stored)
+    check_keys = _checked_keys(keys, admission)
     # Before the transaction: no row lock is held across the read of the suites. The
     # commit takes no client, so the process's own reads them.
     required = await suite_gate.read(stored, None)
@@ -954,14 +970,14 @@ async def commit_versions(
         # Each written key's head, locked: checked against what the write read, and a row
         # not embedded over one that was owes its vectors' retirement (`_replaces_vectors`).
         recheck = admission.recheck if admission is not None else None
-        locked = await conn.fetch(_LOCK_HEADS, *_key_arrays(keys))
+        locked = await conn.fetch(_LOCK_HEADS, *_key_arrays(check_keys))
         current = {identity_key(h): decode_row(h["row"]) for h in locked}
         admit(stored, current, writer=writer, rules=rules, suite=required)
-        for k in keys:
+        for k in check_keys:
             head = current.get(k)
             if recheck is not None:
                 recheck(k, head)
-            if _replaces_vectors(stored[heads[k]], head):
+            if k in heads and _replaces_vectors(stored[heads[k]], head):
                 per_row[heads[k]] |= OLD_VECTORS
         if refuse_values:
             await refusals.record_postgres(conn, stored)

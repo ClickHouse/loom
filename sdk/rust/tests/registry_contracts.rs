@@ -6689,6 +6689,11 @@ fn conflicts_list() {
         "conflicts.list:proposals"
     );
     assert_eq!(
+        encoded["backlog"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conflicts.list:backlog"
+    );
+    assert_eq!(
         encoded["keys"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conflicts.list:keys"
@@ -6748,6 +6753,19 @@ fn conflicts_resolve() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "conflicts.resolve:ignored_args"
     );
+}
+#[test]
+fn conflicts_bulk_accept() {
+    let value: clickhouse_loom::ConflictsBulkAcceptInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"items\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ConflictsBulkAcceptOutput = serde_json::from_str(
+        "{\"results\":[],\"requested\":1,\"resolved\":1,\"stale\":1,\"failed\":1}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn conflicts_allowlist_list() {
@@ -7459,6 +7477,16 @@ fn namespace_get() {
         "namespace.get:default_conflict_policy"
     );
     assert_eq!(
+        encoded["captured_conflict_policy"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:captured_conflict_policy"
+    );
+    assert_eq!(
+        encoded["captured_conflict_confidence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:captured_conflict_confidence"
+    );
+    assert_eq!(
         encoded["proposal_policy"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:proposal_policy"
@@ -8097,6 +8125,11 @@ fn mentor_brief() {
         encoded["planes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "mentor.brief:planes"
+    );
+    assert_eq!(
+        encoded["conflict_backlog"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "mentor.brief:conflict_backlog"
     );
     assert_eq!(
         encoded["hints"],

@@ -66,15 +66,18 @@ async def checked_write(
 
     A failed send retains its Keeper holders until all admitted inserts expire;
     an old process cannot send an insert after another holder starts its check.
+    An expected head no row writes is a guard: fenced and checked, not written.
     """
     keys = {identity_key(r) for r in rows}
-    if expected_heads is not None and set(expected_heads) != keys:
-        raise ValueError("expected heads must name exactly the inserted keys")
+    if expected_heads is not None and not keys.issubset(expected_heads):
+        raise ValueError("expected heads must include every inserted key")
+    fenced_keys = set(expected_heads) if expected_heads is not None else keys
     from server.memory.store import refusals
 
     names = sorted(
         set(
-            [lease_name(key) for key in keys] + refusals.fence_names(rows, forgetting=refuse_values)
+            [lease_name(key) for key in fenced_keys]
+            + refusals.fence_names(rows, forgetting=refuse_values)
         )
     )
     # Before the fences: no fence is held across the read of the review rule or the suites.
@@ -85,7 +88,7 @@ async def checked_write(
         names, ch=_lease_client(ch), wait_s=_admission_wait_s()
     ) as mark:
         current = await memory_rows_by_identity_keys(
-            list(keys), ch=ch, sequential=True, include_tombstoned=True
+            list(fenced_keys), ch=ch, sequential=True, include_tombstoned=True
         )
         admit(rows, current, writer=writer, rules=rules, suite=required)
         if expected_heads is not None:

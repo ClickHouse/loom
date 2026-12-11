@@ -778,7 +778,7 @@ operation added later is covered without being listed.
 
 Only a person who administers the namespace changes the rule, and it turns on only on a
 server that requires sign-in, once every live replica runs the migration that adds the
-column ([rolling-upgrade rule 187](rolling-upgrades.md#the-rules)). The change is
+column ([rolling-upgrade rule 188](rolling-upgrades.md#the-rules)). The change is
 inserted with `wait_for_async_insert`, leaves an audit row `namespace.review_policy`,
 and moves the organisation's grant watermark and, under the Postgres memory authority,
 its policy generation.
