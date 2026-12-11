@@ -251,3 +251,43 @@ async def test_the_relocate_is_the_first_locate_with_the_missing_keys_alone(stro
     assert ("select_sequential_consistency" in locate) is strong
     assert table.params[2] == table.params[0] | {"keys": ["c"]}
     assert table.params[3]["pairs"] == [(_mid("c"), 4)]
+
+
+class _Trailing(_Table):
+    """A replica that trails the table: a locate without sequential consistency answers
+    the heads as they were (`behind`), a sequentially consistent one the table's own."""
+
+    def __init__(
+        self,
+        heads: dict[str, int],
+        behind: dict[str, int],
+        after_locate: Callable[[_Table], None] | None = None,
+    ) -> None:
+        super().__init__(heads, after_locate)
+        self.behind = behind
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list:
+        if "FROM loom.memory FINAL" in sql and "select_sequential_consistency" not in sql:
+            assert params is not None
+            self.sqls.append(sql)
+            self.params.append(params)
+            return [_located(k, v) for k, v in self.behind.items() if k in params["keys"]]
+        return await super().query_all(sql, params)
+
+
+@pytest.mark.asyncio
+async def test_the_relocate_reads_as_the_sequential_locate_that_named_the_rows() -> None:
+    """Fails when the heads came from the sequentially consistent retry of a locate that
+    answered fewer keys than asked for, and the re-locate goes back to the plain
+    statement: a trailing replica then answers no head or an older one, and a live key is
+    left out of the answer or returned at a version from before the caller's write."""
+    table = _Trailing(
+        {"a": 1, "b": 2, "c": 3},
+        behind={"a": 1, "b": 1},
+        after_locate=_once(lambda t: t.rewrite("c")),
+    )
+    rows = await memory_repo.get_many_by_keys(_IDENT, _KEYS, ch=table, scope=WHOLE_NAMESPACE)  # type: ignore[arg-type]
+    assert [(r.memory_key, r.version) for r in rows] == [("a", 1), ("b", 2), ("c", 4)]
+    plain, sequential, _, relocate, _ = table.sqls
+    assert "select_sequential_consistency" not in plain
+    assert relocate == sequential and table.params[3]["keys"] == ["c"]

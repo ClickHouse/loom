@@ -1167,9 +1167,8 @@ async def get_many_by_keys(
     """
     # `strong`: the heads feed a write, so locate them with
     # sequential consistency first, as `_point_lookup` does for one key.
-    locate_sql = body
-    if strong and read_your_writes_enabled():
-        locate_sql = f"{body}\n            {_SEQUENTIAL}"
+    sequential_sql = f"{body}\n            {_SEQUENTIAL}"
+    locate_sql = sequential_sql if strong and read_your_writes_enabled() else body
     rows = await ch.query_all(locate_sql, params=params)
     # A bulk read that follows bulk writes (the OKF exporter, set_from_messages
     # → bulk_get) can miss SOME keys on a lagging replica. Same rule as
@@ -1178,10 +1177,11 @@ async def get_many_by_keys(
     # cost that one extra read; correctness of the ones it did wins.
     wanted = {k for k in memory_keys if k}
     if len({r["memory_key"] for r in rows}) < len(wanted) and read_your_writes_enabled():
-        again = await ch.query_all(f"{body}\n            {_SEQUENTIAL}", params=params)
-        # A consistent read can only add rows; never let it shrink the answer.
+        again = await ch.query_all(sequential_sql, params=params)
+        # A consistent read can only add rows; never let it shrink the answer. A
+        # re-locate of these rows reads as the statement that named them.
         if len(again) >= len(rows):
-            rows = again
+            rows, locate_sql = again, sequential_sql
     if not rows or all(_is_full_row(r) for r in rows):
         return _hydrate_bulk(rows, max_value_chars)
     # `strong`: the heads feed a write — memory.touch writes
