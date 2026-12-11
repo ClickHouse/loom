@@ -1425,7 +1425,10 @@ class _Library:
     def __init__(self, world: _World) -> None:
         self.world = world
         self.docs: dict[str, dict[str, Any]] = {}
+        # Each live chunk set, by address and document version, and the document
+        # revision its chunks record.
         self.chunked: set[tuple[str, int]] = set()
+        self.chunk_revisions: dict[tuple[str, int], int] = {}
         self.writes = 0
         self.deletes: list[list[str]] = []
         self.audits: list[dict[str, Any]] = []
@@ -1484,7 +1487,10 @@ class _Library:
 
     async def insert_chunks(self, batch: Any, *, ch: Any = None) -> int:
         self.writes += 1
-        self.chunked.update((str(r["source_uri"]), int(r["doc_version"])) for r in batch)
+        for r in batch:
+            chunk_set = (str(r["source_uri"]), int(r["doc_version"]))
+            self.chunked.add(chunk_set)
+            self.chunk_revisions[chunk_set] = int(json.loads(r["chunk_metadata"])["revision"])
         return len(batch)
 
     async def bulk_delete(self, input: Any) -> None:
@@ -1546,7 +1552,16 @@ class _Library:
             "document_id": metadata.get("source_document_id", ""),
             "source_revision": metadata.get("source_revision", ""),
             "content_sha256": row["content_sha256"],
-            "searchable": (uri, row["version"]) in self.chunked,
+            # As `has_live_chunks_sql` reads it: live chunks of the row's version or of
+            # its revision, so a row written alone keeps its chunks.
+            "searchable": any(
+                at == uri
+                and (
+                    version == row["version"]
+                    or self.chunk_revisions.get((at, version)) == row["revision"]
+                )
+                for at, version in self.chunked
+            ),
         }
 
 
@@ -1650,10 +1665,12 @@ def test_same_put_twice_is_one_document(world: _World, library: _Library) -> Non
     assert (second.status, second.source_uri) == ("unchanged", uri)
     assert library.writes == 2 and library.embedder.calls == 1  # one chunk set, one row
     assert library.copies(src.source_id) == [uri]
-    # A new revision of the same text, and new text at the same revision, are written.
-    assert _put(claim, _upload(revision="r2")).status == "stored"
+    # A new revision of the same text writes the row alone, and new text at the same
+    # revision is written whole.
+    assert _put(claim, _upload(revision="r2")).status == "unchanged"
+    assert library.writes == 3 and library.embedder.calls == 1
     assert _put(claim, _upload(text=TEXT + " Low water follows.", revision="r2")).status == "stored"
-    assert library.writes == 6 and library.copies(src.source_id) == [uri]
+    assert library.writes == 5 and library.copies(src.source_id) == [uri]
 
 
 def test_a_put_after_a_cut_write_is_not_unchanged(world: _World, library: _Library) -> None:
@@ -1928,7 +1945,8 @@ def test_a_put_past_the_document_cap_answers_over_cap(world: _World, library: _L
     assert (over.status, over.source_uri) == ("over_cap", "")
     assert library.writes == writes and len(library.copies(src.source_id)) == 2
     # A document the source holds is still updated at the cap.
-    assert _put(claim, _upload("page-1", revision="r2")).status == "stored"
+    changed = _upload("page-1", text=TEXT + " Low water follows.", revision="r2")
+    assert _put(claim, changed).status == "stored"
     _done(claim)
     world.tick(INTERVAL)
     assert _claim().source.remaining_documents == 0
