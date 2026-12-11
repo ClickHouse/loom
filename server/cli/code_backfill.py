@@ -1125,6 +1125,8 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             reused=result.reused,
             failed=result.failed,
             poisoned=result.poisoned,
+            switched_off=result.switched_off,
+            credentials_refused=result.credentials_refused,
         )
         await _compact_after_bulk(total, embedder.model_name)
         if declared:
@@ -1199,7 +1201,8 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
         if result.credentials_refused:
             # Its rows stay as they are, so the next page would be the same one.
             print(
-                f"  the embedding provider refused the credentials ({result.refusal}) — "
+                f"  the embedding provider refused the credentials "
+                f"({', '.join(sorted(set(result.key_refused.values())))}) — "
                 "stopping; fix the key and re-run",
                 file=sys.stderr,
             )

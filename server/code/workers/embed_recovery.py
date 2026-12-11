@@ -68,10 +68,34 @@ _full_scan_at: float = 0.0
 # The (org, namespace) pairs whose chunks this process embedded since their
 # counts and coverage rows were last republished.
 _unpublished: set[tuple[str, str]] = set()
-# The orgs whose embed calls the provider refused: their repositories are left out of
-# the scans until the next full scan asks again, so their stubs, which stay where the
-# version-ordered scan reads first, never fill the page of every pass.
-_refused_orgs: set[str] = set()
+# The orgs whose embed calls the provider refused, with when and its status and error
+# code: their repositories are left out of the scans for `_key_refused_wait_s()`, so
+# their stubs, which stay where the version-ordered scan reads first, never fill the
+# page of every pass.
+_key_refused: dict[str, tuple[float, str]] = {}
+
+
+def _key_refused_wait_s() -> int:
+    """How long a refused org's repositories wait before it is asked again: one
+    full-scan interval, its default when the setting is 0 (every pass from 0)."""
+    wait = int(settings.code_embed_recovery_full_scan_seconds)
+    if wait > 0:
+        return wait
+    field_info = type(settings).model_fields["code_embed_recovery_full_scan_seconds"]
+    return int(field_info.default)
+
+
+def _key_refused_waiting() -> set[str]:
+    """The refused orgs still waiting, each a failed leg of this pass (no provider call),
+    so the worker reads as failing for as long as the key is; one whose wait is over is
+    dropped and scanned again."""
+    now = time.monotonic()
+    for org, (at, _why) in list(_key_refused.items()):
+        if now - at >= _key_refused_wait_s():
+            del _key_refused[org]
+    for org, (_at, why) in _key_refused.items():
+        pass_context.note_failure(CredentialsRefused(why), f"embed:{org}")
+    return set(_key_refused)
 
 
 def _full_scan_due(*, now: float | None = None) -> bool:
@@ -99,11 +123,9 @@ class CodeEmbedRecoveryResult:
     switched_off: int = 0
     # Stubs left as they are: the provider refused the credentials of their org's call.
     credentials_refused: int = 0
-    # The orgs whose calls the provider refused this pass: not asked again in it, and
-    # left out of the scans until the next full scan (`_refused_orgs`).
-    refused_orgs: set[str] = field(default_factory=set)
-    # The last refusal's status and error code (`CredentialsRefused`).
-    refusal: str = ""
+    # The orgs whose calls the provider refused this pass, with the refusal's status and
+    # error code: not asked again in it, and left out of later scans (`_key_refused`).
+    key_refused: dict[str, str] = field(default_factory=dict)
     # Vectors copied from the namespace's `embed_reuse_from` instead of embedded.
     reused: int = 0
     rows_written: int = 0
@@ -165,15 +187,14 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
     if refused is None:  # a shut cell gate: nothing may be taken
         return
     result.full_scan = _full_scan_due()
-    if result.full_scan:
-        _refused_orgs.clear()  # a refused org's repositories are scanned again
+    waiting = _key_refused_waiting()
     # A namespace being erased is not scanned either: a row written after the purge
     # would fail the erasure's residue check.
     repos = [
         (cfg.org, cfg.namespace)
         for cfg in configured_repos()
         if cfg.org not in off
-        and cfg.org not in _refused_orgs
+        and cfg.org not in waiting
         and org_registry.takes_work(cfg.org, refused)
         and not await erasing.being_erased(cfg.org, cfg.namespace)
     ]
@@ -193,7 +214,8 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
             result.chunks_embedded += embedded
         else:
             result.summaries_embedded += embedded
-    _refused_orgs.update(result.refused_orgs)
+    now = time.monotonic()
+    _key_refused.update({org: (now, why) for org, why in result.key_refused.items()})
     if result.full_scan:
         await _note_behind(repo, set(repos) - _unpublished, result)
     await _republish(repo, set(repos), embedder, max_attempts, result, refused)
@@ -230,8 +252,9 @@ async def _republish(
     drained when it has no stub left, whatever other namespaces still have to
     embed. An idle pass checks too: a failed insert can leave a live stub below
     the watermark. A namespace whose republish failed stays unpublished, so the
-    next pass retries it. One this pass did not scan (removed, or its org
-    switched off) waits, so a removed one is never written after its purge."""
+    next pass retries it. One this pass did not scan (removed, its org switched
+    off, or its org's credentials refused) waits, so a removed one is never written
+    after its purge."""
     for org, ns in sorted((_unpublished & repos) - result.chunks_landed):
         if not org_registry.takes_work(org, refused):
             continue
@@ -365,7 +388,8 @@ async def _vectors_for(
     and propagates, nor is a provider's refusal of the credentials
     (`CredentialsRefused`): charging every row an attempt for it would mark them all
     failed before an operator fixes the key. A refusal midway through the per-text
-    fallback drops the vectors already made for the batch; the next pass asks again."""
+    fallback drops the vectors already made for the batch; they are asked for again
+    once the org's wait (`_key_refused_wait_s`) is over."""
     from server.clients._http_errors import refused_credentials
 
     failures: dict[int, str] = {i: EMPTY_TEXT for i, t in enumerate(texts) if not t.strip()}
@@ -519,7 +543,7 @@ async def _group_vectors(
     failures: dict[int, str] = {}
     if not todo:
         return group, vectors, failures
-    if org in result.refused_orgs:  # refused earlier this pass: asked again on the next
+    if org in result.key_refused:  # refused earlier this pass
         result.credentials_refused += len(todo)
         return _only_reused(group, reused)
     try:
@@ -538,8 +562,7 @@ async def _group_vectors(
     except CredentialsRefused as e:
         # The other orgs' groups go on; the failed leg is the pass's partial failure.
         result.credentials_refused += len(todo)
-        result.refused_orgs.add(org)
-        result.refusal = e.args[0]  # Loom's own text: status and error code
+        result.key_refused[org] = e.args[0]  # Loom's own text: status and error code
         pass_context.note_failure(e, f"embed:{org}")
         return _only_reused(group, reused)
     return group, vectors, failures

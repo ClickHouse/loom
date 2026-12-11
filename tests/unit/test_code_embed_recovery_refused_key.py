@@ -93,7 +93,7 @@ def test_the_refused_group_is_a_failed_leg_of_the_pass(monkeypatch) -> None:
 
     ctx = asyncio.run(run())
     assert ctx.count == 1  # one leg for the org, not one per group
-    assert ctx.first() is not None and ctx.first()[0] == "embed:acme"
+    assert ctx.first() == ("embed:acme", "CredentialsRefused", "HTTP 403 invalid_api_key")
 
 
 def test_the_embed_phase_stops_on_a_refused_key(monkeypatch, capsys) -> None:
@@ -119,63 +119,75 @@ def test_the_embed_phase_stops_on_a_refused_key(monkeypatch, capsys) -> None:
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
 
+    recorded: list[dict[str, Any]] = []
+
+    async def record(*_a: Any, **k: Any) -> None:
+        recorded.append(k)
+
     emb = _RefusesOrg("acme", 401)
     emb.model_name = "m"
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: emb)
-    monkeypatch.setattr(code_backfill, "_record_manual_pass", nothing)
+    monkeypatch.setattr(code_backfill, "_record_manual_pass", record)
     monkeypatch.setattr(code_backfill, "_compact_after_bulk", nothing)
     monkeypatch.setattr(code_backfill, "connect_code_plane", nothing)
     monkeypatch.setattr(code_backfill, "_republish_counts", nothing)
     rc = asyncio.run(code_backfill._backfill_embed(_Repo(), "acme", "code-a", argparse.Namespace()))
     assert rc == 1 and pages == [1]
     assert "refused the credentials (HTTP 401 invalid_api_key)" in capsys.readouterr().err
+    assert recorded[0]["errors"] == 1 and recorded[0]["counters"]["credentials_refused"] == 1
 
 
-def test_a_refused_orgs_repositories_wait_for_the_next_full_scan(monkeypatch) -> None:
+@pytest.mark.parametrize(("full_scan_s", "wait_s"), [(600, 600), (0, 1800)])
+def test_a_refused_orgs_repositories_wait_out_a_full_scan_interval(
+    monkeypatch, full_scan_s, wait_s
+) -> None:
     """Its stubs stay where the version-ordered scan reads first: scanned every pass,
-    they would fill the page and starve the other orgs."""
-    from types import SimpleNamespace
-
+    they would fill the page and starve the other orgs, with every pass a full scan too."""
     from server.code.store import index as code_index
+    from server.workers import pass_context
 
     scanned: list[list[tuple[str, str]]] = []
     refuse = {"acme"}
+    clock = [1000.0]
 
     async def recover(table: str, repos: list[tuple[str, str]], *a: Any, **k: Any) -> int:
         scanned.append(repos)
         result = a[3]
-        result.refused_orgs.update(org for org, _ns in repos if org in refuse)
+        result.key_refused.update({o: "HTTP 403" for o, _ns in repos if o in refuse})
         return 0
 
     class _Counts:
         async def published_chunks_behind(self, org: str, ns: str) -> bool:
             return False
 
-    class _CodeRepo(code_index.CodeRepo):
-        def __new__(cls) -> Any:
-            return _Counts()
-
     configured = [SimpleNamespace(org=o, namespace=f"code-{o}") for o in ("acme", "beta")]
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: configured)
     monkeypatch.setattr(w, "_recover_table", recover)
-    monkeypatch.setattr(code_index, "CodeRepo", _CodeRepo)
+    monkeypatch.setattr(code_index, "CodeRepo", _Counts)
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: object())
     monkeypatch.setattr(w, "_unpublished", set())
-    monkeypatch.setattr(w, "_refused_orgs", set())
-    monkeypatch.setattr(settings, "code_embed_recovery_full_scan_seconds", 3600)
+    monkeypatch.setattr(w, "_key_refused", {})
+    monkeypatch.setattr(w, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(settings, "code_embed_recovery_full_scan_seconds", full_scan_s)
     both = [("acme", "code-acme"), ("beta", "code-beta")]
 
-    def one_pass(full: bool) -> list[tuple[str, str]]:
+    def one_pass(at: float) -> tuple[list[tuple[str, str]], int]:
         scanned.clear()
-        monkeypatch.setattr(w, "_full_scan_at", 0.0 if full else 1e18)
-        asyncio.run(w._run(w.CodeEmbedRecoveryResult()))
-        return scanned[0]
+        clock[0] = 1000.0 + at
 
-    assert one_pass(full=True) == both  # refused here
-    assert one_pass(full=False) == [("beta", "code-beta")]
+        async def run() -> int:
+            with pass_context.ensure_pass("code_embed_recovery") as ctx:
+                await w._run(w.CodeEmbedRecoveryResult())
+                return ctx.count
+
+        legs = asyncio.run(run())
+        return scanned[0], legs
+
+    assert one_pass(0)[0] == both  # refused here
+    assert one_pass(10) == ([("beta", "code-beta")], 1)  # waits, still a failed leg
     refuse.clear()  # the key is fixed
-    assert one_pass(full=False) == [("beta", "code-beta")]
-    assert one_pass(full=True) == both
+    assert one_pass(wait_s - 1)[0] == [("beta", "code-beta")]
+    assert one_pass(wait_s) == (both, 0)
 
 
 def test_a_refused_org_still_lands_its_copied_vectors(monkeypatch) -> None:
