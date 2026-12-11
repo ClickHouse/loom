@@ -80,7 +80,7 @@ class _Ontology:
         self.reads.append(params["ns"])
         if self.clock is not None:
             self.clock[0] += self.seconds
-        return [{"name": "works at", "cardinality": "one"}]
+        return [{"kind": "relation_verb", "name": "works at", "cardinality": "one"}]
 
 
 async def test_past_its_cap_the_least_recent_namespaces_cardinality_reads_again(
@@ -88,7 +88,7 @@ async def test_past_its_cap_the_least_recent_namespaces_cardinality_reads_again(
 ) -> None:
     ch = _Ontology()
     monkeypatch.setattr(onto, "get_client", lambda: ch)
-    monkeypatch.setattr(onto._cardinality_cache, "maxsize", 2)
+    monkeypatch.setattr(onto._ontology_cache, "maxsize", 2)
     for ns in ("a", "b", "a", "c", "a", "c"):
         await onto.load_relation_cardinality("o", ns)
     assert ch.reads == ["a", "b", "c"]

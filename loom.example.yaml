@@ -5432,8 +5432,8 @@ settings:
   # stride, picked by a hash of their source_uri; the report states the cap. [live]
   # namespace_tune_document_sample: 50
 
-  # Seconds a namespace's relation cardinalities (one or many) are cached for the triple
-  # writer. [live]
+  # Seconds a namespace's accepted ontology (entity types, verbs and their cardinality)
+  # is cached for the extractor and the triple writer. [live]
   # namespace_ontology_cardinality_ttl_s: 60.0
 
   # Seconds a namespace's taxonomy is reused: one is four FINAL scans of the namespace

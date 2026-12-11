@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -286,7 +287,7 @@ async def test_a_coding_capture_fact_is_not_stored_as_a_constraint(
     conversation's fact keeps the tag, and so does a capture whose caller sent it."""
     stored: list[list[str]] = []
 
-    async def bulk(input: MemoryBulkSetInput) -> object:
+    async def bulk(input: MemoryBulkSetInput, **_kw: Any) -> object:
         stored.extend(list(e.tags) for e in input.entries)
         return SimpleNamespace(written=[], stage_ms={})
 

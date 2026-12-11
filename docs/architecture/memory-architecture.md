@@ -1916,8 +1916,8 @@ namespace); a non-zero count re-opens `documents.tombstone`. The registry is in
 | `CANONICAL_OWNER_TABLES` | Authentication registries keyed by canonical sign-in subject, erased by their owning lifecycle rather than a memory `user_id` or namespace saga.                                            |
 | `NO_MEMORY_CONTENT`      | Every other table, each with the reason it holds no content in scope.                                                                                                                       |
 
-The row links (`entity_triple_rows`, `entity_edge_rows`) carry the row's writer as
-`user_id`, so a user's erasure finds them after the row itself is gone.
+The row links (`entity_triple_rows`, `entity_edge_rows`, `entity_type_rows`) carry the
+row's writer as `user_id`, so a user's erasure finds them after the row itself is gone.
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of

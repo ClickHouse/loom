@@ -6192,7 +6192,7 @@
           "default": 60.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds a namespace's relation cardinalities (one or many) are cached for the triple writer."
+          "description": "Seconds a namespace's accepted ontology (entity types, verbs and their cardinality) is cached for the extractor and the triple writer."
         },
         "namespace_report_hash_max_bytes": {
           "default": 65536,

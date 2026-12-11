@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 228 tables + 6 views + 21 materialized views.
+-- Counts: 229 tables + 6 views + 21 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (228)
+-- Tables (229)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2086,6 +2086,22 @@ ENGINE = MergeTree
 PARTITION BY toYYYYMM(last_seen)
 ORDER BY (org, namespace, subject, relation, object)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.entity_type_rows
+CREATE TABLE IF NOT EXISTS loom.entity_type_rows
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `entity` String,
+    `entity_type` LowCardinality(String),
+    `memory_id` UUID,
+    `user_id` String,
+    `content_sha256` FixedString(64),
+    INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (org, namespace, entity, entity_type, memory_id, user_id, content_sha256)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.entity_vectors
 CREATE TABLE IF NOT EXISTS loom.entity_vectors

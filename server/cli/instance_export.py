@@ -26,6 +26,7 @@ from server.core.grant_sql import LIVE_GRANT
 from server.core.shielded import in_thread
 from server.identity.domain.instance_map import org_refusal, quoted
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
 from server.memory.domain.trust import subject_of
 
 # SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
@@ -560,6 +561,14 @@ async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[s
                     sink.write(r)
 
 
+# A type row whose row holds the value that gave it and may hold graph facts, whatever
+# its type; the reads count only the types the namespace accepts now.
+_TYPED_LIVE_VALUE = (
+    "(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory FINAL "
+    f"WHERE org IN {{orgs:Array(String)}} AND {GRAPH_HOLDER_SQL} "
+    "AND memory_id IN (SELECT memory_id FROM loom.entity_type_rows "
+    "WHERE org IN {orgs:Array(String)}))"
+)
 # What the import does not write, counted per namespace: (kind, table, its live rows).
 _LEFT_BEHIND = (
     # Content
@@ -572,6 +581,8 @@ _LEFT_BEHIND = (
     ("working_memory", "loom.working_memory FINAL", "tombstoned_at IS NULL"),
     ("memory_links", "loom.operator_edges FINAL", "tombstoned_at IS NULL"),
     ("memory_categories", "loom.memory_categories FINAL", "tombstoned_at IS NULL"),
+    # A model gave them, so nothing rebuilds them; those of live values.
+    ("entity_types", "loom.entity_type_rows FINAL", _TYPED_LIVE_VALUE),
     ("documents_of_end_users", "loom.documents FINAL", "superseded_at IS NULL AND user_id != '-'"),
     (
         "documents_of_sources",

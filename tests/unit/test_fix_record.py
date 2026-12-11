@@ -1241,7 +1241,7 @@ async def test_a_deployment_can_turn_the_model_calls_of_a_session_capture_off(
     async def _policy(state: pipeline_state.WorkflowState) -> str:
         return ""
 
-    async def _write(bulk: MemoryBulkSetInput) -> SimpleNamespace:
+    async def _write(bulk: MemoryBulkSetInput, **_kw: Any) -> SimpleNamespace:
         sent.append(bulk)
         return SimpleNamespace(written=[])
 

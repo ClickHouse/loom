@@ -170,10 +170,12 @@ def _extraction_system_prompt(
     agent_learnings: bool = False,
     coding_session: bool = False,
     fix_record: bool = False,
+    types_block: str = "",
 ) -> str:
     """The extractor's system prompt: the base prompt (under the strict-examples
     preamble when it is the conversation prompt), the fence note, the namespace's
-    categories and the caller's instructions. Each call appends the operator's
+    categories, the caller's entity-types block (the pipeline sends none for a
+    session capture) and the caller's instructions. Each call appends the operator's
     policy after it (`with_policy`)."""
     system_prompt = _extraction_base_prompt(
         compact,
@@ -209,6 +211,7 @@ def _extraction_system_prompt(
             "existing category covers the fact.\n"
             f"\n{cat_lines}\n"
         )
+    system_prompt += types_block
     if custom_instructions.strip():
         system_prompt = (
             system_prompt + "\n\n=============================================="
@@ -505,6 +508,7 @@ async def extract_from_messages(
     custom_instructions: str = "",
     judge: bool = True,
     namespace_categories: list[dict[str, str]] | None = None,
+    types_block: str = "",  # the namespace's entity types (`entity_types_block`)
     coverage_sweep: bool | None = None,
     coverage_sweep_source: str = "",
     speaker_attribution: bool = True,
@@ -574,6 +578,7 @@ async def extract_from_messages(
         agent_learnings=agent_learnings,
         coding_session=coding_session,
         fix_record=fix_record,
+        types_block=types_block,
     )
     system_prompt = with_policy(base_prompt, operator_policy)
     # JSON mode constrains the model to valid JSON; the try/except below

@@ -149,6 +149,8 @@ class _BulkWriteState:
     reinforce: bool = True
     # Entries the conflict check reaches; None reads bulk_conflict_check_max_entries.
     conflict_check_cap: int | None = None
+    # Memory key -> {entity: accepted type}, the types an extraction gave each entry.
+    entity_types: dict[str, dict[str, str]] = field(default_factory=dict)
     existing_ids: dict[str, str] = field(default_factory=dict)
     # Ids minted for keys with no row yet: a key written twice in one batch is one row.
     new_ids: dict[str, str] = field(default_factory=dict)

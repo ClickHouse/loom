@@ -257,11 +257,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `windows 1.0`). N-1 keeps folding a new such mention into its look-alike until it stops
     serving; N splits a stored fold the next time a write names that mention.
 14. **An erasure N-1 runs misses the tables N adds.** N-1's saga and its census do not
-    know `entity_triple_rows` and `entity_edge_rows`, so an erasure it runs during the
-    rollout leaves their rows in its scope and still records the saga `completed`. Once
-    N-1 stops serving, re-verify the erasures completed since the rollout began:
+    know `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows`, so an erasure
+    it runs during the rollout leaves their rows in its scope and still records the saga
+    `completed`. Once N-1 stops serving, re-verify the erasures completed since the
+    rollout began:
     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes, in each
-    one's scope, the rows of those two tables whose memory has no live row and no row
+    one's scope, the rows of those three tables whose memory has no live row and no row
     written since the saga's census (orphan row links). Of the saga's steps it runs two
     again: `read_receipts.delete`, bounded to the receipts that landed after the saga's
     census ([read receipts](read-receipts.md#erasure)), and `shared_versions.delete`,
@@ -3581,6 +3582,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String} AND review_policy != ''`.
      The fleet gate protects the roll forward only. `tests/integration/test_review_policy.py` writes a row without the
      column and reads it as off, and the mixed-version gate does not check this rule.
+
+190. **Entity types** (`loom.entity_type_rows`, migration `188_entity_type_rows.sql`): N
+     types an entity only in a namespace whose ontology accepts entity types, and N-1
+     neither writes nor reads these rows. N's reads count a type row only while its
+     memory row holds the value that gave it (live, not deleted, not expired, not
+     `high`), so a delete, a revision, a retirement, an expiry or a `high` relabel that
+     N-1 writes stops the row's vote at once; rule 14 covers an erasure N-1 runs.
+     Nothing runs after the rollout, and a rollback needs no step.
+     `tests/unit/test_entity_type_rows_sql.py` checks the read, and the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

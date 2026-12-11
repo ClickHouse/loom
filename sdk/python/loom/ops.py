@@ -12205,6 +12205,8 @@ class FactRow(TypedDict, total=False):
     object: Required[str]
     co_occur: Required[int]
     last_seen: Required[str]  # date-time as ISO-8601 text
+    subject_type: NotRequired[str]
+    object_type: NotRequired[str]
     provenance: NotRequired[str]
     source_keys: NotRequired[list[str]]
     sources: NotRequired[list["SourceRef"]]
@@ -12375,6 +12377,7 @@ class FactsRelatedBody(TypedDict, total=False):
 
 class FactsRelatedOutput(TypedDict, total=False):
     entity: Required[str]
+    entity_type: NotRequired[str]
     related: Required[list["RelatedEntity"]]
     coverage: NotRequired[Optional["Coverage"]]
 

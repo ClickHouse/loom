@@ -59,6 +59,39 @@ def _extraction_base_prompt(
     return base_prompt
 
 
+ENTITY_TYPES_HEADER = "ENTITY TYPES (THIS NAMESPACE'S TYPES)"
+OFFERED_ONTOLOGY_NAMES = 20  # types, and verbs, offered; not a setting: the prompt's size
+
+
+def entity_types_block(types: list[tuple[str, str]], verbs: list[str]) -> str:
+    """The block that offers the namespace's accepted entity types, `(name,
+    description)` in name order (`load_ontology` cuts a description to 160 characters),
+    and its accepted verbs as preferred relation words. Empty without a type: a
+    namespace with no ontology, or with verbs alone, gets the extraction prompt with no
+    entity-types block."""
+    if not types:
+        return ""
+    lines = "\n".join(
+        f"  - {name}: {' '.join(description.split())}"
+        for name, description in types[:OFFERED_ONTOLOGY_NAMES]
+    )
+    block = (
+        "\n\n=============================================="
+        f"\n{ENTITY_TYPES_HEADER}"
+        "\n=============================================="
+        "\nThis namespace registers the entity types below. A fact may carry "
+        "`entity_types`: an object from an entity in this fact's `entities` to one "
+        "listed type. Leave an entity out unless a listed type clearly applies, and "
+        "never invent a type. Example: "
+        f'"entity_types": {{"<an entity of the fact>": "{types[0][0]}"}}\n'
+        f"\n{lines}\n"
+    )
+    if verbs:
+        offered = ", ".join(verbs[:OFFERED_ONTOLOGY_NAMES])
+        block += "\nPrefer these relation words when one fits: " + offered + "\n"
+    return block
+
+
 def _retry_addendum(coding_session: bool) -> str:
     """What the retry of a misfired call appends to the base prompt."""
     return _CODING_SESSION_RETRY_ADDENDUM if coding_session else _RETRY_PROMPT_ADDENDUM

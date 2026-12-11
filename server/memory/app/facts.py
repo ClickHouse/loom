@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -29,6 +29,7 @@ from server.memory.api.models_facts import (
     _RelatedEntity,
     _TraversalNode,
 )
+from server.memory.store import entity_type_rows
 from server.memory.store.fact_graph import (
     _HUB_DEGREE_SQL,
     STRONGEST_PROVENANCE_SQL,
@@ -165,6 +166,9 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
     has_more = len(rows) > input.limit
     page = rows[: input.limit]
 
+    types = await _types_of(
+        ch, input, {str(r[side]) for r in page for side in ("subject", "object")}, op="facts.list"
+    )
     sources: dict[tuple[str, str, str], list[str]] = {}
     if (input.include_sources or input.include_source_status) and page:
         sources = await _source_keys_for(ch, input, page)
@@ -187,6 +191,8 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
             object=key[2],
             co_occur=int(r["co_occur"]),
             last_seen=r["last_seen"],
+            subject_type=types.get(key[0], ""),
+            object_type=types.get(key[2], ""),
             source_keys=keys if input.include_sources else [],
             sources=refs,
             stale=triple_is_stale([ref.status for ref in refs]),
@@ -362,7 +368,30 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
         key=lambda x: -x.co_occur,
     )[: input.top_k]
 
-    return FactsRelatedOutput(entity=spellings[0], related=related)
+    types = await _types_of(ch, input, spellings, op="facts.related")
+    entity_type = next((types[s] for s in spellings if s in types), "")
+    return FactsRelatedOutput(entity=spellings[0], entity_type=entity_type, related=related)
+
+
+async def _types_of(ch: Any, input: Any, entities: Collection[str], *, op: str) -> dict[str, str]:
+    """The type of each of `entities` that has one (`entity_type_rows.entity_types`); no
+    read when the namespace accepts no entity type, and none when a read fails."""
+    from server.identity.app.namespace_ontology import load_ontology
+
+    if not entities:
+        return {}
+    try:
+        ontology = await load_ontology(input.org, input.namespace, fail_open=False)
+        accepted = [e.name for e in ontology if e.kind == "entity_type"]
+        if not accepted:
+            return {}
+        return await entity_type_rows.entity_types(
+            ch, org=input.org, namespace=input.namespace, entities=entities, accepted=accepted
+        )
+    except Exception as e:  # noqa: BLE001 — a type labels a fact; the read answers without it
+        degradations.partial(op, "entity_types_unread", e)
+        log.warning("%s: entity types unread (%s); answering without them", op, e)
+        return {}
 
 
 async def _after_own_projections(org: str, ns: str) -> tuple[datetime | None, datetime]:

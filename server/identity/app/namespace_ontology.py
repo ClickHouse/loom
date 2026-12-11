@@ -1,16 +1,16 @@
 """namespace.register_ontology + namespace.list_ontology.
 
 Operator/admin surface for typed entity/relation registration.
-Reads + writes loom.namespace_ontology. The accepted set is loaded
-by the extractor on each set_from_messages call (see
-server/memory/app/extract/handler.py load_namespace_ontology) so
-extracted names converge to registered ones.
+Reads + writes loom.namespace_ontology. The accepted entries are read once
+per namespace and cached (`load_ontology`): the extraction prompt offers the
+entity types and verbs, the triple writer reads the verbs' cardinality.
 """
 
 from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
+from typing import NamedTuple
 
 from server.core.ch import get_client
 from server.core.ttl_cache import TtlCache
@@ -55,7 +55,7 @@ async def handle_namespace_register_ontology(
             }
         ],
     )
-    _cardinality_cache.pop((input.org, input.namespace), None)
+    _ontology_cache.pop((input.org, input.namespace), None)
     return NamespaceRegisterOntologyOutput(
         registered=True,
         org=input.org,
@@ -108,82 +108,89 @@ async def handle_namespace_list_ontology(
     )
 
 
-async def load_namespace_ontology(org: str, namespace: str) -> dict[str, list[str]]:
-    """Return {kind: [accepted names]} for the (org, namespace).
-
-    Used by server/memory/app/extract/handler.py to inject the accepted
-    set into the extraction prompt + to flag warnings for emitted
-    names outside the accepted set. Empty dict on cold namespaces
-    (no ontology registered yet) — extractor falls through to its
-    default unrestricted behavior.
-    """
-    ch = get_client()
-    rows = await ch.query_all(
-        """
-        SELECT kind, name
-        FROM loom.namespace_ontology FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND status = 'accepted'
-        """,
-        params={"org": org, "ns": namespace},
-    )
-    out: dict[str, list[str]] = {"entity_type": [], "relation_verb": []}
-    for r in rows:
-        kind = str(r["kind"])
-        out.setdefault(kind, []).append(str(r["name"]))
-    return out
+class OntologyEntry(NamedTuple):
+    kind: str
+    name: str
+    description: str
+    cardinality: str
 
 
-# ------------------------------------------------------------------
-# Relation cardinality — read by the triple writer.
-# ------------------------------------------------------------------
-
-# (org, namespace) -> (loaded_at_monotonic, {lemma_relation: "one"|"many"}), kept the
-# TTL read at the put; the setting is live, so a reader checks the age too.
-_cardinality_cache: TtlCache[tuple[str, str], tuple[float, dict[str, str]]] = TtlCache(
+# (org, namespace) -> (loaded_at_monotonic, accepted entries in name order), kept the TTL
+# read at the put; the setting is live, so a reader checks the age too.
+_ontology_cache: TtlCache[tuple[str, str], tuple[float, tuple[OntologyEntry, ...]]] = TtlCache(
     lambda: settings.namespace_ontology_cardinality_ttl_s,
+    # `LOOM_PROCESS_CACHE_ENTRIES` sizes caches by name; renaming this one would drop an
+    # operator's configured size.
     name="identity.ontology_cardinality",
     maxsize=50_000,
 )
 
 
-async def load_relation_cardinality(org: str, namespace: str) -> dict[str, str]:
-    """{lemma relation: "one" | "many"} declared for the namespace.
+async def load_ontology(
+    org: str, namespace: str, *, fail_open: bool = True
+) -> tuple[OntologyEntry, ...]:
+    """The namespace's accepted ontology entries, by kind and name.
 
-    The triple writer consults this before the seed list on every write, so
-    the read is cached per process for a minute; register_ontology drops the
-    entry so a fresh declaration reaches the next write. Empty on cold
-    namespaces and on any read error — the writer then falls through to the
-    seed list, never to a guess.
-    """
+    Every extraction and triple write reads it, so the read is cached per process
+    (`namespace_ontology_cardinality_ttl_s`); register_ontology drops the entry so a
+    fresh registration reaches the next write. Empty on cold namespaces, and on a read
+    error unless `fail_open` is false (the error is raised): the extractor then offers no
+    types and the triple writer falls through to its seed list, never to a guess. A
+    failed read is not cached, so the next call reads again."""
     key = (org, namespace)
     now = time.monotonic()
-    hit = _cardinality_cache.get(key)
+    hit = _ontology_cache.get(key)
     if hit is not None and now - hit[0] < settings.namespace_ontology_cardinality_ttl_s:
         return hit[1]
-    from server.memory.domain.graph_quality import declared_cardinality
-
     try:
-        ch = get_client()
-        rows = await ch.query_all(
+        # The extraction prompt shows a type's description as cut here, the one cut; a
+        # verb's is unused.
+        rows = await get_client().query_all(
             """
-            SELECT name, cardinality
+            SELECT kind, name, cardinality,
+                   if(kind = 'entity_type', leftUTF8(description, 160), '') AS description
             FROM loom.namespace_ontology FINAL
             WHERE org = {org:String}
               AND namespace = {ns:String}
-              AND kind = 'relation_verb'
               AND status = 'accepted'
-              AND cardinality != ''
+            ORDER BY kind, name
             """,
             params={"org": org, "ns": namespace},
         )
-        declared = declared_cardinality(
-            (str(r["name"]), str(r.get("cardinality") or "")) for r in rows
+        entries = tuple(
+            OntologyEntry(
+                str(r.get("kind") or ""),
+                str(r.get("name") or ""),
+                str(r.get("description") or ""),
+                str(r.get("cardinality") or ""),
+            )
+            for r in rows
         )
-    except Exception:  # noqa: BLE001 — a cardinality read never blocks a write
-        declared = {}
+    except Exception:  # a write never fails on it; a read that must say so sets fail_open
+        if not fail_open:
+            raise
+        return ()
     left = settings.namespace_ontology_cardinality_ttl_s - (time.monotonic() - now)
     if left > 0:
-        _cardinality_cache.put(key, (now, declared), ttl_s=left)
-    return declared
+        _ontology_cache.put(key, (now, entries), ttl_s=left)
+    return entries
+
+
+async def load_namespace_ontology(org: str, namespace: str) -> dict[str, list[str]]:
+    """{kind: [accepted names]} for the namespace; empty lists on a cold one. A failed read
+    raises, for the warnings check that reports it."""
+    out: dict[str, list[str]] = {"entity_type": [], "relation_verb": []}
+    for entry in await load_ontology(org, namespace, fail_open=False):
+        out.setdefault(entry.kind, []).append(entry.name)
+    return out
+
+
+async def load_relation_cardinality(org: str, namespace: str) -> dict[str, str]:
+    """{lemma relation: "one" | "many"} declared for the namespace, read by the triple
+    writer before its seed list on every write."""
+    from server.memory.domain.graph_quality import declared_cardinality
+
+    entries = await load_ontology(org, namespace)
+    return declared_cardinality(
+        (e.name, e.cardinality) for e in entries if e.kind == "relation_verb" and e.cardinality
+    )

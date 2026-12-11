@@ -522,7 +522,7 @@ async def test_a_replay_with_a_fact_its_writer_deleted_ends_done_with_no_attempt
 
     wrote: list[str] = []
 
-    async def _fenced_write(bulk_input: Any) -> MemoryBulkSetOutput:
+    async def _fenced_write(bulk_input: Any, **_kw: Any) -> MemoryBulkSetOutput:
         scope = bulk_input.model_dump(exclude={"entries"})
         await refusals.check_clickhouse(
             ch, [refusals.content_policy_row(scope, e.value) for e in bulk_input.entries]

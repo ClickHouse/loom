@@ -5296,15 +5296,17 @@ type ExtractionTotals struct {
 
 // FactRow is a model used by Loom operations.
 type FactRow struct {
-	Subject    string       `json:"subject"`
-	Relation   string       `json:"relation"`
-	Object     string       `json:"object"`
-	CoOccur    int64        `json:"co_occur"`
-	LastSeen   string       `json:"last_seen"`
-	Provenance *string      `json:"provenance,omitempty"`
-	SourceKeys *[]string    `json:"source_keys,omitempty"`
-	Sources    *[]SourceRef `json:"sources,omitempty"`
-	Stale      *bool        `json:"stale,omitempty"`
+	Subject     string       `json:"subject"`
+	Relation    string       `json:"relation"`
+	Object      string       `json:"object"`
+	CoOccur     int64        `json:"co_occur"`
+	LastSeen    string       `json:"last_seen"`
+	SubjectType *string      `json:"subject_type,omitempty"`
+	ObjectType  *string      `json:"object_type,omitempty"`
+	Provenance  *string      `json:"provenance,omitempty"`
+	SourceKeys  *[]string    `json:"source_keys,omitempty"`
+	Sources     *[]SourceRef `json:"sources,omitempty"`
+	Stale       *bool        `json:"stale,omitempty"`
 }
 
 // FactsExpireByAdapterInput is the request to facts.expire_by_adapter.
@@ -5399,6 +5401,7 @@ type FactsRelatedOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Entity      string             `json:"entity"`
+	EntityType  *string            `json:"entity_type,omitempty"`
 	Related     []RelatedEntity    `json:"related"`
 	Coverage    Optional[Coverage] `json:"coverage,omitempty"`
 }

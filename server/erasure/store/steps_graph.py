@@ -109,14 +109,15 @@ async def tombstone_source_links_by_user(
 
 
 # The row-link tables a build older than their migrations did not know, so its
-# erasures left them (`graph_holders._ROW_LINKS_MIGRATION` and
-# `projections.EDGE_ROW_LINKS_MIGRATION`).
+# erasures left them (`graph_holders._ROW_LINKS_MIGRATION`,
+# `projections.EDGE_ROW_LINKS_MIGRATION`, and `188_entity_type_rows.sql` for
+# `entity_type_rows`).
 # `loom erasure-re-verify --completed-since` checks a completed saga's scope for
 # links whose memory has no live row (rolling-upgrades rule 14). A link of a live
 # memory is not an orphan, and neither is one of a memory written after the
 # erasure finished: that data stays, even once memory.delete tombstones it (it
 # can still be restored).
-ROW_LINK_TABLES = ("loom.entity_triple_rows", "loom.entity_edge_rows")
+ROW_LINK_TABLES = ("loom.entity_triple_rows", "loom.entity_edge_rows", "loom.entity_type_rows")
 _KEY_LINK_TABLES = ("loom.entity_triple_memories", "loom.entity_edge_memories")
 # Entity-graph link tables: no soft-delete column → ALTER DELETE. A user's key
 # links are found by the user's keys, row links by the writer they carry, which

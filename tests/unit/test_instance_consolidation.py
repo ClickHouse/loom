@@ -1823,19 +1823,27 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
     from server.cli import instance_export as exp
 
     # A column of each kind's rows, its value in a live row and in a deleted one (none
-    # for ontology entries, which have no deleted state).
+    # for ontology entries, which have no deleted state). An entity type's row is live
+    # while the memory row that gave it is.
+    held, gone = (f"toUUID('00000000-0000-0000-0000-00000000000{n}')" for n in (1, 2))
     marks = {
         "tasks": ("is_deleted", "0", "1"),
         "memory_webhooks": ("is_deleted", "0", "1"),
         "extraction_policies": ("deleted", "0", "1"),
         "namespace_ontology": ("name", "'x'", ""),
+        "entity_types": ("memory_id", held, gone),
         "dataset_approvals": ("approved_at", "now64(3)", "NULL"),
     }
 
     def create(name: str) -> str:  # an empty embedding fits no Quantized column's size
         return re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", ddl(name))
 
-    setup = [create(t) for t in ("code_repos", "knowledge_sources", "documents")]
+    setup = [create(t) for t in ("code_repos", "knowledge_sources", "documents", "memory")]
+    setup.append(
+        "INSERT INTO loom.memory (org, namespace, memory_key, memory_id, content_sha256, "
+        "tombstoned_at) "
+        f"VALUES ('o', 'n', 'k', {held}, '', NULL), ('o', 'n', 'k2', {gone}, '', now())"
+    )
     counted = [k for k in exp._LEFT_BEHIND if not k[0].startswith("documents_")]
     for kind, table, _ in counted:
         name = table.removesuffix(" FINAL")

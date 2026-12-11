@@ -1,0 +1,144 @@
+"""The entity type statements on clickhouse-local, against the tables as schema.sql has
+them: the writer's rows read back column by column, and the count by entity over the rows
+that hold their value and may hold graph facts."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.identity.app import namespace_ontology
+from server.identity.app.namespace_ontology import OntologyEntry
+from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
+from server.memory.app.projections import value_sha256, write_entity_types
+from server.memory.store import entity_type_rows
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+
+pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+
+A, B, C, D, E, F, G, H, J = (f"00000000-0000-0000-0000-00000000000{n:x}" for n in range(1, 10))
+SHA = {m: f"{n}" * 64 for n, m in enumerate((A, B, C, D, E, F, G, H, J), start=1)}
+COLUMNS = (
+    "SELECT org, namespace, entity, entity_type, toString(memory_id) AS memory_id, user_id,"
+    " content_sha256 FROM loom.entity_type_rows FINAL ORDER BY org, entity, memory_id"
+)
+
+
+def _row(
+    entity: str, entity_type: str, memory_id: str, org: str = "o", sha: str = ""
+) -> dict[str, Any]:
+    return {
+        "org": org,
+        "namespace": "n",
+        "entity": entity,
+        "entity_type": entity_type,
+        "memory_id": memory_id,
+        "user_id": "u",
+        "content_sha256": sha or SHA[memory_id],
+    }
+
+
+def _memory(memory_id: str, sha: str, version: int = 1, **state: str) -> str:
+    """A `loom.memory` row; `state` sets columns by name to SQL values."""
+    cols = {"version": str(version), "memory_id": f"'{memory_id}'", "content_sha256": f"'{sha}'"}
+    cols.update(state)
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"memory_type, value, {', '.join(cols)}) VALUES ('o', 'n', 'a', 'u', '-', "
+        f"'k/{memory_id}', 'semantic', 'v', {', '.join(cols.values())})"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_writer_stores_every_column_of_each_named_entity(tmp_path: Path) -> None:
+    ch = KeptCH(tmp_path, ddl("entity_type_rows"))
+    bulk = MemoryBulkSetInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="u",
+        entries=[_BulkSetEntry(memory_key="k", value="Maria runs billing.", entities=["maria"])],
+    )
+    results = [_BulkSetResult(memory_key="k", version=1, memory_id=A)]
+    types = {"k": {"maria": "person", "billing": "service"}}  # billing is not on the row
+    await write_entity_types(bulk, results, types, ch=ch, entity_map={})
+    sha = value_sha256(bulk.entries[0])
+    assert len(sha) == 64
+    assert await ch.query_all(COLUMNS) == [_row("maria", "person", A, sha=sha)]
+
+
+@pytest.mark.asyncio
+async def test_a_type_counts_while_its_row_holds_the_value_and_may_hold_graph_facts(
+    tmp_path: Path,
+) -> None:
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("entity_type_rows"),
+        _memory(A, SHA[A]),
+        _memory(B, SHA[B]),
+        _memory(C, SHA[C], tombstoned_at="now()"),  # deleted
+        _memory(D, "e" * 64),  # revised since it typed its entities
+        _memory(E, SHA[E], status="'superseded'"),
+        _memory(F, SHA[F], status="'rejected'"),
+        _memory(G, SHA[G], sensitivity="'high'"),
+        _memory(H, SHA[H], expires_at="now() - INTERVAL 1 DAY"),
+        _memory(J, SHA[J], valid_to="now() - INTERVAL 1 DAY"),
+    )
+    await ch.insert(
+        "loom.entity_type_rows",
+        [
+            _row("maria", "person", A),
+            _row("maria", "person", A),  # a replay
+            _row("billing api", "service", A),
+            _row("maria", "team", B),
+            *(_row("maria", "team", m) for m in (C, D, E, F, G, H, J)),
+            _row("atlas", "team", D),
+            _row("maria", "person", B, org="other"),
+        ],
+    )
+    every = ["person", "team", "service"]
+    entities = ["maria", "billing api", "atlas", "nobody"]
+
+    async def types(accepted: list[str]) -> dict[str, str]:
+        return await entity_type_rows.entity_types(
+            ch, org="o", namespace="n", entities=entities, accepted=accepted
+        )
+
+    # One vote each for `person` and `team`: the deleted, revised, retired, 'high',
+    # expired and ended rows do not count, the replay counts once, and the first by name
+    # wins the tie.
+    assert await types(every) == {"maria": "person", "billing api": "service"}
+    assert await types(["team"]) == {"maria": "team"}
+    # Restoring the value that typed `atlas` brings its vote back.
+    await ch.execute(_memory(D, SHA[D], version=2))
+    assert await types(["team"]) == {"maria": "team", "atlas": "team"}
+
+
+@pytest.mark.asyncio
+async def test_the_ontology_read_cuts_a_types_description_on_a_character(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ch = KeptCH(tmp_path, ddl("namespace_ontology"))
+    entry = {"org": "o-cut", "namespace": "n", "status": "accepted"}
+    await ch.insert(
+        "loom.namespace_ontology",
+        [
+            {**entry, "kind": "relation_verb", "name": "own_by", "description": "who owns it"},
+            {**entry, "kind": "entity_type", "name": "team", "description": "é" * 200},
+            {**entry, "kind": "entity_type", "name": "person", "description": "a human"},
+            {**entry, "kind": "entity_type", "name": "gone", "status": "tombstoned"},
+        ],
+    )
+    monkeypatch.setattr(namespace_ontology, "get_client", lambda: ch)
+    namespace_ontology._ontology_cache.clear()
+    # 160 characters of two bytes each, none split; a verb's description is unused; by
+    # kind, then name; a tombstoned entry is not read.
+    assert await namespace_ontology.load_ontology("o-cut", "n", fail_open=False) == (
+        OntologyEntry("entity_type", "person", "a human", ""),
+        OntologyEntry("entity_type", "team", "é" * 160, ""),
+        OntologyEntry("relation_verb", "own_by", "", ""),
+    )
