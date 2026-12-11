@@ -189,6 +189,47 @@ async def test_the_snapshot_holds_the_failing_tiers_with_their_lag_and_keeps_it_
     assert rows is not None and rows[0]["severity"] == "error" and rows[0]["kind"] == "credential"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("storage", "off", "reported"),
+    [
+        ("chdb", ["code_scip_py_delta_enabled"], ["clang", "clang_full"]),
+        # The weekly full run alone: `clang` is the delta worker's record, and nothing
+        # that writes it runs.
+        ("chdb", ["code_scip_delta_enabled"], ["clang_full", "python"]),
+        # A web pod with the tiers off still reports what its workers pod records.
+        (
+            "clickhouse",
+            ["code_scip_py_delta_enabled", "code_scip_delta_enabled"],
+            ["clang", "clang_full", "python"],
+        ),
+    ],
+    ids=["lite-python-off", "lite-clang-delta-off", "server"],
+)
+async def test_lite_reports_no_failure_of_a_tier_it_switched_off(
+    monkeypatch: pytest.MonkeyPatch, storage: str, off: list[str], reported: list[str]
+) -> None:
+    monkeypatch.setattr(settings, "storage", storage)
+    for switch in off:
+        monkeypatch.setattr(settings, switch, False)
+    store = _Store(
+        [_row("code-a", tier, _failing(4)) for tier in ("python", "clang", "clang_full")],
+        {("o", "code-a"): _state()},
+    )
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda ch=None: store)
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [_Cfg("code-a")])
+
+    async def restricted_set(org: str) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(
+        "server.identity.app.namespace_classification.restricted_set", restricted_set
+    )
+    monkeypatch.setattr("server.code.app.index.repo_registry.registry_read", lambda: True)
+    await recorder.refresh_failing()
+    assert [f.health.tier for f in recorder._FAILING or ()] == reported
+
+
 def _problem(rows: tuple[dict[str, Any], ...] | None) -> list[Any]:
     return [
         p

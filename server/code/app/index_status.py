@@ -287,16 +287,20 @@ async def _clone_lags(
 
 def tier_health_rows(state: IndexState, lags: dict[str, int]) -> list[CodeTierHealth]:
     """Each recorded tier's health, with the lag of the watermark the tier advances
-    (`lags` is keyed by state key: `git_head` for ingest, each compiler tier's own)."""
+    (`lags` is keyed by state key: `git_head` for ingest, each compiler tier's own),
+    leaving out a tier switched off on Lite (`switched_off_tiers`)."""
     from dataclasses import asdict
 
+    from server.code.app.index.tier_health import switched_off_tiers
     from server.code.domain.index import tier_health
 
+    off = switched_off_tiers()
     return [
         CodeTierHealth(
             **asdict(h), lag_commits=lags.get(tier_health.WATERMARK_FOR_TIER.get(tier, ""), -1)
         )
         for tier, h in tier_health.from_state(state).items()
+        if tier not in off
     ]
 
 
@@ -524,16 +528,49 @@ async def _index_quality(
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
+    switched_off = _switched_off_notes()
     for producer in candidates:
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
-        if spec is None or value(spec.watermark_key):
+        if spec is None:
+            continue
+        if value(spec.watermark_key):
+            # its rows stop advancing and go stale as files change
+            if producer in switched_off:
+                warnings.append(switched_off[producer])
             continue
         if cfg.scip_producer and not await worker_owns(repo, cfg, producer):
             warnings.append(_unselected_tier_note(spec.tool, producer, cfg))
+        elif producer in switched_off:
+            warnings.append(switched_off[producer])
         else:
             names = ", ".join(spec.workers)
             warnings.append(f"{spec.tool} is available for this tree but has not run ({names}).")
     return candidates, warnings
+
+
+def _switched_off_notes() -> dict[str, str]:
+    """A note per compiler tier none of whose workers runs under chDB, where this process
+    is the only one on the data directory; none on a server, where a workers pod may run
+    a tier this process does not."""
+    from server.code.domain.index.compiler_tiers import TIERS
+    from server.observability.problems import COMPILER_TIER_SWITCHES
+    from server.settings import settings
+    from server.workers.registry import enabled_worker_names
+
+    if settings.storage != "chdb":
+        return {}
+    running = set(enabled_worker_names())
+    notes = {}
+    for spec in TIERS:
+        # code_scip_apply, in two tiers' workers, has no switch of its own here
+        switched = [w for w in spec.workers if f"{w}_enabled" in COMPILER_TIER_SWITCHES]
+        if not running.intersection(switched):
+            names = ", ".join(f"LOOM_{w.upper()}_ENABLED" for w in switched)
+            notes[spec.producer] = (
+                f"{spec.tool} is switched off here ({names}); "
+                f"set it to true where {spec.tool} is installed."
+            )
+    return notes
 
 
 def published_clone_head(state: IndexState, branch: str) -> str:

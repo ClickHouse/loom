@@ -22,6 +22,7 @@ from server.core.errors import OverloadedError
 from server.erasure.app import ledger_reads, saga_steps
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_memory as memory_steps
+from server.settings import settings
 from server.workers import registry, status_store
 from tests.unit.test_code_ingest_pass_budget import _cfg, _Clock, _wire_run
 
@@ -317,3 +318,44 @@ async def test_graph_stats_does_not_refit_the_risk_of_a_namespace_being_erased(
     monkeypatch.setattr(gs, "_refit_jit_risk", fake_refit)
     await gs._run(gs.CodeGraphStatsResult())
     assert refit == [["code-b"]]
+
+
+def _py_delta_row(world: _World, finished: datetime) -> None:
+    world.rows.append(
+        {
+            "worker": "code_scip_py_delta",
+            "pass_finished": finished.isoformat(),
+            "status": "ok",
+            "trigger": "interval",
+            "interval_s": 600.0,
+            "deadline_s": 12600.0,
+        }
+    )
+
+
+@pytest.mark.parametrize("storage", ["chdb", "clickhouse"])
+async def test_lite_does_not_wait_on_a_switched_off_tier(
+    world: _World, monkeypatch: pytest.MonkeyPatch, storage: str
+) -> None:
+    """Under chDB no other process opens the data directory, so a code worker this one
+    does not run has no pass in flight. On a server a workers pod may run it."""
+    monkeypatch.setattr(settings, "storage", storage)
+    monkeypatch.setattr(erasing, "_now", lambda: world.recorded + timedelta(seconds=60))
+    world.ingest_row(world.recorded + timedelta(seconds=20))
+    _py_delta_row(world, world.recorded - timedelta(days=3))  # written before its switch went off
+    if storage == "chdb":
+        assert await _purge(world) == 7
+    else:
+        with pytest.raises(OverloadedError, match="code_scip_py_delta pass that began before"):
+            await _purge(world)
+
+
+async def test_lite_still_waits_on_a_code_worker_it_runs(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "storage", "chdb")
+    world.enabled = ["code_ingest", "code_scip_py_delta"]
+    world.ingest_row(world.recorded + timedelta(seconds=20))
+    _py_delta_row(world, world.recorded - timedelta(seconds=700))
+    with pytest.raises(OverloadedError, match="code_scip_py_delta pass that began before"):
+        await _purge(world)
