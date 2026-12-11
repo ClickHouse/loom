@@ -1084,6 +1084,60 @@ async def test_a_fleet_that_drops_below_the_migration_after_the_copy_discards_it
     assert ("code-feat", "seed_cursor", "") == repo.written[-1][:3]
 
 
+async def test_a_resume_at_finish_after_the_branch_moved_heals_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The finish cursor names the head the heal reconciled. A branch that moved between
+    the heal and a resume at `finish` is healed again and published at the new head, not
+    published at the new commit over the tree the old head left."""
+    repos = importlib.import_module("server.code.domain.index.repos")
+    healed: list[str] = []
+    finished: list[str] = []
+
+    async def heal(repo: Any, cfg: Any, head: str, *args: Any) -> int:
+        healed.append(head)
+        return 0
+
+    async def edges(repo: Any, cfg: Any, head: str, *args: Any) -> int:
+        return 0
+
+    async def drain(repo: Any, cfg: Any, head: str, *args: Any) -> int:
+        return 0
+
+    async def finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any]:
+        finished.append(head)
+        return {}
+
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+    monkeypatch.setattr(seed, "_heal_phase", heal)
+    monkeypatch.setattr(seed, "_edges_phase", edges)
+    monkeypatch.setattr(seed, "_drain_phase", drain)
+    monkeypatch.setattr(seed, "_finish", finish)
+    detail = json.dumps({"base": "code-main", "head": "a" * 40})
+    repo = _Repo({"code-feat": {"seed_cursor": {"value": seed.FINISH, "detail": detail}}})
+
+    await seed.build_step(_cfg(), repo, "b" * 40, result=None)
+    assert healed == ["b" * 40]
+    assert finished == ["b" * 40]
+
+    healed.clear()
+    finished.clear()
+    same = _Repo({"code-feat": {"seed_cursor": {"value": seed.FINISH, "detail": detail}}})
+    await seed.build_step(_cfg(), same, "a" * 40, result=None)
+    assert healed == [] and finished == ["a" * 40]
+
+
+async def test_the_finish_cursor_keeps_the_head_the_heal_reconciled() -> None:
+    class _Files(_FinishRepo):
+        async def file_identities(self, org: str, ns: str) -> dict[str, Any]:
+            return {}
+
+    repo = _Files()
+    await seed._finish(repo, _cfg(), "c" * 40, "code-main")
+    row = [w for w in repo.written if w[1] == "seed_cursor" and w[2] == seed.FINISH][0]
+    assert json.loads(row[3]) == {"base": "code-main", "head": "c" * 40}
+
+
 async def test_a_resume_at_finish_publishes_nothing_while_a_replica_does_not_gate(
     monkeypatch: pytest.MonkeyPatch, _fleet: _Fleet
 ) -> None:
