@@ -331,8 +331,18 @@ def test_the_callers_own_row_in_a_taken_up_namespace_appears_once(
         # Without the flag the row is the member's own from another namespace.
         plain = team.served(wanted, tags=["repo:this"], include_taken_up=False)
         assert f'- rules/mine (namespace "{s.team}")' in plain["rendered"]
+
+        def own_read() -> dict[str, Any] | None:
+            # A lookup whose read of the member's other namespaces was cut answers the
+            # row as the team's.
+            got = team.served(wanted, tags=["repo:this"])
+            cut = any("other_namespaces_dropped" in note for note in got.get("degraded", []))
+            return None if cut else got
+
         # With it the row is answered once, on the same line.
-        out = team.served(wanted, tags=["repo:this"])
+        out = wait_until(
+            own_read, max_wait=30.0, description="a lookup that read the member's own rows"
+        )
         assert out["total"] == 1 and out["rendered"] == plain["rendered"]
         assert out["rendered"].count("rules/mine") == 1 and "Team rule" not in out["rendered"]
     finally:
