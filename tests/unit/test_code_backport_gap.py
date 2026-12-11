@@ -715,6 +715,7 @@ async def test_missing_subject_is_refused_in_the_handler_after_the_gate(wired) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.seeding_read
 async def test_a_branch_mid_seed_is_left_out_of_the_fan_out(wired) -> None:
     """The gate saw only `code-clickhouse`: the release branches Loom expands to are
     checked where it reaches them, and one still holding a base's copied rows is skipped
