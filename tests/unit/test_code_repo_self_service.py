@@ -1265,6 +1265,8 @@ async def test_an_add_taking_back_a_restricted_name_registers_its_other_branches
     `code.repo.add_branch` gives a branch of a restricted repository."""
     from datetime import datetime
 
+    import server.identity.app.namespace_classification as nc
+
     first, other = (
         reg.namespace_for("acme/widgets", "main"),
         reg.namespace_for("acme/widgets", "dev"),
@@ -1284,9 +1286,12 @@ async def test_an_add_taking_back_a_restricted_name_registers_its_other_branches
 
     monkeypatch.setattr("server.identity.app.registration.namespace_row", _row)
     monkeypatch.setattr(admin, "_namespace_taken", AsyncMock(return_value=False))
-    out = await admin.handle_code_repo_add(
-        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", branches=["dev"])
-    )
+    try:
+        out = await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", branches=["dev"])
+        )
+    finally:  # the take-back notes the names restricted in this process's snapshot
+        nc.reset()
     assert [a["branch"] for a in out.also] == ["dev"]
     entries = {
         r["namespace"]: (r["classification"], r["join_policy"])
