@@ -79,6 +79,16 @@ def test_the_rules_refusal_is_told_from_any_other_403() -> None:
     assert not rp.refused(PermissionError(rp.REVIEW_REQUIRED))
 
 
+def test_the_unread_rule_is_told_from_any_other_503() -> None:
+    """Fails when another 503, or another error that carries the unread rule's text,
+    reads as the unread rule: a bulk accept would answer that an item it may have
+    written can be sent again."""
+    assert rp.unread(OverloadedError(rp.RULE_UNREAD, retry_after_s=1))
+    assert not rp.unread(OverloadedError("every pooled connection was busy"))
+    assert not rp.unread(AuthInsufficientError(rp.RULE_UNREAD, reason="review_required"))
+    assert not rp.unread(RuntimeError(rp.RULE_UNREAD))
+
+
 class _Namespaces:
     """A counting stand-in for the read of `loom.namespaces`."""
 

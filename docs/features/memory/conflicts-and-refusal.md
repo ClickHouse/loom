@@ -168,8 +168,11 @@ shared rows. A service account's or a pipeline's `conflicts.resolve` answers 403
 `AUTH_INSUFFICIENT` with `reason: "review_required"` for every decision, `confirm` and
 a decision over two definitions included, when the row or a peer it settles has no
 `user_id` and no `session_id`; no row, exception or dispute changes.
-`conflicts.bulk_accept` answers such a pair `failed` with the same message. A conflict
-between one user's own rows is settled as before.
+`conflicts.bulk_accept` answers such a pair `failed` with the same message. When the rule
+cannot be read, `conflicts.resolve` answers 503 `OVERLOADED`, and `conflicts.bulk_accept`
+answers the pair `failed` with a reason that says so, writes nothing for it and settles the
+other pairs of the call: send the pair again. A conflict between one user's own rows is
+settled as before.
 
 `conflicts.resolve(memory_id, decision)`:
 

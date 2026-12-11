@@ -576,6 +576,10 @@ async def handle_conflicts_bulk_accept(
             degradations.partial("conflicts.bulk_accept", "item_unresolved", e)
             if isinstance(e, AdmissionContendedError):
                 result = _bulk_accept_result(item, "stale", "A memory changed during acceptance")
+            elif review_policy.unread(e):
+                # `conflicts.resolve` answers 503 here. The items before this one are
+                # written, so the call answers and the item says it can be sent again.
+                result = _bulk_accept_result(item, "failed", review_policy.ITEM_RULE_UNREAD)
             else:
                 log.warning("conflicts.bulk_accept: item failed for %s: %s", item.memory_id, e)
                 result = _bulk_accept_result(item, "failed", "Item could not be resolved")

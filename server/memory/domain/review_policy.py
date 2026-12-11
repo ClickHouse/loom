@@ -33,6 +33,9 @@ REVIEW_POLICY_MIGRATION = 188
 Rules = Mapping[tuple[str, str], str]
 
 RULE_UNREAD = "the namespace's review rule could not be read; nothing was written"
+# The reason of a `conflicts.bulk_accept` item whose rule could not be read. The call
+# answers its other items, so the item carries the 503's text and what to do about it.
+ITEM_RULE_UNREAD = f"{RULE_UNREAD}. Send the item again."
 REVIEW_REQUIRED = (
     "This namespace requires independent review: a service account or a pipeline cannot "
     "change shared memory here. Prepare a correction for an admin to accept, or have a "
@@ -225,6 +228,11 @@ def enforce_policy(
 def refused(e: BaseException) -> bool:
     """Whether `e` is the rule's refusal, and no other 403."""
     return isinstance(e, AuthInsufficientError) and e.extra.get("reason") == "review_required"
+
+
+def unread(e: BaseException) -> bool:
+    """Whether `e` is the 503 of a rule that could not be read, and no other 503."""
+    return isinstance(e, OverloadedError) and e.message == RULE_UNREAD
 
 
 # ---------------------------------------------------------------- every writing op

@@ -2564,8 +2564,8 @@ def test_refused_routes_racing_the_turn_on_write_nothing_after_it(
     call that began after the turn-on answered is not refused, or when the shared tier
     or the guide holds anything but what the calls that began before it were answered
     they wrote."""
-    # 0.95: two raced facts score 0.92 against each other under the fake embedder, and
-    # a shared row that scores at or above the threshold refuses a promotion.
+    # 0.95: the ten facts sent before the turn-on score 0.92 against each other under the
+    # fake embedder, and a shared row at or above the threshold refuses a promotion.
     assert space.register(conflict_threshold=0.95).json()["review_policy"] == "off"
     keys = [f"facts/raced-{n}" for n in range(20)]
     for key in keys:
