@@ -33,13 +33,19 @@ error: an empty answer measures nothing.
 The bar. With `--baseline`, a read is over its bar when its p50 is more than 1.25 times
 the baseline's on the same fixture or its p95 more than 1.5 times; a read filtered by a
 name is also over when its `read_rows` on a large fixture is more than twice the small
-one's. `--run` exits 1 on a read over its bar. Compare two runs of one machine.
+one's. `--run` exits 1 on a read over its bar. Compare two runs of one machine: the
+committed `bench/results/graph_read_cost.json` is one machine's run, so to hold a change
+to the bar, run on `main` first and pass that run as `--baseline`.
 
     PYTHONPATH=$PWD .venv/bin/python -m bench.graph_read_cost --base-url http://localhost:7790 \\
         --org graph-cost --build
+    # with the server on main
+    PYTHONPATH=$PWD .venv/bin/python -m bench.graph_read_cost --base-url http://localhost:7790 \\
+        --org graph-cost --run --out bench/out/graph_read_cost_main.json
+    # with the server on the change
     PYTHONPATH=$PWD .venv/bin/python -m bench.graph_read_cost --base-url http://localhost:7790 \\
         --org graph-cost --run --out bench/out/graph_read_cost.json \\
-        --baseline bench/results/graph_read_cost.json
+        --baseline bench/out/graph_read_cost_main.json
     PYTHONPATH=$PWD .venv/bin/python -m bench.graph_read_cost --base-url http://localhost:7790 \\
         --org graph-cost --erase
 
@@ -52,6 +58,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import functools
 import json
 import os
 import sys
@@ -65,7 +72,7 @@ from typing import Any, NamedTuple
 
 import httpx
 
-from bench._http import raise_for_status, retry_after_s
+from bench._http import post, post_json
 from bench.bench_namespaces import erase_bench_namespaces_sync, register_bench_namespace_sync
 from scripts.ops.benchmark import percentile
 from server.core.hashing import sha256_value
@@ -161,9 +168,10 @@ class RowShape(NamedTuple):
 
 
 def row_shape(i: int, entities: int) -> RowShape:
-    """What row `i` of a fixture of `entities` entities names and how it ends. The rows
-    of one entity take each of the ten states once, so no entity loses every row to a
-    tombstone."""
+    """What row `i` of a fixture of `entities` entities names and how it ends. The nine
+    rows that pair an entity with the ones after it take nine of the ten states, so none
+    of those entities loses every row to a tombstone; a tenth of the hub's neighbours are
+    named only by a tombstoned row."""
     a, k = i % entities, i // entities
     state = (a + 3 * k) % 10
     if k == 0:
@@ -557,16 +565,10 @@ async def _load_one(
 
 def _call(http: httpx.Client, op: str, body: dict[str, Any]) -> tuple[float, str, dict[str, Any]]:
     """One call: its time in ms, its request id and its answer. A refused call is sent
-    again after the wait the refusal names; the wait is not part of the time."""
-    while True:
-        began = time.perf_counter()
-        r = http.post(f"/v1/{op}", json=body)
-        took = (time.perf_counter() - began) * 1000
-        if r.status_code == 429:
-            time.sleep(retry_after_s(r))
-            continue
-        raise_for_status(r)
-        return took, r.headers["X-Request-Id"], r.json()
+    again after the wait the refusal names, a bounded number of times; the time is the
+    answered request's alone."""
+    r = post(http, f"/v1/{op}", body, timeout_s=3600)
+    return r.elapsed.total_seconds() * 1000, r.headers["X-Request-Id"], r.json()
 
 
 async def _reads_of(ch: Any, op: str, request_ids: list[str]) -> tuple[int, int]:
@@ -684,12 +686,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     fixtures = [FIXTURES[name] for name in args.fixture or FIXTURES]
     with _client(args.base_url, args.org) as http:
-
-        def post(path: str, body: Any) -> Any:
-            r = http.post(path, json=body)
-            raise_for_status(r)
-            return r.json()
-
+        post = functools.partial(post_json, http, timeout_s=3600)
         try:
             _fake_providers(http)
             if args.build:

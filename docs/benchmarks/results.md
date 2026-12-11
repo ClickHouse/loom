@@ -2064,15 +2064,22 @@ of it from the search documents (`loom.memory_embeddings`), which are as many in
 fixtures.
 
 Reproduce, on a ClickHouse started for the run, with a server from source with background
-workers off and the fake providers. `--build` refuses a ClickHouse that holds another
-organization's memory; the large fixtures take `--fixture hub-large --fixture
-relations-large`, and a run adds its fixtures to the file `--out` names:
+workers off and the fake providers. The fixtures are registered as bench namespaces: a
+server that runs the `namespace_gc` worker erases one left without a write for
+`namespace_gc_idle_hours` (24 by default), and it is then built again. `--build` refuses a
+ClickHouse that holds another organization's memory; the large fixtures take `--fixture
+hub-large --fixture relations-large`, and a run adds its fixtures to the file `--out`
+names. The committed file is one machine's run: to hold a change to the bar, run on `main`
+first and pass that run as `--baseline`:
 
 ```bash
 B="env PYTHONPATH=$PWD .venv/bin/python -m bench.graph_read_cost --base-url http://localhost:7790 --org graph-cost"
 $B --build --fixture hub-small --fixture relations-small
+# with the server on main
+$B --run --fixture hub-small --fixture relations-small --out bench/out/graph_read_cost_main.json
+# with the server on the change
 $B --run --fixture hub-small --fixture relations-small --out bench/out/graph_read_cost.json \
-    --baseline bench/results/graph_read_cost.json
+    --baseline bench/out/graph_read_cost_main.json
 $B --erase
 ```
 

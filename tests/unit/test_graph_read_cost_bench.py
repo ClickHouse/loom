@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import functools
+import time
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 
+import httpx
 import pytest
 
 from bench import graph_read_cost as grc
@@ -14,6 +17,7 @@ from server.memory.app import projections
 from server.memory.domain.graph_quality import canonical_entity_text, canonical_relation
 from server.memory.store import rows as memory_rows
 from server.memory.store.inserts import check_memory_rows
+from tests.unit.clock_fake import ManualClock
 
 NOW = datetime(2030, 1, 1, 12, 0, 0)
 SMALL = grc.Fixture("hub-test", rows=1000, relations=1)
@@ -62,7 +66,7 @@ def test_the_fixture_rows_are_built_by_the_servers_row_builders(
     for table, rows in built.items():
         assert rows, table
         assert {(r["org"], r["namespace"]) for r in rows} == {("acme", WIDE.name)}, table
-    for triple in built["loom.entity_triples"][:50]:
+    for triple in built["loom.entity_triples"][::97]:
         assert canonical_entity_text(triple["subject"]) == triple["subject"]
         assert canonical_entity_text(triple["object"]) == triple["object"]
         assert canonical_relation(triple["relation"]).verb == triple["relation"]
@@ -115,12 +119,13 @@ def test_a_tenth_of_the_rows_are_tombstoned_and_a_tenth_revised() -> None:
     # The revision states its row's facts again: both values are linked.
     linked = {(r["memory_id"], r["content_sha256"]) for r in built["loom.entity_edge_rows"]}
     assert len(linked) == SMALL.rows + SMALL.rows // 10
-    # No entity loses every row to one state: each has one tombstoned and one revised.
+    # No entity loses every row to one state: each of these two has one tombstoned and
+    # one revised.
     states = [grc.row_shape(i, SMALL.entities) for i in range(SMALL.rows)]
     for entity in (grc.entity(0), grc.entity(7)):
         mine = [s for s in states if s.first == entity]
-        assert sum(s.tombstoned for s in mine) <= 1
-        assert sum(s.revised for s in mine) <= 1
+        assert sum(s.tombstoned for s in mine) == 1
+        assert sum(s.revised for s in mine) == 1
 
 
 def _measure(p50: float, p95: float, read_rows: int) -> dict[str, Any]:
@@ -214,3 +219,60 @@ def test_a_read_over_its_bar_is_reported_as_over() -> None:
     # A read the baseline lacks cannot be held to it, and says so.
     del baseline["reads"]["hub-small"]["facts.path"]
     assert grc.over_bar(_result(), baseline) == ["facts.path on hub-small: no baseline"]
+
+
+class _Wire(httpx.SyncByteStream):
+    """A body the client reads from the transport, as a server's is: a response is
+    timed up to the end of that read."""
+
+    def __init__(self, body: bytes) -> None:
+        self.body = body
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield self.body
+
+
+def _refusing(clock: ManualClock, refusals: int) -> httpx.MockTransport:
+    """A server that takes 4 ms a request and refuses the first `refusals` of them."""
+    sent = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        # Past the cap the harness must have given up: a call sent again here would be
+        # sent for as long as the server refuses.
+        assert sent <= 9, "sent again after eight waits"
+        clock.advance(0.004)
+        if sent <= refusals:
+            return httpx.Response(429, headers={"Retry-After": "2"}, json={"detail": "slow down"})
+        return httpx.Response(200, headers={"X-Request-Id": "r-1"}, stream=_Wire(b'{"rows": [1]}'))
+
+    return httpx.MockTransport(handler)
+
+
+def test_a_refused_call_is_sent_again_and_its_wait_is_not_in_its_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = ManualClock()
+    monkeypatch.setattr(time, "sleep", clock.sleep)
+    monkeypatch.setattr(time, "perf_counter", clock)
+
+    with httpx.Client(base_url="http://loom", transport=_refusing(clock, 2)) as http:
+        took, request_id, out = grc._call(http, "facts.list", {"limit": 50})
+
+    assert (request_id, out) == ("r-1", {"rows": [1]})
+    assert clock.sleeps == [2.0, 2.0]
+    assert took == pytest.approx(4.0)
+
+
+def test_a_server_that_keeps_refusing_ends_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = ManualClock()
+    monkeypatch.setattr(time, "sleep", clock.sleep)
+
+    with (
+        httpx.Client(base_url="http://loom", transport=_refusing(clock, 9)) as http,
+        pytest.raises(httpx.HTTPStatusError, match="slow down"),
+    ):
+        grc._call(http, "facts.list", {"limit": 50})
+
+    assert clock.sleeps == [2.0] * 8
