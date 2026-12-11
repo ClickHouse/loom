@@ -43,8 +43,10 @@ class _Server:
         if req.full_url.endswith("/v1/ops.capabilities"):
             return _Resp({"ops": [{"name": "conversation.import"}]})
         body = json.loads(req.data)
-        self.rows.setdefault((body["thread_id"], body["msg_id"]), body)
-        return _Resp()
+        key = (body["thread_id"], body["msg_id"])
+        duplicate = key in self.rows
+        self.rows.setdefault(key, body)
+        return _Resp({"stored": True, "reason": "duplicate" if duplicate else ""})
 
 
 def _args(src: Path, **kw: Any) -> argparse.Namespace:
@@ -66,7 +68,7 @@ def _write(src: Path, turns: list[tuple[str, str]]) -> None:
 
 
 def test_reingesting_an_edited_file_adds_only_the_new_turns(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     server = _Server()
     monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
@@ -74,9 +76,11 @@ def test_reingesting_an_edited_file_adds_only_the_new_turns(
     _write(src, [("user", "hi"), ("assistant", "ok"), ("user", "bye"), ("assistant", "ok")])
     assert shell._cmd_ingest_transcript(_args(src)) == 0
     assert len(server.rows) == 4  # the two identical "ok" turns stay distinct
+    assert "ingested 4 turns" in capsys.readouterr().out
 
     assert shell._cmd_ingest_transcript(_args(src)) == 0
     assert len(server.rows) == 4
+    assert "ingested 0 turns" in capsys.readouterr().out  # a rerun writes nothing new
 
     # Edited: a turn inserted mid-file, the mtime moved. Same thread, one new row.
     _write(

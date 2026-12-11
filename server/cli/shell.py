@@ -854,7 +854,7 @@ def _store_head(
 
 
 def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
-    """Import one session's turns and queue each extraction window once.
+    """Import one session's turns and queue each extraction window at least once.
 
     Turns another agent stored (the plugin logs a session by the transcript's
     uuids) are not written again; when it stored turns under none of the local
@@ -869,7 +869,8 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
 
     Turns past the retention cutoff `conversation.get` reports are neither written
     nor extracted; a window with no other turn to write is left out whole, so no
-    run queues it.
+    run queues it. A window is queued again, and its memories deduplicate, when the
+    write of its mark failed or the turn holding the mark was deleted.
     """
     from server.cli._local_sessions import can_carry, extraction_windows, window_messages
     from server.cli._transcript_exports import redact_head
@@ -1179,6 +1180,57 @@ def _import_session_file(
     return 0
 
 
+def _append_turns(
+    args: argparse.Namespace,
+    base: str,
+    headers: dict[str, str],
+    org: str,
+    thread_id: str,
+    turns: list[dict[str, str]],
+    msg_ids: list[str],
+) -> int:
+    """Append a markdown or JSON file's turns, one `conversation.append` each.
+
+    A turn the server already holds, or removed meanwhile, is not counted as new."""
+    import time
+
+    namespace = args.namespace
+    # No conversation.create — append works against an unknown thread_id;
+    # the thread row is implicit. One append per turn, fail-fast.
+    written = 0
+    skipped = 0
+    for i, turn in enumerate(turns):
+        body = {
+            "org": org,
+            "namespace": namespace,
+            "agent": args.agent,
+            "thread_id": thread_id,
+            "msg_id": msg_ids[i],
+            "role": turn["role"],
+            "content": turn["content"],
+        }
+        code, resp = _post_conversation_turn(base, headers, body, i, written)
+        if code != 0:
+            return code
+        reason = str(resp.get("reason") or "")
+        if reason == "logging_disabled":
+            print(f"recording is disabled on {namespace}; stopped after {written} turn(s)")
+            return 0
+        if reason == "duplicate" or resp.get("stored") is False:
+            skipped += 1  # already stored, or removed meanwhile: not a new turn
+        else:
+            written += 1
+        # Pace to avoid hammering CH's async-insert queue on large transcripts.
+        if i % 30 == 29:
+            time.sleep(0.5)
+
+    print(
+        f"✓ ingested {written} turns into thread {thread_id} on {namespace}"
+        + (f" ({skipped} already stored)" if skipped else "")
+    )
+    return 0
+
+
 def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     """Read a chat history file or local sessions and POST each turn to the server.
 
@@ -1195,7 +1247,6 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     """
     import json as _json
     import re
-    import time
 
     if getattr(args, "discover", False):
         return _discover_local_projects(args)
@@ -1340,7 +1391,6 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
         return 0
 
     base = args.server_url.rstrip("/")
-    namespace = args.namespace
     # The token's org, like memory-search: authz checks the body's org against it.
     org = args.org or str(jwt_claims(token).get("org") or "") or "dev"
     headers = {
@@ -1349,29 +1399,7 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     }
     if suffix == ".jsonl":
         return _import_session_file(args, base, headers, org, thread_id, turns, msg_ids)
-    # No conversation.create — append works against an unknown thread_id;
-    # the thread row is implicit. One append per turn, fail-fast.
-    written = 0
-    for i, turn in enumerate(turns):
-        body = {
-            "org": org,
-            "namespace": namespace,
-            "agent": args.agent,
-            "thread_id": thread_id,
-            "msg_id": msg_ids[i],
-            "role": turn["role"],
-            "content": turn["content"],
-        }
-        code, _ = _post_conversation_turn(base, headers, body, i, written)
-        if code != 0:
-            return code
-        written += 1
-        # Pace to avoid hammering CH's async-insert queue on large transcripts.
-        if i % 30 == 29:
-            time.sleep(0.5)
-
-    print(f"✓ ingested {written} turns into thread {thread_id} on {namespace}")
-    return 0
+    return _append_turns(args, base, headers, org, thread_id, turns, msg_ids)
 
 
 def _cmd_set_host(args: argparse.Namespace) -> int:
