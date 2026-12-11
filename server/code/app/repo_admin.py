@@ -20,7 +20,12 @@ from typing import Any
 
 from server.auth import authz
 from server.auth.context import current_auth, current_caller
-from server.auth.grant_claims import NotClaimed, account_change, admins_change
+from server.auth.grant_claims import (
+    NotClaimed,
+    account_change,
+    admins_change,
+    to_its_end_within_claims,
+)
 from server.auth.jwt import AuthInfo
 from server.code.api.models_repos import (
     CodeRepoAddBranchInput,
@@ -217,7 +222,10 @@ async def _register(
             from server.identity.app.registration import grant_self_admin
 
             await grant_self_admin(org, namespace, subject)
-        try:
+        stored = False
+
+        async def _store() -> None:
+            nonlocal stored
             if soft_deleted(row):  # before the entry: no pass writes a soft-deleted row again
                 from server.code.app.index.registry import describe, register_taken_back
 
@@ -246,8 +254,15 @@ async def _register(
                 git_proxy_identity=git_proxy_identity,
                 base_namespace=base_namespace,
             )
-        except BaseException:  # deleted again, so the add can be retried
-            await put_back([row])
+            stored = True
+
+        # To its end within the claims: a put-back is sent only once the take-back ended,
+        # and an add cut short once its entry landed keeps the name.
+        try:
+            await to_its_end_within_claims(_store(), name=f"code.repo.add {namespace}")
+        except BaseException:
+            if not stored:  # deleted again, so the add can be retried
+                await put_back([row])
             raise
         await reg.refresh_db_repos(force=True)
         cfg = next(
@@ -442,7 +457,7 @@ async def _add_extra_branches(
         except ValidationError as e:  # taken meanwhile, before any write: its own sentence
             skipped.append({"branch": branch, "reason": e.message})
             continue
-        except (GrantBusyError, NotClaimed) as e:  # busy or unreadable, before any write
+        except (GrantBusyError, NotClaimed) as e:  # busy or unreadable: nothing of it stored
             skipped.append({"branch": branch, "reason": caller_text(e)})
             continue
         except LoomServerError as e:  # failed or cut short under its claim

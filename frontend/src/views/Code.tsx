@@ -1277,9 +1277,13 @@ export function AddRepositoryDialog({
       const skipped = out.skipped?.length
         ? `; ${out.skipped.length} branch${out.skipped.length === 1 ? "" : "es"} refused: ${out.skipped.map((x) => x.branch).join(", ")}`
         : "";
-      // A name taken back keeps the restriction it had, whatever was asked.
+      // A name taken back keeps the restriction and a closed rule it had, whatever was asked.
       const kept =
-        out.classification === "restricted" && rule !== "restricted" ? "; restricted, as its namespace was" : "";
+        out.join_policy === "closed"
+          ? "; restricted and closed to joins, as its namespace was"
+          : out.classification === "restricted" && rule !== "restricted"
+            ? "; restricted, as its namespace was"
+            : "";
       toast(
         `Added ${out.repo} — ${n} branch${n === 1 ? "" : "es"} indexing within two minutes; you maintain them${kept}${skipped}`,
         "ok",

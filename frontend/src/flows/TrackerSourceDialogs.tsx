@@ -1233,7 +1233,7 @@ function DoneStep({ added, repo }: { added: TrackerSourceAddResult; repo?: strin
         </li>
         {ns && (
           <li>
-            {ns.join_policy === "closed" ? "Its admins add readers to " : "Readers join "}
+            {ns.join_policy === "closed" ? "Admins add readers to " : "Readers join "}
             <span className="font-mono">{ns.namespace}</span> (
             {ns.classification === "restricted" ? "private" : "public"},{" "}
             {ns.join_policy === "open" ? "joins at once" : ns.join_policy === "closed" ? "closed" : "join by approval"}

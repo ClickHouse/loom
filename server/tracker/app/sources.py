@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth import authz
 from server.auth.context import current_auth, current_caller
-from server.auth.grant_claims import accounts_change
+from server.auth.grant_claims import accounts_change, to_its_end_within_claims
 from server.auth.single_user import acting_subject
 from server.core.errors import AuthInsufficientError, ValidationError, caller_text
 from server.identity.api.models import NamespaceDeleteInput
@@ -786,13 +786,23 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
                 await _make_admin(input.org, spec["namespace"], subject)
         # A name taken back before the source: no pass writes its soft-deleted row again.
         back = [spec for spec in specs if taken_back[spec["namespace"]] is not None]
-        try:
+        stored = False
+
+        async def _store() -> None:
+            nonlocal stored
             await _register_namespaces(input.org, back, taken_back)
             await registry_sources.insert_source(src)
-        except BaseException:  # deleted again, so the add can be retried
-            from server.identity.app.registration import put_back
+            stored = True
 
-            await put_back(taken_back.values())
+        # To its end within the claims: a put-back is sent only once the take-backs ended,
+        # and an add cut short once its source landed keeps the names.
+        try:
+            await to_its_end_within_claims(_store(), name=f"tracker.source.add {name}")
+        except BaseException:
+            if not stored:  # deleted again, so the add can be retried
+                from server.identity.app.registration import put_back
+
+                await put_back(taken_back.values())
             raise
         await registry_sources.refresh_db_sources(force=True)
         contract_reports.remember(name, report)

@@ -262,6 +262,42 @@ async def test_a_failed_entry_puts_the_soft_deleted_row_back(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("slow", ["first row", "entry"])
+async def test_an_add_cut_short_once_its_writes_began_keeps_the_name(
+    monkeypatch: pytest.MonkeyPatch, slow: str
+) -> None:
+    """A cancellation once the take-back began waits for it and the entry within the
+    claims: both land, so the name stays live and nothing is put back after them."""
+    client = _stub_rows(monkeypatch, _deleted())
+    stubs = _stub_code_add(monkeypatch)
+    writing, release = asyncio.Event(), asyncio.Event()
+
+    async def _held_up(*_a: Any, **_k: Any) -> None:
+        writing.set()
+        await release.wait()
+
+    if slow == "entry":
+        stubs["entry"].side_effect = _held_up
+    else:
+        insert = client.insert
+
+        async def _first_row(table: str, rows: list[dict[str, Any]]) -> None:
+            await _held_up()
+            await insert(table, rows)
+
+        client.insert = _first_row  # type: ignore[method-assign]
+    task = asyncio.create_task(_code_add())
+    await writing.wait()
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert [row["active"] for row in client.inserted] == [True]
+    stubs["entry"].assert_awaited_once()
+    stubs["stage"].assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_put_back_cut_short_writes_every_name_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

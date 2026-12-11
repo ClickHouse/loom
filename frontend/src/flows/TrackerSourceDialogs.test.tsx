@@ -471,8 +471,8 @@ describe("Add a tracker", () => {
     expect(await screen.findByText("Ready to add. Nothing has been saved yet.")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: "Add and link Acme/kj" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Add and link Acme/kj" }));
-    expect(await screen.findByText(/^Its admins add readers to/)).toHaveTextContent(
-      "Its admins add readers to tracker-kj (private, closed). You are its admin.",
+    expect(await screen.findByText(/^Admins add readers to/)).toHaveTextContent(
+      "Admins add readers to tracker-kj (private, closed). You are its admin.",
     );
   });
 
@@ -508,6 +508,9 @@ describe("Add a tracker", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Add and link Acme/kj" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Add and link Acme/kj" }));
     expect(await screen.findByText("kj is connected")).toBeInTheDocument();
+    expect(screen.getByText(/^Readers join/)).toHaveTextContent(
+      "Readers join tracker-kj (public, joins at once). You are its admin.",
+    );
     expect(onRegistered).toHaveBeenCalledWith("tracker-kj", expect.objectContaining({ written: true }));
     expect(vi.mocked(addTrackerSource).mock.calls[2][0]).toMatchObject({
       dry_run: false,

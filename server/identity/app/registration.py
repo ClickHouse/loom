@@ -37,16 +37,17 @@ async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
     (anyio repeats one at every await) but never past the claims the add holds, so it
     never lands over a later holder's take-back; each row never behind the first row the
     add wrote, as on a tie the row inserted last wins. A put-back that fails or is cut off
-    leaves the names live."""
+    leaves live a name whose take-back landed."""
     from server.auth.authz import identity_write
     from server.auth.grant_claims import to_its_end_within_claims
     from server.core.ch import get_client
+    from server.core.datetimes import naive_utc_now_seconds
     from server.identity.domain.take_back import soft_deleted
 
     deleted = [row for row in rows if soft_deleted(row)]
     if not deleted:
         return
-    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    now = naive_utc_now_seconds()
     back = [{**row, "updated_at": max(now, row["updated_at"])} for row in deleted]
     org = str(deleted[0]["org"])  # one add: one org
 
@@ -58,7 +59,7 @@ async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
         await to_its_end_within_claims(_write(), name="namespace.put_back")
     except Exception as e:  # noqa: BLE001 — the add's own failure is the answer
         logger.warning(
-            "%s: %s stay live after a failed add: %s",
+            "%s: %s may stay live after a failed add: %s",
             org,
             ", ".join(str(row["namespace"]) for row in deleted),
             type(e).__name__,

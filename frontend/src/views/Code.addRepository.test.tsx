@@ -119,19 +119,22 @@ describe("Add repository — fetching versus reading are two questions", () => {
   });
 
   it.each([
-    ["standard", "open", false],
-    ["restricted", "approval", true],
+    ["Open", "standard", "open", ""],
+    ["Open", "restricted", "approval", "; restricted, as its namespace was"],
+    ["Restricted", "restricted", "approval", ""],
+    ["Restricted", "restricted", "closed", "; restricted and closed to joins, as its namespace was"],
   ])(
-    "the toast says a repository asked open was registered restricted: %s",
-    async (classification, join_policy, says) => {
+    "the toast says what a namespace taken back kept: asked %s, answered %s %s",
+    async (asked, classification, join_policy, note) => {
       vi.mocked(toast).mockClear();
       vi.mocked(addCodeRepo).mockResolvedValueOnce({ ...added(), classification, join_policy });
       mount();
       await fillRepo();
+      if (asked === "Restricted") fireEvent.click(screen.getByLabelText(/Restricted/));
       fireEvent.click(screen.getByRole("button", { name: /Add and start indexing/ }));
       await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^Added acme\/app/), "ok"));
       const [text] = vi.mocked(toast).mock.calls.find(([t]) => String(t).startsWith("Added")) ?? [""];
-      expect(String(text).includes("; restricted, as its namespace was")).toBe(says);
+      expect(String(text).endsWith(`you maintain them${note}`)).toBe(true);
     },
   );
 

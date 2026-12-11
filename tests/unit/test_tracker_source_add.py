@@ -487,14 +487,8 @@ async def test_the_registrants_grants_are_written_before_the_source(_cfg, monkey
     assert order == ["grant", "grant", "source"]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("fails", ["", "row", "second row", "source"])
-async def test_a_name_taken_back_is_written_again_before_the_source(
-    _cfg: Any, monkeypatch: pytest.MonkeyPatch, fails: str
-) -> None:
-    """No pass writes a soft-deleted row again, so a take-back's directory row comes
-    before the source: a failed write or source stores no source and puts every name
-    taken back back soft-deleted, so the add can be retried."""
+def _two_taken_back(_cfg: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The add's two namespaces are soft-deleted tracker rows its caller takes back."""
     from datetime import datetime
     from unittest.mock import AsyncMock
 
@@ -516,6 +510,17 @@ async def test_a_name_taken_back_is_written_again_before_the_source(
             }
         )
     monkeypatch.setattr(sources_app, "_namespace_taken", AsyncMock(return_value=False))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["", "row", "second row", "source"])
+async def test_a_name_taken_back_is_written_again_before_the_source(
+    _cfg: Any, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """No pass writes a soft-deleted row again, so a take-back's directory row comes
+    before the source: a failed write or source stores no source and puts every name
+    taken back back soft-deleted, so the add can be retried."""
+    _two_taken_back(_cfg, monkeypatch)
     order: list[Any] = []
     real_register, real_insert = reg.ensure_tracker_registered, rs.insert_source
 
@@ -545,6 +550,34 @@ async def test_a_name_taken_back_is_written_again_before_the_source(
         return
     await handle_tracker_source_add(_add_input())
     assert order == [*both, "source"]
+
+
+@pytest.mark.asyncio
+async def test_a_tracker_add_cut_short_once_its_writes_began_keeps_the_names(
+    _cfg: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancellation during the source's insert waits for it within the claims: the
+    source lands, so the names taken back stay live and nothing is put back after it."""
+    import asyncio
+
+    _two_taken_back(_cfg, monkeypatch)
+    writing, release = asyncio.Event(), asyncio.Event()
+    real_insert = rs.insert_source
+
+    async def _insert(*a: Any, **k: Any) -> None:
+        writing.set()
+        await release.wait()
+        await real_insert(*a, **k)
+
+    monkeypatch.setattr(rs, "insert_source", _insert)
+    task = asyncio.create_task(handle_tracker_source_add(_add_input()))
+    await writing.wait()
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert "loom.qa_sources" in _cfg.inserted
+    assert [r["active"] for r in _cfg.inserted["loom.namespaces"]] == [True, True]
 
 
 @pytest.mark.asyncio
