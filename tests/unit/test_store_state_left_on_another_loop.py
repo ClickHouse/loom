@@ -1,0 +1,154 @@
+"""A test that leaves this process's Postgres pool, or the ClickHouse client, on an event
+loop of its own fails at its own teardown, and the tests after it run as if it had not:
+`pg.close_pool()` on the shared loop would otherwise refuse for the rest of the process
+(`tests/_loop_state.py`)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+pytest_plugins = ["pytester"]
+
+_REPO = Path(__file__).resolve().parents[2]
+_INNER_INI = """
+[pytest]
+asyncio_mode = auto
+asyncio_default_fixture_loop_scope = session
+asyncio_default_test_loop_scope = session
+"""
+# A pool and a ClickHouse driver that reach no server.
+_STORES = """
+import asyncio
+
+import asyncpg
+import pytest
+
+from server.core import ch, pg
+from server.settings import settings
+
+
+class Pool:
+    def __init__(self):
+        # As asyncpg's pool and the driver's session do: the loop stays alive with them.
+        self.loop = asyncio.get_running_loop()
+
+    async def close(self):
+        pass
+
+    def terminate(self):
+        pass
+
+
+class Driver:
+    def __init__(self):
+        self.loop = asyncio.get_running_loop()
+
+    async def close(self):
+        pass
+
+
+@pytest.fixture
+def postgres(monkeypatch):
+    async def create_pool(*args, **kwargs):
+        return Pool()
+
+    monkeypatch.setattr(asyncpg, "create_pool", create_pool)
+    monkeypatch.setattr(settings, "pg_dsn", "postgres://x/y")
+
+
+@pytest.fixture
+def clickhouse(monkeypatch):
+    async def make_driver(configuration, **kwargs):
+        return Driver()
+
+    async def nothing(*args):
+        pass
+
+    monkeypatch.setattr(ch, "_make_driver", make_driver)
+    monkeypatch.setattr(ch, "_turn_off_unsafe_condition_cache", nothing)
+    monkeypatch.setattr(ch, "_probe_vector_state", nothing)
+
+
+def test_leaves_a_pool_on_its_own_loop(postgres):
+    asyncio.run(pg._pool_for_loop())
+
+
+async def test_closes_the_pool_of_the_shared_loop(postgres):
+    await pg._pool_for_loop()
+    await pg.close_pool()
+    assert not pg._pools
+"""
+_LEFT_POOL = [
+    "*ERROR at teardown of test_leaves_a_pool_on_its_own_loop*",
+    "*test left store state on an event loop other than the one the tests share: "
+    "a Postgres pool on a closed event loop. *",
+]
+
+
+def _run(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, guard: str, tests: str):
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeini(_INNER_INI)
+    pytester.makeconftest(f"from tests.conftest import _shared_loop  # noqa: F401\n{guard}\n")
+    pytester.makepyfile(test_inner=_STORES + tests)
+    return pytester.runpytest_subprocess("-p", "no:randomly", "-p", "no:cacheprovider")
+
+
+def test_the_integration_guard_fails_the_test_that_leaves_a_pool_or_the_client(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guard = (
+        "from tests.integration.conftest import (  # noqa: F401\n"
+        "    _ch_connected_on,\n"
+        "    _store_state_on_the_shared_loop,\n"
+        ")"
+    )
+    tests = """
+
+def test_leaves_the_clickhouse_client_on_its_own_loop(clickhouse):
+    asyncio.run(ch.get_client().connect())
+
+
+async def test_connects_the_clickhouse_client_on_the_shared_loop(clickhouse):
+    assert not ch.get_client().connected
+    await ch.get_client().connect()
+    await ch.get_client().disconnect()
+"""
+    result = _run(pytester, monkeypatch, guard, tests)
+    # Each leaving test passes its call and errors at teardown; the next one passes.
+    result.assert_outcomes(passed=4, errors=2)
+    result.stdout.fnmatch_lines(
+        [
+            *_LEFT_POOL,
+            "*ERROR at teardown of test_leaves_the_clickhouse_client_on_its_own_loop*",
+            "*: the ClickHouse client connected on a closed event loop. *",
+        ]
+    )
+
+
+def test_the_unit_guard_fails_the_test_that_leaves_a_pool_on_any_other_loop(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guard = "from tests.unit.conftest import _pg_state_on_the_shared_loop  # noqa: F401"
+    tests = """
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_leaves_a_pool_on_its_function_loop(postgres):
+    await pg._pool_for_loop()
+
+
+async def test_closes_the_pool_of_the_shared_loop_again(postgres):
+    await pg._pool_for_loop()
+    await pg.close_pool()
+    assert not pg._pools
+"""
+    result = _run(pytester, monkeypatch, guard, tests)
+    result.assert_outcomes(passed=4, errors=2)
+    result.stdout.fnmatch_lines(
+        [
+            *_LEFT_POOL,
+            "*ERROR at teardown of test_leaves_a_pool_on_its_function_loop*",
+            "*: a Postgres pool on a closed event loop. *",
+        ]
+    )
