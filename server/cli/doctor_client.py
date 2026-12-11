@@ -420,6 +420,7 @@ def claude_code_checks(
         if isinstance(s, dict) and _same_server(str(s.get("url") or ""), base_url)
     ]
     plugin = claude_plugin_installed(home)
+    recorded = _claude_plugin_ids(home)
     if hit:
         out.append(
             (
@@ -467,6 +468,17 @@ def claude_code_checks(
                 "register the server twice.",
             )
         )
+    elif "clickhouse-loom@loom" in recorded:
+        # Recorded but every id disabled (`plugin` is False): its mount is off too.
+        out.append(
+            (
+                "client:claude-code:mcp",
+                WARN,
+                f"no user-scope MCP server in ~/.claude.json points at {base_url} "
+                "and the loom plugin, which would mount it, is disabled "
+                "(see `client:claude-code:plugin`).",
+            )
+        )
     else:
         out.append(
             (
@@ -479,17 +491,28 @@ def claude_code_checks(
             )
         )
     name = "client:claude-code:plugin"
-    if "loom@loom" in _claude_plugin_ids(home) and (
-        _claude_settings(home, "enabledPlugins").get("loom@loom") is not False
-    ):
+    enabled = _claude_settings(home, "enabledPlugins")
+    if "loom@loom" in recorded and enabled.get("loom@loom") is not False:
         reinstall = _claude_reinstall("loom@loom", plugin_endpoint(base_url))
         out.append(
             (
                 name,
                 WARN,
                 "`loom@loom` is installed: the marketplace lists the plugin as "
-                "clickhouse-loom, so this install gets no updates, and beside "
-                f"clickhouse-loom@loom both load. Fix: {reinstall}.",
+                "clickhouse-loom, so this install gets no updates and fails to load "
+                f"once the marketplace is refreshed. Fix: {reinstall}.",
+            )
+        )
+    elif not plugin and "clickhouse-loom@loom" in recorded:
+        # Recorded, and every enabledPlugins entry for it is false.
+        out.append(
+            (
+                name,
+                WARN,
+                "the loom plugin is installed but disabled: no hooks, no primer, no "
+                "capture. Fix: `claude plugin enable clickhouse-loom@loom`; "
+                "`claude plugin install clickhouse-loom@loom --config "
+                f'"server_url={plugin_endpoint(base_url)}"` points it here.',
             )
         )
     elif plugin:
@@ -973,7 +996,7 @@ def _claude_install(endpoint: str) -> str:
 
 def _claude_reinstall(plugin_id: str, endpoint: str = "<endpoint>") -> str:
     """The command that replaces `plugin_id`. Installing `clickhouse-loom@loom`
-    beside `loom@loom` loads both plugins, so the old id is removed first, and a
+    beside a `loom@loom` that still loads runs both, so the old id is removed first, and a
     marketplace cloned before it listed `clickhouse-loom` is refreshed. Options
     are stored per plugin id, so `server_url` is given again."""
     return (
