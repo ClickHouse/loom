@@ -1853,12 +1853,12 @@ def _duplicate(space: _Space) -> tuple[dict[str, Any], dict[str, Any]]:
     account wrote it while the rule was off and the write check filed it as the fact's
     duplicate, which no read serves. The rule is on again when this returns."""
     space.turn("off")
-    train = {"agent": AGENT, "memory_key": "facts/train"}
     assert space.set("facts/train", TRAIN, "alice").status_code == 200
     canonical = space.serves("facts/train", TRAIN)
     wait_until(
         lambda: (
-            "facts/train" in space.post("memory.search", {**train, "query": TRAIN}, "alice").text
+            "facts/train"
+            in space.post("memory.search", {"agent": AGENT, "query": TRAIN}, "alice").text
         ),
         max_wait=15,
         description="the fact's embedding",
@@ -2512,7 +2512,6 @@ async def test_a_pipelines_revision_of_a_persons_shared_row_is_refused_and_count
     # The commit check judges the writer the server wires, as in a running worker;
     # `writing_as` puts the earlier one back.
     review_gate.use_writer(writer_actor)
-    pg_publish.use_writer(writer_actor)
     set_registry_repos([c for c in configured_repos() if c.namespace == trunk], frozenset())
     path = "src/widgets/io.py"
     src = "def fetch_rows(conn, n):\n    rows = conn.read(n)\n    return [r for r in rows if r]\n"
@@ -2565,7 +2564,9 @@ def test_refused_routes_racing_the_turn_on_write_nothing_after_it(
     call that began after the turn-on answered is not refused, or when the shared tier
     or the guide holds anything but what the calls that began before it were answered
     they wrote."""
-    assert space.register().json()["review_policy"] == "off"
+    # 0.95: two raced facts score 0.92 against each other under the fake embedder, and
+    # a shared row that scores at or above the threshold refuses a promotion.
+    assert space.register(conflict_threshold=0.95).json()["review_policy"] == "off"
     keys = [f"facts/raced-{n}" for n in range(20)]
     for key in keys:
         assert space.set(key, f"{MARK} under {key}", "bot").status_code == 200
