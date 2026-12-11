@@ -93,6 +93,9 @@ def _filter_operand(where: str, name: str) -> bool:
     )
 
 
+_UNION = re.compile(r"\bUNION\s+(?:ALL|DISTINCT)\b", re.IGNORECASE)
+
+
 def _statements(sql: str) -> list[str]:
     """Split on semicolons; each statement is linted alone."""
     return [s for s in sql.split(";") if s.strip()]
@@ -105,15 +108,17 @@ def shadowed_aliases(sql: str) -> list[str]:
         if not _SQL_HINT.search(stmt):
             continue
         for level in _split_subqueries(stmt):
-            if not re.search(r"\bSELECT\b", level, re.IGNORECASE):
-                continue
-            where = _where_clause(level)
-            if not where:
-                continue
-            for m in _EXPR_ALIAS.finditer(level):
-                alias = m.group(1)
-                if _filter_operand(where, alias):
-                    hits.append(alias)
+            # Each side of a UNION resolves its WHERE against its own SELECT list.
+            for side in _UNION.split(level):
+                if not re.search(r"\bSELECT\b", side, re.IGNORECASE):
+                    continue
+                where = _where_clause(side)
+                if not where:
+                    continue
+                for m in _EXPR_ALIAS.finditer(side):
+                    alias = m.group(1)
+                    if _filter_operand(where, alias):
+                        hits.append(alias)
     return hits
 
 
@@ -167,6 +172,16 @@ def test_detector_catches_the_literal_alias_shape() -> None:
     sql = "SELECT units, '' AS scope_value, 0 AS user_id FROM t WHERE scope_value = {ns:String}"
     assert shadowed_aliases(sql) == ["scope_value"]
     assert shadowed_aliases(sql.replace("scope_value = ", "user_id = ")) == ["user_id"]
+
+
+def test_detector_reads_each_side_of_a_union_alone() -> None:
+    sql = (
+        "SELECT org, scope, cost_usd AS cost FROM loom.agent_spend_hourly WHERE scope = 'n' "
+        "UNION ALL SELECT org, 't' AS scope, upstream_cost_usd AS cost FROM loom.agent_events "
+        "WHERE org = {org:String}"
+    )
+    assert shadowed_aliases(sql) == []
+    assert shadowed_aliases(sql.replace("org = {org", "scope = {org")) == ["scope"]
 
 
 def test_detector_accepts_the_renamed_alias_and_aggregates() -> None:
