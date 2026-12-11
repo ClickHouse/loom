@@ -47,6 +47,7 @@ type Error struct {
 	retryableNamed bool
 	redirected     bool
 	authTerminal   bool
+	authFailure    bool
 	authForget     bool
 }
 

@@ -43,10 +43,13 @@ func authenticationError(err error, op, requestID string) error {
 	if errors.As(err, &failure) {
 		copy := *failure
 		copy.Op, copy.RequestID = op, requestID
+		copy.authFailure = true
 		return &copy
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return networkError(op, requestID, err)
+		failure := networkError(op, requestID, err)
+		failure.authFailure = true
+		return failure
 	}
 	return err
 }

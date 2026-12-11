@@ -52,39 +52,57 @@ func TestCredentialLookupCancellationPreservesError(t *testing.T) {
 
 func TestCredentialDiscoveryFailurePreservesRetryability(t *testing.T) {
 	for _, route := range []string{"json", "upload", "download"} {
-		t.Run(route, func(t *testing.T) {
-			path := credentialHome(t)
-			saveTestSession(t, path, "http://example.invalid", -1)
-			var discoveries, operations atomic.Int32
-			rt := retryRoundTripper(func(req *http.Request) (*http.Response, error) {
-				if strings.Contains(req.URL.Path, ".well-known") {
-					discoveries.Add(1)
-					return nil, context.DeadlineExceeded
+		for _, refused := range []bool{false, true} {
+			name := route + "/initial"
+			if refused {
+				name = route + "/after-401"
+			}
+			t.Run(name, func(t *testing.T) {
+				path := credentialHome(t)
+				expiry := int64(-1)
+				if refused {
+					expiry = 3600
 				}
-				operations.Add(1)
-				return nil, errors.New("unexpected operation")
+				saveTestSession(t, path, "http://example.invalid", expiry)
+				var discoveries, operations atomic.Int32
+				rt := retryRoundTripper(func(req *http.Request) (*http.Response, error) {
+					if strings.Contains(req.URL.Path, ".well-known") {
+						discoveries.Add(1)
+						return nil, context.DeadlineExceeded
+					}
+					operations.Add(1)
+					if refused {
+						return &http.Response{StatusCode: 401, Header: make(http.Header),
+							Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+					}
+					return nil, errors.New("unexpected operation")
+				})
+				retry := DefaultRetryPolicy()
+				retry.MaxAttempts = 1
+				client := New(Config{Profile: "work", Org: "org", Namespace: "ns", Retry: &retry,
+					HTTPClient: &http.Client{Transport: rt}})
+				before, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for attempt := 1; attempt <= 2; attempt++ {
+					err = callCredentialRoute(context.Background(), client, route)
+					var failure *Error
+					wantOperations := int32(0)
+					if refused {
+						wantOperations = int32(attempt)
+					}
+					if !errors.As(err, &failure) || failure.Code != "AUTH_UNAVAILABLE" ||
+						!failure.Retryable || discoveries.Load() != int32(attempt) || operations.Load() != wantOperations {
+						t.Fatalf("error=%v discoveries=%d operations=%d", err, discoveries.Load(), operations.Load())
+					}
+				}
+				after, err := os.ReadFile(path)
+				if err != nil || string(after) != string(before) {
+					t.Fatalf("credentials changed: %v", err)
+				}
 			})
-			retry := DefaultRetryPolicy()
-			retry.MaxAttempts = 1
-			client := New(Config{Profile: "work", Org: "org", Namespace: "ns", Retry: &retry,
-				HTTPClient: &http.Client{Transport: rt}})
-			before, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for attempt := 1; attempt <= 2; attempt++ {
-				err = callCredentialRoute(context.Background(), client, route)
-				var failure *Error
-				if !errors.As(err, &failure) || failure.Code != "AUTH_UNAVAILABLE" ||
-					!failure.Retryable || discoveries.Load() != int32(attempt) || operations.Load() != 0 {
-					t.Fatalf("error=%v discoveries=%d operations=%d", err, discoveries.Load(), operations.Load())
-				}
-			}
-			after, err := os.ReadFile(path)
-			if err != nil || string(after) != string(before) {
-				t.Fatalf("credentials changed: %v", err)
-			}
-		})
+		}
 	}
 }
 
