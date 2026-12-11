@@ -286,6 +286,44 @@ def test_removing_the_entry_requests_a_full_turn(
     assert (len(exclusion_rows.writes), world.state_writes) == (lists, states)
 
 
+@pytest.mark.parametrize("failing", ["request", "list"])
+def test_a_remove_sent_again_after_a_failed_write_still_requests_the_full_turn(
+    world: ops._World,
+    library: ops._Library,
+    copies: None,
+    exclusion_rows: ExclusionRows,
+    monkeypatch: pytest.MonkeyPatch,
+    failing: str,
+) -> None:
+    """Fails when a `remove` whose full sync request or list write failed leaves the
+    entry off the list with no request: the call sent again would find nothing to remove
+    and ask for no turn, and the document would stay out until some other full turn."""
+    src = world.assign()
+    uri = library.seed(src.source_id, "page-1")
+    _exclude(add=[uri])
+    world.tick(5)
+
+    async def fails(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("the write failed")
+
+    with monkeypatch.context() as broken:
+        if failing == "request":
+            broken.setattr(source_ops, "request_full_turn", fails)
+        else:
+            broken.setattr(exclusion_store, "write", fails)
+        with pytest.raises(RuntimeError):
+            _exclude(remove=[uri])
+    # The entry is still listed, so the call sent again has something to remove.
+    assert [e.source_uri for e in _stored(exclusion_rows)] == [uri]
+    world.tick(5)
+    assert _exclude(remove=[uri]).excluded == 0
+    assert _stored(exclusion_rows) == ()
+    detail = world.detail()
+    assert detail["full"] is True and detail["requested_at"] == world.now.isoformat(
+        timespec="microseconds"
+    )
+
+
 def test_the_list_is_bounded_at_1000_entries_and_256_kib(
     world: ops._World, library: ops._Library, copies: None, exclusion_rows: ExclusionRows
 ) -> None:

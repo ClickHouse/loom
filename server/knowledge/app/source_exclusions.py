@@ -174,12 +174,16 @@ async def handle_knowledge_source_exclude(
                 f"copy of source {src.name!r}"
             )
         after = exclusions.changed(before or (), copies.values(), remove)
+        if listed.intersection(remove):
+            # Before the list is written: a call that fails between the two writes is
+            # sent again, and only a list that still holds the entries asks for the
+            # turn. An upload reads the list when it arrives, so a turn claimed between
+            # the two writes stores the documents.
+            await source_ops.request_full_turn(src)
         if after != before:
             # Before the copies go: an upload that reads the list from here on stores
             # nothing, and one that read it earlier is retired by the next claim.
             await _write(src, after)
-        if listed.intersection(remove):
-            await source_ops.request_full_turn(src)
         retired = list(copies)
         if retired:
             await source_retirements.retire_listed(_retirement(src), retired)

@@ -641,7 +641,9 @@ the list and retires the copies it found through the retirement path, one
 `knowledge.bulk_delete` and one `knowledge.delete` audit row with the reason
 `excluded`. The list is written before the copies are retired, so an upload that reads
 the list from then on stores nothing. An entry taken off the list with `remove` records
-a full sync request, which stores the document again. The op's own audit row carries
+a full sync request, which stores the document again. The request is recorded before
+the list is written: a call that fails between the two writes still finds the entry
+when it is sent again, and so asks for the turn. The op's own audit row carries
 the source and the counts, never an address, an upstream id or a title. A caller
 without the op's role on the namespace is answered as for a source that does not exist.
 
