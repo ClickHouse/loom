@@ -523,18 +523,50 @@ async def test_a_namespace_the_backfill_has_not_reached_walks_as_before(org, swe
     assert (found.found, found.path) == (True, ["alice", "cara"])
 
 
-async def _link_rows_read(ch: Any, org: str, namespace: str, *, by_fact: bool) -> int:
-    """The rows one read of the pairs `alice` supports reads, from `system.query_log`."""
+# One part of `loom.memory`: a version row of each (key, session, version, id, hash,
+# deleted) given, under the agent `bot`.
+_VERSIONS_SQL = """
+    INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
+                             memory_type, value, version, memory_id, content_sha256,
+                             tombstoned_at)
+    SELECT {org:String}, {ns:String}, 'bot', '-', r.2, r.1, 'semantic', '"x"', r.3, r.4, r.5,
+           if(r.6, now(), NULL)
+    FROM (
+        SELECT arrayJoin({rows:Array(Tuple(String, String, UInt64, UUID, String, UInt8))}) AS r
+    )"""
+
+
+async def _link(ch: Any, org: str, namespace: str, links: list[tuple[str, str, str, str]]) -> None:
+    """Link each (key, id, hash, spoke): the pair of `alice` and the spoke to the row
+    at that value, and to the row's key."""
+    scope = {"org": org, "namespace": namespace, "entity_a": "alice"}
+    await ch.insert(
+        "loom.entity_edge_rows",
+        [
+            scope | {"memory_id": mid, "user_id": "-", "content_sha256": sha, "entity_b": spoke}
+            for _, mid, sha, spoke in links
+        ],
+    )
+    await ch.insert(
+        "loom.entity_edge_memories",
+        [
+            scope | {"entity_b": spoke, "memory_key": key, "seen_at": naive_utc_now()}
+            for key, _, _, spoke in links
+        ],
+    )
+
+
+async def _support_read(ch: Any, org: str, namespace: str) -> tuple[int, int]:
+    """One read of the pairs of `alice` and the hub's spokes that are supported: the
+    rows it read, from `system.query_log`, and the pairs it kept."""
     from server.core.ch import query_tag
     from server.memory.store.graph_support import supported_pairs_sql
 
-    tag = f"walk-support {namespace} {by_fact} {org}"
+    tag = f"walk-support {namespace} {org}"
     hub = "SELECT 'alice' AS a, arrayJoin({spokes:Array(String)}) AS b"
     with query_tag(tag):
-        await ch.query_all(
-            f"SELECT entity_a, entity_b FROM ({supported_pairs_sql(hub)})"
-            f" SETTINGS optimize_use_projections = {int(by_fact)}",
-            params={"org": org, "ns": namespace, "spokes": [f"spoke{i:03d}" for i in range(20)]},
+        kept = await ch.query_all(
+            supported_pairs_sql(hub), params={"org": org, "ns": namespace, "spokes": _SPOKES}
         )
     await ch.execute("SYSTEM FLUSH LOGS query_log")
     (row,) = await ch.query_all(
@@ -543,36 +575,150 @@ async def _link_rows_read(ch: Any, org: str, namespace: str, *, by_fact: bool) -
         " AND event_time > now() - INTERVAL 10 MINUTE",
         params={"tag": tag},
     )
-    return int(row["read_rows"])
+    return int(row["read_rows"]), len(kept)
+
+
+# The entities the hub `alice` is paired with, one row each.
+_SPOKES = [f"spoke{i:03d}" for i in range(20)]
+
+
+async def _hub(ch: Any, org: str, namespace: str) -> None:
+    """The rows of the hub's twenty pairs, each under a session of its own, linked to
+    their pairs by row and by key."""
+    import uuid
+
+    rows = [
+        (f"spoke/{i:03d}", f"hub{i:03d}", 1, str(uuid.UUID(int=i + 1)), f"{i:064x}", 0)
+        for i in range(len(_SPOKES))
+    ]
+    await ch.execute(_VERSIONS_SQL, params={"org": org, "ns": namespace, "rows": rows})
+    await _link(
+        ch,
+        org,
+        namespace,
+        [
+            (key, mid, sha, spoke)
+            for (key, _, _, mid, sha, _), spoke in zip(rows, _SPOKES, strict=True)
+        ],
+    )
 
 
 async def test_a_walk_from_a_hub_reads_no_more_link_rows_as_the_namespace_grows(org, ch) -> None:
-    # Fails when the support test reads the namespace's links and not the hub's pairs:
-    # with the links' by-fact order switched off, the same read grows with the namespace.
+    # Fails when the support test reads the namespace's links and not those of the
+    # hub's pairs.
     import uuid
 
     async def fill(namespace: str, others: int) -> None:
         # The links of `others` pairs no read asks for, around the hub's twenty.
-        rows = [
-            {
-                "org": org,
-                "namespace": namespace,
-                "memory_id": str(uuid.UUID(int=i + 1)),
-                "user_id": "-",
-                "content_sha256": f"{i:064x}",
-                "entity_a": ("alice", f"spoke{i:03d}") if i < 20 else (f"m{i:07d}", f"n{i:07d}"),
-            }
-            for i in range(others + 20)
-        ]
-        for row in rows:
-            row["entity_a"], row["entity_b"] = row["entity_a"]
-        await ch.insert("loom.entity_edge_rows", rows)
+        await _hub(ch, org, namespace)
+        await ch.insert(
+            "loom.entity_edge_rows",
+            [
+                {
+                    "org": org,
+                    "namespace": namespace,
+                    "memory_id": str(uuid.UUID(int=i + 1)),
+                    "user_id": "-",
+                    "content_sha256": f"{i:064x}",
+                    "entity_a": f"m{i:07d}",
+                    "entity_b": f"n{i:07d}",
+                }
+                for i in range(len(_SPOKES), others + len(_SPOKES))
+            ],
+        )
 
     await fill("small", 40_000)
     await fill("large", 400_000)
-    small = await _link_rows_read(ch, org, "small", by_fact=True)
-    large = await _link_rows_read(ch, org, "large", by_fact=True)
+    small, small_kept = await _support_read(ch, org, "small")
+    large, large_kept = await _support_read(ch, org, "large")
+    assert (small_kept, large_kept) == (len(_SPOKES), len(_SPOKES))
     # One index granule is the least a read can read; the bar is twice the small read.
     assert large <= 2 * max(small, 8192), (small, large)
-    unkeyed = await _link_rows_read(ch, org, "large", by_fact=False)
-    assert unkeyed > 2 * max(small, 8192), (small, large, unkeyed)
+
+
+async def test_a_walk_reads_no_more_memory_rows_as_the_namespace_grows(org, ch) -> None:
+    # Fails when the support test finds the rows of its links by `memory_id`, which is
+    # no key of `loom.memory`: the read then grows with the rows of the namespace.
+    async def fill(namespace: str, others: int) -> None:
+        # `others` rows no pair names, four to a session, around the hub's twenty.
+        await _hub(ch, org, namespace)
+        await ch.execute(
+            """
+            INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
+                                     memory_type, value, version, content_sha256)
+            SELECT {org:String}, {ns:String}, 'bot', '-',
+                   concat('s', leftPad(toString(intDiv(number, 4)), 7, '0')),
+                   concat('other/', toString(number)), 'semantic', '"x"', 1,
+                   lower(hex(SHA256(toString(number))))
+            FROM numbers({others:UInt64})""",
+            params={"org": org, "ns": namespace, "others": others},
+        )
+
+    await fill("small", 4_000)
+    await fill("large", 200_000)
+    small, small_kept = await _support_read(ch, org, "small")
+    large, large_kept = await _support_read(ch, org, "large")
+    assert (small_kept, large_kept) == (len(_SPOKES), len(_SPOKES))
+    # One index granule is the least a read can read; the bar is twice the small read.
+    assert large <= 2 * max(small, 8192), (small, large)
+
+
+async def test_the_support_test_reads_the_newest_of_versions_no_merge_has_folded(
+    org, ch, pause_loom_memory_merges
+) -> None:
+    # Fails when the support test reads a version a later one replaced: a value the row
+    # no longer holds, a row deleted since, or a row whose key another row took.
+    import uuid
+
+    from server.memory.store.graph_support import named_pairs_sql, supported_pairs_sql
+
+    ids = {name: str(uuid.uuid4()) for name in ("kept", "revised", "gone", "raced", "won", "back")}
+    sha = {
+        name: sha256_value(name) for name in ("kept", "old", "new", "gone", "raced", "won", "back")
+    }
+    parts = [
+        [
+            ("kept", "-", 1, ids["kept"], sha["kept"], 0),
+            ("revised", "-", 1, ids["revised"], sha["old"], 0),
+            ("gone", "-", 1, ids["gone"], sha["gone"], 0),
+            ("taken", "-", 1, ids["raced"], sha["raced"], 0),
+            ("back", "-", 1, ids["back"], sha["back"], 0),
+        ],
+        [
+            ("revised", "-", 2, ids["revised"], sha["new"], 0),
+            ("gone", "-", 2, ids["gone"], sha["gone"], 1),
+            ("taken", "-", 2, ids["won"], sha["won"], 0),
+            ("back", "-", 2, ids["back"], sha["back"], 1),
+        ],
+        [("back", "-", 3, ids["back"], sha["back"], 0)],
+    ]
+    for rows in parts:
+        await ch.execute(_VERSIONS_SQL, params={"org": org, "ns": NS, "rows": rows})
+    await _link(
+        ch,
+        org,
+        NS,
+        [
+            ("kept", ids["kept"], sha["kept"], "kept"),
+            ("revised", ids["revised"], sha["old"], "old"),
+            ("revised", ids["revised"], sha["new"], "new"),
+            ("gone", ids["gone"], sha["gone"], "gone"),
+            ("taken", ids["raced"], sha["raced"], "raced"),
+            ("taken", ids["won"], sha["won"], "won"),
+            ("back", ids["back"], sha["back"], "back"),
+        ],
+    )
+    spokes = ["kept", "old", "new", "gone", "raced", "won", "back"]
+    asked = "SELECT 'alice' AS a, arrayJoin({spokes:Array(String)}) AS b"
+    params = {"org": org, "ns": NS, "spokes": spokes}
+    supported = await ch.query_all(supported_pairs_sql(asked), params=params)
+    named = await ch.query_all(named_pairs_sql(asked), params=params)
+    # No merge folded a version: the table still holds each one.
+    (held,) = await ch.query_all(
+        "SELECT count() AS n FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String}",
+        params=params,
+    )
+    assert held["n"] == sum(len(rows) for rows in parts)
+    assert {r["entity_b"] for r in supported} == {"kept", "new", "won", "back"}
+    # At any of its values, while the row was not withdrawn.
+    assert {r["entity_b"] for r in named} == {"kept", "old", "new", "won", "back"}

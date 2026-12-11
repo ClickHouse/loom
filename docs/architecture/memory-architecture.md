@@ -888,8 +888,18 @@ links it (`loom.entity_edge_rows`) at the value the row holds now and that row i
 holder (`EDGE_HOLDER_SQL`: live, not deleted, not expired, its `valid_to` not passed).
 One fragment (`server/memory/store/graph_support.py`) holds the test. A hop or a path
 frontier reads its pairs from `loom.entity_edges`, then reads the links of exactly those
-pairs through the link table's `by_fact` projection and the heads of the rows those links
-name, and drops the pairs with no such row before it ranks them. So a delete, an expiry
+pairs through the link table's `by_fact` projection and the current rows those links
+name, and drops the pairs with no such row before it ranks them. Every read of the test
+is by key, so what it reads follows the pairs and not the namespace. `memory_id` is no
+key of `loom.memory`, so the rows are found through their keys: the keys that name the
+pairs (`loom.entity_edge_memories`, by pair), the identities that hold those keys
+(`loom.memory_versions`, through its `by_key` projection) and the rows of those
+identities by the sort key. A write links a pair to its row's key whenever it links it
+to the row, so these are the rows the links name. A link whose key link is gone supports
+nothing: a user's erasure removes key links by key name, so where another user's row
+under the same key name names the same pair, that row stops supporting it.
+
+So a delete, an expiry
 at the second it passes, a rejection, a supersession and an ended validity stop a row's
 pairs with the statements those writes already issue, a pair another live row names
 stays, a restored row's pairs return, and a revision's pairs are those of its new value.

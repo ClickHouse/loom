@@ -25,36 +25,34 @@ def _flat(sql: str) -> str:
     return re.sub(r"\s+", " ", sql).strip()
 
 
-LINK_COLUMNS = "entity_a, entity_b, memory_id, content_sha256"
-# The links of the pairs asked for, gathered by one read.
-LINKS_ONCE = f"""
-    WITH (
-        SELECT groupArray(({LINK_COLUMNS})) FROM (
-            SELECT {LINK_COLUMNS}
-            FROM loom.entity_edge_rows
-            WHERE {SCOPE}
-              AND (entity_a, entity_b) IN ({PAIRS})
-        )
-    ) AS links_rows,
-    links AS (
-        SELECT r.1 AS entity_a, r.2 AS entity_b, r.3 AS memory_id, r.4 AS content_sha256
-        FROM (SELECT arrayJoin(links_rows) AS r)
-    )"""
+def _heads(columns: str, test: str) -> str:
+    """The current row of each key that names a pair asked for, where it passes `test`:
+    the keys by pair, the identities that hold them by key, the rows by identity."""
+    return f"""
+        SELECT {columns}
+        FROM loom.memory FINAL
+        PREWHERE {SCOPE}
+          AND (agent, user_id, session_id, memory_key) IN (
+              SELECT agent, user_id, session_id, memory_key
+              FROM loom.memory_versions
+              WHERE {SCOPE}
+                AND memory_key IN (
+                    SELECT memory_key
+                    FROM loom.entity_edge_memories
+                    WHERE {SCOPE} AND (entity_a, entity_b) IN ({PAIRS})))
+        WHERE {test}"""
 
 
 def test_the_supported_pairs_are_those_a_holder_links_at_its_current_value() -> None:
     # Fails when the link of a value the row no longer holds counts, when the row's
     # state is not the edge holder's, or when a read is not scoped to the namespace.
     assert _flat(supported_pairs_sql(PAIRS)) == _flat(
-        f"""{LINKS_ONCE}
+        f"""
         SELECT entity_a, entity_b
-        FROM links
-        WHERE (memory_id, content_sha256) IN (
-              SELECT memory_id, content_sha256
-              FROM loom.memory FINAL
-              WHERE {SCOPE}
-                AND memory_id IN (SELECT memory_id FROM links)
-                AND {EDGE_HOLDER_SQL})
+        FROM loom.entity_edge_rows
+        WHERE {SCOPE}
+          AND (entity_a, entity_b) IN ({PAIRS})
+          AND (memory_id, content_sha256) IN ({_heads("memory_id, content_sha256", EDGE_HOLDER_SQL)})
         GROUP BY entity_a, entity_b
         """
     )
@@ -64,27 +62,35 @@ def test_the_named_pairs_are_those_of_a_row_that_was_not_withdrawn_at_any_value(
     # Fails when a past-time read asks for the row's current value or for a live row, or
     # takes the link of a deleted, rejected or proposed row.
     assert _flat(named_pairs_sql(PAIRS)) == _flat(
-        f"""{LINKS_ONCE}
+        f"""
         SELECT entity_a, entity_b
-        FROM links
-        WHERE memory_id IN (
-              SELECT memory_id
-              FROM loom.memory FINAL
-              WHERE {SCOPE}
-                AND memory_id IN (SELECT memory_id FROM links)
-                AND {NOT_WITHDRAWN_SQL})
+        FROM loom.entity_edge_rows
+        WHERE {SCOPE}
+          AND (entity_a, entity_b) IN ({PAIRS})
+          AND memory_id IN ({_heads("memory_id", NOT_WITHDRAWN_SQL)})
         GROUP BY entity_a, entity_b
         """
     )
     assert NOT_WITHDRAWN_SQL == ("tombstoned_at IS NULL AND status NOT IN ('rejected', 'proposed')")
 
 
-def test_the_links_of_the_pairs_asked_for_are_read_once() -> None:
-    # Fails when a test reads the link table once for the rows to read and again for the
-    # pairs those rows keep.
+def test_the_rows_are_read_by_their_keys_and_each_table_once() -> None:
+    # Fails when a test finds the rows by `memory_id`, which is no key of `loom.memory`
+    # (the read then goes through a skip index and reads the namespace), or reads one of
+    # its tables twice.
     for test in (supported_pairs_sql(PAIRS), named_pairs_sql(PAIRS)):
-        assert test.count("loom.entity_edge_rows") == 1
-        assert test.count("loom.memory FINAL") == 1
+        for table in (
+            "FROM loom.entity_edge_rows",
+            "FROM loom.entity_edge_memories",
+            "FROM loom.memory_versions",
+            "FROM loom.memory FINAL",
+        ):
+            assert test.count(table) == 1, table
+        rows = _flat(test).split("FROM loom.memory FINAL", 1)[1]
+        assert rows.startswith(
+            f" PREWHERE {SCOPE} AND (agent, user_id, session_id, memory_key) IN ("
+        )
+        assert "memory_id IN" not in rows
     assert followed_sql("reached", past=False).count("loom.entity_edge_rows") == 1
     assert followed_sql("reached", past=True).count("loom.entity_edge_rows") == 2
 
