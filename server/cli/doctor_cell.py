@@ -9,9 +9,9 @@ the backup interval and horizon it clears with (`_clearing_reads`), and the org 
 (`_registry_reads`). `--stray-orgs` also reads the orgs the cell's stores hold without a
 tenancy row (`stray_org_checks`).
 
-A refusal (the ClickHouse authority, ClickHouse access denied, no LOOM_PG_DSN, another
-recorded authority or a Postgres of another deployment) fails the doctor's exit and reads
-no cell state; any other error is one "not read" line. Configured SCIM policy needs a
+A refusal (LOOM_STORAGE_AUTHORITY not postgres, ClickHouse access denied, no LOOM_PG_DSN,
+another recorded authority or a Postgres of another deployment) fails the doctor's exit and
+reads no cell state; any other error is one "not read" line. Configured SCIM policy needs a
 readable first identity and fails the run when invalid or unread. Marker and trigger
 defects are WARN."""
 
@@ -37,8 +37,8 @@ class _Refused(Exception):
 
 async def _deployment_check(ch: Any) -> str:
     """'' when the cell checks may read Postgres; 'before the first boot' when no
-    authority is recorded yet. Raises _Refused otherwise, first under the ClickHouse
-    authority, which the boot refuses with LOOM_CELL set."""
+    authority is recorded yet. Raises _Refused otherwise, the ClickHouse authority
+    included (the boot refuses LOOM_CELL under it)."""
     from server.core import cell, pg, pg_profile
     from server.core.ch_errors import error_code
     from server.core.pg import AuthorityMismatch

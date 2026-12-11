@@ -240,13 +240,13 @@ async def test_the_clickhouse_authority_refuses_the_cell_checks_before_any_read(
     """The boot refuses LOOM_CELL under the ClickHouse authority, and so does the doctor:
     a Postgres a pre-copy bound to ClickHouse's deployment id would pass the deployment
     check, and the clearing line would grade a journal no worker clears."""
-    reads: list[Any] = []
+    calls = 0
 
     async def recorded(_ch: Any) -> dict[str, Any]:
-        reads.append(_ch)
+        nonlocal calls
+        calls += 1
         return {"authority": "clickhouse", "deployment_id": "d", "epoch": 1}
 
-    _fake_cell(monkeypatch, doctor_cell._deployment_check)
     monkeypatch.setattr(pg_profile, "recorded_authority", recorded)
     monkeypatch.setattr(pg, "expect_deployment", lambda _expected: None)
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
@@ -258,5 +258,5 @@ async def test_the_clickhouse_authority_refuses_the_cell_checks_before_any_read(
         "deployment check refused: " + cell.NEEDS_POSTGRES,
     )
     assert "cell_payload_clearing" not in [n for n, _g, _d in lines]
-    assert reads == []
+    assert calls == 0
     assert (stores["loads"], stores["sessions"]) == (0, 0)
