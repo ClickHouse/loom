@@ -27,8 +27,8 @@ RUN = frozenset(
 )
 # What differs between two runs, by case. The default loop adds hashes, versions, the
 # revision a report was resolved with, waits, and the ids of its correction's attempts
-# with the hash of each plan. The two-source case adds the names of the collections a run created, the ids of its two runs and each
-# document revision.
+# with the hash of each plan. The two-source case adds the names of the collections a
+# run created, the ids of its two runs and each document revision.
 VOLATILE = {
     "correction": RUN
     | {

@@ -13,10 +13,7 @@
   },
   "control": {
     "question": "What is the report called, and how many accounts does it count?",
-    "fields": [
-      "title",
-      "accounts"
-    ]
+    "fields": ["title", "accounts"]
   },
   "runs": {
     "run_1": {
@@ -227,10 +224,7 @@
         },
         "client_reported": {
           "state": "reported",
-          "keys": [
-            "definition/active-account",
-            "procedure_weekly_account_report"
-          ]
+          "keys": ["definition/active-account", "procedure_weekly_account_report"]
         },
         "graded": {
           "state": "graded",
@@ -268,10 +262,7 @@
         },
         "client_reported": {
           "state": "reported",
-          "keys": [
-            "definition/active-account",
-            "procedure_weekly_account_report"
-          ]
+          "keys": ["definition/active-account", "procedure_weekly_account_report"]
         },
         "graded": {
           "state": "graded",
@@ -1081,15 +1072,9 @@
     ],
     "ids": {
       "doc_id": "<doc_id>",
-      "promotion_events": [
-        "<promotion_events>",
-        "<promotion_events>"
-      ],
+      "promotion_events": ["<promotion_events>", "<promotion_events>"],
       "report_id": "<report_id>",
-      "correction_ids": [
-        "<correction_ids>",
-        "<correction_ids>"
-      ]
+      "correction_ids": ["<correction_ids>", "<correction_ids>"]
     },
     "cleanup": "not_run"
   }

@@ -237,7 +237,7 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     # The correction as its opener and the reviewer read it; the reporter reads none.
     named = {"correction_id": review["correction_id"]}
     for who in ("curator", "reviewer"):
-        got = (await first.call(who, example.GET, **named))["correction"]
+        got = (await first.call(who, "knowledge.corrections.get", **named))["correction"]
         assert got["opened_by"] == links["correction"]["ref"]["author"], who
         assert got["opened_by"] == f"process:{SUBJECTS['curator']}", who
         assert (got["plan_state"], got["plan_sha256"]) == (
@@ -250,10 +250,10 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
         [citation] = item["citations"]
         cited = (citation["key"], citation["version"], citation["verdict"])
         assert cited == (example.SOURCE_URI, document["revision"], "found"), who
-    hidden = await first.call("reporter", example.GET, **named)
+    hidden = await first.call("reporter", "knowledge.corrections.get", **named)
     assert (hidden["found"], hidden["correction"]) == (False, None)
     ids = first.result["ids"]["correction_ids"]
-    listed = (await first.call("curator", example.LIST))["items"]
+    listed = (await first.call("curator", "knowledge.corrections.list"))["items"]
     assert sorted(item["correction_id"] for item in listed) == sorted(ids)
     assert ids[-1] == review["correction_id"]
 
@@ -269,7 +269,7 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     assert lineage["promotion_event"] == review["promotion_event"]
     assert lineage["rationale"] == trace
 
-    accepted = await first.call("reviewer", "audit.list", event_type=example.APPLY)
+    accepted = await first.call("reviewer", "audit.list", event_type="knowledge.corrections.apply")
     approval = [r for r in accepted["rows"] if r["request_id"] == review["audit_request_id"]]
     assert [r["actor"] for r in approval] == [SUBJECTS["reviewer"]]
     graded = await first.call("reviewer", "audit.list", event_type="run.grade")
@@ -486,7 +486,7 @@ async def test_twenty_opens_of_one_pass_at_once_are_one_correction(
 
     async def opened() -> dict[str, Any]:
         for _ in range(OPENS):
-            got = await held.send("curator", example.OPEN, inputs=inputs)
+            got = await held.send("curator", "knowledge.corrections.open", inputs=inputs)
             if got.status_code == 200:
                 return dict(got.json())
             assert got.status_code in (429, 503), got.text
@@ -498,7 +498,7 @@ async def test_twenty_opens_of_one_pass_at_once_are_one_correction(
     # One open wrote the correction and every other read it.
     assert [answer["resumed"] for answer in answers].count(False) == 1
     assert {answer["correction"]["state"] for answer in answers} == {"open"}
-    listed = (await held.call("curator", example.LIST))["items"]
+    listed = (await held.call("curator", "knowledge.corrections.list"))["items"]
     assert [item["correction_id"] for item in listed] == [correction_id]
 
 
@@ -714,12 +714,12 @@ async def test_cleanup_erases_marked_namespaces_and_lists_what_remains(
 
     # What an erasure keeps: the names, the audit rows and the ledger.
     assert not await second.absent("reviewer", TEAM) and not await second.absent("reporter", OWN)
-    accepted = await second.call("reviewer", "audit.list", event_type=example.APPLY)
+    accepted = await second.call("reviewer", "audit.list", event_type="knowledge.corrections.apply")
     review = next(link for link in second.result["links"] if link["name"] == "review")
     assert review["ref"]["audit_request_id"] in [row["request_id"] for row in accepted["rows"]]
     # The corrections went with the namespace: the id of the applied one reads as missing.
     applied = {"correction_id": review["ref"]["correction_id"]}
-    assert (await second.call("reviewer", example.GET, **applied))["found"] is False
+    assert (await second.call("reviewer", "knowledge.corrections.get", **applied))["found"] is False
     remains = record["remains"]
     assert len(remains) == 5 and f"{TEAM}, {OWN}" in remains[0]
     assert all(e["erasure_id"] in remains[-1] for e in record["erasures"])

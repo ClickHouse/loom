@@ -17,11 +17,7 @@
         "curator": "sa:kf-curator",
         "reporter": "sa:kf-reporter"
       },
-      "collections": [
-        "<collections>",
-        "<collections>",
-        "<collections>"
-      ]
+      "collections": ["<collections>", "<collections>", "<collections>"]
     },
     "stages": [
       {
@@ -62,10 +58,7 @@
         "status": "passed",
         "run_id": "<run_id>",
         "question": "weekly-report",
-        "searched": [
-          "metrics-glossary",
-          "reporting-procedures"
-        ],
+        "searched": ["metrics-glossary", "reporting-procedures"],
         "parts": [
           {
             "part": "definition",
@@ -107,11 +100,7 @@
         "status": "passed",
         "run_id": "<run_id>",
         "question": "weekly-report-wider",
-        "searched": [
-          "metrics-glossary",
-          "reporting-procedures",
-          "hr-private"
-        ],
+        "searched": ["metrics-glossary", "reporting-procedures", "hr-private"],
         "parts": [
           {
             "part": "definition",

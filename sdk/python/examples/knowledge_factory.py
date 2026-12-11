@@ -75,12 +75,8 @@ GOAL = "Prepare the weekly account report"
 # column name and no figure.
 PROBLEM = "The definition names a column the numbers source does not have."
 GRADER = "fixture-grader"
-# The correction ops, the name of the plan's one item and of the stage the curator
-# records, and the two reasons: sentences that hold no column name and no figure.
-OPEN, CHECKPOINT, CLOSE, GET, LIST, CANCEL, APPLY = (
-    f"knowledge.corrections.{name}"
-    for name in ("open", "checkpoint", "close", "get", "list", "cancel", "apply")
-)
+# The name of the correction plan's one item and of the stage the curator records, and
+# the two reasons: sentences that hold no column name and no figure.
 PLAN_ITEM = "definition"
 INSPECT = "inspect"
 PLAN_REASON = "The source document supports a correction of the definition."
@@ -178,13 +174,13 @@ NEEDS: dict[str, list[str]] = {
     "memory.proposals": [],
     "memory.proposal_decide": ["memory_keys", "decision", "approved_sha256", "reason"],
     "memory.provenance": ["memory_key"],
-    OPEN: ["inputs"],
-    CHECKPOINT: ["correction_id", "stage", "outcome", "inspected"],
-    CLOSE: ["correction_id", "result", "reason", "plan"],
-    GET: ["correction_id"],
-    LIST: [],
-    CANCEL: ["correction_id", "reason"],
-    APPLY: ["correction_id", "approved_sha256"],
+    "knowledge.corrections.open": ["inputs"],
+    "knowledge.corrections.checkpoint": ["correction_id", "stage", "outcome", "inspected"],
+    "knowledge.corrections.close": ["correction_id", "result", "reason", "plan"],
+    "knowledge.corrections.get": ["correction_id"],
+    "knowledge.corrections.list": [],
+    "knowledge.corrections.cancel": ["correction_id", "reason"],
+    "knowledge.corrections.apply": ["correction_id", "approved_sha256"],
     "erasure.request": ["scope_type", "scope_value", "requester"],
     "erasure.status": ["erasure_id"],
     "erasure.list": ["limit"],
@@ -395,7 +391,7 @@ class Held:
     handoff: dict[str, Any] = field(default_factory=dict)
     # Investigation: the definition's list entry before the correction, the revision of
     # the document the curator read, the correction's inputs and the row its plan revises.
-    waiting: dict[str, Any] = field(default_factory=dict)
+    listed_before: dict[str, Any] = field(default_factory=dict)
     document_revision: Any = None
     inputs: list[str] = field(default_factory=list)
     target: dict[str, Any] = field(default_factory=dict)
@@ -1469,7 +1465,9 @@ class Factory:
         memory, document = self.held.inputs
         refs = [memory, f"{document}@{self.held.document_revision}"]
         stage = {"stage": INSPECT, "outcome": "completed", "inspected": refs}
-        got = await self.call(CURATOR, CHECKPOINT, correction_id=correction_id, **stage)
+        got = await self.call(
+            CURATOR, "knowledge.corrections.checkpoint", correction_id=correction_id, **stage
+        )
         stages = (got.get("correction") or {}).get("stages") or []
         states = [
             found.get("state")
@@ -1482,7 +1480,9 @@ class Factory:
     async def close(self, correction_id: str, value: dict[str, Any]) -> Answer:
         """One close of the correction with the plan for `value`, as it ended."""
         closing = {"result": "awaiting_review", "reason": PLAN_REASON, "plan": self.plan(value)}
-        return await self.send(CURATOR, CLOSE, correction_id=correction_id, **closing)
+        return await self.send(
+            CURATOR, "knowledge.corrections.close", correction_id=correction_id, **closing
+        )
 
     async def planned(self, correction_id: str, value: dict[str, Any]) -> dict[str, Any]:
         """Close the correction with the plan for `value` and return it as the close
@@ -1490,10 +1490,11 @@ class Factory:
         item's type, and no request field tells it apart in preflight: the run is then
         `unavailable`."""
         answer = await self.close(correction_id, value)
+        sent = "knowledge.corrections.close as curator"
         if answer.status == 422 and answer.detail.get("reason") == "type_not_supported":
-            detail = f"{CLOSE} as curator: the deployment takes no plan item for a definition"
+            detail = f"{sent}: the deployment takes no plan item for a definition"
             raise Stop("unavailable", detail, answer.request_id)
-        return dict(self.accepted(answer, f"{CLOSE} as curator").get("correction") or {})
+        return dict(self.accepted(answer, sent).get("correction") or {})
 
     async def investigation(self) -> None:
         """The curator reads the revision of the definition the reviewer handed it and
@@ -1516,12 +1517,12 @@ class Factory:
             supports and document.get("doc_id") == held.doc_id,
         )
         # The definition's entry in the reviewer's list before the correction is opened.
-        held.waiting = await self.listed()
+        held.listed_before = await self.listed()
         held.document_revision = document.get("revision")
         held.inputs = [f"memory:{read.get('memory_id')}", f"document:{SOURCE_URI}"]
         target = {"memory_id": read.get("memory_id"), "version": read.get("version_text")}
         held.target = {**target, "content_sha256": read.get("content_sha256")}
-        opened = await self.call(CURATOR, OPEN, inputs=held.inputs)
+        opened = await self.call(CURATOR, "knowledge.corrections.open", inputs=held.inputs)
         correction = opened.get("correction") or {}
         kept = {found.get("kind"): found for found in correction.get("inputs") or []}
         memory, source = kept.get("memory", {}), kept.get("document", {})
@@ -1553,19 +1554,17 @@ class Factory:
         stopped = self.agents[CURATOR]
         self.agents[CURATOR] = self.client(CURATOR)
         await stopped.close()
-        again = await self.call(CURATOR, OPEN, inputs=self.held.inputs)
+        again = await self.call(CURATOR, "knowledge.corrections.open", inputs=self.held.inputs)
         same = attempt_of(again.get("correction") or {}) == first
         name = "reopened_pass_is_the_same_correction_and_plan"
         self.check(name, again.get("resumed") is True and same)
-        listed = await self.shown(
-            lambda: self.call(CURATOR, LIST), lambda got: len(got.get("items") or []) == 1
-        )
+        listed = await self.call(CURATOR, "knowledge.corrections.list")
         ids = [item.get("correction_id") for item in listed.get("items") or []]
         self.check("curator_lists_one_correction", ids == [first["correction_id"]])
         correction_id = first["correction_id"]
         answer = await self.close(correction_id, self.fixture["curation.json"]["amended"])
         refused = answer.status == 409 and answer.code == "PRECONDITION_FAILED"
-        got = await self.call(CURATOR, GET, correction_id=correction_id)
+        got = await self.call(CURATOR, "knowledge.corrections.get", correction_id=correction_id)
         kept = attempt_of(got.get("correction") or {}) == first
         name = "second_close_refused_and_the_plan_unchanged"
         self.check(name, refused and kept, answer.text, answer.request_id)
@@ -1599,12 +1598,17 @@ class Factory:
         self.check(name, served and complete and reported, request_id=answer.request_id)
         entry = await self.listed()
         name = "definitions_list_unchanged_while_the_plan_awaits_review"
-        self.check(name, entry == held.waiting)
+        self.check(name, entry == held.listed_before)
         accept = {"correction_id": first["correction_id"], "approved_sha256": first["plan_sha256"]}
         for role in (CURATOR, REPORTER):
-            self.refusal(f"{role}_accept_refused", await self.send(role, APPLY, **accept))
-        hidden = await self.send(REPORTER, GET, correction_id=first["correction_id"])
-        absent = await self.send(REPORTER, GET, correction_id=NO_CORRECTION)
+            self.refusal(
+                f"{role}_accept_refused",
+                await self.send(role, "knowledge.corrections.apply", **accept),
+            )
+        hidden = await self.send(
+            REPORTER, "knowledge.corrections.get", correction_id=first["correction_id"]
+        )
+        absent = await self.send(REPORTER, "knowledge.corrections.get", correction_id=NO_CORRECTION)
         answered = hidden.status == absent.status == 200 and hidden.data == absent.data
         missing = answered and hidden.data.get("found") is False
         name = "correction_reads_as_missing_to_the_reporter"
@@ -1619,13 +1623,16 @@ class Factory:
         held, curation = self.held, self.fixture["curation.json"]
         first = held.attempts[0]
         cancelled = await self.call(
-            CURATOR, CANCEL, correction_id=first["correction_id"], reason=CANCEL_REASON
+            CURATOR,
+            "knowledge.corrections.cancel",
+            correction_id=first["correction_id"],
+            reason=CANCEL_REASON,
         )
         rejected = attempt_of(cancelled.get("correction") or {})
         held.attempts[0] = rejected
         named = rejected == {**first, "plan_state": "rejected"}
         self.check("first_plan_rejected_by_its_author", named, rejected["plan_state"])
-        opened = await self.call(CURATOR, OPEN, inputs=held.inputs)
+        opened = await self.call(CURATOR, "knowledge.corrections.open", inputs=held.inputs)
         correction_id = str((opened.get("correction") or {}).get("correction_id") or "")
         inspected = await self.inspected(correction_id)
         closed = await self.planned(correction_id, curation["amended"])
@@ -1638,7 +1645,7 @@ class Factory:
         name = "next_attempt_awaits_review_with_the_amended_text"
         self.check(name, new and inspected and waits and amended, detail)
         accept = {"correction_id": first["correction_id"], "approved_sha256": first["plan_sha256"]}
-        stale = await self.send(REVIEWER, APPLY, **accept)
+        stale = await self.send(REVIEWER, "knowledge.corrections.apply", **accept)
         refused = stale.status == 409 and stale.code == "PRECONDITION_FAILED"
         refused = refused and stale.detail.get("plan_state") == "rejected"
         row = await self.definition(REVIEWER)
@@ -1646,7 +1653,7 @@ class Factory:
         name = "accept_of_the_rejected_plan_refused"
         self.check(name, refused and unchanged, stale.text, stale.request_id)
         accept["correction_id"] = second["correction_id"]
-        earlier = await self.send(REVIEWER, APPLY, **accept)
+        earlier = await self.send(REVIEWER, "knowledge.corrections.apply", **accept)
         name = "accept_with_the_first_hash_refused_with_the_current_hash"
         self.superseded(name, earlier, second["plan_sha256"])
         self.entry()["corrections"] = list(held.attempts)
@@ -1776,15 +1783,20 @@ class Factory:
         definition, read until the plan is applied and the row holds `value` or the
         wait is spent, say whether it published."""
         answer = await self.send(
-            REVIEWER, APPLY, correction_id=correction_id, approved_sha256=sha256
+            REVIEWER,
+            "knowledge.corrections.apply",
+            correction_id=correction_id,
+            approved_sha256=sha256,
         )
         if answer.status == 200 or answer.refused:
-            done = self.accepted(answer, f"{APPLY} as reviewer")
+            done = self.accepted(answer, "knowledge.corrections.apply as reviewer")
             applied = {**(done.get("correction") or {}), "outcomes": done.get("outcomes") or []}
             return applied, answer.request_id
 
         async def read() -> tuple[dict[str, Any], dict[str, Any]]:
-            got = await self.call(REVIEWER, GET, correction_id=correction_id)
+            got = await self.call(
+                REVIEWER, "knowledge.corrections.get", correction_id=correction_id
+            )
             return dict(got.get("correction") or {}), await self.definition(REVIEWER)
 
         def published(got: tuple[dict[str, Any], dict[str, Any]]) -> bool:
@@ -1793,13 +1805,12 @@ class Factory:
 
         (correction, row), _, seen = await self.until(read, published)
         if seen:
-            say(f"  {APPLY} got no usable answer; the reads show it published")
+            say("  knowledge.corrections.apply got no usable answer; the reads show it published")
             return correction, answer.request_id
         text = "the accepted" if row.get("value") == value else "another"
         read_as = f"the plan reads {correction.get('plan_state') or 'none'}"
-        detail = (
-            f"{APPLY} got no usable answer: {answer.text}; {read_as}, the row holds {text} text"
-        )
+        lost = f"knowledge.corrections.apply got no usable answer: {answer.text}"
+        detail = f"{lost}; {read_as}, the row holds {text} text"
         raise Stop("failed", detail, answer.request_id)
 
     async def publication(self) -> None:
@@ -1812,13 +1823,13 @@ class Factory:
         held = self.held
         amended = self.fixture["curation.json"]["amended"]
         correction_id = held.attempts[-1]["correction_id"]
-        got = await self.call(REVIEWER, GET, correction_id=correction_id)
+        got = await self.call(REVIEWER, "knowledge.corrections.get", correction_id=correction_id)
         plan = got.get("correction") or {}
         waits, detail = awaits_review(plan)
         offered = "apply" in (plan.get("actions") or [])
         text = plan_item(plan).get("proposed") == amended
         if not self.check("reviewer_read_the_amended_plan", waits and offered and text, detail):
-            raise Stop("failed", "the plan holds another text than the reviewer accepts")
+            raise Stop("failed", "the plan is not the one the reviewer accepts")
         applied, request_id = await self.accept(correction_id, str(plan["plan_sha256"]), amended)
         outcomes = applied.get("outcomes") or []
         one = len(outcomes) == 1 and outcomes[0].get("item") == PLAN_ITEM
@@ -1882,7 +1893,7 @@ class Factory:
         self.check("promoted_by_is_the_human_reviewer", held.promoted_by == person)
         self.check("lineage_names_this_promotion", lineage.get("promotion_event") == event)
         self.check("rationale_names_the_correction", lineage.get("rationale") == trace)
-        approver = await self.audit_actor(APPLY, held.accept_request_id)
+        approver = await self.audit_actor("knowledge.corrections.apply", held.accept_request_id)
         audited = approver != "not_recorded" and approver["actor"] == self.subjects[REVIEWER]
         self.check("accept_audited_to_the_reviewer", audited, request_id=held.accept_request_id)
         return dict(after)

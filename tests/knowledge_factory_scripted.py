@@ -368,7 +368,7 @@ class ScriptedLoom:
         listed = []
         for shared in self.state["shared"].values():
             if shared["namespace"] == body["namespace"]:
-                governed = self.governed(shared) or "list stays governed" in self.wrong
+                governed = self.governed(shared)
                 verdict = ("governed", "") if governed else ("lapsed", "changed")
                 names = {"memory_key": shared["memory_key"], "verdict": verdict[0]}
                 listed.append({**names, "lapse_reason": verdict[1]})
@@ -406,7 +406,7 @@ class ScriptedLoom:
         for shared in self.state["shared"].values():
             names = [shared["value"]["term"], *shared["value"]["aliases"]]
             named = any(re.search(rf"\b{re.escape(name.lower())}\b", query) for name in names)
-            governed = self.governed(shared) or "search stays governed" in self.wrong
+            governed = self.governed(shared)
             if shared["namespace"] == body["namespace"] and named and governed:
                 text = json.dumps(shared["value"])
                 hit = {"memory_key": shared["memory_key"], "governed": True, "agent": "_shared"}
@@ -417,7 +417,7 @@ class ScriptedLoom:
         served = {hit["memory_key"] for hit in hits}
         words = set(re.findall(r"[a-z]+", query))
         statuses = {"active", "proposed"} if "search serves proposals" in self.wrong else {"active"}
-        hidden = set() if "search serves reflections" in self.wrong else {"reflection"}
+        hidden = {"reflection"}
         for key, row in self.state["rows"].items():
             text = json.dumps(row["value"])
             ordinary = row["status"] in statuses and row["memory_type"] not in hidden
@@ -594,7 +594,7 @@ class ScriptedLoom:
         if int(revision) != row["version"]:
             return "not_served_revision"
         if copy is not None and copy["content_sha256"] != row["content_sha256"]:
-            return "" if "a resolve needs no promotion" in self.wrong else "awaits_promotion"
+            return "awaits_promotion"
         return ""
 
     def on_knowledge_reports_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:

@@ -1293,10 +1293,9 @@ async def test_a_positive_read_is_repeated_until_it_shows_the_write(
 # a replica without that write answers, who reads, and the op. The calls are counted per
 # op. `namespace.register` 1 is the reporter's and 2 the reviewer's. `memory.set` 1 is
 # revision 1 and 2 the personal request. `memory.promote` 1 is the first publication.
-# `knowledge.corrections.open` 1 opens the correction and 2 is the repeat by the host
-# that stopped. `knowledge.corrections.apply` 5 is the reviewer's accept of the plan it
-# read. `memory.proposal_decide` 2 rejects and 3 accepts. `run.complete` 1 closes run 1
-# and `run.grade` 2 grades run 2. The reads of a correction and the two
+# `knowledge.corrections.apply` 5 is the reviewer's accept of the plan it read.
+# `memory.proposal_decide` 2 rejects and 3 accepts. `run.complete` 1 closes run 1 and
+# `run.grade` 2 grades run 2. The reads of a correction and the two
 # `knowledge.reports.get` reads have no row: Loom reads both records with sequential
 # consistency, so a read shows the last acknowledged change without a wait.
 REGISTER, SET = "namespace.register", "memory.set"
@@ -1311,7 +1310,6 @@ LAGS: list[tuple[str, tuple[str, int], tuple[str, int], str, str]] = [
     ("first copy", (PROMOTE, 1), (PROMOTE, 1), REVIEWER, "memory.search"),
     ("personal request", (SET, 2), (SET, 2), REPORTER, "memory.get"),
     ("revision 1 before the report", (SET, 1), ("run.grade", 1), REPORTER, "memory.get"),
-    ("the curator's list", (OPEN, 1), (OPEN, 2), CURATOR, LIST),
     ("rejection", (DECIDE, 2), (DECIDE, 2), REVIEWER, "memory.get"),
     ("first promotion after review", (PROMOTE, 1), (DECIDE, 3), REVIEWER, "memory.lineage"),
     ("published row", (APPLY, 5), (APPLY, 5), REVIEWER, "memory.get"),
@@ -1669,6 +1667,8 @@ async def test_a_reopened_pass_is_the_same_correction_and_plan(
     code, result = await run(kf, tmp_path / "result.json")
     assert code == 1 and stage(result, "investigation")["status"] == "failed"
     assert checks(result)["reopened_pass_is_the_same_correction_and_plan"] is False
+    # The list is read with sequential consistency, so one read is the answer.
+    assert len(server.ops(LIST)) == 1
     assert stage(result, "review")["status"] == "not_run"
 
 
