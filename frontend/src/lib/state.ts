@@ -340,8 +340,10 @@ export const SWITCH_CLEARS = [
   "candidate",
   // A disputed name is one namespace's.
   "term",
-  // The Library's open Sources section lists one namespace's sources.
+  // The Library's open Sources section lists one namespace's sources, and how a connection
+  // of a worker account ended is about one namespace's collection.
   "sources",
+  "worker_account",
   ...HANDOFF_QUERY_KEYS,
 ];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,

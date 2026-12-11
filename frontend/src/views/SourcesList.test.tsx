@@ -996,8 +996,9 @@ describe("SourcesList", () => {
       async (_name, answer) => {
         sources.listKnowledgeSources.mockResolvedValue(LISTED);
         sources.listWorkerAccounts.mockImplementation(answer);
-        render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
-        await screen.findByRole("button", { name: "design-docs" });
+        history.replaceState(null, "", "/library?namespace=docs&sources=open");
+        const panel = section(true);
+        await within(panel).findByRole("button", { name: "design-docs" });
         await waitFor(() => expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1));
         await act(async () => {
           await sources.listWorkerAccounts.mock.results[0]?.value.catch(() => {});
@@ -1006,6 +1007,7 @@ describe("SourcesList", () => {
         expect(sources.listWorkerAccounts).toHaveBeenCalledWith("acme", "docs", { limit: 1 }, expect.anything());
         expect(screen.queryByRole("button", { name: "Worker accounts" })).toBeNull();
         expect(screen.queryByRole("alert")).toBeNull();
+        panel.remove();
       },
     );
 
@@ -1014,10 +1016,11 @@ describe("SourcesList", () => {
     it("the entry is shown to a reader when the probe answers ok, and opens the dialog", async () => {
       sources.listKnowledgeSources.mockResolvedValue(LISTED);
       sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
-      render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
-      const entry = await screen.findByRole("button", { name: "Worker accounts" });
+      history.replaceState(null, "", "/library?namespace=docs&sources=open");
+      const panel = section();
+      const entry = await within(panel).findByRole("button", { name: "Worker accounts" });
       expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
-      await userEvent.click(screen.getByRole("button", { name: "Refresh sources" }));
+      await userEvent.click(within(panel).getByRole("button", { name: "Refresh sources" }));
       await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
       expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1);
       await userEvent.click(entry);
@@ -1031,6 +1034,21 @@ describe("SourcesList", () => {
           expect.anything(),
         ),
       );
+      panel.remove();
+    });
+
+    // Fails when a repository card's list, which is no collection's Sources section, pays
+    // for the read: an opened card reads its sources once and nothing else.
+    it("a list outside the Library asks for no worker account", async () => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
+      render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+      await screen.findByRole("button", { name: "design-docs" });
+      await act(async () => {
+        await sources.listKnowledgeSources.mock.results[0]?.value;
+      });
+      expect(sources.listWorkerAccounts).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Worker accounts" })).toBeNull();
     });
 
     // Fails when a Library load pays for the probe: its closed section draws no entry.
@@ -1118,6 +1136,34 @@ describe("SourcesList", () => {
       expect(await within(panel).findByRole("button", { name: "design-docs" })).toBeInTheDocument();
       expect(within(panel).queryByRole("status")).toBeNull();
       expect(window.location.search).toBe("?namespace=docs&sources=open");
+      panel.remove();
+    });
+
+    // Fails when the sentence goes with the list that first read it (the list starts again
+    // when the caller's role arrives, after the key left the address), or when another
+    // namespace's list says it.
+    it("the returned answer outlives the caller's role arriving, and is one namespace's", async () => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      history.replaceState(null, "", "/library?namespace=docs&sources=open&worker_account=connected");
+      const panel = document.createElement("div");
+      document.body.append(panel);
+      const list = (manageable: boolean, namespace = "docs") => (
+        <SourcesList
+          org="acme"
+          namespace={namespace}
+          place={place}
+          manageable={manageable}
+          section="Sources"
+          panel={panel}
+        />
+      );
+      const view = render(list(false));
+      view.rerender(list(true));
+      expect(await within(panel).findByText("Your account is connected.")).toBeInTheDocument();
+      expect(window.location.search).toBe("?namespace=docs&sources=open");
+      view.rerender(list(true, "other"));
+      expect(await within(panel).findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+      expect(within(panel).queryByText("Your account is connected.")).toBeNull();
       panel.remove();
     });
   });

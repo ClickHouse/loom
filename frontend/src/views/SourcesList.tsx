@@ -5,8 +5,8 @@
  * (for the namespace in view): a reader sees them. An admin manages the shared-credential
  * sources, and a writer manages the sources they added from their own connected account.
  * A worker source is paused, resumed, refreshed and retired from its row. Where the
- * server answers a member's own worker accounts, "Worker accounts" opens them, and the
- * Library's section says once how a connection the person started there ended.
+ * server answers a member's own worker accounts, the Library's open section shows "Worker
+ * accounts", and says once how a connection the person started there ended.
  * Read once when the card is opened (a folded card asks nothing) or the Library's place
  * view opens, the read deciding whether its button shows; the dialogs load on first
  * use. The counts are information only: nothing waits for a person to confirm a row.
@@ -275,10 +275,23 @@ interface SourcesListProps {
 
 export function SourcesList(props: SourcesListProps) {
   const scope = useStore(actorScope);
+  const { section, namespace } = props;
+  // How a connection of the person's own account ended, which the page the authorization
+  // server returns to puts in the Library's address: said once, and the key leaves. Held
+  // here with its namespace: the list below starts again when the caller's role arrives,
+  // and another namespace's list says nothing of it.
+  const [returned, setReturned] = useState<{ namespace: string; words: string } | null>(null);
+  useEffect(() => {
+    const word = section ? urlParam("worker_account") : null;
+    if (word === null) return;
+    setViewParam("worker_account", null);
+    setReturned({ namespace, words: workerAccountWords(word) });
+  }, [section, namespace]);
   return (
     <ScopedSourcesList
       key={JSON.stringify([props.org, props.namespace, props.manageable, props.connectedManageable, scope])}
       {...props}
+      returned={returned?.namespace === namespace ? returned.words : ""}
     />
   );
 }
@@ -293,7 +306,8 @@ function ScopedSourcesList({
   section,
   panel,
   destinations,
-}: SourcesListProps) {
+  returned,
+}: SourcesListProps & { returned: string }) {
   const whoami = useStore((s) => s.whoami);
   const subject = whoami?.subject;
   const canAdd = manageable || connectedManageable;
@@ -333,21 +347,12 @@ function ScopedSourcesList({
   }, [connection]);
   // Details is a read: any reader may open it.
   const [details, setDetails] = useState<string | null>(null);
-  // The person's own worker accounts: the entry shows once the server answered `ok` to a
-  // one-row read, whatever the caller may add here, since the server decides who may hold
-  // an account. A refusal, a deployment with no source worker, a server without the op and
-  // a failed read all hide it without a message.
+  // The person's own worker accounts, in the Library's section: the entry shows once the
+  // server answered `ok` to a one-row read, whatever the caller may add here, since the
+  // server decides who may hold an account. A refusal, a deployment with no source worker,
+  // a server without the op and a failed read all hide it without a message.
   const [accountsEntry, setAccountsEntry] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
-  // How a connection of the person's own account ended, which the page the authorization
-  // server returns to puts in the Library's address: said once, and the key leaves.
-  const [returned, setReturned] = useState("");
-  useEffect(() => {
-    const word = section ? urlParam("worker_account") : null;
-    if (word === null) return;
-    setViewParam("worker_account", null);
-    setReturned(workerAccountWords(word));
-  }, [section]);
   const id = { org, namespace };
   const reload = () => {
     // A fresh read shows the source's current state, so the connection hint has done its job.
@@ -513,10 +518,11 @@ function ScopedSourcesList({
   const failedForReader = state.kind !== "ready" && !loading && !canAdd;
   const nothingToShow = (closedAndEmpty || nothingForReader) && !accountsEntry;
   const hidden = !!section && (nothingToShow || loading || failedForReader);
-  // Asked once, when the list is read and its section is open (a repository card's list
-  // has no section): a Library load with its section closed reads nothing more, and a link
-  // that opens the section (`?sources=open`) reads the accounts of an empty place too.
-  const drawn = state.kind === "ready" && (!section || open);
+  // Asked once, when the Library's section is open and its list is read: a Library load
+  // with the section closed reads nothing more, a repository card's list (no section) never
+  // asks, and a link that opens the section (`?sources=open`) reads the accounts of an
+  // empty place too.
+  const drawn = state.kind === "ready" && !!section && open;
   const probed = useRef(false);
   useAbortableEffect(
     async (signal, live) => {

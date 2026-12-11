@@ -601,15 +601,14 @@ the worker could not finish; start again). Loom passes the code to the worker an
 holds the token
 ([a person's own authorization](../architecture/mcp-source-worker-boundary.md#a-persons-own-authorization)).
 
-In the dashboard, the Sources list of a collection shows **Worker accounts** beside Add
-a source wherever the server answers the member's accounts; a deployment with no source
-worker shows nothing. The Library reads them when its Sources section is open, so the
-`connect_url` of a profile, which opens that section, shows the entry on a collection
-that has no source yet. The dialog lists each approved profile by its worker and profile
-ids, with its approved modes, whether team reads are approved, and whether the member's
-account is connected. **Connect my account**, on a profile a person authorizes, opens
-the authorization server's page; "Connecting is not available here" means the server
-refused the start. A profile an operator provisions shows the `worker-enroll` command
+In the dashboard, the Library's open Sources section shows **Worker accounts** beside
+Add a source wherever the server answers the member's accounts; a deployment with no
+source worker shows nothing. The `connect_url` of a profile opens that section, on a
+collection that has no source yet too. The dialog lists each approved profile by its
+worker and profile ids, with its approved modes, whether team reads are approved, and
+whether the member's account is connected. **Connect my account**, on a profile a
+person authorizes, opens the authorization server's page; "Connecting is not available
+here" means the server refused the start. A profile an operator provisions shows the `worker-enroll` command
 for the connection the operator gives. The browser returns to the Library of the
 collection, whose Sources section says once how the attempt ended: "Your account is
 connected.", "You declined; nothing was connected." or "The account could not be
