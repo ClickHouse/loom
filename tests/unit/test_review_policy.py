@@ -284,6 +284,21 @@ def test_nothing_but_admit_calls_enforce_policy() -> None:
     assert callers == ["server/memory/domain/admission.py"]
 
 
+def test_every_commit_names_its_writer_and_the_rules_read_for_it() -> None:
+    """The type check reads `server`; a harness under `bench` or `scripts` that commits
+    revisions is read here, where a call without the two keywords fails as it runs. A
+    wrapper that passes its caller's keywords on names none of its own."""
+    short = [
+        f"{path.relative_to(ROOT)}:{call.lineno}"
+        for folder in ("server", "bench", "scripts")
+        for path in sorted((ROOT / folder).rglob("*.py"))
+        for call in _calls(ast.parse(path.read_text(encoding="utf-8")), "commit_versions")
+        if all(keyword.arg for keyword in call.keywords)
+        and not {"writer", "rules"} <= {keyword.arg for keyword in call.keywords}
+    ]
+    assert short == []
+
+
 def test_the_policy_modules_import_no_model_client() -> None:
     banned = ("server.llm", "server.embedding", "server.clients")
     for module in ("server/memory/domain/review_policy.py", "server/memory/store/review_gate.py"):
