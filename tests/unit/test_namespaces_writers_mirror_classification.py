@@ -80,6 +80,7 @@ def test_every_literal_namespaces_insert_is_a_known_writer() -> None:
         "server/identity/app/namespace.py",  # registry_row + SELECT * soft delete
         "server/identity/app/namespace_snapshot.py",  # restore: SELECT * reactivation + new row
         "server/identity/app/namespace_autoregister.py",  # registry_row
+        "server/identity/app/registration.py",  # failed take-back restores the full row
         "server/cli/hygiene.py",  # registry_row
         "server/auth/self_signup.py",  # literal row, names the column
         "server/code/app/index/registry.py",  # literal row + SELECT * narrowing
