@@ -23937,6 +23937,7 @@ class WorklistItem(TypedDict, total=False):
     harm_count: Required[int]
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
+    state: NotRequired[str]
     steward: NotRequired[Optional[str]]
     responsible: NotRequired[Optional[str]]
     steward_problem: NotRequired[Optional[str]]

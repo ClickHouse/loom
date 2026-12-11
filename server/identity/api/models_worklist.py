@@ -76,6 +76,10 @@ class WorklistItem(BaseModel):
     verified_by: str = ""
     # When that verification was made; None when there is none.
     verified_at: datetime | None = None
+    # Under the kind `evidence_changed`, what happened to the document the row cites:
+    # `source_changed`, its title or text changed, or `source_gone`, it was deleted. ''
+    # under every other kind. The item names no document.
+    state: str = ""
     # The steward named for the row's key: an account's subject or `group:<id>`. '' when
     # nobody is named, the stewardship was ended, or the row is a user's or a session's;
     # None when the stewards could not be read.

@@ -555,6 +555,8 @@ conflict: 12 waiting, settled by admin (conflicts.resolve)
   The row contradicts another live row of the namespace; both stay marked as conflicted until the pair is settled. An admin of the namespace settles it; in an agent's own namespace that agent settles it too.
 definition_dispute: 1 waiting, settled by writer (memory.update_by_id)
   Two or more current definitions of one name in the namespace disagree and none is preferred, so a reader is served one of them or told to ask. A writer revises the definition that is wrong; an admin can instead record that both apply.
+evidence_changed: 1 waiting, settled by writer (memory.update_by_id)
+  The fact cites a document whose title or text has changed since it was cited, or that was deleted. Read the document and save the fact's text, changed or not: the save stands behind the text as it is now.
 report: 2 waiting, settled by admin (knowledge.reports.update)
   Someone reported that knowledge is missing, incorrect or outdated, and the report is open, taken or waits for evidence. A namespace admin takes it, then resolves it with the revision that corrected the target or dismisses it with a reason.
 stale_verification: 0 waiting, settled by writer (memory.verify)
@@ -563,6 +565,8 @@ review: 2 waiting, settled by writer (stewardship.review)
   The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
 proposal: 3 waiting, settled by admin (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
+curator_draft: 2 waiting, settled by admin (learnings.review)
+  The curator drafted an answer to a repeated question from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
 skill_draft: 1 waiting, settled by admin (skill.decide)
   A saved revision of one of the namespace's skills is a draft: no reader is served it until an admin publishes it or sends it back.
 $ loom worklist --namespace support --kind conflict --limit 2

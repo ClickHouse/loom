@@ -5,7 +5,11 @@ under stewardship whose review needs a person are entries of the `review` kind, 
 order `stewardship.list` keeps; the names whose definitions disagree are entries of the
 `definition_dispute` kind, and the skill drafts that wait for an admin are entries of
 the `skill_draft` kind, listed to a writer; the open problem reports are entries of
-the `report` kind, listed to an admin, the oldest filed first.
+the `report` kind, listed to an admin, the oldest filed first. The served facts whose
+cited document holds other text or is gone are items of the `evidence_changed` kind,
+each with which of the two as its `state`; the curator's drafted answers that wait for
+review are entries of the `curator_draft` kind, listed to an admin, the oldest proposed
+first and without their text.
 
 Rows that need no embedding are inserted directly; a read whose rule is under test is a
 real `memory.search`. Served rows are background inserts, so a test that reads one
@@ -29,10 +33,14 @@ from typing import Any
 import httpx
 import pytest
 
+from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES
+from server.memory.app.worklist import DRAFT_COUNT_CAP
 from server.memory.domain import trust
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.stewardship import MAX_ITEMS
-from server.memory.domain.worklist import GRADED_COVERS, RUNS_EXAMINED
+from server.memory.domain.worklist import EVIDENCE_CHANGED, GRADED_COVERS, RUNS_EXAMINED
+from server.memory.store.curator import SCAN_CAP
 from server.memory.store.rows import version_time
 from server.memory.store.sql import attested_sql
 from server.settings import settings
@@ -50,6 +58,19 @@ STALE = "stale_verification"
 DISPUTE = "definition_dispute"
 DRAFT = "skill_draft"
 REPORT = "report"
+CHANGED = EVIDENCE_CHANGED
+ANSWER = "curator_draft"
+# What a drafted answer written directly holds that no worklist answer may carry.
+ANSWER_WORDS = (
+    "Returns are accepted within 30 days of delivery.",
+    "A model wrote this answer from the cited document.",
+    "handbook/returns",
+    "gap-returns",
+)
+# A shared document that facts cite, its text, and other text for it.
+CITED_DOC = "kb://refunds.md"
+CITED_TEXT = "The refund window for annual plans is thirty days from the day of purchase."
+OTHER_TEXT = "Annual plans are refunded within fourteen days of the day of purchase."
 # What a report written directly holds that no worklist answer may carry.
 REPORT_WORDS = ("The stored text is wrong.", "reporter@example.test")
 # The steward fields of an entry stewardship names nobody for.
@@ -58,6 +79,16 @@ NO_STEWARD = {"steward": "", "responsible": "", "steward_problem": ""}
 SALES, SUPPORT = {"applies_to": {"team": "sales"}}, {"applies_to": {"team": "support"}}
 # Two content hashes, as the columns hold one: 64 hex digits.
 SHA_A, SHA_B = "a" * 64, "b" * 64
+# The pointer a drafted answer holds to the passage it was written from.
+ANSWER_POINTER = {
+    "kind": "document",
+    "key": ANSWER_WORDS[2],
+    "version": 3,
+    "sha256": SHA_A,
+    "recheck": [f"0:24:{SHA_B}"],
+    "run_id": "cur-0000000001",
+    "redraft_of": "",
+}
 
 
 class _Tenant:
@@ -210,6 +241,100 @@ class _Tenant:
             column_names=list(rows[0]),
         )
         return ids
+
+    def answer_drafts(self, count: int, **columns: Any) -> list[str]:
+        """`count` pending drafted answers of the curator written directly in one insert,
+        as the queue's writer writes one, each under its own key and proposed a second
+        after the one before. `columns` sets columns by name on every row; a callable is
+        given the draft's number. Returns the candidate ids, the oldest proposed first;
+        an id says nothing of the order."""
+        ids = [str(uuid.uuid4()) for _ in range(count)]
+        rows = [
+            {
+                "candidate_id": candidate_id,
+                "org": self.org,
+                "namespace": self.ns,
+                "memory_key": f"curator/gap/question-{n:04d}",
+                "memory_type": "semantic",
+                "proposed_value": json.dumps(ANSWER_WORDS[0]),
+                "supporter_count": 3,
+                "confidence_avg": 0.0,
+                "supporters": [],
+                "rationale": ANSWER_WORDS[1],
+                "status": "pending",
+                "proposed_at": BASE_AT + timedelta(seconds=n),
+                "version": 1,
+                "source_kind": CURATOR_DRAFT_KIND,
+                "source_resource_id": ANSWER_WORDS[3],
+                "agent": "loom-curator",
+                "evidence": json.dumps(ANSWER_POINTER),
+            }
+            for n, candidate_id in enumerate(ids)
+        ]
+        rows = [
+            {**row, **{name: c(n) if callable(c) else c for name, c in columns.items()}}
+            for n, row in enumerate(rows)
+        ]
+        self.ch.insert(
+            "loom.learnings_queue",
+            [list(row.values()) for row in rows],
+            column_names=list(rows[0]),
+        )
+        return ids
+
+    def citing(self, count: int, uri: str, *, prefix: str = "citing") -> list[str]:
+        """`count` served, namespace-wide facts written directly in one insert, each
+        graded `cited` with one stored reference to the document at `uri` under a
+        document hash no revision of it holds: the citing rule reads each as changed
+        while the namespace holds the document, and as gone when it does not. Returns
+        the keys, the oldest write first."""
+        reference = {
+            "kind": "document",
+            "key": uri,
+            "version": 1,
+            "sha256": SHA_A,
+            "doc_sha256": SHA_B,
+            "recheck": [],
+            "missed": 0,
+        }
+        evidence = citation_pointer.wrap([reference])
+        keys = [f"{prefix}/{n:05d}" for n in range(count)]
+        stamp = time.time_ns()
+        self.ch.insert(
+            "loom.memory",
+            [
+                [
+                    self.org,
+                    self.ns,
+                    "bot",
+                    "-",
+                    "-",
+                    "semantic",
+                    key,
+                    json.dumps(f"Fact {n} of {prefix}."),
+                    stamp + n,
+                    "active",
+                    "cited",
+                    evidence,
+                ]
+                for n, key in enumerate(keys)
+            ],
+            column_names=[
+                "org",
+                "namespace",
+                "agent",
+                "user_id",
+                "session_id",
+                "memory_type",
+                "memory_key",
+                "value",
+                "version",
+                "status",
+                "grounding",
+                "evidence",
+            ],
+        )
+        return keys
 
     def row(
         self,
@@ -587,10 +712,12 @@ def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
     assert [k["kind"] for k in out["kinds"]] == [
         "conflict",
         DISPUTE,
+        CHANGED,
         REPORT,
         STALE,
         REVIEW,
         "proposal",
+        ANSWER,
         DRAFT,
     ]
     assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (3, True)
@@ -623,6 +750,8 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         DISPUTE: 0,
         DRAFT: 0,
         REPORT: 0,
+        CHANGED: 0,
+        ANSWER: 0,
     }
 
     # A settled conflict is a newer version under another status; a deleted one a tombstone.
@@ -654,6 +783,8 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         DISPUTE: 0,
         DRAFT: 0,
         REPORT: 0,
+        CHANGED: 0,
+        ANSWER: 0,
     }
     assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [
         ("conflict", kept),
@@ -666,10 +797,12 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
     assert [(k["kind"], k["total"], k["truncated"]) for k in out["kinds"]] == [
         ("conflict", 0, False),
         (DISPUTE, 0, False),
+        (CHANGED, 0, False),
         (REPORT, 0, False),
         (STALE, 0, False),
         (REVIEW, 0, False),
         ("proposal", 0, False),
+        (ANSWER, 0, False),
         (DRAFT, 0, False),
     ]
     assert out["items"] == [] and out["served_recorded"] is False
@@ -678,10 +811,10 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
     assert (out["entries"], out["not_listed"], out["unknown_kinds"]) == ([], [], [])
     assert all(k["capped"] is False for k in out["kinds"])
     # Every reader lists every kind but the skill drafts, which are their writers', and
-    # the reports, which are their admins'.
+    # the reports and the curator's drafted answers, which are their admins'.
     assert {
         k["kind"]: k["listing_role"] for k in out["kinds"] if k["listing_role"] != "viewer"
-    } == {DRAFT: "writer", REPORT: "admin"}
+    } == {DRAFT: "writer", REPORT: "admin", ANSWER: "admin"}
     assert (out["org"], out["namespace"], out["window_days"]) == (tenant.org, NS, 30)
     assert all(k["reason"] and k["settle_op"] for k in out["kinds"])
     assert "key lookups" in out["served_covers"]
@@ -822,10 +955,12 @@ def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> N
     assert [(k["kind"], k["total"]) for k in out["kinds"]] == [
         ("conflict", 1),
         (DISPUTE, 0),
+        (CHANGED, 0),
         (REPORT, 0),
         (STALE, 1),
         (REVIEW, 0),
         ("proposal", 1),
+        (ANSWER, 0),
         (DRAFT, 0),
     ]
 
@@ -885,6 +1020,8 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
         DISPUTE: 0,
         DRAFT: 0,
         REPORT: 0,
+        CHANGED: 0,
+        ANSWER: 0,
     }
     # Background rows land after the answer: a counted read of the sentinel is awaited, so
     # a row the worklist call had written would have landed too.
@@ -912,6 +1049,7 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
     conflicts = [tenant.row(f"conflict/{i}", "conflicted") for i in range(3)]
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
     whole = {"conflict": 3, "proposal": 2, STALE: 0, REVIEW: 0, DISPUTE: 0, DRAFT: 0, REPORT: 0}
+    whole |= {CHANGED: 0, ANSWER: 0}
     # An empty list counts every kind and lists none.
     out = tenant.worklist(kinds=[], limit=2)
     assert _totals(out) == whole
@@ -944,6 +1082,12 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
     tenant.skills(drafted, 20)
     # The open reports every read counts and lists the oldest of.
     tenant.reports(reported)
+    # More facts that cite a changed document than the citing rule scans, and one more
+    # drafted answer than a read counts: every read judges the newest of the first and
+    # stops its count of the second, and both kinds answer a floor.
+    tenant.call("knowledge.add", {"source_uri": CITED_DOC, "content": CITED_TEXT})
+    changed = set(tenant.citing(SCAN_CAP + 100, CITED_DOC))
+    tenant.answer_drafts(DRAFT_COUNT_CAP + 1)
     # Every listed key was served to more runs than one read examines, each with a run
     # row: every read counts the runs and looks for the newest run rows of each key.
     served_runs = RUNS_EXAMINED + 10
@@ -976,7 +1120,7 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
         # A read during the writes counts the rows that landed, never more than were written.
         assert 0 <= totals["conflict"] <= per_kind and 0 <= totals["proposal"] <= per_kind
         assert totals[STALE] == 0
-        assert len(r.json()["items"]) <= 2 * 100
+        assert len(r.json()["items"]) <= 3 * 100
     timings = sorted(ms for _, ms in answers)
     p99 = timings[min(len(timings) - 1, round(0.99 * len(timings)))]
     # Once the writes are done the count is exact.
@@ -992,11 +1136,20 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
         REVIEW: stewarded,
         DRAFT: drafted,
         REPORT: reported,
+        # The newest facts the citing rule scanned, and the drafts counted up to the cap.
+        CHANGED: SCAN_CAP,
+        ANSWER: DRAFT_COUNT_CAP,
     }
-    assert len(out["items"]) == seeded
+    assert (_kinds(out)[CHANGED]["capped"], _kinds(out)[ANSWER]["capped"]) == (True, True)
+    listed_changed = _items(out, CHANGED)
+    assert len(listed_changed) == 100 and {i["memory_key"] for i in listed_changed} <= changed
+    assert {i["state"] for i in listed_changed} == {"source_changed"}
+    assert len([e for e in out["entries"] if e["kind"] == ANSWER]) == 100
+    written = [i for i in out["items"] if i["kind"] != CHANGED]
+    assert len(written) == seeded
     # Every item counts its key's runs whole and grades the newest of them.
     assert out["runs_evidence"] == "recorded"
-    for item in out["items"]:
+    for item in written:
         assert (item["runs"], item["runs_examined"], item["runs_readable"]) == (
             served_runs,
             RUNS_EXAMINED,
@@ -1098,9 +1251,10 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "viewer",
     )
     assert out["items"] == []
-    # A viewer reads every kind but the one an admin lists and the one a writer lists.
+    # A viewer reads every kind but the two an admin lists and the one a writer lists.
     assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
         (REPORT, "role"),
+        (ANSWER, "role"),
         (DRAFT, "role"),
     ]
     # The list's order: by state, so the item with no review comes before the late one.
@@ -1427,9 +1581,13 @@ def test_an_open_skill_draft_is_listed_to_a_writer_and_leaves_when_decided(
         "admin",
         "writer",
     )
-    # A writer reads every kind but the reports, which an admin lists.
+    # A writer reads every kind but the reports and the curator's drafted answers, which
+    # an admin lists.
     assert out["items"] == []
-    assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [(REPORT, "role")]
+    assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
+        (REPORT, "role"),
+        (ANSWER, "role"),
+    ]
     listed = {
         s["name"]: s["open_draft"]
         for s in tenant.call("skill.list", {"kind": "team", "state": "all"}, author)["skills"]
@@ -1493,6 +1651,7 @@ def test_a_viewer_gets_the_skill_draft_kind_in_not_listed(tenant: _Tenant) -> No
         assert DRAFT not in _kinds(out)
         assert out["not_listed"] == [
             {"kind": REPORT, "cause": "role", "listing_role": "admin", "code": ""},
+            {"kind": ANSWER, "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": DRAFT, "cause": "role", "listing_role": "writer", "code": ""},
         ]
         assert out["entries"] == [] and name not in str(out)
@@ -1581,8 +1740,11 @@ def test_a_draft_saved_during_the_read_never_fails_it(
     drafted = {(name, revision) for _, name, revision in saved}
     for r in answers:
         out = r.json()
-        # No read failed: the one kind not listed is the reports, above a writer's role.
-        assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [(REPORT, "role")]
+        # No read failed: the kinds not listed are the two above a writer's role.
+        assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
+            (REPORT, "role"),
+            (ANSWER, "role"),
+        ]
         assert 1 <= _kinds(out)[DRAFT]["total"] <= skills
         assert {(e["target_key"], e["revision"]) for e in out["entries"]} <= drafted
     # Once the saves are done each skill's last save is its draft.
@@ -2237,3 +2399,377 @@ def test_run_rows_deleted_during_the_read_never_fail_it(tenant: _Tenant) -> None
             0,
             {"pass": 0, "fail": 0, "ungraded": 0},
         )
+
+
+# ---------------------------------------------------------------- changed evidence
+
+ANNUAL = "An annual plan is refunded within thirty days of the day it was bought."
+ROTA_DOC = "kb://oncall.md"
+ROTA_TEXT = "The on-call rota is handed to the next engineer every Thursday at noon."
+HANDOVER = "The on-call engineer changes on Thursdays at noon."
+
+
+def _changed(tenant: _Tenant, token: str = "", **body: Any) -> dict[str, Any]:
+    out: dict[str, Any] = tenant.call("namespace.worklist", {"kinds": [CHANGED], **body}, token)
+    return out
+
+
+def _document(tenant: _Tenant, uri: str, content: str, **more: Any) -> None:
+    """Write the shared document at `uri`: its first text, or other text over it."""
+    tenant.call("knowledge.add", {"source_uri": uri, "content": content, **more})
+
+
+def _cited(tenant: _Tenant, key: str, value: str, uri: str, quote: str) -> str:
+    """A served fact that an accepted proposal wrote with a citation that quotes the
+    document at `uri` as it stands; the fact's id."""
+    ((revision,),) = tenant.ch.query(
+        "SELECT revision FROM loom.documents FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND source_uri = {uri:String}",
+        parameters={"org": tenant.org, "ns": tenant.ns, "uri": uri},
+    ).result_rows
+    proposed = tenant.call(
+        "memory.set",
+        {
+            "agent": "bot",
+            "memory_key": key,
+            "value": value,
+            "proposed": True,
+            "citations": [{"ref": {"key": uri, "version": revision}, "quote": quote}],
+        },
+    )
+    assert proposed["status"] == "proposed", proposed
+    # A person accepts: an acceptance by a service account is refused.
+    reviewer = tenant.mint(subject="reviewer@example.test", is_service_account=False)
+    (proposal,) = tenant.call("memory.proposals", {"memory_keys": [key]}, reviewer)["proposals"]
+    decided = tenant.call(
+        "memory.proposal_decide",
+        {
+            "memory_keys": [key],
+            "decision": "accept",
+            "approved_sha256": {key: proposal["content_sha256"]},
+        },
+        reviewer,
+    )
+    assert decided["decided"] == 1, decided
+    return str(proposal["memory_id"])
+
+
+def test_a_fact_citing_a_replaced_revision_is_listed_as_source_changed(tenant: _Tenant) -> None:
+    """Fails when a fact is not an item with that state once its document holds other
+    text, when it is listed before, when an item names the document, or when a second
+    such fact that was served is not listed before one that was not."""
+    _document(tenant, CITED_DOC, CITED_TEXT)
+    _document(tenant, ROTA_DOC, ROTA_TEXT)
+    unserved = _cited(tenant, "refunds/annual", ANNUAL, CITED_DOC, CITED_TEXT)
+    served = _cited(tenant, "oncall/handover", HANDOVER, ROTA_DOC, ROTA_TEXT)
+    out = _changed(tenant)
+    assert (_kinds(out)[CHANGED]["total"], out["items"]) == (0, [])
+
+    _document(tenant, CITED_DOC, OTHER_TEXT)
+    _document(tenant, ROTA_DOC, "The on-call rota is handed over every Monday morning.")
+    tenant.served(served, 4)
+    out = _changed(tenant)
+    kind = _kinds(out)[CHANGED]
+    assert (kind["total"], kind["truncated"], kind["capped"]) == (2, False, False)
+    assert (kind["settle_op"], kind["settle_role"], kind["listing_role"]) == (
+        "memory.update_by_id",
+        "writer",
+        "viewer",
+    )
+    listed = [
+        (i["kind"], i["memory_key"], i["memory_id"], i["state"], i["served_count"])
+        for i in out["items"]
+    ]
+    assert listed == [
+        (CHANGED, "oncall/handover", served, "source_changed", 4),
+        (CHANGED, "refunds/annual", unserved, "source_changed", 0),
+    ]
+    assert (out["entries"], out["not_listed"]) == ([], [])
+    # An item names a memory row and no document: no address, text or hash of one.
+    shown = str(out)
+    for held in (CITED_DOC, ROTA_DOC, "fourteen days", "Monday morning", ANNUAL):
+        assert held not in shown, held
+    # Every reader of the namespace lists the kind.
+    viewer = tenant.token_for("viewer", "sa:reader")
+    assert [i["memory_id"] for i in _changed(tenant, viewer)["items"]] == [served, unserved]
+    # Not named, the kind is counted and lists nothing; no other kind's item has a state.
+    tenant.row("deploy/window", "conflicted")
+    out = tenant.worklist(kinds=["conflict"])
+    assert _totals(out)[CHANGED] == 2
+    assert [(i["kind"], i["state"]) for i in out["items"]] == [("conflict", "")]
+
+
+def test_a_fact_citing_a_deleted_document_is_listed_as_source_gone(tenant: _Tenant) -> None:
+    """Fails when a fact whose cited document was deleted is not listed, or reads as
+    changed."""
+    _document(tenant, CITED_DOC, CITED_TEXT)
+    fact = _cited(tenant, "refunds/annual", ANNUAL, CITED_DOC, CITED_TEXT)
+    tenant.call("knowledge.delete", {"source_uri": CITED_DOC})
+    out = _changed(tenant)
+    assert [(i["memory_id"], i["memory_key"], i["state"]) for i in out["items"]] == [
+        (fact, "refunds/annual", "source_gone")
+    ]
+    assert (_kinds(out)[CHANGED]["total"], _kinds(out)[CHANGED]["capped"]) == (1, False)
+    assert CITED_DOC not in str(out)
+
+
+def test_a_fact_citing_the_current_revision_is_not_listed(tenant: _Tenant) -> None:
+    """Fails when a fact is listed while its document holds the title and text it cited,
+    also after the same title and text were written again."""
+    _document(tenant, CITED_DOC, CITED_TEXT, title="Refunds")
+    _cited(tenant, "refunds/annual", ANNUAL, CITED_DOC, CITED_TEXT)
+    out = tenant.worklist()
+    assert (_totals(out)[CHANGED], _items(out, CHANGED), out["not_listed"]) == (0, [], [])
+    # A later revision with the title and text the fact cited.
+    _document(tenant, CITED_DOC, CITED_TEXT, title="Refunds")
+    out = tenant.worklist()
+    assert (_totals(out)[CHANGED], _items(out, CHANGED)) == (0, [])
+    # Other text lists the fact, and the first text written back takes it off the list.
+    _document(tenant, CITED_DOC, OTHER_TEXT, title="Refunds")
+    assert [i["state"] for i in _changed(tenant)["items"]] == ["source_changed"]
+    _document(tenant, CITED_DOC, CITED_TEXT, title="Refunds")
+    out = _changed(tenant)
+    assert (_totals(out)[CHANGED], out["items"]) == (0, [])
+
+
+def test_changed_evidence_leaves_the_list_when_the_facts_text_is_saved(tenant: _Tenant) -> None:
+    """Fails when a save of the unchanged text leaves the item listed, or when a save of
+    the tags alone removes it."""
+    _document(tenant, CITED_DOC, CITED_TEXT)
+    fact = _cited(tenant, "refunds/annual", ANNUAL, CITED_DOC, CITED_TEXT)
+    _document(tenant, CITED_DOC, OTHER_TEXT)
+    assert [i["memory_id"] for i in _changed(tenant)["items"]] == [fact]
+
+    tagged = tenant.call("memory.update_by_id", {"memory_id": fact, "tags": ["reviewed"]})
+    assert tagged["updated"] is True
+    out = _changed(tenant)
+    assert [(i["memory_id"], i["state"]) for i in out["items"]] == [(fact, "source_changed")]
+
+    saved = tenant.call("memory.update_by_id", {"memory_id": fact, "value": ANNUAL})
+    assert saved["updated"] is True
+    out = _changed(tenant)
+    assert (_kinds(out)[CHANGED]["total"], out["items"], out["not_listed"]) == (0, [], [])
+
+
+def test_more_citing_rows_than_the_scan_cap_answer_capped_inside_the_budget(
+    tenant: _Tenant,
+) -> None:
+    """One hundred more facts that cite a changed document than the citing rule scans.
+    Fails on an error status, on a kind that answers an exact total for facts it did not
+    all judge, on a listed row that is not one of the newest seeded, or on calls slower
+    than the op's budget."""
+    _document(tenant, CITED_DOC, CITED_TEXT)
+    keys = tenant.citing(SCAN_CAP + 100, CITED_DOC)
+    took = []
+    for _ in range(20):
+        started = time.perf_counter()
+        r = tenant.post("namespace.worklist", {"kinds": [CHANGED], "limit": 100})
+        took.append((time.perf_counter() - started) * 1000)
+        assert r.status_code == 200, r.text
+        out = r.json()
+        kind = _kinds(out)[CHANGED]
+        assert (kind["capped"], kind["truncated"], out["not_listed"]) == (True, True, [])
+        # A floor: the facts the scan judged, every one of them stale.
+        assert kind["total"] == SCAN_CAP
+        listed = [i["memory_key"] for i in out["items"]]
+        # The scan reads the last written: the hundred oldest are outside it.
+        assert len(listed) == 100 and set(listed) <= set(keys[100:])
+        assert {i["state"] for i in out["items"]} == {"source_changed"}
+    took.sort()
+    median = took[len(took) // 2]
+    print(f"\nworklist-citing-cap p50={median:.0f}ms max={took[-1]:.0f}ms")
+    budget = OP_BUDGETS_P99_MS["namespace.worklist"]
+    assert median <= budget * settings.latency_budget_multiplier, took
+
+
+# ---------------------------------------------------------------- the curator's drafts
+
+
+def _answers(tenant: _Tenant, token: str = "", **body: Any) -> dict[str, Any]:
+    out: dict[str, Any] = tenant.call("namespace.worklist", {"kinds": [ANSWER], **body}, token)
+    return out
+
+
+def test_a_pending_curator_draft_is_listed_to_an_admin_only(tenant: _Tenant) -> None:
+    """Fails when the admin does not get the entry with its candidate id and key, when
+    an entry carries a word of the draft, or when a writer or a viewer of the namespace
+    gets a row in `kinds`, a total or an entry."""
+    (cid,) = tenant.answer_drafts(1)
+    key = "curator/gap/question-0000"
+    out = _answers(tenant)
+    kind = _kinds(out)[ANSWER]
+    assert (kind["total"], kind["truncated"], kind["capped"]) == (1, False, False)
+    assert (kind["settle_op"], kind["settle_role"], kind["listing_role"]) == (
+        "learnings.review",
+        "admin",
+        "admin",
+    )
+    (entry,) = out["entries"]
+    waiting_since = entry.pop("waiting_since")
+    assert entry == {
+        "kind": ANSWER,
+        "target_kind": "memory",
+        "target_key": key,
+        "agent": "loom-curator",
+        "ref": cid,
+        "revision": None,
+        "state": "pending",
+        "label": key,
+        **NO_STEWARD,
+    }
+    assert _since(waiting_since) == BASE_AT
+    assert (out["items"], out["not_listed"]) == ([], [])
+    # No entry carries the draft's text, rationale, evidence or question.
+    shown = str(out)
+    assert not [held for held in ANSWER_WORDS if held in shown]
+
+    withheld = {"kind": ANSWER, "cause": "role", "listing_role": "admin", "code": ""}
+    for token in (tenant.token_for("writer", "sa:author"), tenant.token_for("viewer", "sa:reader")):
+        for asked in ({}, {"kinds": [ANSWER]}, {"kinds": []}):
+            out = tenant.call("namespace.worklist", asked, token)
+            assert ANSWER not in _kinds(out)
+            assert withheld in out["not_listed"]
+            assert out["entries"] == []
+            shown = str(out)
+            assert not [held for held in (cid, "curator/gap", *ANSWER_WORDS) if held in shown]
+
+
+def test_a_decided_draft_leaves_the_list(tenant: _Tenant) -> None:
+    """One draft accepted by its hash, one rejected with a reason. Fails when either is
+    still listed or counted."""
+    accepted, rejected, waiting = tenant.answer_drafts(3)
+    out = _answers(tenant)
+    assert [e["ref"] for e in out["entries"]] == [accepted, rejected, waiting]
+    # A person accepts a draft, by the hash the review queue served.
+    reviewer = tenant.mint(subject="reviewer@example.test", is_service_account=False)
+    pending = tenant.call("learnings.list", {"status": "pending"}, reviewer)["rows"]
+    sha = {r["candidate_id"]: r["content_sha256"] for r in pending}
+    done = tenant.call(
+        "learnings.review",
+        {"candidate_id": accepted, "decision": "promote", "approved_sha256": sha[accepted]},
+        reviewer,
+    )
+    assert done["new_status"] == "promoted", done
+    out = _answers(tenant)
+    assert [e["ref"] for e in out["entries"]] == [rejected, waiting]
+    assert _kinds(out)[ANSWER]["total"] == 2
+    # The accepted draft is a fact now, and is not listed as changed evidence: its
+    # reference holds no document hash to compare.
+    assert _totals(out)[CHANGED] == 0
+
+    done = tenant.call(
+        "learnings.review",
+        {"candidate_id": rejected, "decision": "reject", "reason": "not what the handbook says"},
+        reviewer,
+    )
+    assert done["new_status"] == "rejected", done
+    out = _answers(tenant)
+    assert [e["ref"] for e in out["entries"]] == [waiting]
+    assert (_kinds(out)[ANSWER]["total"], out["not_listed"]) == (1, [])
+
+
+def test_the_oldest_curator_draft_is_listed_when_more_wait_than_the_limit(
+    tenant: _Tenant,
+) -> None:
+    """Fails when the draft that waited longest is cut by the limit, or when a kind that
+    holds more than it lists does not say so."""
+    limit = 2
+    # The draft written last was proposed first.
+    ids = tenant.answer_drafts(
+        limit + 1, proposed_at=lambda n: BASE_AT + timedelta(minutes=limit - n)
+    )
+    oldest_first = ids[::-1]
+    out = _answers(tenant, limit=limit)
+    assert [e["ref"] for e in out["entries"]] == oldest_first[:limit]
+    kind = _kinds(out)[ANSWER]
+    assert (kind["total"], kind["truncated"], kind["capped"]) == (limit + 1, True, False)
+    whole = _answers(tenant, limit=limit + 1)
+    assert [e["ref"] for e in whole["entries"]] == oldest_first
+    assert _kinds(whole)[ANSWER]["truncated"] is False
+    # Counted only: no entry.
+    counted = tenant.worklist(kinds=[])
+    assert (_totals(counted)[ANSWER], counted["entries"]) == (limit + 1, [])
+
+
+def test_a_draft_whose_text_an_erasure_blanked_is_neither_listed_nor_counted(
+    tenant: _Tenant,
+) -> None:
+    """Fails when a pending draft that holds no text is an entry or is counted: nothing
+    of it is left to review."""
+    blanked, held = tenant.answer_drafts(2)
+    assert _kinds(_answers(tenant))[ANSWER]["total"] == 2
+    # The row an erasure of the draft's text leaves: pending, with every text blank.
+    tenant.answer_drafts(
+        1, candidate_id=blanked, version=2, proposed_value="", rationale="", evidence=""
+    )
+    out = _answers(tenant)
+    assert [e["ref"] for e in out["entries"]] == [held]
+    assert (_kinds(out)[ANSWER]["total"], out["not_listed"]) == (1, [])
+    assert blanked not in str(out)
+
+
+def test_a_draft_written_during_the_read_never_fails_it(
+    lone_tenant: _Tenant, control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """Fifty drafts written one after another, every second one then rejected, while
+    twenty reads run at once. Fails on a read or a decision that is not answered 200, on
+    a read where the kind is not listed, or on an entry for a draft that was decided
+    before the read began."""
+    drafts, readers = 50, 20
+    tenant = lone_tenant
+    # The decisions and the reads share the namespace's `default` bucket: the operator's
+    # override raises it on this namespace, which no other test holds.
+    platform = mint_test_token(org="*", roles=["platform_admin"], subject="worklist-operator")
+    raised = httpx.post(
+        f"{control_plane_url}/v1/admin/ratelimit.set",
+        json={"namespace": tenant.ns, "op_class": "default", "capacity": 2000, "rate": 200},
+        headers={"Authorization": f"Bearer {platform}"},
+        timeout=30.0,
+    )
+    assert raised.status_code == 200, raised.text
+    overrides_adopted_sync()
+    writing = threading.Event()
+    written: list[str] = []
+    # Candidate id → when its rejection was answered.
+    decided: dict[str, float] = {}
+
+    def write() -> list[int]:
+        answered = []
+        for n in range(drafts):
+            (cid,) = tenant.answer_drafts(
+                1,
+                memory_key=f"curator/gap/question-{n:04d}",
+                proposed_at=BASE_AT + timedelta(seconds=n),
+            )
+            written.append(cid)
+            if n % 2:
+                body = {"candidate_id": cid, "decision": "reject", "reason": "not this answer"}
+                answered.append(tenant.post("learnings.review", body).status_code)
+                decided[cid] = time.monotonic()
+            writing.set()
+        return answered
+
+    def read() -> tuple[float, httpx.Response]:
+        started = time.monotonic()
+        return started, tenant.post("namespace.worklist", {"kinds": [ANSWER], "limit": 100})
+
+    with ThreadPoolExecutor(max_workers=readers + 1) as pool:
+        writer = pool.submit(write)
+        # The reads start once the first draft landed, all at once, while the rest land.
+        assert writing.wait(timeout=120)
+        answers = [f.result() for f in [pool.submit(read) for _ in range(readers)]]
+        answered = writer.result()
+    assert answered == [200] * (drafts // 2)
+    assert [r.status_code for _, r in answers] == [200] * readers
+    for started, r in answers:
+        out = r.json()
+        assert out["not_listed"] == [], out["not_listed"]
+        refs = [e["ref"] for e in out["entries"]]
+        assert set(refs) <= set(written)
+        assert 0 <= _kinds(out)[ANSWER]["total"] <= drafts
+        # A draft whose rejection was answered before the read was sent is not listed.
+        assert not [ref for ref in refs if decided.get(ref, started) < started]
+    # Once the writes are done the drafts nobody decided wait, the oldest first.
+    out = _answers(tenant, limit=100)
+    assert [e["ref"] for e in out["entries"]] == written[::2]
+    assert _kinds(out)[ANSWER]["total"] == drafts // 2
