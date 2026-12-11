@@ -275,7 +275,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "stewardship_stage"
+        "needs": "--case correction"
       },
       "source_schema_check": {
         "kind": "extension",

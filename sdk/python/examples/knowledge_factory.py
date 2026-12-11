@@ -13,6 +13,8 @@ run is served the published definition and passes on other numbers.
 `run --case NAME` runs another case than this loop: `run --help` lists each case with
 its stages, and docs/guides/knowledge-factory-cases.md describes them. `run --transport
 mcp` also repeats the fresh run over MCP, by operation name, with the reporter's token.
+`run --stage NAME` adds an opt-in stage of the case after its own stages, and may be
+repeated.
 
 The reporter, the curator, the reviewer and the grader are scripted and no call is
 answered by a model: a pass shows that Loom keeps its contract, not that an agent reasons
@@ -231,18 +233,32 @@ REACH_STAGE = "run_2"
 @dataclass(frozen=True)
 class Case:
     """One case `run --case` takes: what it does in one line, its stages in run order,
-    the file beside the entry that holds its stages, '' when the entry does, and the
-    flags `run` takes with this case alone, each with its line of help."""
+    the file beside the entry that holds its stages, '' when the entry does, the flags
+    `run` takes with this case alone, each with its line of help, and the stages
+    `run --stage` adds to it, in run order: each with the name the flag takes, its line
+    of help and the file beside the entry that holds it."""
 
     line: str
     stages: tuple[str, ...]
     module: str = ""
     flags: tuple[tuple[str, str], ...] = ()
+    opt_in: tuple[tuple[str, str, str], ...] = ()
 
 
 DEFAULT_CASE = "correction"
 CASES: dict[str, Case] = {
-    DEFAULT_CASE: Case("a correction through report, review and publication", STAGES),
+    DEFAULT_CASE: Case(
+        "a correction through report, review and publication",
+        STAGES,
+        opt_in=(
+            (
+                "stewardship",
+                "assign a steward to the corrected definition and record a dated review"
+                " of its text",
+                "knowledge_factory_stage_stewardship.py",
+            ),
+        ),
+    ),
     "two-source": Case(
         "a report that needs two collections, with a third outside the reply's audience",
         ("preflight", "setup", "report_run", "wider_reply"),
@@ -260,11 +276,21 @@ TWO_SOURCE = "--case two-source"
 OVER_MCP = f"--transport {MCP}"
 
 
-def stages_of(case: str, transport: str) -> tuple[str, ...]:
-    """The stages of a run of `case` in run order: the case's own, and for the default
-    loop over MCP the repeat of the fresh run after them."""
+def opt_in_of(case: str, typed: list[str]) -> list[str]:
+    """The opt-in stages of `case` among the names `typed`, each once, in the order the
+    registry holds them: the order of the flags never changes the run order."""
+    return [name for name, _, _ in CASES[case].opt_in if name in typed]
+
+
+def stages_of(case: str, transport: str, selected: list[str] | None = None) -> tuple[str, ...]:
+    """The stages of a run of `case` in run order: the case's own, for the default loop
+    over MCP the repeat of the fresh run after them, and then the `selected` opt-in
+    stages. Every opt-in stage runs after the case's last stage, so the case's own
+    stages read the same in every selection."""
     stages = CASES[case].stages
-    return (*stages, MCP_STAGE) if (case, transport) == (DEFAULT_CASE, MCP) else stages
+    if (case, transport) == (DEFAULT_CASE, MCP):
+        stages = (*stages, MCP_STAGE)
+    return (*stages, *(selected or ()))
 
 
 def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict[str, Any]:
@@ -281,7 +307,7 @@ def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict
 # opens again, so `curation_pass` and `interrupted_pass_retry` are the loop's. The loop
 # edits the source document before an accept and accepts the applied plan a second
 # time, so `stale_source_refusal` and `duplicate_publication_guard` are too. `mcp_path`
-# names a flag of the default loop that is no case's.
+# and `stewardship` each name a flag of the default loop that is no case's.
 COVERAGE: dict[str, dict[str, Any]] = {
     "run_1": _entry("stage", LOOP),
     "report": _entry("stage", LOOP),
@@ -301,7 +327,7 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "mcp_path": _entry("criterion", OVER_MCP, gates=False),
     "two_source_report": _entry("criterion", TWO_SOURCE, gates=False),
     "skills": _entry("extension", gates=False, needs="skill_stage"),
-    "stewardship": _entry("extension", gates=False, needs="stewardship_stage"),
+    "stewardship": _entry("extension", "--stage stewardship", gates=False),
     "source_schema_check": _entry("extension", gates=False, needs="registered_database_source"),
     "required_suite": _entry("extension", gates=False, needs="required_suite_stage"),
     "audience": _entry("extension", TWO_SOURCE, gates=False),
@@ -650,7 +676,7 @@ def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
         "qualified": False if args.case == DEFAULT_CASE else None,
         "case": args.case,
         "transport": args.transport,
-        "stages_selected": [],
+        "stages_selected": list(args.stage),
         "run": {
             "id": run_id,
             "marker": MARKER + run_id,
@@ -661,14 +687,15 @@ def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
             "subjects": {},
         },
         "stages": [
-            {"stage": name, "status": "not_run"} for name in stages_of(args.case, args.transport)
+            {"stage": name, "status": "not_run"}
+            for name in stages_of(args.case, args.transport, args.stage)
         ],
         "runs": {},
         # What the reporter's token reached on each transport, written where a call is sent.
         "reach": {"role": REPORTER},
         "links": [],
         "observations": {},
-        "coverage": coverage(args.case, [], args.transport),
+        "coverage": coverage(args.case, args.stage, args.transport),
         "checks": [],
         "ids": {},
         "cleanup": "not_run",
@@ -792,6 +819,7 @@ class Factory:
         misses: list[dict[str, str]],
         module: ModuleType | None = None,
         mcp: ModuleType | None = None,
+        opt_in: dict[str, ModuleType] | None = None,
     ) -> None:
         self.args = args
         self.fixture = fixture
@@ -808,6 +836,10 @@ class Factory:
         self.sessions = 0
         if mcp is not None and MCP_STAGE in stages_of(args.case, args.transport):
             self.needs = merged(self.needs, mcp.NEEDS)
+        # The module of each selected opt-in stage, by the stage's name: its ops are
+        # probed with the case's, and a stage that is not selected has no module here.
+        self.opt_in = opt_in or {}
+        self.needs = merged(self.needs, *(held.NEEDS for held in self.opt_in.values()))
         self.run_id = secrets.token_hex(4)
         self.result = new_result(args, self.run_id)
         self.team, self.own = args.team_namespace, args.reporter_namespace
@@ -2251,7 +2283,7 @@ class Factory:
     async def run(self) -> None:
         """Run the stages in order; a stage that fails stops the run."""
         try:
-            for name in stages_of(self.args.case, self.args.transport):
+            for name in stages_of(self.args.case, self.args.transport, self.args.stage):
                 entry = self.entry(name)
                 self.stage = name
                 await self.run_stage(name, entry)
@@ -2268,14 +2300,15 @@ class Factory:
 
     async def run_stage(self, name: str, entry: dict[str, Any]) -> None:
         """Run the entry's own stage for `preflight` and for every stage of the default
-        case, and otherwise the coroutine of that name in the case's module, or in the
-        MCP module for its stage."""
-        holder = self.mcp if name == MCP_STAGE else self.module
+        case, and otherwise the coroutine of that name in the case's module, in the MCP
+        module for its stage, or in the module of an opt-in stage, where a dash of the
+        flag's spelling is an underscore."""
+        holder = self.opt_in.get(name) or (self.mcp if name == MCP_STAGE else self.module)
         try:
             if holder is None or name == STAGES[0]:
                 await getattr(self, name)()
             else:
-                await getattr(holder, name)(self)
+                await getattr(holder, name.replace("-", "_"))(self)
         except Stop as stop:
             entry.update(status=stop.status, detail=stop.detail)
             if stop.request_id:
@@ -2321,7 +2354,10 @@ async def run(args: argparse.Namespace) -> int:
             return 2
     # The MCP client is loaded once, before preflight, and only for a run over MCP.
     mcp = sibling(MCP_MODULE) if args.transport == MCP else None
-    factory = Factory(args, fixture, misses, module, mcp)
+    # An opt-in stage is loaded only when it is selected.
+    files = {name: file_name for name, _, file_name in CASES[args.case].opt_in}
+    opt_in = {name: sibling(files[name]) for name in args.stage}
+    factory = Factory(args, fixture, misses, module, mcp, opt_in)
     result = factory.result
     try:
         await factory.run()
@@ -2688,6 +2724,7 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     runner.epilog = "cases:\n" + "\n".join(
         f"  {name}: {case.line}\n    stages: {', '.join(case.stages)}"
         + "".join(f"\n    {flag} NAME: {text}" for flag, text in case.flags)
+        + "".join(f"\n    --stage {stage}: {text}" for stage, text, _ in case.opt_in)
         for name, case in CASES.items()
     )
     # No environment variable: a selection left in a shell would change a later run.
@@ -2702,6 +2739,9 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
         f"{HTTP} unless given; {MCP} also repeats the fresh run of --case {DEFAULT_CASE} over MCP"
     )
     runner.add_argument("--transport", default=HTTP, help=over)
+    # No environment variable and no `choices`, as for the case and the transport.
+    added = "an opt-in stage of the case, run after its own stages; may be repeated"
+    runner.add_argument("--stage", action="append", default=[], metavar="NAME", help=added)
     runner.add_argument("--org", default=os.environ.get("LOOM_ORG", ""), help="a disposable org")
     for name in ("team", "reporter"):
         variable = f"LOOM_{name.upper()}_NAMESPACE"
@@ -2730,6 +2770,15 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
         for flag, _ in case.flags:
             if getattr(args, flag_name(flag)) and args.case != name:
                 parser.error(f"argument {flag}: taken only with --case {name}")
+    if args.command == "run":
+        selected = opt_in_of(args.case, args.stage)
+        if set(args.stage) - set(selected):
+            # The names are the registry's, as for a case: the word typed may be a token.
+            valid = ", ".join(name for name, _, _ in CASES[args.case].opt_in)
+            refused = f"not a stage of the case {args.case}; valid: {valid}"
+            none = f"the case {args.case} has no opt-in stage"
+            parser.error(f"argument --stage: {refused if valid else none}")
+        args.stage = selected
     return args
 
 
