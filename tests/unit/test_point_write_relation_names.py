@@ -86,6 +86,15 @@ def test_a_double_stemmed_verb_lands_on_the_point_write_form():
     assert canonical_relation(canonicalize_verb(canonicalize_verb("founded by"))).verb == stored
 
 
+def test_canonicalize_verb_is_idempotent_over_irregular_verbs():
+    from server.memory.domain.search_text import _IRREGULAR_VERB_LEMMAS, canonicalize_verb
+
+    words = set(_IRREGULAR_VERB_LEMMAS) | set(_IRREGULAR_VERB_LEMMAS.values())
+    for word in words:
+        for verb in (word, f"{word} by"):
+            assert canonicalize_verb(canonicalize_verb(verb)) == canonicalize_verb(verb), verb
+
+
 @pytest.mark.parametrize(
     ("verb", "says"),
     [

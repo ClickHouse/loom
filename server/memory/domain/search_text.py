@@ -385,7 +385,8 @@ def _stem_verb_head(word: str) -> str:
         return word
     # Snowball can land on an irregular key ("founded" -> "found" -> "find"),
     # so run to a fixed point. That keeps stemming idempotent when a verb
-    # is canonicalized once at extraction and again at write time.
+    # is canonicalized once at extraction and again at write time. Four
+    # passes cover lookup, Snowball, lookup again, and confirmation.
     for _ in range(4):
         stemmed = _IRREGULAR_VERB_LEMMAS.get(word, word)
         if _PORTER_STEMMER is not None:
@@ -458,9 +459,15 @@ def canonicalize_verb(v: str) -> str:
     key = verb_phrase(v)
     if not key:
         return ""
-    if "_" in key:
+    while "_" in key:
         head, _, tail = key.partition("_")
-        return _stem_verb_head(head) + "_" + tail
+        stemmed = _stem_verb_head(head)
+        # Stemming can land on an auxiliary ("gotten" -> "get"), so drop
+        # that head and process the tail like verb_phrase drops auxiliaries.
+        if stemmed in _AUX_VERBS and tail:
+            key = tail
+            continue
+        return stemmed + "_" + tail
     stemmed = _stem_verb_head(key)
     if stemmed in _AUX_VERBS or _stem_verb_head(stemmed) in _AUX_VERBS:
         return ""
