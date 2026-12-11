@@ -13,7 +13,8 @@ export const QUEUED_AGE_MS = 20 * 60_000;
 export const ENDED_SHOWN_MS = 60 * 60_000;
 
 const ASK_AGAIN = "Ask again; if it happens again, an administrator of the deployment checks the curator worker.";
-export const STATE_UNREAD = "The request's state could not be read.";
+// True of every read the tab makes: the one that brings the request and each later page's.
+export const OPINIONS_UNREAD = "A read of the model's opinions failed.";
 
 /** "1 proposal", "37 proposals". */
 export const counted = (n: number) => `${n.toLocaleString()} ${n === 1 ? "proposal" : "proposals"}`;
@@ -49,7 +50,8 @@ function lineOf(request: CuratorRequest): string | null {
  * every 15 seconds while the request is queued or running and the page is visible. A
  * request still queued once the server's queued age has passed since it was filed is read
  * one last time. A request that ended is shown for an hour after it was filed. `unread`
- * says the last read failed: the line stays, with Retry.
+ * says a read of the opinions failed: the line stays and says so, with Retry, which asks
+ * the panel as a poll does. With no request to show, the failure and Retry are the line.
  */
 export function ProposalOpinionsState({
   request,
@@ -77,15 +79,14 @@ export function ProposalOpinionsState({
   const ended = state !== "queued" && state !== "running";
   const old = ended && filed !== null && Date.now() - filed > ENDED_SHOWN_MS;
   const line = request && !old ? lineOf(request) : null;
-  const failed = line !== null && unread;
   return (
-    <div className={line ? "mb-2 flex flex-wrap items-center gap-2 text-sm text-text-muted" : undefined}>
+    <div className={line || unread ? "mb-2 flex flex-wrap items-center gap-2 text-sm text-text-muted" : undefined}>
       {/* Mounted empty, so a change of state is announced once. */}
       <span role="status" data-testid="opinions-request-state">
         {line}
-        {failed && ` ${STATE_UNREAD}`}
+        {unread && `${line ? " " : ""}${OPINIONS_UNREAD}`}
       </span>
-      {failed && (
+      {unread && (
         <Button type="secondary" htmlType="button" onClick={onPoll}>
           Retry
         </Button>

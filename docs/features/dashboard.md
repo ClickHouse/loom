@@ -1752,10 +1752,12 @@ rows listed. While the request is queued or running and the page is visible, the
 makes that one read again every 15 seconds, and once more when a request has been queued
 for 20 minutes; it reads no more once the request ended. The opinions appear on the rows
 with the read that says the request is done, and on the rows listed after the first 100
-with the reads that follow it. A read that fails keeps the line, says that the state
-could not be read and offers **Retry**. A request that ended is shown for an hour after
-it was filed. A namespace with no request, an empty list and a role below admin show no
-line.
+with the reads that follow it. A read of the opinions that fails, whichever rows it
+named, leaves every row the opinion it showed, and the line says that a read failed and
+offers **Retry**, which reads the opinions of every row listed again, under a request
+that is queued or running too. A request that ended is shown for an hour after it was
+filed. A namespace with no request shows no line unless a read failed, and then the line
+is that failure and **Retry**; an empty list and a role below admin show none.
 
 The **Learnings** tab (`?tab=learnings`) shows a namespace admin each
 [answer the curator drafted](memory/writing.md#a-drafted-answer-to-a-repeated-question)

@@ -97,11 +97,25 @@ describe("The state of a request for opinions", () => {
     const { line, redraw, onPoll } = show(request({ state: "running" }));
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     redraw(request({ state: "running" }), true);
-    expect(line().textContent).toBe("The model is reading 3 proposals. The request's state could not be read.");
+    expect(line().textContent).toBe("The model is reading 3 proposals. A read of the model's opinions failed.");
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(onPoll).toHaveBeenCalledTimes(1);
-    // A failed read with no request known says nothing: the tab does not know of one.
-    redraw(null, true);
+  });
+
+  it.each<[string, CuratorRequest | null]>([
+    ["no request", null],
+    ["a request that ended over an hour ago", request({ state: "done", filed_at: ago(ENDED_SHOWN_MS + MINUTE) })],
+    ["a state this build has no words for", request({ state: "paused" })],
+  ])("a failed read with %s says so, names no request and offers Retry", async (_what, row) => {
+    // Fails when a read that failed with no request line to keep leaves the tab silent,
+    // or when the failure is worded as a request's.
+    const { line, redraw, onPoll } = show(row, true);
+    expect(line().textContent).toBe("A read of the model's opinions failed.");
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onPoll).toHaveBeenCalledTimes(1);
+    expect(await axeViolations(document.body)).toEqual([]);
+    // The read that answers takes the line and the button away.
+    redraw(row);
     expect(line()).toBeEmptyDOMElement();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
