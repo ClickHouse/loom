@@ -138,14 +138,14 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
   An upload with more than 32 tags, a tag over 64 characters or a tag that starts with
   `source:`, `source-id:` or `source-kind:` is refused: the document is counted
   `failed`, and the turn goes on.
-- A new revision of a document whose title, text and tags did not change costs one
-  fetch and one document row. Loom embeds nothing, writes no chunk and retires no
-  version: the copy takes the upload's revision and link, keeps the date its text last
-  changed, and the turn counts the document `unchanged`. An edit to spacing, line
-  breaks or compatibility characters alone counts as no change: the copy keeps the text
-  it holds until the document's next change. The next turn finds the revision on the
-  copy and does not fetch the document. A deploy that changes every revision of a site
-  and no text therefore costs one row a page.
+- A new revision of a document whose title, text and tags did not change costs one fetch
+  and one document row. Loom embeds nothing, writes no chunk and retires no version: the
+  copy takes the upload's revision and link, keeps the date its text last changed, and the
+  turn counts the document `unchanged`. An edit to spacing, line breaks or compatibility
+  characters alone is a change of text: the copy is stored again whole, with the text as
+  the source has it. The next turn finds the revision on the copy and does not fetch the
+  document. A deploy that changes every revision of a site and no text therefore costs one
+  row a page.
 - A document on the source's exclusion list is not stored and costs no fetch. Each
   claimed turn names the listed documents, and the worker drops them from the listing:
   one is not read, not uploaded, in none of the turn's counts and takes none of
