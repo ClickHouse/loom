@@ -114,6 +114,17 @@ The keys refused by name configure the host that runs the skill: its tools, hook
 | `literal_namespace`      | The checked namespace's own name written out as a whole word ([the namespace token](#the-namespace-token))                               |
 | `original_namespace`     | On the answer of a fork: the name of the namespace the skill was forked from, written out as a whole word ([a fork](#a-fork))            |
 | `unknown_argument`       | An argument of an example call that the called operation does not take ([arguments of an example call](#arguments-of-an-example-call))   |
+| `builtin_name`           | The frontmatter's `name` is the name of a built-in skill ([the catalog](#the-catalog-of-built-in-skills))                                |
+| `builtin_text`           | The text repeats at least 10 body lines of a built-in skill's `SKILL.md`, and at least half of them                                      |
+
+`builtin_name` and `builtin_text` compare the checked `SKILL.md` with the `SKILL.md` of each built-in skill. `skill.check` and `skill.save` answer them, and `skill.fork` answers the ones of the save it makes. Both name `SKILL.md` with line 0, and each message ends with what to save instead: a skill of the team's own that tells the session to load the built-in first ([add a skill beside a built-in skill](../features/skills.md#add-a-skill-beside-a-built-in-skill)).
+
+- **A body line.** A line after the frontmatter, trimmed, of at least 20 characters (`BUILTIN_LINE_CHARS_MIN`), that does not start with `#`. Headings do not count: many skills share section names.
+- **Lines are compared whole, as two sets.** No line is compared with another by similarity, so the cost is one pass over the checked text.
+- **`builtin_text` counts distinct lines.** It is answered once for each built-in, in name order, when the checked text holds at least 10 (`BUILTIN_LINES_MIN`) of the built-in's distinct body lines and at least half of them. The message gives that count, the count of the built-in's distinct body lines and the built-in's name.
+- **Nothing of the package is quoted.** Both are therefore answered with or without a refusal. Text past a size limit is not read: a package over a package limit, or a `SKILL.md` over the file limit, answers neither.
+- **Fail closed.** A built-in that cannot be read fails the op. A check is never answered without the two findings.
+- **Rolling upgrade.** A build one release behind answers neither code. The list of codes is open, and a client prints a code it does not know.
 
 ## The content hash
 
@@ -242,6 +253,7 @@ A job that runs the command needs a token scoped to a namespace at `viewer` or a
 - **The frontmatter has one loader.** `frontmatter` is the mapping the package rules' loader builds for `SKILL.md`, so a check and a read never load one text two ways.
 - **One missing body.** A read that finds nothing answers `found=false` with every other field empty and echoes no argument. An unknown name answers it, and so does a team skill the caller may not read.
 - **The notice follows the setting.** A built-in's `notice` names the route this server serves it through, read from `mcp_skills_enabled` on every call. It never says what a client loaded.
+- **A check compares with the same three.** `skill.check` and `skill.save` compare a checked `SKILL.md` with the `SKILL.md` of each built-in ([findings](#findings)), from body lines computed once per process. The files beside a built-in's `SKILL.md` are not compared. A skill that only a coding-agent plugin ships is not built-in: the image does not hold it.
 - **Fail closed.** A manifest or a file that cannot be read fails the op. The catalog is never answered short or empty in its place.
 - **Tenant isolation.** Built-in text is the same for every tenant and holds no tenant data. Both ops still need `viewer` on the namespace the call names, and a token bounded below its namespace is refused at admission.
 - **Rolling upgrade.** A build without the ops answers an unknown operation. `loom skill list` and `loom skill show` ask `ops.capabilities` first and exit 2.
@@ -533,6 +545,7 @@ These hold for `skill.check`. The ones of a save and of a fork are [above](#inva
 - `server/identity/domain/skill_format.py`: `check_package`, `content_sha256`, `operation_mentions`, `package_mentions`, `NAMESPACE_TOKEN`, and every limit as a constant.
 - `server/identity/app/skills.py`: `handle_skill_check`, `operations_report`, `taken_arguments`; `handle_skill_list`, `handle_skill_get`.
 - `server/identity/domain/skill_arguments.py`: `argument_findings`, `ARGUMENT_FINDINGS_MAX`; `server/identity/domain/skill_format.py`: `code_spans`, `code_blocks`; `server/operations/arguments.py`: `known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`. Tests: `tests/unit/test_skill_check_arguments.py`, `tests/unit/test_skill_finding_docs_links.py`, and the argument cases of `tests/unit/test_skill_operations_measured.py`, `tests/unit/test_sdk_skill_save_command.py` and `frontend/src/views/skills/CheckFolder.test.tsx`.
+- `server/identity/domain/skill_format.py`: `body_lines`, `builtin_findings`, `BUILTIN_LINES_MIN`, `BUILTIN_LINE_CHARS_MIN`; `server/identity/app/skills.py`: `_builtin_lines`. Tests: `tests/unit/test_skill_check_builtin_overlap.py` and the built-in case of `frontend/src/views/skills/CheckFolder.test.tsx`.
 - `server/identity/app/skill_save.py`: `handle_skill_save`, `lease_name`, `save_audit_subject`. `server/identity/domain/skill_state.py`: `fold`. `server/identity/domain/skill_drafts.py`: `bound_refusal`, `contributors`, and every bound as a constant. `server/identity/store/skills.py`: every statement on `loom.skills`.
 - `server/identity/app/skill_fork.py`: `handle_skill_fork`, `fork_audit_subject`; `server/identity/app/skill_save.py`: `save_files`; `server/identity/domain/skill_state.py`: `lineage_of`, `nearest_import`, `forked_from_of`; `server/identity/domain/skill_format.py`: `original_namespace_findings`; `sdk/python/loom/cli_skill_fork.py`: the command and its plan; `sdk/python/loom/cli_skill.py`: `lineage_line`. Tests: `tests/unit/test_skill_fork.py`, `tests/unit/test_sdk_skill_fork_command.py`, the lineage cases of `tests/unit/test_skill_state_fold.py`, `tests/integration/test_skill_fork.py`, and the fork cases of `tests/integration/test_cross_principal_leakage.py` and `frontend/src/api/skills.test.ts`.
 - `server/identity/app/skill_delete.py`: `handle_skill_delete`. `server/identity/domain/skill_delete.py`: `planned`, `recorded_seq`, `left`.

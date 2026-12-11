@@ -2080,6 +2080,55 @@ async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     await lexical_leg.rank(query, ch=ch)
 
 
+async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The legs of a knowledge.search that keeps the chunks holding every word of its
+    query and a literal string: the scan, the exact-key leg, the three statements of
+    the ranked lexical leg and the leg ordered by date. Then a search ordered by date
+    whose query holds no word, which matches on the literal alone, on a later page with
+    the read of the documents answered before."""
+    from dataclasses import replace
+
+    from server.knowledge.app import lexical_leg
+    from server.knowledge.app.search import (
+        HybridSearchQuery,
+        answered_before,
+        hybrid_search,
+        keys_search,
+        recent_page,
+    )
+
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        every_token=["refund", "window"],
+        contains="max-insert-threads",
+        tokens=["refund", "window"],
+        idfs=[1.0, 1.0],
+        avgdl=10.0,
+        keys=["refund"],
+    )
+    await hybrid_search(query, ch=ch)
+    await keys_search(query, ch=ch)
+    await lexical_leg.rank(query, ch=ch)
+    await recent_page(replace(query, recent=True), ch=ch)
+    at = _DT.replace(tzinfo=None)
+    literal = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=[],
+        top_k=15,
+        contains="ERR_QUOTA_EXCEEDED",
+        recent=True,
+        after=(at, NS, "policies/refunds.md", 2),
+    )
+    await recent_page(literal, ch=ch)
+    await answered_before(literal, [(NS, "policies/returns.md")], ch=ch)
+
+
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
     and the reads that say which origin runs still exist and who filed the origin
@@ -2208,6 +2257,15 @@ def cases() -> list[Case]:
             "server.knowledge.store.lexical",
             _ranked_lexical_leg,
             {"filtered": (False, True)},
+            rows=_ranked_lexical_rows,
+        )
+    )
+    out.append(
+        Case(
+            "knowledge_search.matched_legs",
+            "server.knowledge.store.lexical",
+            _matched_search_legs,
+            {},
             rows=_ranked_lexical_rows,
         )
     )

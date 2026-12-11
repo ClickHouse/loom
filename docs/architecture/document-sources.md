@@ -2458,8 +2458,8 @@ matching current registrations, and physically deletes account and source histor
 raw residue verification. Ordinary disconnect still refuses another live generation. The
 cleanup runs before publication in `loom reconcile` for either restored store. For a
 ClickHouse-only deployment, stop every serving process, restore its configured stores,
-then run `python dev/restore_connected_accounts.py` and repeat with `--apply`. The
-script accepts only the configured deployment and preserves its authority and cell
+then run `loom restore-cleanup` and repeat with `--apply`. The
+command accepts only the configured deployment and preserves its authority and cell
 checks; it does not attach cleanup to the generic loader's arbitrary database or scratch
 target. Recent background-worker activity refuses cleanup, and so does any source row
 carrying a source-worker marker. Owner erasure is not in the erasure ledger that

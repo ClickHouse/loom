@@ -1068,21 +1068,23 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `path` | `str` | required | The file's path from the repository's root ("src/Storages/MergeTreeData.cpp"); a path with no directory is the root's file of that name. |
 | `tags` | `list[str]` | *(computed)* | Optional tag filter (any-of), e.g. the "repo:<id>" tags the coding plugins send for a checkout with a remote. |
-| `top_k` | `int` | `8` | At most this many rows, across every namespace read. |
+| `top_k` | `int` | `8` | At most this many rows, across every namespace read but the taken-up ones. |
 | `token_budget` | `int` | `300` | Cap on the rendered block's rows other than decisions and constraints, which print whole outside it; the hook injects `rendered` verbatim. |
 | `include_conflicted` | `bool` | `True` | Conflicted rows are still live facts a reader should see; duplicates, superseded and rejected rows are not. |
 | `extra_namespaces` | `list[str]` | *(computed)* | The repository's primary code namespace (its team file rules and design decisions), read beside `namespace`. |
+| `include_taken_up` | `bool` | `False` | Also read the first three memory namespaces the caller took up, beyond `namespace` and `extra_namespaces`, for rows about the file: at most two of each, after the other rows and on top of `top_k`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `path` | `str` | The path matched, normalised to repo-relative form. |
-| `total` | `int` | Number of `hits` returned (after the `top_k` cut). |
+| `total` | `int` | Number of `hits` returned (after the `top_k` cut, with the taken-up rows). |
 | `hits` | `list[_MemoryForFileHit]` | Matching rows: `constraint`-tagged first, then pinned, then by confidence, then newest; a row the conflict check linked to an older one of its namespace is placed above it (two typed decisions keep their order). |
-| `rendered` | `str` | Prompt-ready block: decisions and constraints whole, the other rows cut at token_budget; a row the caller wrote in another of their namespaces on one capped line, in the room the others left. |
+| `rendered` | `str` | Prompt-ready block: decisions and constraints whole, the other rows cut at token_budget; a row the caller wrote in another of their namespaces on one capped line, in the room the others left; a taken-up namespace's row on one capped line… |
 | `tokens_estimate` | `int` | Size of `rendered` at 4 chars per token; 0 when it is empty. |
 | `truncated` | `bool` | True when `token_budget` or the decision ceiling left rows out of `rendered`; `hits` still lists them. |
 | `printed` | `list[_MemoryForFilePrintedRow]` | The rows `rendered` prints, in its order, each with its line there: a reader that was already given that line removes it, unless the row is `binding`. |
 | `stale_dropped` | `int` | Rows the read selected that the memory authority no longer serves at the revision read (rewritten, retired, deleted, redacted or expired since): dropped with no refill, so a short answer says why. 0 with ClickHouse as the only authority. |
+| `namespaces_skipped` | `list[str]` | The memory namespaces the caller took up that `include_taken_up` left unread: the read stops at three. |
 
 ## `memory.get`
 

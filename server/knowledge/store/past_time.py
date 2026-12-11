@@ -17,6 +17,7 @@ from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import SUPERSESSIONS_TABLE, live_chunk_at_sql
+from server.knowledge.store import lexical
 
 _NS = "org = {org:String} AND namespace = {ns:String}"
 _DOC = f"{_NS} AND source_uri = {{uri:String}}"
@@ -289,13 +290,14 @@ async def other_model_ingestions(
     live then inside its filters under any embedding model but its own
     (`search._where`). That model is in the table's sort key after the namespace, so a
     namespace written under one model reads no chunk row and no retirement. No text is
-    read. An ingestion stored under the search's model too is returned: `ingestions_at`
-    says of each whether the legs read it."""
+    read unless a filter matches on it. An ingestion stored under the search's model too
+    is returned: `ingestions_at` says of each whether the legs read it."""
     rows = await (ch or _default_client()).query_all(
         "SELECT DISTINCT source_uri, doc_version FROM loom.chunks"
         f" WHERE {' AND '.join(where)} ORDER BY source_uri, doc_version LIMIT {{limit:UInt32}}",
         # The statement names no vector: the query's is not sent with it.
         params={**{k: v for k, v in params.items() if k not in ("q", "top_k")}, "limit": limit},
+        **lexical.text_index_settings(where),
     )
     return [(str(r["source_uri"]), int(r["doc_version"])) for r in rows]
 

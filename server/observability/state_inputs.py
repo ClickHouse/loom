@@ -1,7 +1,8 @@
 """What the state gauges read from the domains.
 
-The census statement and the code-plane gauges need a few facts only a domain
-holds: the knowledge plane's chunk-liveness predicate, the configured
+The integrity census and the code-plane gauges need a few facts only a domain
+holds: the knowledge plane's chunk-liveness predicate, the memory plane's key-slice
+reads, the configured
 repositories, the code-index state keys the tier-lag census reads and how it
 counts them, the tier counts the `code_tier_failing` problem's snapshot holds and
 the memory links behind their repositories. The composition root
@@ -30,13 +31,48 @@ class CodeRepo(Protocol):
     def git_branch(self) -> str: ...
 
 
+# A key of loom.memory after its org: namespace, agent, user_id, session_id, memory_key.
+SliceKey = tuple[str, str, str, str, str]
+
+
+class MemoryKeySlices(Protocol):
+    """The memory plane's key-slice reads (`server.memory.store.key_slices`), as statements
+    the census sends through the gauges' own client."""
+
+    AGENT_KEY_AT_SQL: str
+
+    def slice_bounds_where(
+        self,
+        org: str,
+        after: SliceKey | None,
+        upto: SliceKey | None,
+        params: dict[str, Any],
+    ) -> str: ...
+
+    def slice_end_sql(
+        self,
+        org: str,
+        after: SliceKey | None,
+        rows: int,
+        params: dict[str, Any],
+        *,
+        namespace_filter: str | None = None,
+    ) -> str: ...
+
+    def agent_keys_through_sql(
+        self, org: str, after: SliceKey | None, upto: SliceKey, params: dict[str, Any]
+    ) -> str: ...
+
+
 @dataclass(frozen=True, slots=True)
 class StateInputs:
-    # `loom.chunks` rows that are live, in every namespace (the knowledge plane's
-    # unscoped predicate: the invariant census reads one slice of orgs per statement)
-    live_chunk_sql: str
+    # the knowledge plane's predicate for live `loom.chunks` rows of the org bound as
+    # `{org:String}`, in the namespaces of the array the statement names (a WITH name)
+    live_chunk_sql: Callable[[str], str]
     # the memory types that never get an embedding row (the memory plane's)
     unembedded_memory_types: tuple[str, ...]
+    # the slice bound and key range the census walks loom.memory by, the repair walks'
+    memory_key_slices: MemoryKeySlices
     # the configured code repositories this deployment indexes itself, as of the call
     code_repos: Callable[[], Sequence[CodeRepo]]
     # conditions in the repo config this process could not use; None before

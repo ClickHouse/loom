@@ -123,9 +123,19 @@ class OrderRecentNoRerankError(ValidationError):
 
 class OrderRecentNeedsAWordError(ValidationError):
     """422 — a `knowledge.search` asks for `order: "recent"` with a query that holds no
-    word to match: add one, or read documents by date with `knowledge.list`."""
+    word to match and no `contains`: add one, or read documents by date with
+    `knowledge.list`."""
 
     code = "ORDER_RECENT_NEEDS_A_WORD"
+    status_code = 422
+
+
+class TooManyTokensError(ValidationError):
+    """422 — a `knowledge.search` asks for `match: "all"` with more words in its query
+    than one statement takes a term for: shorten the query, or send `contains` for an
+    exact string."""
+
+    code = "TOO_MANY_TOKENS"
     status_code = 422
 
 

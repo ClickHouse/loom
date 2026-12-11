@@ -1117,3 +1117,82 @@ async def test_the_sign_in_state_sweep_deletes_expired_keys_on_the_embedded_keep
     finally:
         await client.execute("DROP TABLE IF EXISTS loom.signin_sweep SYNC")
         client.client.close()
+
+
+_KEY = "org String, namespace String, agent String, user_id String, session_id String"
+# The columns of each table the integrity census reads, in the tables' own sort order.
+_CENSUS_TABLES = {
+    "memory": f"{_KEY}, memory_key String, value String, version UInt64, "
+    "created_at DateTime DEFAULT now(), tombstoned_at Nullable(DateTime64(3)), "
+    "status String DEFAULT 'active', valid_to Nullable(DateTime64(3)), "
+    "sensitivity String DEFAULT '', entities Array(String), "
+    "memory_type String DEFAULT 'semantic') ENGINE = ReplacingMergeTree(version) "
+    "ORDER BY (org, namespace, agent, user_id, session_id, memory_key",
+    "memory_embeddings": f"{_KEY}, scope String DEFAULT 'private', embedding_model String, "
+    "memory_key String, embedding_dim UInt16, embedding Array(Float32), "
+    "entities Array(String), tombstoned_at Nullable(DateTime64(3)), version UInt64) "
+    "ENGINE = ReplacingMergeTree(version) ORDER BY (org, namespace, agent, user_id, "
+    "session_id, scope, embedding_model, memory_key",
+    "entity_edges": "org String, namespace String, entity_a String, entity_b String) "
+    "ENGINE = MergeTree ORDER BY (org, namespace, entity_a, entity_b",
+    "namespaces": "org String, namespace String, updated_at DateTime DEFAULT now()) "
+    "ENGINE = ReplacingMergeTree(updated_at) ORDER BY (org, namespace",
+    "chunks": "org String, namespace String, embedding_model String, source_uri String, "
+    "doc_version UInt32, doc_superseded_at Nullable(DateTime64(3))) "
+    "ENGINE = MergeTree ORDER BY (org, namespace, embedding_model, source_uri",
+    "chunk_supersessions": "org String, namespace String, embedding_model String, "
+    "source_uri String, doc_version UInt32) ENGINE = MergeTree ORDER BY (org, namespace",
+    "worker_status": "pass_id UUID, worker String, instance_label String, process String, "
+    "build_commit String, pass_started DateTime64(3), pass_finished DateTime64(3), "
+    "status String, interval_s Float32, detail String, version UInt64) "
+    "ENGINE = ReplacingMergeTree(version) ORDER BY (worker, instance_label, pass_started",
+}
+
+
+@_REAL_ENGINE
+def test_the_integrity_census_walks_every_org_on_the_engine(
+    engine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loom Lite runs the integrity census's walk with the engine's client: a breach in
+    each of two orgs, an org holding only entity edges, and the walk's state rows."""
+    from server.observability import integrity_census
+
+    client = chdb.sync_client()
+    client.command("CREATE DATABASE IF NOT EXISTS loom")
+    try:
+        for table, columns in _CENSUS_TABLES.items():
+            client.command(f"CREATE TABLE loom.{table} ({columns})")
+        client.command(
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "value, version) VALUES ('o1', 'n', 'a', '-', '-', 'k1', 'v', 1), "
+            "('o1', 'n', 'a', '-', '-', 'k2', 'v', 1), ('o2', 'm', 'a', '-', '-', 'k', 'v', 1)"
+        )
+        client.command(
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+            "memory_key, embedding_model, embedding_dim, version) VALUES "
+            "('o1', 'n', 'a', '-', '-', 'gone', 'm1', 3, 1), "
+            "('o2', 'm', 'a', '-', '-', 'k', 'm1', 3, 1)"
+        )
+        client.command(
+            "INSERT INTO loom.entity_edges (org, namespace, entity_a, entity_b) "
+            "VALUES ('o3', 'g', 'x', 'y')"
+        )
+        client.command("INSERT INTO loom.namespaces (org, namespace) VALUES ('o2', 'm')")
+        monkeypatch.setattr(integrity_census.settings, "repair_slice_rows", 1)
+        integrity_census.forget()
+        walk = integrity_census.step(client)
+        for _ in range(30):
+            if walk is None or walk.org is None:
+                break
+            integrity_census.forget()  # every step from the stored row
+            walk = integrity_census.step(client)
+        assert walk is not None and walk.last is not None
+        assert walk.last["orphan_vectors"] == 1  # o1's vector of a gone key
+        assert walk.last["live_ns_unregistered"] == 1  # o1's namespace n
+        assert walk.last["live_rows_unregistered"] == 2
+        assert walk.last["orphan_graph_namespaces"] == 1  # o3's g
+        assert walk.last["embed_pending"] == 2  # o1's two keys
+    finally:
+        for table in _CENSUS_TABLES:
+            client.command(f"DROP TABLE IF EXISTS loom.{table} SYNC")
+        client.close()

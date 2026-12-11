@@ -528,6 +528,13 @@ What its members can then count on:
   member's namespaces the session runs, once the member has taken the namespace up
   ([below](#what-a-session-is-given-from-other-namespaces)). Pinning a row
   (`memory.pin`) is what puts it in front of every member.
+- **A file rule reaches a member before the edit.** A rule for the files it covers is a
+  `memory.set` with `files` and the `constraint` tag: `files=["src/payments/charge.py"]`,
+  `tags=["constraint"]`. A member who took the namespace up is given it by
+  `memory.for_file` with `include_taken_up`, which the coding plugins send before an edit
+  and after a read of a file the rule names. A rule that belongs to one repository also
+  carries that repository's `repo:<id>` tag, so it is not printed for a file of the same
+  path in another repository; a rule with no `repo:` tag holds for the path wherever it is.
 
 Two figures say whether the team uses it, and both need `viewer`. The writers and new
 memories of each week come from [`insights.query`](../reference/operations/insights.md#insightsquery)
@@ -654,6 +661,18 @@ member's own namespace starts with the team's standing rules without asking for 
   results, which stay as they are
   ([filters and scope](memory/search-and-ask.md#filters-and-scope)). A proposal nobody
   accepted is never answered there, whatever the request's `include_proposed`.
+- **What a file lookup adds when asked.** A `memory.for_file` with
+  `include_taken_up: true` also answers the accepted rows of the first three taken-up
+  namespaces whose `files` name the path, at most two of each, after its other rows and
+  on top of `top_k`. Each prints on one line that names its namespace and author,
+  outside the block's `token_budget`
+  ([how the block reads](../concepts/memory.md#tags-entities-and-files)); the namespaces
+  after the third are named in `namespaces_skipped`. Never answered: a proposal nobody
+  accepted, a duplicate or superseded row, a high-sensitivity row, and a row tagged for
+  a repository (`repo:<id>`) the request does not name. A token narrowed to one user or
+  session gets none. A printed row is recorded under its own namespace in the served
+  counters and the read receipts. Take-up is resolved for each request, so the rows of a
+  namespace stop once the caller's grant on it is revoked.
 - **What a pack adds when asked.** A `context.pack` with a `query` and
   `namespace_scope: "taken_up"` prints those hits in a `taken_up_memories` section after
   `memories`, one line each: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.

@@ -11,12 +11,12 @@ import functools
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from datetime import UTC
 from typing import Any
 
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_reserved_sql
+from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
 from server.observability.state_inputs import state_inputs
@@ -31,9 +31,9 @@ def _probe_state() -> dict[str, Any]:
 
     Deliberately a single query rather than one per gauge: the metric reader
     exports every 3s, and the caller wraps this in a 30s TTL cache, so the
-    steady-state cost is two queries a minute regardless of gauge count. The
-    whole-table readings (`_probe_invariants`) ride along from their own
-    hourly cache.
+    steady-state cost is two queries a minute regardless of gauge count. No
+    statement here reads a table's rows. On the lease holder the integrity
+    census (`_probe_invariants_cached`) rides along on its own clocks.
 
     `loom.*` here, unlike the rest of this module, which writes to `default`.
     """
@@ -41,8 +41,11 @@ def _probe_state() -> dict[str, Any]:
     row = client.query(
         """
         SELECT
-            (SELECT count() FROM loom.memory_embeddings
-             WHERE embedding_dim > 0 AND tombstoned_at IS NULL) AS vectors_total,
+            -- The vector table's rows as a scan reads them, unmerged versions and
+            -- tombstoned rows included, from the parts' metadata: no table row is read.
+            (SELECT sumIf(rows, NOT startsWith(name, 'patch')) FROM system.parts
+             WHERE database = {loom_db:String} AND table = 'memory_embeddings' AND active)
+                AS vectors_stored_rows,
             -- Active patch parts on the vector table. One is enough to
             -- switch the fact leg's codes-first lazy read off (upstream
             -- ClickHouse #119885); the read-side gate follows the same
@@ -96,7 +99,7 @@ def _probe_state() -> dict[str, Any]:
     if not row:
         return {}
     (
-        vectors_total,
+        vectors_stored_rows,
         memory_embeddings_patch_parts,
         audit_checkpoint_lag_windows,
         audit_verify_open_since,
@@ -105,7 +108,7 @@ def _probe_state() -> dict[str, Any]:
         vector_reads_indexed_ratio,
     ) = row[0]
     out = {
-        "vectors_total": int(vectors_total),
+        "vectors_stored_rows": int(vectors_stored_rows or 0),
         "memory_embeddings_patch_parts": int(memory_embeddings_patch_parts or 0),
         "audit_checkpoint_lag_windows": int(audit_checkpoint_lag_windows or 0),
         "audit_verify_open_since": int(audit_verify_open_since or 0),
@@ -117,29 +120,9 @@ def _probe_state() -> dict[str, Any]:
     return out
 
 
-# The invariant readings — a FINAL pass over memory, memory_embeddings and
-# entity_vectors — move at the speed of the tables, not of the export
-# interval. The lease holder runs one pass of the census rotation per
-# `otel_invariants_probe_s` (an hour) once its first rotation is whole, and every fast
-# reading merges the result.
-_INVARIANTS_CACHE: dict[str, Any] = {"at": 0.0, "value": None}
-
-
-@dataclass
-class _Rotation:
-    """Where the census rotation stands. The next pass reads the slice that starts at
-    org `start`; `so_far` sums the per-org counts of the slices read since the rotation
-    began, and `full` holds the sums of the last rotation that reached the last org,
-    which the gauges export. The embed backlog drains, so it is kept per org instead:
-    `pending` holds each org's backlog from the last pass that read it."""
-
-    start: str = ""
-    so_far: dict[str, int] = field(default_factory=dict)
-    full: dict[str, int] | None = None
-    pending: dict[str, int] = field(default_factory=dict)
-
-
-_ROTATION = _Rotation()
+# The two levels the census reads beside its walk: a count of system.mutations and one
+# worker_status row, on the `otel_invariants_probe_s` clock.
+_LEVELS_CACHE: dict[str, Any] = {"at": 0.0, "value": None}
 
 
 def _census_reads_here() -> bool:
@@ -171,248 +154,48 @@ def _census_only(probe: Callable[[], Any]) -> Callable[[], Any]:
 
 
 def _probe_invariants_cached() -> dict[str, Any]:
-    global _ROTATION
+    """The census readings, on the lease holder only: the walk's, after its next step
+    when one is due (`integrity_census`), and the two levels."""
     if not _census_reads_here():
-        # A process that takes the lease again starts a fresh rotation rather than
-        # exporting one it finished before it lost the lease.
-        _INVARIANTS_CACHE.update(at=0.0, value=None)
-        _ROTATION = _Rotation()
+        # A process that takes the lease again reads the walk from its stored row rather
+        # than from what it held before it lost the lease.
+        _LEVELS_CACHE.update(at=0.0, value=None)
+        integrity_census.forget()
         return {}
     ttl = float(settings.otel_invariants_probe_s)
     now_m = time.monotonic()
-    # A process exports no census count until its first rotation is whole, so that
-    # rotation runs a pass at every state-probe refresh instead of one per `ttl`.
-    first_rotation = _ROTATION.full is None
-    if ttl <= 0 or first_rotation or now_m - float(_INVARIANTS_CACHE["at"]) >= ttl:
-        _INVARIANTS_CACHE["value"] = _probe_invariants()
-        _INVARIANTS_CACHE["at"] = now_m
-    return dict(_INVARIANTS_CACHE["value"] or {})
+    at = float(_LEVELS_CACHE["at"])
+    if not at or ttl <= 0 or now_m - at >= ttl:
+        # A failed read keeps the last levels until the next try, on the same clock.
+        _LEVELS_CACHE["at"] = now_m
+        try:
+            _LEVELS_CACHE["value"] = _probe_levels()
+        except Exception as e:  # noqa: BLE001 — a failed levels read must not drop the fast readings
+            log.warning("census levels: read failed (%s: %s)", type(e).__name__, str(e)[:200])
+    walk = integrity_census.step_when_due(_probe_client())
+    return {**integrity_census.readings(walk), **(_LEVELS_CACHE["value"] or {})}
 
 
-# The whole-table censuses read each FINAL once. Parallel FINAL splits
-# intersecting part ranges into layers and reads the granules at every layer
-# boundary again: 1.3-1.5x the table's rows on unmerged parts, measured. Off, a
-# FINAL reads each row once; the result is the same, the census is only
-# less parallel.
-_FINAL_SINGLE_PASS = "split_intersecting_parts_ranges_into_layers_final = 0"
-
-
-# The end of a census slice: the first registered org past the `orgs` registered orgs
-# from its start. Any org name bounds a slice, so an org with no registry row is read in
-# the slice its name sorts into.
-_SLICE_END_SQL = """
-SELECT org FROM loom.namespaces WHERE org >= {start:String}
-GROUP BY org ORDER BY org LIMIT 1 OFFSET {orgs:UInt32}
+_LEVELS_SQL = """
+SELECT
+    -- `system.mutations` is materialised from the shared metadata store on Cloud
+    -- (~2 s even for a count of zero rows), too slow for every process's 30 s fast
+    -- probe. A pending mutation is a level that moves at ALTER speed; it reads here,
+    -- on the census clock, from the lease holder.
+    (SELECT count() FROM system.mutations
+     WHERE database = {loom_db:String} AND NOT is_done) AS mutations_pending,
+    -- A level that drains: the facts the last relink pass found with no link at their
+    -- row's current value, which that pass linked. The pass after reads 0.
+    (SELECT argMax(items_planned, version) FROM loom.worker_status
+     WHERE worker = 'graph_relink' AND status IN ('ok', 'idle', 'partial'))
+        AS graph_facts_unlinked
 """
 
 
-def _invariants_sql(bounded: bool) -> str:
-    """The census statement: every invariant from ONE FINAL pass over each of
-    memory, memory_embeddings and entity_vectors, for the orgs of one slice: from
-    `{start:String}`, and before `{end:String}` when `bounded`. The org is a prefix
-    of every table's sort key.
-
-    The rows are grouped once by the full tenancy identity (org, namespace,
-    agent, user_id, session_id, memory_key), then by the entity-vector identity
-    (no session_id), then by namespace, and each invariant is a sum at the level
-    its join lives at — one FINAL scan per table instead of one per count. The
-    per-invariant statements the CLIs run (`integrity-repair`,
-    `erasure-re-verify`, the namespace census) are their own, and an
-    integration test holds the sums of a full rotation equal to them.
-    """
-    live_chunk_sql = state_inputs().live_chunk_sql
-    orgs = "org >= {start:String}"
-    if bounded:
-        orgs += " AND org < {end:String}"
-    return f"""
-        SELECT
-            -- `system.mutations` is materialised from the shared metadata store on Cloud
-            -- (~2 s even for a count of zero rows), too slow for every process's 30 s fast
-            -- probe. A pending mutation is a level that moves at ALTER speed; it reads
-            -- here, on the census clock, from the lease holder.
-            (SELECT count() FROM system.mutations
-             WHERE database = {{loom_db:String}} AND NOT is_done) AS mutations_pending,
-            -- Memories that search should find and cannot: live rows of an embedded
-            -- type and sensitivity (the memory plane's `is_embedded`) with no live
-            -- vector, whether an `embedding_dim = 0` row waits or no embedding row
-            -- exists. Episodic, profile and `high` rows never get a vector. A backlog
-            -- drains, so it is read per org: each org's count replaces its last one.
-            sumMapIf(map(org, s.pending), s.pending > 0) AS embed_pending,
-            -- INVARIANTS, not levels: statements that must hold for ALL rows, so
-            -- each catches the next instance of its class. 0 is the only right
-            -- reading for every one below.
-            --
-            -- A live vector whose sorted entities differ from its live memory's.
-            sum(s.divergent) AS divergent_entities,
-            -- A live vector whose memory is gone: a search hit that resolves to nothing.
-            sum(s.orphan_vec) AS orphan_vectors,
-            -- Erasure residue: an entity vector with no live memory under its
-            -- (org, namespace, agent, user_id, memory_key); a namespace with graph
-            -- rows and neither live memory nor live chunks.
-            sum(s.orphan_ev) AS orphan_entity_vectors,
-            countIf(g.has_graph = 1 AND s.live_rows = 0 AND c.has_chunks = 0)
-                AS orphan_graph_namespaces,
-            -- Registry census: live memory in a namespace with no loom.namespaces row.
-            countIf(s.live_rows > 0 AND r.registered = 0) AS live_ns_unregistered,
-            sumIf(s.live_rows, r.registered = 0) AS live_rows_unregistered,
-            -- Row-level invariants: a live vector row with `embedding_dim = 0` and a
-            -- vector (never returned); a tombstoned memory whose status is not
-            -- `tombstoned`; an active memory past its own `valid_to`; a live `high`
-            -- memory with a live embedding row (a high value one similarity query away).
-            sum(s.dim0_vec) AS dim0_with_vector,
-            sum(s.drift) AS tombstone_status_drift,
-            sum(s.past) AS active_past_valid_to,
-            sum(s.high_emb) AS high_with_embedding,
-            -- A level that drains: the facts the last relink pass found with no link at
-            -- their row's current value, which that pass linked. The pass after reads 0.
-            (SELECT argMax(items_planned, version) FROM loom.worker_status
-             WHERE worker = 'graph_relink' AND status IN ('ok', 'idle', 'partial'))
-                AS graph_facts_unlinked
-        FROM (
-            SELECT org, namespace,
-                   sum(live5) AS live_rows, sum(pending5) AS pending, sum(div5) AS divergent,
-                   sum(orphan_vec5) AS orphan_vec, sum(orphan_ev5) AS orphan_ev,
-                   sum(dim0_vec5) AS dim0_vec, sum(drift5) AS drift, sum(past5) AS past,
-                   sum(high_emb5) AS high_emb
-            FROM (
-                -- The entity-vector identity: the anti join against live memory.
-                SELECT org, namespace, agent, user_id, memory_key,
-                       sum(m_live) AS live5, sum(pending) AS pending5, sum(div) AS div5,
-                       sum(orphan_vec) AS orphan_vec5,
-                       if(live5 = 0, sum(ev_rows), 0) AS orphan_ev5,
-                       sum(dim0_vec) AS dim0_vec5, sum(drift) AS drift5, sum(past) AS past5,
-                       sum(high_emb) AS high_emb5
-                FROM (
-                    -- The full tenancy identity: the memory <-> vector joins. The same
-                    -- memory_key under two agents, users or sessions is two memories.
-                    SELECT org, namespace, agent, user_id, session_id, memory_key,
-                           sum(is_m AND live) AS m_live,
-                           sum(is_m AND NOT live AND st != 'tombstoned') AS drift,
-                           sum(is_m AND live AND st = 'active' AND valid_to IS NOT NULL
-                               AND assumeNotNull(valid_to) < now()) AS past,
-                           sum(is_e AND dim > 0) AS e_vec,
-                           sum(is_e AND dim = 0 AND vlen > 0) AS dim0_vec,
-                           sum(is_v) AS ev_rows,
-                           if(m_live > 0,
-                              arrayCount(x -> x != anyIf(ents, is_m), groupArrayIf(ents, is_e)),
-                              0) AS div,
-                           if(m_live = 0, e_vec, 0) AS orphan_vec,
-                           if(e_vec = 0, sum(is_m AND live AND embeds), 0) AS pending,
-                           if(m_live > 0 AND maxIf(high, is_m) = 1, countIf(is_e), 0) AS high_emb
-                    FROM (
-                        -- Every memory row after FINAL (the drift count reads the
-                        -- tombstoned ones), live vector rows, live entity vectors.
-                        -- `entities` is an unordered set: both sides arraySort()ed.
-                        -- `embedding.size0` is length(embedding) without reading the
-                        -- vectors; FINAL skips that rewrite on its own.
-                        SELECT org, namespace, agent, user_id, session_id, memory_key,
-                               1 AS is_m, 0 AS is_e, 0 AS is_v,
-                               tombstoned_at IS NULL AS live, toString(status) AS st,
-                               valid_to, sensitivity = 'high' AS high,
-                               memory_type NOT IN {{unembedded:Array(String)}}
-                                   AND sensitivity != 'high' AS embeds,
-                               arraySort(entities) AS ents, 0 AS dim, 0 AS vlen
-                        FROM loom.memory FINAL
-                        WHERE {orgs}
-                        UNION ALL
-                        SELECT org, namespace, agent, user_id, session_id, memory_key,
-                               0, 1, 0, 1, '', NULL, 0, 0, arraySort(entities),
-                               embedding_dim, embedding.size0
-                        FROM loom.memory_embeddings FINAL
-                        WHERE {orgs} AND tombstoned_at IS NULL
-                        UNION ALL
-                        SELECT org, namespace, agent, user_id, '', memory_key,
-                               0, 0, 1, 1, '', NULL, 0, 0, [], 0, 0
-                        FROM loom.entity_vectors FINAL
-                        WHERE {orgs} AND tombstoned_at IS NULL
-                    )
-                    GROUP BY org, namespace, agent, user_id, session_id, memory_key
-                )
-                GROUP BY org, namespace, agent, user_id, memory_key
-            )
-            GROUP BY org, namespace
-        ) AS s
-        FULL OUTER JOIN (
-            SELECT org, namespace, 1 AS has_graph FROM loom.entity_edges WHERE {orgs}
-            GROUP BY org, namespace
-        ) AS g USING (org, namespace)
-        LEFT JOIN (
-            SELECT org, namespace, 1 AS registered FROM loom.namespaces WHERE {orgs}
-            GROUP BY org, namespace
-        ) AS r USING (org, namespace)
-        LEFT JOIN (
-            SELECT org, namespace, 1 AS has_chunks FROM loom.chunks
-            WHERE {orgs} AND {live_chunk_sql}
-            GROUP BY org, namespace
-        ) AS c USING (org, namespace)
-        SETTINGS join_use_nulls = 0, {_FINAL_SINGLE_PASS}
-    """
-
-
-def _invariants_parameters() -> dict[str, Any]:
-    """The census statement's own parameters; the probe client binds the database names."""
-    return {"unembedded": list(state_inputs().unembedded_memory_types)}
-
-
-# The census columns in statement order. The two levels are deployment-wide and read on
-# every pass, `embed_pending` maps each org of the slice to its backlog, and every other
-# column is a per-org sum that a rotation adds up.
-_CENSUS_COLUMNS = (
-    "mutations_pending",
-    "embed_pending",
-    "divergent_entities",
-    "orphan_vectors",
-    "orphan_entity_vectors",
-    "orphan_graph_namespaces",
-    "live_ns_unregistered",
-    "live_rows_unregistered",
-    "dim0_with_vector",
-    "tombstone_status_drift",
-    "active_past_valid_to",
-    "high_with_embedding",
-    "graph_facts_unlinked",
-)
-_LEVELS = ("mutations_pending", "graph_facts_unlinked")
-
-
-def _probe_invariants() -> dict[str, Any]:
-    """The slow-clock half of the state probe: one pass of the census rotation.
-
-    A pass reads one slice of orgs, so its cost follows the slice and not the
-    deployment. The per-org counts are exported once a rotation has read every org,
-    as that rotation's sums, and the embed backlog as the sum of each org's last
-    reading; until then this process exports none of them. The two levels are this
-    pass's reading."""
-    client = _probe_client()
-    start = _ROTATION.start
-    end = None
-    per_pass = settings.otel_invariants_orgs_per_pass
-    if per_pass > 0:
-        found = client.query(_SLICE_END_SQL, parameters={"start": start, "orgs": per_pass})
-        if found.result_rows:  # no row: the slice runs to the last org
-            end = found.result_rows[0][0]
-    params = {**_invariants_parameters(), "start": start}
-    if end is not None:
-        params["end"] = end
-    sql = _invariants_sql(bounded=end is not None)
-    row = client.query(sql, parameters=params).result_rows[0]
-    readings = dict(zip(_CENSUS_COLUMNS, row, strict=True))
-    levels = {k: readings.pop(k) for k in _LEVELS}
-    _ROTATION.pending = {
-        org: n
-        for org, n in _ROTATION.pending.items()
-        if org < start or (end is not None and org >= end)
-    } | readings.pop("embed_pending")
-    for key, value in readings.items():
-        _ROTATION.so_far[key] = _ROTATION.so_far.get(key, 0) + value
-    if end is None:
-        _ROTATION.full = _ROTATION.so_far
-        _ROTATION.start, _ROTATION.so_far = "", {}
-    else:
-        _ROTATION.start = end
-    if _ROTATION.full is None:
-        return levels
-    return {**_ROTATION.full, "embed_pending": sum(_ROTATION.pending.values()), **levels}
+def _probe_levels() -> dict[str, Any]:
+    """The census's two levels, read whole on every pass of their clock."""
+    mutations, unlinked = _probe_client().query(_LEVELS_SQL).result_rows[0]
+    return {"mutations_pending": int(mutations or 0), "graph_facts_unlinked": int(unlinked or 0)}
 
 
 # The code-tier lag census: each configured entry's watermarks, its `clone_head` and
@@ -673,7 +456,7 @@ _AGENT_TRUSTS_SQL = f"""
             ) AS n ON n.org = t.org AND n.mark = t.mark
             GROUP BY t.org, t.name, t.max_agents
         )
-        SETTINGS {_FINAL_SINGLE_PASS}
+        SETTINGS {integrity_census.FINAL_SINGLE_PASS}
 """
 
 
