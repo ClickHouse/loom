@@ -7,20 +7,26 @@ import asyncio
 
 import httpx
 
-from server.cli.code_backfill import _credentials_refused
+from server.cli.code_backfill import _refused_credential
 from server.code.app.index import ingest
+from server.llm import customer
 
 
 def _status(code: int) -> httpx.HTTPStatusError:
     request = httpx.Request("POST", "https://provider.test/v1/embeddings")
+    body = {
+        "error": {"code": "invalid_api_key", "message": "Incorrect API key provided: sk-ab**cd"}
+    }
     return httpx.HTTPStatusError(
-        f"{code} from openai:embeddings: code=invalid_api_key\nbody",
+        f"{code} from openai:embeddings: code=invalid_api_key msg=Incorrect API key provided: sk-ab**cd",
         request=request,
-        response=httpx.Response(code, request=request),
+        response=httpx.Response(code, request=request, json=body),
     )
 
 
 class _Refusing:
+    model_name = "text-embedding-3-small"
+
     def __init__(self, error: Exception) -> None:
         self.error = error
         self.calls = 0
@@ -30,6 +36,7 @@ class _Refusing:
         raise self.error
 
     async def embed(self, text: str) -> list[float]:
+        self.who = customer.attribution()
         raise self.error
 
 
@@ -49,9 +56,27 @@ def test_another_provider_error_still_falls_back_per_text() -> None:
     assert sorted(res.failures) == [0, 1]
 
 
+def test_in_the_bearer_mode_a_401_still_falls_back_per_text(monkeypatch) -> None:
+    """There a 401 makes the next call read the workload token file again."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "inference_workload_token_mode", "bearer")
+    embedder = _Refusing(_status(401))
+    asyncio.run(ingest._embed_texts(["a", "b"], embedder))
+    assert embedder.calls == 3
+
+
 def test_the_backfill_preflight_names_only_a_refused_credential() -> None:
-    assert asyncio.run(_credentials_refused(_Refusing(_status(403)))) == (
-        "403 from openai:embeddings: code=invalid_api_key"
-    )
-    assert asyncio.run(_credentials_refused(_Refusing(_status(500)))) == ""
-    assert asyncio.run(_credentials_refused(_Refusing(TimeoutError()))) == ""
+    refusing = _Refusing(_status(403))
+    refused = asyncio.run(_refused_credential(refusing, "acme", "code-repo"))
+    assert refused == "HTTP 403 invalid_api_key"  # never the message, which quotes the key
+    assert (refusing.who.org, refusing.who.namespace) == ("acme", "code-repo")  # as the run's calls
+    for other in (_status(500), TimeoutError()):
+        assert asyncio.run(_refused_credential(_Refusing(other), "acme", "code-repo")) == ""
+
+
+def test_a_local_model_is_not_checked() -> None:
+    local = _Refusing(_status(401))
+    local.model_name = "local:bge-small"
+    assert asyncio.run(_refused_credential(local, "acme", "code-repo")) == ""
+    assert not hasattr(local, "who")  # no session loaded before the run sizes its streams

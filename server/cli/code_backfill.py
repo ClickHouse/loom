@@ -77,17 +77,25 @@ def _cursor_batches(paths: list[str], start: int = 0, *, size: int) -> list[tupl
     return [(a, paths[a:b]) for a, b in itertools.pairwise(sorted(c for c in cuts if c >= start))]
 
 
-async def _credentials_refused(embedder: Any) -> str:
-    """One embedding call before the run: the provider's refusal of the credentials
-    (its first line), or '' when it answered or failed for any other reason, which the
-    run's own per-batch handling covers."""
-    from server.code.app.index.ingest import credentials_refused
+async def _refused_credential(embedder: Any, org: str, ns: str) -> str:
+    """One embedding call before the run of a provider that holds credentials, made
+    as the run's model calls are: the
+    provider's refusal of the credentials (its status and error code, never its
+    message, which can quote part of the key), or '' when it answered or failed for
+    any other reason, which the run's own per-batch handling covers."""
+    import httpx
 
+    from server.clients._http_errors import credentials_refused, provider_error_code
+    from server.embedding.embedder import provider_for
+
+    if provider_for(embedder.model_name) == "local":  # in process: no credential to refuse
+        return ""
     try:
-        await embedder.embed("loom code backfill: credential check")
+        with customer.for_org(org, namespace=ns):
+            await embedder.embed("loom code backfill: credential check")
     except Exception as e:  # noqa: BLE001 — only a refused credential stops the run here
-        if credentials_refused(e):
-            return str(e).splitlines()[0][:200]
+        if isinstance(e, httpx.HTTPStatusError) and credentials_refused(e):
+            return f"HTTP {e.response.status_code} {provider_error_code(e)}".rstrip()
     return ""
 
 
@@ -477,7 +485,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
                 file=sys.stderr,
             )
             return 2
-        if refused := await _credentials_refused(embedder):
+        if refused := await _refused_credential(embedder, org, ns):
             print(
                 f"the embedding provider refused the credentials for {embedder.model_name!r} "
                 f"({refused}): every chunk would be stored as a stub. Fix the key, or run "

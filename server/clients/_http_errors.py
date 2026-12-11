@@ -69,6 +69,21 @@ def provider_error_code(exc: BaseException) -> str:
     return code[:64]
 
 
+def credentials_refused(exc: BaseException) -> bool:
+    """The provider refused the deployment's credentials (HTTP 401 or 403): asking
+    again gets the same answer until an operator fixes them. Not in the bearer mode,
+    where a 401 makes the next call read the workload token file again."""
+    from server.llm import gateway
+
+    resp = getattr(exc, "response", None)
+    return (
+        isinstance(exc, httpx.HTTPStatusError)
+        and resp is not None
+        and resp.status_code in (401, 403)
+        and not gateway.bearing()
+    )
+
+
 def raise_for_status_with_detail(response: httpx.Response, provider: str) -> None:
     """`response.raise_for_status()` whose error's first line carries the
     provider's own reason. A body without one raises the original."""
