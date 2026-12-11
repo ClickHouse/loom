@@ -2,7 +2,8 @@
 session ("-") reads as unset: memory.search with `run_id: "-"` reads every run's
 rows, memory.update with `user_id` / `session_id` "-" (or `agent: "*"`) resolves
 the key across the namespace, a startup context.pack reads every user's rows, and
-run.begin mints an id of its own. A named value still narrows, except a context.pack's
+run.begin mints an id of its own. An empty `user_id` or `session_id` on memory.set is
+stored as "-". A named value still narrows, except a context.pack's
 session: it names the session that reads, and narrows the pack's memories only under
 `read_scope: own_session`."""
 
@@ -13,6 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -111,6 +113,55 @@ async def test_update_with_the_identity_sentinels_resolves_the_key_across_identi
     # and kept its author.
     assert own["memory_id"] == other["memory_id"] == got["memory_id"]
     assert got["agent"] == "w" and got["version"] == other["new_version"]
+
+
+@pytest.mark.asyncio
+async def test_a_set_with_an_empty_user_and_session_is_stored_and_read_under_the_default(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A body's empty `user_id` and `session_id` are absent ones: the row is stored under
+    "-" for both, and get, history, list and search that leave the fields out read it. It
+    fails when the write keeps the empty strings: get, history and list then miss the row."""
+    ns = f"eu-{uuid.uuid4().hex[:6]}"
+    who = {"org": ORG, "namespace": ns, "agent": "w"}
+    fact = "Deploys go out on Tuesday."
+    headers = {"Authorization": f"Bearer {mint_test_token(org=ORG)}"}
+    async with httpx.AsyncClient(base_url=control_plane_url, headers=headers, timeout=30) as c:
+
+        async def op(name: str, **body: Any) -> dict[str, Any]:
+            r = await c.post(f"/v1/{name}", json={**who, **body})
+            assert r.status_code == 200, r.text
+            return r.json()
+
+        wrote = await op(
+            "memory.set",
+            memory_key="deploy:day",
+            value=fact,
+            memory_type="semantic",
+            user_id="",
+            session_id="",
+        )
+        # Addressed by id, so the answer carries the tuple the row is stored under.
+        stored = await op("memory.get_by_id", memory_id=wrote["memory_id"])
+        got = await op("memory.get", memory_key="deploy:day")
+        history = await op("memory.history", memory_key="deploy:day")
+        listed = await op("memory.list")
+        by_empty = await op("memory.get", memory_key="deploy:day", user_id="", session_id="")
+
+        async def searched() -> bool:
+            out = await op("memory.search", query="Tuesday deploys", top_k=5, auto_touch=False)
+            return "deploy:day" in {h["memory_key"] for h in out["results"]}
+
+        # Embeddings land a moment after the write, so the search is polled.
+        await eventually(searched, description="a search that names no user finds the row")
+
+    assert (stored["user_id"], stored["session_id"]) == ("-", "-")
+    assert (got["found"], got["value"], got["memory_id"]) == (True, fact, wrote["memory_id"])
+    assert (got["user_id"], got["session_id"]) == ("-", "-")
+    assert [row["version"] for row in history["rows"]] == [wrote["version"]]
+    assert [entry["memory_key"] for entry in listed["entries"]] == ["deploy:day"]
+    # The empty strings read what leaving the fields out reads.
+    assert by_empty["memory_id"] == wrote["memory_id"]
 
 
 @pytest.mark.asyncio

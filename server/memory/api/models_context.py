@@ -13,7 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.naming import SENTINEL
-from server.memory.api.models_common import _Identity
+from server.memory.api.models_common import IdentityId, _Identity
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 
@@ -22,11 +22,11 @@ class ContextPackInput(_Identity):
     # The user the pack reads for; "-" reads every user in the memories, profile,
     # procedures, runs and other_namespaces sections, and the rows filed under no user
     # in the stack and working-memory sections.
-    user_id: str = Field(default=SENTINEL)
+    user_id: IdentityId = Field(default=SENTINEL)
     # The session that reads: its rows fill the stack and working-memory sections ("-":
     # the rows under no session), and bound the memories, decisions and procedures
     # sections only when `read_scope` is "own_session".
-    session_id: str = Field(default=SENTINEL)
+    session_id: IdentityId = Field(default=SENTINEL)
     query: str = Field(
         default="",
         description="Optional task/question used to select relevant memories and docs.",

@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from server.core.naming import SENTINEL, named
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
@@ -40,6 +40,15 @@ FileRefs = Annotated[
 ]
 
 
+def _absent_when_empty(value: str) -> str:
+    return value or SENTINEL
+
+
+# A `user_id` or `session_id` of the identity tuple. An empty string is an absent one: the
+# row is stored and read under the default, where a call that leaves the field out looks.
+IdentityId = Annotated[str, AfterValidator(_absent_when_empty)]
+
+
 class _Identity(BaseModel):
     """The identity tuple every memory op carries.
 
@@ -50,8 +59,8 @@ class _Identity(BaseModel):
     org: str
     namespace: str
     agent: str
-    user_id: str = Field(default=SENTINEL)
-    session_id: str = Field(default=SENTINEL)
+    user_id: IdentityId = Field(default=SENTINEL)
+    session_id: IdentityId = Field(default=SENTINEL)
     run_id: str = Field(default=SENTINEL)
 
 
