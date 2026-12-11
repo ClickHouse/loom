@@ -333,7 +333,7 @@ selected resources are read.
 | [`knowledge.source.check`](../reference/operations/knowledge.md#knowledgesourcecheck)             | writer | Probe a stored source with its own credential or its owner's connection now; nothing is written.                                                              |
 | [`knowledge.source.rotate`](../reference/operations/knowledge.md#knowledgesourcerotate)           | admin  | Probe a new credential, then replace the stored one.                                                                                                          |
 | [`knowledge.source.remove`](../reference/operations/knowledge.md#knowledgesourceremove)           | writer | Retire a source (`confirm` equals the name); `delete_documents` records a request to retire its documents.                                                    |
-| [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync of this source (`full`: list every document); answers `starts_after`.                                                             |
+| [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync of this source (`full`: list every document; `accept_absent`: accept a held retirement); answers `starts_after`.                  |
 | [`knowledge.source.exclude`](../reference/operations/knowledge.md#knowledgesourceexclude)         | writer | Put documents on the source's exclusion list, or take them off it; a listed document's copy is retired ([below](#excluding-a-document-of-a-source)).          |
 
 A source reads its items, of mixed types, each an object with a `type`: at most 300
@@ -832,6 +832,42 @@ removes nothing. A turn that ends with `access_revoked` retires every copy of th
 source. `knowledge.source.list` shows how many copies the last turn retired as
 `sync.removed`.
 
+A full turn that would retire more than a share of the source holds the retirement. When
+the listing no longer names more than `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of the
+source's copies (default 0.10, a tenth), Loom applies none of the turn's `absent`
+observations: the copies stay and are served as before, and the commit answers the
+number it held as `absent_held`. The turn still ends `ok` and renews
+`sync.verified_at`, its uploads go on, and its `gone` and `denied` observations are
+applied and not counted in the share. A source of fewer than 20 copies is not held, and
+the setting at 1 holds nothing.
+
+`knowledge.source.list` and `inspect` show a held retirement in `sync`:
+
+| Field               | Meaning                                                                                 |
+| ------------------- | --------------------------------------------------------------------------------------- |
+| `sync.absent_held`  | The number of copies the last full listing no longer named and Loom did not retire.     |
+| `sync.copies`       | The number of copies the source held when that count was taken; 0 when nothing is held. |
+| `sync.last_full_at` | When the last full listing completed: `absent_held` is no older than this.              |
+
+Every full turn decides again, so a listing that recovers clears `sync.absent_held` by
+itself. When the documents did leave the source, the subject that assigned it, or a
+platform admin, accepts the loss:
+
+```bash
+loom knowledge source sync-now --namespace team-docs --name handbook --accept-absent
+```
+
+`accept_absent` on `knowledge.source.sync_now` asks for a full turn and replaces a
+request that waits. The one turn that starts with it retires every copy its listing no
+longer names, whatever share of the source they are; the turn after it is held to the
+share again. Anyone else who sends it, a namespace administrator included, is answered
+`SOURCE_MANAGED_BY_REGISTRANT` (403). `loom knowledge source list` prints its JSON
+answer, and one line per held source on standard error:
+
+```text
+HELD handbook: 500 of 1000 documents are no longer listed and were not retired. Check the source, then accept the loss: loom knowledge source sync-now --namespace team-docs --name handbook --accept-absent
+```
+
 An assigned source's `sync.status` says who acts next:
 
 | `status`          | `reason`                                                                  | Meaning and remedy                                                                                                                                                                                                                                                     |
@@ -1257,7 +1293,8 @@ turn writes is [mined](#mining-decisions) by the sync worker's next pass, which 
 updates `sync.pending_extract`.
 
 `loom knowledge source sync-now` records the request from the command line (`--full`
-asks for every document) and prints the source, whether the server runs the sync worker,
+asks for every document, and `--accept-absent` for the full turn that retires what
+[a turn held](#turns)) and prints the source, whether the server runs the sync worker,
 and when the turn starts:
 
 ```bash

@@ -3,8 +3,10 @@ namespace's document sources over a running server's `knowledge.source.*` ops, a
 principal. Items are given as pasted links (`--link`) or as JSON objects (`--item-json`);
 a credential is read from a file, never from the command line. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
-prints when its turn starts. `assign` names the worker subject that syncs a source and
-takes no credential. `exclude` keeps documents out of a source by their addresses, and
+prints when its turn starts; `list` names on stderr each source whose turn held a
+retirement, which `sync-now --accept-absent` accepts. `assign` names the worker subject
+that syncs a source and takes no credential. `exclude` keeps documents out of a source
+by their addresses, and
 with `--remove` lets them back in. `remove` retires a source of any kind and sends
 nothing unless the name is typed again. A pause, a resume, a refresh and a removal of a
 worker source say what becomes of its stored copies (`_copies_sentence`). The `worker-*`
@@ -85,6 +87,12 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "--full",
         action="store_true",
         help="List every document, not only those changed since the last sync",
+    )
+    p_sync.add_argument(
+        "--accept-absent",
+        action="store_true",
+        help="Run a full turn that may retire every document the source no longer lists. "
+        "Use after `loom knowledge source list` shows a held retirement you have checked.",
     )
     p_sync.set_defaults(func=_cmd_sync_now)
     p_assign = ssub.add_parser(
@@ -618,8 +626,37 @@ def _call(
     return 0
 
 
+def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """One line for each listed source whose last full turn held a retirement: how many
+    of its copies the listing no longer named, and the command that accepts the loss.
+    An answer without the fields, an older server's, names none."""
+    lines = []
+    for source in out.get("sources") or []:
+        sync = source.get("sync") if isinstance(source, dict) else None
+        if not isinstance(sync, dict):
+            continue
+        held = sync.get("absent_held")
+        if type(held) is not int or held <= 0:
+            continue
+        name = str(source.get("name") or "")
+        accept = (
+            f"loom knowledge source sync-now --namespace {shlex.quote(args.namespace)} "
+            f"--name {shlex.quote(name)} --accept-absent"
+        )
+        lines.append(
+            f"HELD {name}: {held} of {sync.get('copies', 0)} documents are no longer listed "
+            f"and were not retired. Check the source, then accept the loss: {accept}"
+        )
+    return lines
+
+
 def _cmd_list(args: argparse.Namespace) -> int:
-    return _call(args, "knowledge.source.list", {})
+    def show(out: dict[str, Any]) -> None:
+        print(json.dumps(out, indent=2, sort_keys=True))
+        for line in _held_lines(args, out):
+            print(line, file=sys.stderr)
+
+    return _call(args, "knowledge.source.list", {}, show=show)
 
 
 def _cmd_add(args: argparse.Namespace) -> int:
@@ -719,10 +756,21 @@ def _show_sync_request(out: dict[str, Any]) -> None:
     print(f"starts: {starts}")
     if sentence := _copies_sentence(out):
         print(sentence)
+    if "accept_absent" in (out.get("ignored_args") or []):
+        # A server that does not read the field holds no retirement either.
+        print(
+            "The server that answered holds no retirement: --accept-absent was not read, "
+            "and the request is a full sync.",
+            file=sys.stderr,
+        )
 
 
 def _cmd_sync_now(args: argparse.Namespace) -> int:
     body = {"name": args.name, "full": args.full}
+    if args.accept_absent:
+        # Sent as a full request too: a server that does not read the field lists
+        # every document all the same.
+        body |= {"full": True, "accept_absent": True}
     return _call(
         args, "knowledge.source.sync_now", body, show=_show_sync_request, refused=_control_refusal
     )

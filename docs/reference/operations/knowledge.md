@@ -1317,6 +1317,7 @@ Record a request to sync one document source in its sync state.
 | `namespace` | `str` | required | The namespace the source's documents live in. |
 | `name` | `str` | required | The source name. |
 | `full` | `bool` | `False` | Ask for a pass that lists every document, not only those changed since the last pass. |
+| `accept_absent` | `bool` | `False` | Ask for a full turn that may retire every copy the source's listing no longer names, whatever share of the source they are: the one turn that starts with this request. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1406,6 +1407,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `next_due_s` | `int` | After `done`: seconds until the source's next turn is due; 0 otherwise. |
 | `source_id` | `str` | The registration's id. |
 | `retired` | `int` | Copies this commit retired: the accepted observations the source held a copy of, and with `access_revoked` the copies retired before the answer. |
+| `absent_held` | `int` | The turn's absent total while its `absent` observations are held, over the share of the source's copies one turn may retire: none of them was retired, and the turn sends no further one. 0 when none is held. |
 
 ## `knowledge.source.worker.put`
 

@@ -368,6 +368,46 @@ def test_sync_now_prints_the_start(
     assert _run(SYNC_NOW) == 0 and sent[-1]["full"] is False
 
 
+def test_sync_now_accept_absent_sends_a_full_acceptance(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--accept-absent` sends no acceptance or one that is not a full
+    request, when a call without the flag sends the field, or when a server that did
+    not read the field is not named."""
+    sent = _answers(monkeypatch, 200, {"name": "decks", "enabled": True})
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    assert (sent[-1]["full"], sent[-1]["accept_absent"]) == (True, True)
+    assert capsys.readouterr().err == ""
+    assert _run(SYNC_NOW) == 0 and "accept_absent" not in sent[-1]
+    ignored = {"name": "decks", "enabled": True, "ignored_args": ["accept_absent"]}
+    _answers(monkeypatch, 200, ignored)
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    assert capsys.readouterr().err.strip() == (
+        "The server that answered holds no retirement: --accept-absent was not read, and "
+        "the request is a full sync."
+    )
+
+
+def test_list_names_each_held_retirement_on_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a source whose turn held a retirement is not named with its two
+    counts and the command that accepts it, when a source that holds none or an answer
+    without the fields is named, or when stdout is no longer the op's answer."""
+    held = {"name": "wiki notes", "sync": {"status": "ok", "absent_held": 500, "copies": 1000}}
+    fine = {"name": "decks", "sync": {"status": "ok", "absent_held": 0, "copies": 0}}
+    answer = {"sources": [held, fine, {"name": "older", "sync": {"status": "ok"}}]}
+    _answers(monkeypatch, 200, answer)
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    assert printed.err.splitlines() == [
+        "HELD wiki notes: 500 of 1000 documents are no longer listed and were not retired. "
+        "Check the source, then accept the loss: loom knowledge source sync-now "
+        "--namespace 'team docs' --name 'wiki notes' --accept-absent"
+    ]
+
+
 def test_sync_now_against_a_server_without_the_field_prints_the_next_pass(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -476,6 +476,40 @@ the reason `reported`, before the checkpoint is written: a checkpoint never move
 removal that was not applied. The answer's `retired` is the number of copies retired,
 and the source's `sync.removed` is the total its turn's commits retired.
 
+**A retirement over the share is held.** A listing that comes back short for a reason
+the reader cannot see, such as a filter changed at the host or an account that lost a
+folder, would retire every copy it no longer names. So a turn retires at most a share of
+its source by `absent`: `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` (default 0.10) of the
+copies the source holds, counted once per turn by the statement that counts a source's
+copies, at the turn's first commit that carries an `absent` observation, and kept in the
+turn's state for its later commits. Once its listing is complete the engine declares the
+whole number the listing no longer names as `counts.absent`, from the commit that
+carries the first of them on.
+The total the rule compares is the larger of that number and the `absent` observations
+the turn's commits have carried, so an engine that declares nothing is still bounded:
+its commits are applied until the observations pass the share, and no further. When the
+total is above the share, rounded down, and the source holds at least 20 copies, the
+commit's `absent` observations are not applied. Nothing is refused: the commit is
+recorded, its `gone` and `denied` observations are applied and are not counted, the turn
+ends `ok` and renews `verified_at`, and the answer carries the total as `absent_held`.
+An engine that reads `absent_held` above zero sends no further `absent` observation in
+that turn. The state row keeps `absent_held` and `copies`, which `knowledge.source.list`
+shows in `sync` beside `last_full_at`. Each commit that carries an `absent` observation
+writes both again, and the last commit of a full, complete turn that carried none sets
+them to zero, so a listing that recovers clears the hold.
+
+`knowledge.source.sync_now` with `accept_absent` accepts the loss. It is taken from the
+callers that may remove the source, the subject that assigned it and a platform admin
+(`SOURCE_MANAGED_BY_REGISTRANT` for anyone else), always writes a request of its own in
+place of one that waits, and asks for a full turn. The acceptance is stored as the stamp
+of its request and is read only while that request is the one stored, so it belongs to
+the one turn that starts with the request and is cleared with it when that turn's
+listing completes or the turn fails. A turn that was claimed before the request does not
+own it and is held as before; one that was full only by the request the acceptance
+replaced is no longer full, so its commit that carries `absent` is refused as any such
+commit of a turn that is not full, and the accepted turn runs next. A source that is not
+assigned to a worker subject holds no retirement, and takes `accept_absent` as `full`.
+
 **Revoked access.** Under the namespace's source lease, a last commit with
 `error: access_revoked` queues a retirement entry with `reason` `revoked` and writes the
 status `revoked`. Outside that lease, so that no other write of the namespace's sources
@@ -2742,6 +2776,17 @@ statements and census keys against these, and its tests pin each one:
   uploads. A sync worker of a build that does not read the list stores a listed
   document of a source it reads itself; `knowledge.source.exclude` with that address in
   `add` retires the copy.
+- **A held retirement.** The share rule adds keys to a state row both builds write and
+  fields both builds accept, so it needs no migration. A commit answered by a build
+  without the rule retires what it names, as that build does; it ignores `counts.absent`
+  and answers no `absent_held`, which the worker reads as nothing held. That build
+  names `accept_absent` in `ignored_args` and records a full request, which the command
+  line reports; an acceptance it leaves in the state row is never read, since the
+  acceptance is read only as the stamp of the request that wrote it. A worker without
+  `counts.absent` is held once its observations pass the share, so it retires at most
+  the share in a turn. The observations a turn has carried are counted under the turn's
+  id, so a commit of the same turn answered by a build without the rule leaves no count
+  for the next turn.
 
 Each implementing pull request adds its rule to [rolling upgrades](rolling-upgrades.md),
 and pins this section's N-1 behaviour with a test that runs today's `check`, `rotate`,
@@ -2771,6 +2816,7 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64      | a namespace's connected and worker sources                                                                   |
 | `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false   | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                  |
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40      | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound   |
+| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10    | the share of an assigned source's copies one full turn may retire as `absent`; above it none is retired      |
 | `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset   | the shared-folder store's OAuth client; unset, those connections are off                                     |
 | `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset   | the page store's public integration                                                                          |
 | `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset   | the project tracker's OAuth application                                                                      |
@@ -3151,6 +3197,20 @@ Each implementing pull request lists its own; these pin the model:
   uploaded or counted and takes none of the turn's uploads; it is never reported `gone`
   or `absent`; a claim answered without the field skips nothing; a second turn reads
   its own claim's list.
+- Unit: `tests/unit/test_absent_share_guard.py`: a source of 1,000 copies whose listing
+  loses 500 retires none and stays `ok`, with its uploads and its `gone` observations
+  applied; a loss at the share is retired and one above it is held; a source of 19
+  copies is not held; an engine that declares no total retires at most the share; an
+  acceptance replaces a waiting request, asks for a full turn, is refused to anyone but
+  the subject that assigned the source and a platform admin, and holds for one turn,
+  whether that turn completes or fails; a listing that recovers clears the held count;
+  the setting at 1 holds nothing.
+- Integration: `tests/integration/test_service_worker_turn.py`: a source of 100 pages
+  whose listing loses 50 keeps its 100 copies through two full turns, stores an edited
+  page meanwhile, and retires the 50 in the turn after its registrant accepts.
+- Worker: `source_worker/tests/test_sync_engine.py`: the commits that report absent
+  documents declare the whole number the listing no longer names, and a turn told its
+  retirement is held sends no further `absent` observation.
 
 ## Related
 
