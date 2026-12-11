@@ -38,6 +38,12 @@ Then it writes from each build and reads from the other, and checks:
   without the reference and refuses more evidence on it with a 422, and a base build
   that knows the kind serves the reference (skipped where the base build has no report
   table);
+- a review of a document stored without `target_revision`, as a build that does not
+  know the column writes it, reads on N as a review that stored no revision once the
+  text is stored again under the same hash: `last_review.target_revision` is null and
+  `rewritten_since_review` is false; a base build that does not know the column serves
+  the item with neither field, and one that knows it answers as N does (skipped where
+  N-1 has no stewardship ops);
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -503,6 +509,7 @@ class Scenario:
         self.memory_amend_across()
         self.schema_checks_wait_for_the_fleet()
         self.check_evidence_across()
+        self.review_without_revision_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
@@ -1066,6 +1073,89 @@ class Scenario:
         )
         self.check(served("N") == [cited, *more["evidence"]], "N serves the reference and the run")
 
+    def review_without_revision_across(self) -> None:
+        """A document under stewardship whose `review` row holds no `target_revision`,
+        as a build that does not know the column writes it. The row is inserted here: a
+        review is recorded by a person, and the gate's token is a service account's.
+        The text is then stored again with other spacing, which keeps the content hash
+        and numbers a later revision. N reads the review as one that stored no
+        revision: `last_review.target_revision` is null and `rewritten_since_review` is
+        false, where a revision read as 0 would set the flag. A base build that does
+        not know the column serves the item with neither field; one that knows it
+        answers as N does. Skipped where N-1 has no stewardship ops."""
+        scope = {"org": self.org, "namespace": "mixed-stewardship"}
+        token = mint(self.org, scope["namespace"])
+        uri = "handbook/tide-tables.md"
+        target = {**scope, "target_kind": "document", "target_key": uri}
+        text = "The tide tables are printed each spring.\nThey list every harbour."
+        respaced = text.replace("\n", "\n\n").replace(" are ", "  are ")
+        stored = {"org": self.org, "ns": scope["namespace"], "uri": uri}
+        live = (
+            " FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND source_uri = {uri:String} AND superseded_at IS NULL"
+        )
+
+        def served(build: str) -> tuple[dict[str, Any], dict[str, Any]]:
+            """The build's item of the document and the item's last review."""
+            item = dict(self.call(build, "stewardship.get", target, token).get("item") or {})
+            return item, dict(item.get("last_review") or {})
+
+        try:
+            self.call("N-1", "knowledge.add", {**scope, "source_uri": uri, "content": text}, token)
+            try:
+                self.call("N-1", "stewardship.assign", {**target, "review_every_days": 90}, token)
+            except AssertionError as refusal:
+                if not _no_such_op(refusal, "stewardship.assign"):
+                    raise
+                print("  skip  stewardship.get: N-1 has no stewardship ops")
+                return
+            # The columns a build without `target_revision` names, on the live head.
+            sql(
+                self.ch_port,
+                "INSERT INTO loom.stewardship_events (org, namespace, target_kind, target_key,"
+                " agent, at, event, result, sha256, target_version, actor)"
+                " SELECT org, namespace, 'document', source_uri, '-', now64(3), 'review',"
+                " 'confirmed', content_sha256, version, 'human:gate@example.com'" + live,
+                stored,
+            )
+            reviewed = int(sql(self.ch_port, "SELECT revision" + live, stored))
+            self.call(
+                "N-1", "knowledge.upsert", {**scope, "source_uri": uri, "content": respaced}, token
+            )
+            rewritten = int(sql(self.ch_port, "SELECT revision" + live, stored))
+            item, review = served("N")
+            self.check(
+                rewritten > reviewed
+                and item.get("state") == "current"
+                and review.get("result") == "confirmed",
+                "the text stored again holds a later revision under the reviewed hash",
+            )
+            self.check(
+                review.get("target_revision") is None
+                and item.get("rewritten_since_review") is False,
+                "N reads a review stored without a revision as no revision and no flag",
+            )
+            old, old_review = served("N-1")
+            migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+            if any(migrations.glob("*_stewardship_target_revision.sql")):
+                print("  skip  stewardship.get: N-1 knows the revision a review read")
+                self.check(
+                    old.get("state") == "current"
+                    and old_review.get("target_revision") is None
+                    and old.get("rewritten_since_review") is False,
+                    "N-1 answers a review stored without a revision as N does",
+                )
+                return
+            self.check(
+                old.get("state") == "current"
+                and "rewritten_since_review" not in old
+                and "target_revision" not in old_review,
+                "N-1 serves the item without the flag and the review without a revision",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build answers a review stored without a revision")
+
     def live_selection_across(self) -> None:
         """A `knowledge.search` naming one absent source: a build that knows the field
         answers a `live` section with its one outcome, a build that does not names the
@@ -1307,8 +1397,10 @@ class Scenario:
         """N-1 writes a row naming two entities, then makes it `high` naming one of
         them, which deletes the pair's row link with a lightweight `DELETE`. The link
         is in the `by_fact` projection N's migration added after the first write and
-        in none of its parts after the second. Both run beside the response and
-        fail open there, so the gate reads the projection and not the reply."""
+        in none of its parts after the second. The read names the link's row-key
+        columns, which a build that inserts without them leaves empty and the
+        projection still serves. Both run beside the response and fail open there, so
+        the gate reads the projection and not the reply."""
         body = {**self.ident, "memory_key": "links/by-fact", "value": "Ana pilots in Porto"}
         for write, held, what in (
             ({"entities": ["Ana", "Porto"]}, 1, "insert of a row link enters"),
@@ -1332,8 +1424,19 @@ class Scenario:
             held = sql(
                 self.ch_port,
                 "SELECT count() FROM mergeTreeProjection(loom, entity_edge_rows, by_fact) "
-                "WHERE org = {org:String} AND (entity_a, entity_b) = ({a:String}, {b:String})",
-                {"org": self.org, "a": pair[0], "b": pair[1]},
+                "WHERE org = {org:String} AND (entity_a, entity_b) = ({a:String}, {b:String}) "
+                # No key from a build that names its columns without the three, its
+                # row's from one that writes it.
+                "AND (agent, session_id, memory_key) IN "
+                "(('', '', ''), ({agent:String}, {session:String}, {key:String}))",
+                {
+                    "org": self.org,
+                    "a": pair[0],
+                    "b": pair[1],
+                    "agent": str(self.ident.get("agent") or ""),
+                    "session": str(self.ident.get("session_id") or "-"),
+                    "key": "links/by-fact",
+                },
             )
             if held == str(want) or time.monotonic() > deadline:
                 return held == str(want)

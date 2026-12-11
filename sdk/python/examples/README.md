@@ -65,7 +65,10 @@ an administrator accepts by its hash, to a fresh run that is served it. Three to
 disposable org and one command; the script exits 0 when every check passes and writes a result
 document that lists every check and each stage's request ids. The reporter,
 the curator, the reviewer and the grader are scripted, and no call is answered by a
-model. The [workflow guide](../../../docs/guides/knowledge-factory-workflow.md) has the
+model. `run --transport mcp` also repeats the fresh run over MCP, by operation name with
+the reporter's token: `knowledge_factory_mcp.py` holds that stage, which checks that
+both transports were served one revision and that the report filed again is the first
+one. The [workflow guide](../../../docs/guides/knowledge-factory-workflow.md) has the
 commands, what a pass proves, what the run does not exercise and the cleanup.
 
 The folder `knowledge_factory_fixture/two-source/` holds a two-source reporting case, a
@@ -76,6 +79,18 @@ the two collections of its audience and a second from all three, and checks each
 receipts; `cleanup` deletes the collections. The
 [cases page](../../../docs/guides/knowledge-factory-cases.md) has the commands and what
 the result holds.
+
+The folder `knowledge_factory_fixture/dispute/` holds a `case.json` with two definitions
+of one name that say different things, which `knowledge_factory_dispute.py` loads and
+checks. `run --case dispute` reads the name as a suspected dispute of both definitions,
+has an administrator record that both apply, and edits one of them: the name reads
+`suspected`, `allowed` and `suspected` again, and a run is served the same revision of
+the published definition before and after the allow.
+
+`run --stage NAME` adds an opt-in stage after the stages of the default loop, each in a
+module of its own. `run --stage stewardship` runs `knowledge_factory_stage_stewardship.py`:
+the corrected definition gets a steward and a dated review that names the hash of the
+text that was read.
 
 ## software_factory_memory.py
 

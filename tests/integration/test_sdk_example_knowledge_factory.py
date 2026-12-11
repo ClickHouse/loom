@@ -32,6 +32,8 @@ TEAM, OWN = "kf-team", "kf-reporter"
 ANOTHER_FORM = "Which accounts are active?"
 # The opens sent at once, and the tries each takes before it gives up.
 OPENS = 20
+# The tries an accept sent beside another takes before it gives up.
+ACCEPT_TRIES = 20
 
 
 def token(org: str, subject: str, namespaces: list[str], role: str, **claims: Any) -> str:
@@ -90,7 +92,7 @@ class Setup:
     async def run(self, example: ModuleType) -> Setup:
         names = ["--org", self.org, "--team-namespace", self.team]
         names += ["--reporter-namespace", self.own]
-        chosen = ["--case", self.case, *self.options] if self.case else []
+        chosen = [*(["--case", self.case] if self.case else []), *self.options]
         self.code = await example.main(["run", *self.flags(*SUBJECTS), *names, *chosen])
         self.result = read(self.path)
         return self
@@ -176,7 +178,10 @@ async def test_the_example_passes_against_a_live_server(
     result = first.result
     assert first.code == 0, [check for check in result["checks"] if not check["passed"]]
     assert comparable(result) == expected["result"]
-    assert result["qualified"] is False
+    # Every gating coverage entry is exercised in a run that passed.
+    assert result["qualified"] is True
+    gating = [entry for entry in result["coverage"].values() if entry["gates_qualified"]]
+    assert gating and all(entry["exercised"] for entry in gating)
     assert result["runs"]["run_2"]["report"] == expected["reports"]["week-2"]
     passed = first.checks()
     # Only an admin accepts a plan or decides a proposal, and the refusals changed nothing.
@@ -202,8 +207,20 @@ async def test_the_example_passes_against_a_live_server(
     assert passed["reopened_pass_is_the_same_correction_and_plan"]
     assert passed["second_submit_returns_the_same_report"]
     assert passed["resolve_before_publication_refused"]
-    # The rejected plan and the next attempt are two corrections.
-    assert len(set(result["ids"]["correction_ids"])) == 2
+    # An approval does not outlive the evidence it named: the accept after the source
+    # edit was refused, its plan reads stale, and the next attempt cites the new revision.
+    assert passed["source_document_edited"] and passed["accept_after_the_source_edit_refused"]
+    assert passed["plan_reads_stale_and_the_definition_is_unchanged"]
+    assert passed["next_attempt_cites_the_new_source_revision"]
+    assert passed["published_plan_cites_the_updated_source"]
+    assert result["stages"][5]["stale_reason"] == "superseded"
+    # The second accept of the applied plan published nothing and was refused.
+    assert passed["second_accept_publishes_nothing"] and passed["audit_log_holds_one_publication"]
+    assert result["stages"][6]["second_accept"]["state"] == "refused"
+    # The rejected plan, the stale plan and the applied one are three corrections.
+    states = [attempt["plan_state"] for attempt in result["stages"][5]["corrections"]]
+    assert states == ["rejected", "stale", "awaiting_review"]
+    assert len(set(result["ids"]["correction_ids"])) == 3
     # One request id per call the stages sent.
     for entry in result["stages"]:
         if entry["status"] == "passed":
@@ -256,6 +273,24 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     listed = (await first.call("curator", "knowledge.corrections.list"))["items"]
     assert sorted(item["correction_id"] for item in listed) == sorted(ids)
     assert ids[-1] == review["correction_id"]
+    # The attempt the source edit made stale, as the reviewer reads it: the plan cites
+    # the revision before the edit, and its item's outcome carries the reason.
+    assert document["revision"] == 2
+    stale = (await first.call("reviewer", "knowledge.corrections.get", correction_id=ids[1]))[
+        "correction"
+    ]
+    assert (stale["plan_state"], stale["actions"]) == ("stale", [])
+    [cited] = stale["plan"][0]["citations"]
+    assert (cited["key"], cited["version"]) == (example.SOURCE_URI, 1)
+    assert (cited["verdict"], cited["reason"]) == ("unchecked", "superseded")
+    [outcome] = stale["outcomes"]
+    assert (outcome["item"], outcome["state"], outcome["reason"]) == (
+        "definition",
+        "stale",
+        "superseded",
+    )
+    rejected = await first.call("curator", "knowledge.corrections.get", correction_id=ids[0])
+    assert rejected["correction"]["plan_state"] == "rejected"
 
     row = await first.call("reviewer", "memory.get", **definition)
     published = links["published_revision"]["ref"]
@@ -457,11 +492,75 @@ async def test_history_holds_one_content_hash_per_published_plan(
     )
     stages = {entry["stage"]: entry for entry in first.result["stages"]}
     # The investigation read the first definition and wrote none: neither the rejected
-    # plan's text nor a plan that awaited review is a revision of the row.
+    # plan's text, the plan the source edit made stale nor the second accept of the
+    # applied plan is a revision of the row.
     assert stages["investigation"]["revision"]["sha256"] == stages["setup"]["revision"]["sha256"]
-    written = {stages[name]["revision"]["sha256"] for name in ("setup", "publication")}
-    assert len(written) == 2
-    assert {entry["content_sha256"] for entry in history["rows"]} == written
+    written = [stages[name]["revision"]["sha256"] for name in ("setup", "publication")]
+    assert len(set(written)) == 2
+    assert sorted(entry["content_sha256"] for entry in history["rows"]) == sorted(written)
+
+
+async def test_two_accepts_sent_at_once_publish_one_revision(
+    example: ModuleType,
+    control_plane_url: str,
+    first: Setup,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two clients of the reviewer accept the plan that awaits review at once, in an org
+    of their own. An accept that meets the other in flight is answered 503, and one past
+    the namespace's write burst 429: each names its wait and is sent again after it. One
+    accept publishes; the other is answered the same row or the applied plan's state."""
+
+    async def stopped(self: Any) -> None:
+        raise example.Stop("failed", "stopped by the test")
+
+    monkeypatch.setattr(example.Factory, "publication", stopped)
+    held = await Setup(control_plane_url, tmp_path / "accepts.json").run(example)
+    review, publication = held.result["stages"][5:7]
+    assert held.code == 1 and publication["detail"] == "stopped by the test"
+    waiting = review["corrections"][-1]
+    assert (review["status"], waiting["plan_state"]) == ("passed", "awaiting_review")
+    accept = {"correction_id": waiting["correction_id"], "approved_sha256": waiting["plan_sha256"]}
+
+    async def accepted() -> httpx.Response:
+        for _ in range(ACCEPT_TRIES):
+            got = await held.send("reviewer", "knowledge.corrections.apply", **accept)
+            if got.status_code not in (429, 503):
+                return got
+            await asyncio.sleep(got.json()["detail"]["retry_after_s"])
+        raise AssertionError("an accept was asked to wait at every try")
+
+    answers = await asyncio.gather(accepted(), accepted())
+    named = []
+    for got in answers:
+        body = got.json() if got.status_code == 200 else got.json()["detail"]
+        if got.status_code != 200:
+            # The accept that came second, once the plan is applied.
+            assert got.status_code == 409, got.text
+            assert (body["code"], body["plan_state"]) == ("PRECONDITION_FAILED", "applied")
+        names = ("state", "version_text", "content_sha256", "promotion_event")
+        named.append([tuple(outcome[name] for name in names) for outcome in body["outcomes"]])
+    assert 200 in [got.status_code for got in answers], [got.text for got in answers]
+    # Both answers name the one row the plan's item published, and it is the row served.
+    assert named[0] == named[1] and len(named[0]) == 1
+    _, version, sha256, event = named[0][0]
+    definition = {"agent": "-", "memory_key": example.DEFINITION_KEY}
+    row = await held.call("reviewer", "memory.get", **definition)
+    assert (row["version_text"], row["content_sha256"]) == (version, sha256)
+    lineage = await held.call("reviewer", "memory.lineage", **definition, scope="shared")
+    assert lineage["promotion_event"] == event
+
+    async def history(setup: Setup) -> list[str]:
+        got = await setup.call("reviewer", "memory.history", **definition)
+        return sorted(entry["content_sha256"] for entry in got["rows"])
+
+    async def listed() -> bool:
+        return sha256 in await history(held)
+
+    await eventually(listed, description="the published revision in the definition's history")
+    # A history row per content hash, as many as after a run that accepted once.
+    assert await history(held) == await history(first)
 
 
 async def test_twenty_opens_of_one_pass_at_once_are_one_correction(

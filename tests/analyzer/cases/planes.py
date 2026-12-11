@@ -1709,10 +1709,75 @@ async def _facts_source_status(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _facts_pair_support(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A hop of `facts.traverse` and a frontier of `facts.path` over co-occurrence pairs
+    in a namespace the relink pass has gone past: each pair is tested against the rows
+    its links name by their sort key, now and at a past time, under each ranking of a
+    hop."""
+    from server.memory.store.fact_graph import (
+        _edge_set_sql,
+        _path_frontier_sql,
+        _traverse_hop_sql,
+    )
+
+    now = "AND (valid_to IS NULL OR valid_to >= now())"
+    then = (
+        "AND (valid_from IS NULL OR valid_from <= {as_of:DateTime})"
+        " AND (valid_to IS NULL OR valid_to >= {as_of:DateTime})"
+    )
+    params = {"org": ORG, "ns": NS, "top_k_per_hop": 5, "min_co": 1, "frontier": ["alice"]}
+    for validity, past in ((now, False), (then, True)):
+        at = {**params, "as_of": _dt.datetime(2026, 1, 1)} if past else params
+        for rank_by in ("co_occur", "specificity"):
+            hop = _traverse_hop_sql(
+                typed=False,
+                relation_predicate="",
+                validity_predicate=validity,
+                rank_by=rank_by,
+                supported=True,
+                past=past,
+            )
+            await ch.query_all(hop, params={**at, "visited": ["alice"]})
+        edges = _edge_set_sql(
+            typed=False, relation_predicate="", validity_predicate=validity, open_ended=past
+        )
+        frontier = _path_frontier_sql(edges, supported=True, past=past)
+        await ch.query_all(frontier, params=at)
+
+
+async def _live_triple_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The row links of a triple joined to the live rows they name, each with the
+    sort key a link carried to the row's current value is written with."""
+    from server.memory.app import graph_holders
+
+    await graph_holders.live_holders(ORG, NS, [("alice", "know", "bob")], ch=ch, rows=[_UUID])
+
+
+async def _restored_pair_link_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The rows a drop of pair links reads after its DELETE, with the sort key the
+    links it writes back name each row by."""
+    from server.memory.app import edge_links
+
+    scope = types.SimpleNamespace(org=ORG, namespace=NS)
+    await edge_links._restore_kept_links(
+        scope, [(_UUID, "0" * 64, "alice", "bob")], set(), [], ch=ch
+    )
+
+
+async def _rows_along_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The rows a follow reads along a chain of retirements, with the sort key a
+    successor's link names its winner by."""
+    from server.memory.app import triple_follow
+
+    scope = types.SimpleNamespace(org=ORG, namespace=NS)
+    await triple_follow._rows_along_chains(scope, [_UUID], ch=ch)
+
+
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of `server.memory.store.curator`. The status read of the harmed ids,
     the stale code links and the citation read are statements of other modules."""
     from server.memory.store import curator as store
+    from server.memory.store import worklist
 
     await store.proposal_queue(ORG, NS, ch=ch)
     await store.proposals_filed(ORG, NS, ch=ch)
@@ -1728,6 +1793,8 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.shown_chars(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
     await store.citing_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
     await store.cited_evidence(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
+    # The worklist's ranking with the facts whose cited document changed among its kinds.
+    await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, evidence_ids=[pin], ch=ch)
     await store.served_days(ORG, NS, window_days=7, min_days=3, limit=20, ch=ch)
     await store.served_days_of(ORG, NS, [pin], window_days=7, ch=ch)
     await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
@@ -1747,12 +1814,25 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A namespace's open reports: the count by kind, then the targets they are about;
-    then what the reports on one of the namespace's own items state."""
+    then what the reports on one of the namespace's own items state; then the open
+    requests on a dispute's claims, for a maintainer and for one reporter."""
     from server.knowledge.store import reports as store
 
     await store.open_counts(ORG, NS, ch=ch)
     await store.open_on_targets(ORG, NS, 20, ch=ch)
     await store.item_report_refs(ORG, NS, "memory", "k1", limit=501, ch=ch)
+    claims = [("k1", "a" * 64), ("k2", "b" * 64)]
+    await store.open_on_memory_claims(ORG, NS, claims, reporter=None, per_claim=21, ch=ch)
+    await store.open_on_memory_claims(ORG, NS, claims, reporter="alice", per_claim=21, ch=ch)
+
+
+async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The worklist's corrections that stopped or whose plan waits: the namespace's, as
+    an admin lists them, then one opener's."""
+    from server.knowledge.store import corrections as store
+
+    await store.waiting_corrections(ORG, NS, opened_by=None, limit=20, ch=ch)
+    await store.waiting_corrections(ORG, NS, opened_by="human:alice", limit=20, ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1876,6 +1956,9 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gaps.gap_heads(ORG, NS, ["gap"])
     await learnings.pending_curator_drafts(ORG, NS, limit=20, ch=ch)
     await learnings.pending_curator_drafts(ORG, NS, limit=20, candidate_ids=[_UUID], ch=ch)
+    # The worklist's drafts that wait: their count, then the oldest of them without text.
+    await learnings.open_curator_drafts(ORG, NS, limit=20, ch=ch)
+    await learnings.open_curator_draft_rows(ORG, NS, limit=20, ch=ch)
     await query_history.find(ORG, NS, "metrics", ch=ch)
     await query_history.list_sources(ORG, NS, 10, ch=ch)
     await query_history.active_after(_UUID, 10, refused=["held"], ch=ch)
@@ -2136,9 +2219,13 @@ async def _suite_results(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await suites.heads_with_ids(ORG, NS, ch=ch)
     await suites.heads_with_ids(ORG, NS, "billing", ch=ch)
-    await suite_results.sets_for(ORG, NS, "billing/refunds", "billing", "a" * 64, 2, ch=ch)
+    await suite_results.sets_for(
+        ORG, NS, "billing/refunds", "billing", "a" * 64, 2, target_kind="memory", ch=ch
+    )
     await suites.selections(ORG, NS, ch=ch)
-    await suite_results.newest_counts(ORG, NS, ["billing/refunds", "billing/plans/pro"], ch=ch)
+    await suite_results.newest_counts(
+        ORG, NS, ["billing/refunds", "billing/plans/pro"], target_kind="memory", ch=ch
+    )
 
 
 async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2315,6 +2402,31 @@ def cases() -> list[Case]:
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
     out.append(
+        Case("facts_pair_support", "server.memory.store.fact_graph", _facts_pair_support, {})
+    )
+    out.extend(
+        [
+            Case(
+                "live_triple_holders",
+                "server.memory.app.graph_holders",
+                _live_triple_holders,
+                {},
+            ),
+            Case(
+                "restored_pair_link_rows",
+                "server.memory.app.edge_links",
+                _restored_pair_link_rows,
+                {},
+            ),
+            Case(
+                "rows_along_retirements",
+                "server.memory.app.triple_follow",
+                _rows_along_retirements,
+                {},
+            ),
+        ]
+    )
+    out.append(
         Case(
             "report_counts",
             "server.knowledge.store.reports",
@@ -2322,6 +2434,14 @@ def cases() -> list[Case]:
             {},
             # The count is an aggregate that unpacks exactly one row.
             rows=lambda sql, params: [{}],
+        )
+    )
+    out.append(
+        Case(
+            "waiting_corrections",
+            "server.knowledge.store.corrections",
+            _waiting_corrections,
+            {},
         )
     )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))

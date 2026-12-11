@@ -2,12 +2,14 @@
 different things are listed with both texts, a viewer reads them and another namespace
 reads none, the read changes no row, the names the locate reads in SQL are the names
 the rule reads from a head, and declaring the team a definition applies to is an edit of
-it that turns the dispute into alternatives once both sides declare one."""
+it that turns the dispute into alternatives once both sides declare one. Each claim
+carries its writer, its source and the open correction requests the caller may read."""
 
 from __future__ import annotations
 
 import sys
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -292,6 +294,86 @@ async def test_declaring_a_scope_lapses_the_governed_copy_as_changed(
 
 
 @pytest.mark.asyncio
+async def test_a_period_declared_on_both_sides_turns_a_dispute_into_alternatives(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A period and a reason are written like a team is, with `memory.set` under the
+    claim's hash. A period on one side leaves the dispute suspected, periods on both
+    sides that share no day make it alternatives, each claim serves the dates and the
+    reason as written, and a scope the read does not accept is stored and reported."""
+    from loom import Agent
+
+    org, ns = _space("dispute-period")
+    tok = mint_test_token(org=org, namespaces=["*"], roles=["admin", "writer"], subject="lead")
+    key, other = "definition/active-user", "definition/active-user-2025"
+    async with Agent(
+        org=org, namespace=ns, agent="analyst", base_url=control_plane_url, api_key=tok
+    ) as a:
+        read = a.client.memory.definitions_disputes
+
+        async def claims() -> tuple[str, dict[str, Any], dict[str, Any]]:
+            (dispute,) = (await read())["disputes"]
+            first, second = dispute["claims"]
+            assert (first["memory_key"], second["memory_key"]) == (key, other)
+            return dispute["state"], first, second
+
+        await _define(a, key, THIRTY)
+        await _define(a, other, NINETY)
+        state, first, second = await claims()
+        assert state == "suspected"
+        assert [(c["applies_to"], c["applies_to_invalid"]) for c in (first, second)] == [
+            ({}, False),
+            ({}, False),
+        ]
+
+        # One side declares the period it held in, with the reason.
+        ended = {"effective_to": "2024-12-31", "note": " Replaced by the 90-day window. "}
+        await _define(
+            a, key, {**THIRTY, "applies_to": ended}, if_match_sha256=first["content_sha256"]
+        )
+        stored = await a.memory.get(key, agent_id="-")
+        assert stored["value"]["applies_to"] == ended, "the value is stored as written"
+        state, one_sided, _ = await claims()
+        assert state == "suspected"
+        assert one_sided["applies_to"] == {
+            "effective_to": "2024-12-31",
+            "note": "Replaced by the 90-day window.",
+        }
+        assert one_sided["version"] > first["version"]
+
+        # The other side starts on the same day: the day is in both periods.
+        same_day = {**NINETY, "applies_to": {"effective_from": "2024-12-31"}}
+        await _define(a, other, same_day, if_match_sha256=second["content_sha256"])
+        state, _, overlapping = await claims()
+        assert state == "suspected"
+        assert overlapping["version"] > second["version"]
+
+        # It starts the day after: the periods share no day.
+        since = {"effective_from": "2025-01-01", "effective_to": ""}
+        next_day = {**NINETY, "applies_to": since}
+        await _define(a, other, next_day, if_match_sha256=overlapping["content_sha256"])
+        state, first, second = await claims()
+        assert state == "alternatives"
+        assert [(c["applies_to"], c["applies_to_invalid"]) for c in (first, second)] == [
+            ({"effective_to": "2024-12-31", "note": "Replaced by the 90-day window."}, False),
+            ({"effective_from": "2025-01-01"}, False),
+        ]
+        assert first["version"] == one_sided["version"]
+        assert second["version"] > overlapping["version"]
+
+        # A period that ends before it starts is stored, declares nothing, and the read
+        # says so.
+        backwards = {"effective_from": "2025-06-01", "effective_to": "2025-01-01"}
+        no_period = {**NINETY, "applies_to": backwards}
+        await _define(a, other, no_period, if_match_sha256=second["content_sha256"])
+        assert (await a.memory.get(other, agent_id="-"))["value"] == no_period
+        state, first, second = await claims()
+        assert state == "suspected"
+        assert (second["applies_to"], second["applies_to_invalid"]) == ({}, True)
+        assert first["applies_to_invalid"] is False
+
+
+@pytest.mark.asyncio
 async def test_the_locate_and_the_rule_agree_on_odd_name_values(
     control_plane_url: str, mint_test_token
 ) -> None:
@@ -353,6 +435,8 @@ async def test_the_locate_and_the_rule_agree_on_odd_name_values(
 # ---- a confirmed disagreement (`conflicts.resolve` with `confirm`)
 
 PLAIN_KEY, FINANCE_KEY = "definition/zz-active-user", "definition/active-user-finance"
+# The reads of the dispute a load test times, with and without requests.
+READS = 20
 
 
 class _Calls:
@@ -382,6 +466,21 @@ class _Calls:
         assert r.status_code == 200, r.text
         (dispute,) = r.json()["disputes"]
         return {**dispute, "by_key": {c["memory_key"]: c for c in dispute["claims"]}}
+
+    async def request(self, claim: dict[str, Any], problem: str) -> str:
+        """`knowledge.reports.submit`: a correction request on the claim's text as read."""
+        body = {
+            "agent": "-",
+            "kind": "incorrect",
+            "target_kind": "memory",
+            "target_key": claim["memory_key"],
+            "target_version": str(claim["version"]),
+            "target_sha256": claim["content_sha256"],
+            "problem": problem,
+        }
+        r = await self.post("knowledge.reports.submit", body)
+        assert r.status_code == 200, r.text
+        return str(r.json()["report_id"])
 
     async def confirm(self, first: dict[str, Any], second: dict[str, Any], **more: Any) -> Any:
         """`conflicts.resolve` confirming that the two claims disagree, on the hashes read."""
@@ -602,3 +701,291 @@ async def test_fifty_parallel_confirms_of_one_pair_leave_one_live_row(
             [True],
         )
         assert dispute["exceptions"] == []
+
+
+_REQUEST_ROW = (
+    "org",
+    "namespace",
+    "agent",
+    "user_id",
+    "session_id",
+    "report_id",
+    "version",
+    "kind",
+    "state",
+    "target_kind",
+    "target_key",
+    "target_version",
+    "target_sha256",
+    "problem",
+    "reporter",
+    "created_at",
+    "updated_at",
+)
+
+
+def _stored_requests(
+    ch_client: Any, org: str, ns: str, claims: list[dict[str, Any]], prefix: str
+) -> list[str]:
+    """One open correction request per entry of `claims`, written as a submit stores it:
+    on the namespace-wide row, at the claim's version and hash, each changed a second
+    after the one before. Their ids, in that order."""
+    start = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(hours=1)
+    ids = [f"{prefix}-{n:03d}" for n in range(len(claims))]
+    rows = [
+        [
+            org,
+            ns,
+            "-",
+            "-",
+            "-",
+            report_id,
+            1,
+            "incorrect",
+            "open",
+            "memory",
+            claim["memory_key"],
+            claim["version"],
+            claim["content_sha256"],
+            "The window is wrong.",
+            f"reporter-{n % 7}",
+            start + timedelta(seconds=n),
+            start + timedelta(seconds=n),
+        ]
+        for n, (report_id, claim) in enumerate(zip(ids, claims, strict=True))
+    ]
+    ch_client.insert("loom.knowledge_reports", rows, column_names=_REQUEST_ROW)
+    return ids
+
+
+def _report_reads(ch_client: Any, request_id: str) -> list[tuple[str, int]]:
+    """The statements over the report table that the requests whose id starts with
+    `request_id` ran: how each ended and the rows it returned."""
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    rows = ch_client.query(
+        "SELECT toString(type), result_rows FROM system.query_log"
+        " WHERE event_time > now() - INTERVAL 30 MINUTE AND type != 'QueryStart'"
+        " AND position(log_comment, {rid:String}) > 0"
+        " AND has(tables, 'loom.knowledge_reports')",
+        parameters={"rid": request_id},
+    ).result_rows
+    return [(str(kind), int(returned)) for kind, returned in rows]
+
+
+@pytest.mark.asyncio
+async def test_two_requests_and_a_second_ingest_leave_one_dispute(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """Fails when filing a request or writing a definition again makes a second dispute
+    or renames the first, when a claim's writer or source is not its head's, when a
+    request filed on the text a claim still holds is not listed for an administrator, or
+    when one filed on a text the claim no longer holds is."""
+    import httpx
+
+    org, ns = _space("dispute-requests")
+    tok = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="lead")
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
+        a = _Calls(c, org, ns, tok)
+        await a.define(PLAIN_KEY, THIRTY)
+        await a.define(FINANCE_KEY, NINETY)
+        before = await a.dispute()
+        finance = before["by_key"][FINANCE_KEY]
+        # The writer and the source are the head's, as memory.get serves them.
+        for claim in before["claims"]:
+            got = await a.post("memory.get", {"agent": "-", "memory_key": claim["memory_key"]})
+            assert got.status_code == 200, got.text
+            head = got.json()
+            assert (claim["actor"], claim["source_class"], claim["source_resource_id"]) == (
+                head["actor"],
+                head["source_class"],
+                head.get("source_resource_id") or "",
+            )
+            assert claim["actor"] == "process:lead" and claim["source_class"]
+            assert (claim["reports"], claim["reports_incomplete"]) == ([], False)
+
+        filed = {
+            await a.request(finance, "The finance window is 60 days."),
+            await a.request(finance, "The alias AU is taken by another metric."),
+        }
+        assert len(filed) == 2
+        # The same words about the same text file no second request.
+        assert await a.request(finance, "The finance window is 60 days.") in filed
+
+        # Both definitions written again with the text they hold.
+        await a.define(PLAIN_KEY, THIRTY)
+        await a.define(FINANCE_KEY, NINETY)
+        r = await a.post("memory.definitions.disputes", {})
+        assert r.status_code == 200 and r.json()["reports_unread"] is False, r.text
+        after = await a.dispute()
+        assert (after["names"], after["state"]) == (before["names"], before["state"])
+        assert sorted(after["by_key"]) == sorted(before["by_key"])
+        listed = after["by_key"][FINANCE_KEY]["reports"]
+        assert {q["report_id"] for q in listed} == filed
+        for request in listed:
+            assert sorted(request) == ["kind", "report_id", "state", "updated_at"]
+            assert (request["kind"], request["state"]) == ("incorrect", "open")
+        assert after["by_key"][FINANCE_KEY]["reports_incomplete"] is False
+        assert after["by_key"][PLAIN_KEY]["reports"] == []
+
+        # An edit of the definition is another text: its requests are on the old one.
+        await a.define(FINANCE_KEY, {**NINETY, "body": "Signed in during the last 60 days."})
+        edited = await a.dispute()
+        assert edited["names"] == before["names"]
+        assert edited["by_key"][FINANCE_KEY]["reports"] == []
+
+
+@pytest.mark.asyncio
+async def test_two_hundred_requests_on_one_claim_do_not_hide_another_claims(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """Fails when the requests on one claim take the places of another claim's, when a
+    claim lists more than twenty or other than its newest, or when a cut list is not
+    marked."""
+    import httpx
+
+    org, ns = _space("dispute-request-limit")
+    tok = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="lead")
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
+        a = _Calls(c, org, ns, tok)
+        await a.define(PLAIN_KEY, THIRTY)
+        await a.define(FINANCE_KEY, NINETY)
+        by_key = (await a.dispute())["by_key"]
+        many = _stored_requests(ch_client, org, ns, [by_key[FINANCE_KEY]] * 200, "many")
+        one = await a.request(by_key[PLAIN_KEY], "The window is 28 days.")
+
+        by_key = (await a.dispute())["by_key"]
+        finance, plain = by_key[FINANCE_KEY], by_key[PLAIN_KEY]
+        assert [q["report_id"] for q in finance["reports"]] == many[:-21:-1]
+        assert finance["reports_incomplete"] is True
+        assert [q["report_id"] for q in plain["reports"]] == [one]
+        assert plain["reports_incomplete"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_request_resolved_during_the_read_is_listed_or_not_never_half(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """Six requests on one claim are closed one after another while the dispute is read
+    until the last is closed. Fails when an answer lists a request in a closed state,
+    twice or without one of its fields, when a read sent after a request was closed
+    still lists it, or when a request is listed that was never filed."""
+    import asyncio
+
+    import httpx
+
+    org, ns = _space("dispute-request-close")
+    tok = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="lead")
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as c:
+        a = _Calls(c, org, ns, tok)
+        await a.define(PLAIN_KEY, THIRTY)
+        await a.define(FINANCE_KEY, NINETY)
+        finance = (await a.dispute())["by_key"][FINANCE_KEY]
+        filed = [await a.request(finance, f"Problem {n} with the window.") for n in range(6)]
+        assert len(set(filed)) == 6
+        closed: list[str] = []
+
+        async def close() -> None:
+            for report_id in filed:
+                body = {"report_id": report_id, "action": "dismiss", "reason": "The text is right."}
+                r = await a.post("knowledge.reports.update", body)
+                assert r.status_code == 200, r.text
+                closed.append(report_id)
+
+        async def read() -> list[tuple[set[str], list[dict[str, Any]]]]:
+            answers = []
+            while len(closed) < len(filed):
+                gone = set(closed)  # closed before this read was sent
+                claim = (await a.dispute())["by_key"][FINANCE_KEY]
+                answers.append((gone, claim["reports"]))
+            return answers
+
+        _, answers = await asyncio.gather(close(), read())
+        assert answers, "the dispute was read while the requests were closed"
+        for gone, listed in answers:
+            ids = [q["report_id"] for q in listed]
+            assert len(ids) == len(set(ids)) and set(ids) <= set(filed) - gone, (gone, listed)
+            for request in listed:
+                assert sorted(request) == ["kind", "report_id", "state", "updated_at"]
+                assert request["state"] in ("open", "taken", "needs_evidence"), request
+        assert (await a.dispute())["by_key"][FINANCE_KEY]["reports"] == []
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_five_hundred_definitions_and_two_hundred_open_requests_cost_one_report_statement(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A namespace at the ceiling of the definitions one read compares, two of every
+    name, with two hundred open requests spread over their claims. Fails when a read
+    runs more or fewer than one statement over the report table, when that statement
+    returns more rows than the requests the claims hold, or when a request changes a
+    dispute. With `-s` the run prints the read's time with and without the requests."""
+    import time
+
+    import httpx
+
+    from server.settings import settings
+    from tests.integration._resources import past_rate_limit
+
+    org, ns = _space("dispute-request-load")
+    tok = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="lead")
+    names = settings.memory_shared_definitions_max // 2
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120.0) as c:
+        a = _Calls(c, org, ns, tok)
+        for start in range(0, names, 50):
+            entries = [
+                {
+                    "memory_key": f"definition/metric-{n:03d}-{side}",
+                    "memory_type": "definition",
+                    "value": {"term": f"Metric {n:03d}", "body": f"Counted over {days} days."},
+                }
+                for n in range(start, min(start + 50, names))
+                for side, days in (("a", 30), ("b", 90))
+            ]
+            r = await a.post("memory.bulk_set", {"agent": "-", "entries": entries})
+            assert r.status_code == 200 and len(r.json()["written"]) == len(entries), r.text
+
+        async def read(request_id: str) -> tuple[float, dict[str, Any]]:
+            sent = {"org": org, "namespace": ns}
+            headers = {**a.headers, "X-Request-Id": request_id}
+            started = time.monotonic()
+            r = await past_rate_limit(
+                lambda: c.post("/v1/memory.definitions.disputes", json=sent, headers=headers)
+            )
+            took = time.monotonic() - started
+            assert r.status_code == 200, r.text
+            return took, r.json()
+
+        tag = f"request-load-{uuid.uuid4().hex[:8]}"
+        bare = [await read(f"{tag}-bare-{n:02d}") for n in range(READS)]
+        before = bare[-1][1]
+        assert len(before["disputes"]) == names and not before["unread_names"]
+        claims = [claim for dispute in before["disputes"] for claim in dispute["claims"]]
+        assert len(claims) == 2 * names
+        # Two hundred requests: one on every fifth claim and two more on every tenth.
+        asked = claims[::5] + 2 * claims[::10]
+        assert len(asked) == 200
+        _stored_requests(ch_client, org, ns, asked, "load")
+
+        loaded = [await read(f"{tag}-full-{n:02d}") for n in range(READS)]
+        after = loaded[-1][1]
+        served = [claim for dispute in after["disputes"] for claim in dispute["claims"]]
+        listed = [len(claim["reports"]) for claim in served]
+        assert sum(listed) == 200 and max(listed) == 3
+        assert after["reports_unread"] is False
+        assert not any(claim["reports_incomplete"] for claim in served)
+        for claim in served:
+            claim["reports"] = []
+        assert after == before, "a request changes no dispute, state, order or count"
+
+        # One statement over the report table for each read, inside its limits.
+        assert _report_reads(ch_client, f"{tag}-bare-") == [("QueryFinish", 0)] * READS
+        assert _report_reads(ch_client, f"{tag}-full-") == [("QueryFinish", 200)] * READS
+
+        def p95(runs: list[tuple[float, dict[str, Any]]]) -> float:
+            return sorted(took for took, _ in runs)[int(0.95 * READS) - 1] * 1000
+
+        print(
+            f"\n{2 * names} definitions: the read's p95 is {p95(bare):.0f} ms with no"
+            f" request and {p95(loaded):.0f} ms with 200 open requests"
+        )

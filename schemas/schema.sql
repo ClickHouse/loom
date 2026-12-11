@@ -1955,6 +1955,9 @@ CREATE TABLE IF NOT EXISTS loom.entity_edge_rows
     `content_sha256` FixedString(64),
     `entity_a` LowCardinality(String),
     `entity_b` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '',
+    `session_id` String DEFAULT '',
+    `memory_key` String DEFAULT '',
     INDEX pair_skip (entity_a, entity_b) TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_fact
     (
@@ -2050,6 +2053,9 @@ CREATE TABLE IF NOT EXISTS loom.entity_triple_rows
     `relation` LowCardinality(String),
     `object` LowCardinality(String),
     `inferred` Bool,
+    `agent` LowCardinality(String) DEFAULT '',
+    `session_id` String DEFAULT '',
+    `memory_key` String DEFAULT '',
     INDEX triple_skip (subject, relation, object) TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_fact
     (
@@ -5033,7 +5039,8 @@ CREATE TABLE IF NOT EXISTS loom.stewardship_events
     `result` Enum8('' = 0, 'confirmed' = 1, 'correction_requested' = 2, 'needs_evidence' = 3),
     `sha256` String DEFAULT '',
     `target_version` UInt64 DEFAULT 0,
-    `actor` String
+    `actor` String,
+    `target_revision` Int64 DEFAULT -1
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, target_kind, target_key, agent, at)

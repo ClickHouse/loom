@@ -21,7 +21,12 @@ from typing import Any
 
 from server.auth import authz
 from server.auth.context import current_auth, current_caller
-from server.auth.grant_claims import NotClaimed, account_change, admins_change
+from server.auth.grant_claims import (
+    NotClaimed,
+    account_change,
+    admins_change,
+    to_its_end_within_claims,
+)
 from server.auth.jwt import AuthInfo
 from server.code.api.models_repos import (
     CodeRepoAddBranchInput,
@@ -158,7 +163,7 @@ async def _namespace_taken(org: str, namespace: str) -> bool:
 
     if repo_for_namespace(org, namespace) is not None:
         return True
-    return not await namespace_claimable(org, namespace)
+    return not await namespace_claimable(org, namespace, kinds=("code",))
 
 
 def _indexed(org: str, repo: str, git_remote: str, branch: str) -> bool:
@@ -205,6 +210,13 @@ async def _register(
                 f"{repo} @ {branch} is {namespace}, already in use here (join it if it is indexed)",
                 code="REPO_EXISTS",
             )
+        from server.identity.app.registration import namespace_row, put_back
+        from server.identity.domain.take_back import kept_join_rule, soft_deleted
+
+        row = await namespace_row(org, namespace)
+        if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
+            classification = "restricted"
+            join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
         # Rows a removed namespace of this name left (N-1 clears none; the purge is
         # detached), emptied only once the name is this caller's.
         await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
@@ -213,25 +225,50 @@ async def _register(
             from server.identity.app.registration import grant_self_admin
 
             await grant_self_admin(org, namespace, subject)
-        await reg.insert_entry(
-            org=org,
-            namespace=namespace,
-            repo=repo,
-            git_remote=git_remote,
-            branch=branch,
-            classification=classification,
-            join_policy=join_policy,
-            github_token=github_token,
-            path_prefixes=path_prefixes,
-            exclude=exclude,
-            embed_exclude=embed_exclude,
-            created_by=subject,
-            exclude_generated=exclude_generated,
-            scip_producer=scip_producer,
-            git_proxy_identity=git_proxy_identity,
-            base_namespace=base_namespace,
-            columns=columns,
-        )
+        stored = False
+
+        async def _store() -> None:
+            nonlocal stored
+            if soft_deleted(row):  # before the entry: no pass writes a soft-deleted row again
+                from server.code.app.index.registry import describe, register_taken_back
+
+                await register_taken_back(
+                    org,
+                    namespace,
+                    describe(repo, branch),
+                    row,
+                    restricted=classification == "restricted",
+                    join_policy=join_policy,
+                )
+            await reg.insert_entry(
+                org=org,
+                namespace=namespace,
+                repo=repo,
+                git_remote=git_remote,
+                branch=branch,
+                classification=classification,
+                join_policy=join_policy,
+                github_token=github_token,
+                path_prefixes=path_prefixes,
+                exclude=exclude,
+                embed_exclude=embed_exclude,
+                created_by=subject,
+                exclude_generated=exclude_generated,
+                scip_producer=scip_producer,
+                git_proxy_identity=git_proxy_identity,
+                base_namespace=base_namespace,
+                columns=columns,
+            )
+            stored = True
+
+        # To its end within the claims: a put-back is sent only once the take-back ended,
+        # and an add cut short once its entry landed keeps the name.
+        try:
+            await to_its_end_within_claims(_store(), name=f"code.repo.add {namespace}")
+        except BaseException:
+            if not stored:  # deleted again, so the add can be retried
+                await put_back([row])
+            raise
         await reg.refresh_db_repos(force=True)
         cfg = next(
             (c for c in registry_repos() if c.org == org and c.namespace == namespace),
@@ -425,7 +462,7 @@ async def _add_extra_branches(
         except ValidationError as e:  # taken meanwhile, before any write: its own sentence
             skipped.append({"branch": branch, "reason": e.message})
             continue
-        except (GrantBusyError, NotClaimed) as e:  # busy or unreadable, before any write
+        except (GrantBusyError, NotClaimed) as e:  # busy or unreadable: nothing of it stored
             skipped.append({"branch": branch, "reason": caller_text(e)})
             continue
         except LoomServerError as e:  # failed or cut short under its claim
@@ -529,8 +566,9 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             git_remote=git_remote,
             provider=provider,
             primary=branch,
-            classification=classification,
-            join_policy=join_policy,
+            # As registered: a name taken back restricted makes the others restricted too.
+            classification=out.classification,
+            join_policy=out.join_policy,
         )
     return out
 
@@ -908,9 +946,16 @@ async def handle_code_repo_set_access(input: Any) -> Any:
         if row is None and cfg.source == "registry":
             # Not registered yet: a copy onto it reads the directory row, so the
             # decision is written there now rather than waiting for the ingest pass.
-            from server.code.app.index.registry import insert_first_row
+            from server.code.app.index.registry import describe, insert_first_row
 
-            await insert_first_row(cfg, ch, restricted=cls == "restricted", join_policy=pol)
+            await insert_first_row(
+                ch,
+                org=cfg.org,
+                namespace=cfg.namespace,
+                description=describe(cfg.repo, cfg.git_branch),
+                restricted=cls == "restricted",
+                join_policy=pol,
+            )
             directory_updated = True
         elif row is not None:
             new_row = dict(row)

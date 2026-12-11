@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 from server.operations.reach import op_reach
@@ -27,10 +28,10 @@ def cells(line: str) -> list[str]:
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
 
 
-def surface_rows(text: str) -> list[dict[str, str]]:
-    """The rows of every table of `text` that follows the title line, by column."""
+def surface_tables(text: str) -> list[list[dict[str, str]]]:
+    """Each table of `text` that follows the title line: its rows, by column."""
     lines = text.splitlines()
-    rows: list[dict[str, str]] = []
+    tables: list[list[dict[str, str]]] = []
     for at, line in enumerate(lines):
         if line.strip() != TITLE:
             continue
@@ -41,8 +42,13 @@ def surface_rows(text: str) -> list[dict[str, str]]:
             elif following.strip() or table:
                 break
         assert cells(table[0]) == COLUMNS, table[:1]
-        rows += [dict(zip(COLUMNS, cells(row), strict=True)) for row in table[2:]]
-    return rows
+        tables.append([dict(zip(COLUMNS, cells(row), strict=True)) for row in table[2:]])
+    return tables
+
+
+def surface_rows(text: str) -> list[dict[str, str]]:
+    """The rows of every table of `text` that follows the title line, by column."""
+    return [row for table in surface_tables(text) for row in table]
 
 
 def commands(tree: dict[str, Any]) -> set[str]:
@@ -86,17 +92,77 @@ def test_every_surface_table_row_agrees_with_the_registries() -> None:
         assert f".{method}(" in row["SDK"] or row["SDK"].startswith("none"), op
 
 
-def test_the_cases_page_lists_every_op_of_a_module_with_the_fields_it_sends() -> None:
+def fields_of(rows: list[dict[str, str]]) -> dict[str, list[str]]:
+    """Each op of `rows`, with the fields its row names."""
     listed: dict[str, list[str]] = {}
-    for row in surface_rows(PAGES[1].read_text()):
+    for row in rows:
         op, _, fields = row["Operation"].partition(" with ")
-        listed[op.strip("`")] = sorted(re.findall(r"`([a-z_]+)`", fields))
-    needs: dict[str, list[str]] = {}
-    for path in siblings():
-        needs.update(getattr(load_example(path.name), "NEEDS", {}))
+        listed[op.strip("`")] = sorted(re.findall(r"`([a-z_0-9]+)`", fields))
+    return listed
+
+
+def listed_in(text: str) -> dict[str, list[str]]:
+    """Each op of the surface tables of `text`, with the fields its row names."""
+    return fields_of(surface_rows(text))
+
+
+def section(page: Path, heading: str) -> str:
+    """The text of `page` from the line `heading` up to the next heading of its level."""
+    lines = page.read_text().splitlines()
+    start = lines.index(heading)
+    level = heading.split(" ")[0] + " "
+    rest = lines[start + 1 :]
+    end = next((n for n, line in enumerate(rest) if line.startswith(level)), len(rest))
+    return "\n".join(rest[:end])
+
+
+def case_modules(kf: Any) -> list[str]:
+    """The files that hold a case's stages or one of its opt-in stages."""
+    cases = kf.CASES.values()
+    held = [case.module for case in cases if case.module]
+    return held + [file_name for case in cases for _, _, file_name in case.opt_in]
+
+
+def test_the_cases_page_lists_every_op_of_a_module_with_the_fields_it_sends() -> None:
+    kf = load_example()
+    # The modules of the cases and of their opt-in stages: the page of the cases lists
+    # no other module's ops.
+    modules = case_modules(kf)
+    assert len(modules) > 1 and kf.MCP_MODULE not in modules
+    # One table per module, the cases first and then their opt-in stages: two modules
+    # can send different fields of one op, so each table is read against its module.
+    tables = [fields_of(rows) for rows in surface_tables(PAGES[1].read_text())]
     # `namespace` is the collection's name, which every call sends as its identity.
-    sent = {op: sorted(fields) for op, fields in needs.items()}
-    assert {op: [f for f in fields if f != "namespace"] for op, fields in listed.items()} == sent
+    listed = [
+        {op: [f for f in fields if f != "namespace"] for op, fields in table.items()}
+        for table in tables
+    ]
+    sent = [
+        {op: sorted(fields) for op, fields in load_example(name).NEEDS.items()} for name in modules
+    ]
+    assert listed == sent
+
+
+def test_the_guide_lists_every_op_of_the_mcp_stage_with_the_fields_it_sends() -> None:
+    kf = load_example()
+    needs = load_example(kf.MCP_MODULE).NEEDS
+    over_mcp = section(GUIDE, "## Over MCP")
+    assert listed_in(over_mcp) == {op: sorted(fields) for op, fields in needs.items()}
+    # Every module beside the entry is a case's, an opt-in stage's or the MCP stage's,
+    # so each is on a page.
+    modules = {*case_modules(kf), kf.MCP_MODULE}
+    assert {path.name for path in siblings()} == modules
+    # The search goes through its own tool and every other op through `loom_op`.
+    for row in surface_rows(over_mcp):
+        op = row["Operation"].partition(" with ")[0].strip("`")
+        assert row["MCP"] == ("`loom_search`" if op == "search.query" else "`loom_op`"), op
+
+
+def test_a_section_ends_at_the_next_heading_of_its_level(tmp_path: Path) -> None:
+    page = tmp_path / "page.md"
+    page.write_text("# A\n\n## One\n\nfirst\n\n### Deeper\n\nsecond\n\n## Two\n\nthird\n")
+    assert section(page, "## One") == "\nfirst\n\n### Deeper\n\nsecond\n"
+    assert section(page, "## Two") == "\nthird"
 
 
 def test_the_guides_preview_ops_are_the_union_of_every_modules_needs() -> None:

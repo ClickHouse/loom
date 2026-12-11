@@ -76,7 +76,9 @@ export interface ReportProblemProps {
   /** What names the write on screen. A write that names no revision is read when the
    *  dialog opens: a memory with no `version`, a document with no `docId`. A passage hit
    *  carries its revision and no `docId`; a run's read list holds what the run read, never
-   *  what the item holds now, so its host names neither. */
+   *  what the item holds now, so its host names neither. A memory write with a `sha256` and
+   *  no `version` is text the host shows without its exact version: the row read must hold
+   *  that hash, or nothing is filed. */
   read: { write: ReviewedWrite };
   /** The user and session of a memory row that is not the namespace's shared one. */
   owner?: { user_id: string; session_id: string };
@@ -194,7 +196,12 @@ export function ReportProblemDialog({ place, target, name, read, owner, run, onC
       if (!reads) return;
       try {
         const got = await readNow(place, target, read.write, owner, signal);
-        if (live()) setNow(got);
+        if (!live()) return;
+        setNow(got);
+        // The host showed another text than the row holds now: the report would be about
+        // words its reader did not see.
+        const shown = read.write.kind === "memory" ? read.write.sha256 : "";
+        if (got && shown && got.named.target_sha256 !== shown) setRefusal("changed");
       } catch (e) {
         if (live()) setReadError(e);
       }

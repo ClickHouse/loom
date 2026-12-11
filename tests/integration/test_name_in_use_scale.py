@@ -117,14 +117,19 @@ async def _read_rows(ch: Any, db: str) -> tuple[int, list[str]]:
         assert not await namespace_census.in_use(ORG, FRESH, [], ch=_Scratch(ch, db))
     for _ in range(50):
         await ch.execute("SYSTEM FLUSH LOGS query_log")
-        row = await ch.query_one(
+        # The migrations ledger read is left out: once a minute the client makes it inside
+        # whichever statement finds its schema guard stale, under that statement's tag
+        # (`ch_schema_guard.pending_tables`).
+        rows = await ch.query_all(
             "SELECT read_rows, projections FROM system.query_log"
             " WHERE type = 'QueryFinish' AND event_date >= yesterday()"
-            " AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))",
+            " AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))"
+            " AND NOT has(tables, 'loom._migrations')",
             params={"tag": tag, "tag_sp": f"{tag} "},
         )
-        if row:
-            return int(row["read_rows"]), [str(p) for p in row["projections"]]
+        if rows:
+            assert len(rows) == 1, rows
+            return int(rows[0]["read_rows"]), [str(p) for p in rows[0]["projections"]]
         await asyncio.sleep(0.1)
     raise AssertionError("the lookup is not in system.query_log")
 

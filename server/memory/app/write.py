@@ -47,12 +47,13 @@ from server.memory.app.set_commit import (
 )
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
+from server.memory.domain import review_policy
 from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.value_shape import value_shape_advisories
-from server.memory.store import key_write_lock, pg_memory
+from server.memory.store import key_write_lock, pg_memory, review_gate
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
 from server.memory.store.rows import next_version, version_over
@@ -759,10 +760,57 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     if pg.enabled():
         # Before the guards: what they checked is what the commit holds the write to.
         w.policy = await pg_memory.policy_generations(input.org)
+    review, rules = await _review_outcome(w, ch)
+    # The commit check of this pass reads the rule no second time.
+    with review_policy.known(rules):
+        out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
+    if review and _waits_for_review(out):
+        out.advisories = [review_policy.SET_ADVISORY, *out.advisories]
+    return out
+
+
+async def _review_outcome(w: _SetWrite, ch: Any) -> tuple[bool, review_policy.Rules]:
+    """What the namespace's review rule makes of the write, once a pass: whether it
+    continues as a proposal, and the rule read for it ({} for a write the rule does not
+    cover). Under the rule a covered write is stored as a proposal, as a write that sent
+    `proposed` is; a restatement of the served row is stored as it is. A failed read
+    refuses the write with 503. A write that sent `proposed` itself reads no rule: its
+    row is never one the commit check judges."""
+    input = w.input
+    writer = review_gate.writer()
+    if input.proposed or not review_policy.decides(
+        writer, input.user_id, input.session_id, dry_run=input.dry_run
+    ):
+        return False, {}
+    rules = await review_gate.rule_of(ch, input.org, input.namespace)
+    rule = rules[(input.org, input.namespace)]
+    if not review_policy.proposes(rule, w.existing, w.restated):
+        return False, rules
+    w.input = input.model_copy(update={"proposed": True})
+    return True, rules
+
+
+def _waits_for_review(out: MemorySetOutput) -> bool:
+    """Whether the answer is of a row stored as a proposal, or of a dry run of one: a
+    merge, a duplicate and a rejection add no served content."""
+    if out.dry_run:
+        return out.conflict_verdict not in ("merge", "duplicate", "rejected")
+    return out.status == "proposed"
+
+
+async def _set_decided(
+    w: _SetWrite, ch: Any, _cfg_task: Any, embedder: Any, *, review: bool
+) -> MemorySetOutput:
+    """The phases of a pass once the review rule's outcome is known. `review`: the rule
+    stores the write as a proposal, so a key that holds a fact refuses it after the
+    refusals a direct write meets."""
+    input, head = w.input, w.head
     await _set_prepare_value(w)
-    if input.proposed:
+    if input.proposed and not review:
         await _refuse_proposal_over_fact(input)
     await _set_check_if_match(w)
+    if review:
+        await _refuse_proposal_over_fact(input, review=True)
     if input.if_match_sha256:
         # The precondition's head was read under the key lock: the version is drawn after
         # it, so only a delete that lands after the read is above it (write_fence).
@@ -852,10 +900,11 @@ def _stamp_lifecycle(
     return ""
 
 
-async def _refuse_proposal_over_fact(input: MemorySetInput) -> None:
+async def _refuse_proposal_over_fact(input: MemorySetInput, *, review: bool = False) -> None:
     """A proposal may not land on a key that holds an established fact under any identity of
     the namespace — same-key supersession would retire that fact in favour of an untested
-    one."""
+    one. `review`: the namespace's review rule made the write a proposal, and the refusal
+    names the correction."""
     import server.memory.store as memory_repo
 
     held = await memory_repo.key_holds_established_fact(
@@ -866,7 +915,9 @@ async def _refuse_proposal_over_fact(input: MemorySetInput) -> None:
             status_code=409,
             detail={
                 "code": "KEY_HOLDS_FACT",
-                "message": (
+                "message": review_policy.SET_OVER_FACT
+                if review
+                else (
                     f"{input.memory_key!r} already holds an accepted fact in "
                     f"{input.namespace}; a proposal would retire it. Propose "
                     "under a new key, or revise the fact without `proposed`; under a "

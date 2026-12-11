@@ -5,8 +5,8 @@ and document addresses it covers, and a set of cases that a change to those must
 break. Each publish
 writes one frozen revision. Loom stores suites and serves them to the namespace's
 administrators; the job that runs the cases and grades the answers is outside Loom. The
-job records how each case went for one content of a covered key, and Loom derives the
-state of that content from what was recorded.
+job records how each case went for one content of a covered key or document, and Loom
+derives the state of that content from what was recorded.
 [Regression suites](../features/regression-suites.md) in the features section is the
 maintainer's guide.
 
@@ -72,7 +72,7 @@ that says so.
 
 `loom.knowledge_suite_results` holds `target_kind`, `'memory'` by default and
 `'document'` for a result about a document, whose address is then stored in
-`memory_key`. No op writes `'document'` or reads the column.
+`memory_key` ([results](#results)).
 
 The table sets `index_granularity = 64`: it is small and every read names one namespace,
 so a small granule keeps a read from loading other namespaces' rows. The value is set
@@ -259,11 +259,18 @@ sees the publish.
 
 ## Results
 
-A result set records, for one memory key a suite covers and one exact content of it
-(`content_sha256`), how every case of one suite revision went with that content as the
-candidate and, when the runner sent it, on the published state in the same run
-(`baseline`). A result set is evidence about a proposal. It changes no fact and takes
-no part in belief revision, a pass grants nothing, and no decision reads it.
+A result set records, for one memory key or one document a suite covers and one exact
+content of it (`content_sha256`), how every case of one suite revision went with that
+content as the candidate and, when the runner sent it, on the published state in the
+same run (`baseline`). A result set is evidence about a proposal or about a revision of
+a document. It changes no fact and takes no part in belief revision, a pass grants
+nothing, and no decision reads it.
+
+A request names its target as `memory_key` or as `source_uri`, exactly one: a document
+is named by its address, the `source_uri` exactly as it is stored, with no
+normalization. For a document `content_sha256` is the hash `knowledge.get` serves for a
+stored revision. The server reads no document for a result, so the hash need not name a
+stored revision: a runner records results for a candidate text before it is written.
 
 `loom.knowledge_suite_results` is a plain `MergeTree` ordered by
 `(org, namespace, memory_key, suite, recorded_at)`, insert only, with no partition and
@@ -272,7 +279,8 @@ no TTL, at `index_granularity = 256`.
 | Column                              | Holds                                                                                                                                                                  |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `org`, `namespace`, `suite`         | The suite.                                                                                                                                                             |
-| `memory_key`, `content_sha256`      | What was run: the key, and the hash of the candidate content.                                                                                                          |
+| `memory_key`, `content_sha256`      | What was run: the key or the document's address, and the hash of the candidate content.                                                                                |
+| `target_kind`                       | `memory` when `memory_key` holds a memory key, the value of a row that names none, and `document` when it holds a document's address.                                  |
 | `suite_revision`                    | The revision whose cases were run.                                                                                                                                     |
 | `case_ids`, `candidate`, `baseline` | Parallel arrays in case id order: each case's outcome with the candidate (`pass`, `fail`, `unavailable`) and on the published state (the same, or `''` when not sent). |
 | `config`                            | What the runner said produced the outcomes; `model` is always present.                                                                                                 |
@@ -281,20 +289,35 @@ no TTL, at `index_granularity = 256`.
 The table holds no case text. A set has no agent, user or session axis: like the suite,
 it is a record of the namespace.
 
+Memory keys and document addresses are two spaces in one column, so the sort key serves
+both. Every insert names `target_kind`, and both reads of the table
+(`server/knowledge/store/suite_results.py`) take the kind as a required argument and
+filter on it beside `memory_key`. A memory key whose text equals a document's address
+reads only its own sets, and the address only its own. Coverage is separate in the same
+way: a key is matched against the suites' key selections and an address against their
+document selections, so a suite that covers the key `a` does not cover the address `a`.
+
 ### Recording a set
 
 `knowledge.suites.submit_results`, in order:
 
 1. Checks without a read (`server/knowledge/domain/suite_state.py`): each case named
    once, and a `config` with a non-empty `model` and pairs in shape.
-2. The fleet gate: 503 unless every live replica can erase a result set
-   ([rolling upgrades](#rolling-upgrades)).
+2. The fleet gate: 503 unless every live replica can erase a result set and, for a
+   document, stores a set's kind ([rolling upgrades](#rolling-upgrades)).
 3. One read of the suite's current revision: what it covers and its case ids, no case
    text. It runs inside `own_write_reads()`.
 4. The refusals: 404 when the suite has no revision, 409 when `revision` is not the
-   current one, 422 when the suite does not cover the key or the outcomes do not name
-   every case of the revision exactly once.
-5. One insert. The answer is the state and counts of the set as sent.
+   current one, 422 when the suite does not cover the key or the address, or the
+   outcomes do not name every case of the revision exactly once.
+5. One insert, with the address in `memory_key` and `target_kind = 'document'` for a
+   document. The answer is the state and counts of the set as sent.
+
+A request that names both targets, or neither, is refused with 422 before any of this.
+A namespace whose suites select no document covers no address, so every submit for one
+is refused there, as is a submit for an address under a suite that covers only keys.
+The audit row of a submit names the address as `source_uri` where a memory key's row
+names `memory_key`, with the same counts and `config` keys and no case id.
 
 The submit reads no memory row, so a set for a hash that no proposal holds is stored. A
 set is complete by construction: a case that could not run is sent as `unavailable`,
@@ -317,6 +340,19 @@ for `(key, S, H, N)`:
 
 No evidence is no verdict: an unavailable case and an absent set read `missing`, never
 `satisfied`.
+
+The function is the same for a document: the key is its address, S the suite whose
+document selection covers the address, and H the hash of one revision's text. A
+rewritten document has another hash, so it reads `outdated` until a set is recorded for
+the new hash, and each earlier revision keeps the state of its own sets.
+`knowledge.suites.results` answers `covered: false` for an address no suite of the
+namespace covers, as for a key.
+
+`server/knowledge/app/suite_checks.py` reads the state of many documents at once
+(`for_documents`), for `(source_uri, content_sha256)` pairs: one read of what the
+suites select, then one aggregate over the sets recorded for the covered addresses. It
+shares its body with the read behind a proposal listing (`for_keys`), so both call the
+one state function.
 
 `knowledge.suites.results` reads the namespace's suite heads (coverage and case ids),
 then one aggregate over the sets of the key under S, grouped by content hash and
@@ -542,7 +578,10 @@ entries out, writes the rest and reports each entry it left out:
 - **The commit stays the backstop.** A requirement published between that read and the
   commit refuses the batch whole with 409 `CHECKS_REQUIRED` naming every held key.
   `memory.append_batch` is all or nothing and makes no such read: the commit refuses
-  the whole call when one of its keys is held.
+  the whole call when one of its keys is held. A batch a namespace's
+  [review rule](../features/memory/writing.md#the-review-rule) stores as proposals
+  makes no such read either: a proposal is not served, and its acceptance meets the
+  suite.
 - **What it serves.** An entry follows the refusal's rules: a token narrowed below the
   namespace reads `state` as `''` and no counts. A bulk entry and an import item carry
   their value, so their hash is served.
@@ -643,9 +682,9 @@ read it, and must not record how they did on it:
   the deployment's signing secret because the audit log is read by every reader of the
   namespace and outlives the suite: a plain hash would let a reader confirm a guessed
   case.
-- The audit row of a submit holds the suite's name, the revision, the memory key, the
-  content hash, the number of cases by outcome and the names of the `config` pairs. It
-  holds no case id and no `config` value.
+- The audit row of a submit holds the suite's name, the revision, the memory key or the
+  document's address (`source_uri`), the content hash, the number of cases by outcome and
+  the names of the `config` pairs. It holds no case id and no `config` value.
 - The audit row of a draft holds the memory key, the id the server issued, the case's
   kind, the length and a keyed hash prefix of the stored case and the number of origin
   entries. The audit row of a dismissal holds the suite's name, the ids named and how
@@ -660,6 +699,11 @@ a table. A user's erasure has no step for any of them: a case, a result set and 
 belong to the namespace and name no user, so a draft, or a case written from a user's
 run, outlives that user's erasure. Nothing short of erasing the namespace removes a
 revision, a result set or a draft, a dismissed draft's text included.
+
+A result set about a document holds the document's address and the unkeyed SHA-256 of
+one revision's title and text, and no title or text. It names no user, so a person's
+erasure leaves it, and so does the deletion of the document: the address and the hash
+stay stored until the namespace is erased.
 
 A user's erasure deletes the reports the user filed. A case written from one keeps that
 report's id, a digest of 32 hexadecimal characters with no text, in a table with no
@@ -716,6 +760,17 @@ the file `get` served. After a rollback the older build serves no document selec
 reads a suite of documents only as covering nothing, and the stored selection applies
 again once the newer build serves ([rule 192](rolling-upgrades.md#the-rules)).
 
+A result set about a document follows the same rule and waits on the same migration. A
+build without the `target_kind` column names its own columns when it inserts a set, so
+every set it stores is a memory key's. It requires `memory_key`, so it answers 422 to a
+request that names `source_uri` alone.
+`knowledge.suites.submit_results` with `source_uri` therefore answers 503 `OVERLOADED`
+until every live replica runs the migration that adds the column, and while the fleet
+cannot be read; a set about a memory key is held only by the results gate, and
+`knowledge.suites.results` is not held. After a rollback the older build reads a
+document's sets only when asked for a memory key whose text equals the address
+([rule 192](rolling-upgrades.md#the-rules)).
+
 ## Limits
 
 | Limit                                 | Value |
@@ -728,6 +783,7 @@ again once the newer build serves ([rule 192](rolling-upgrades.md#the-rules)).
 | Address prefixes in a revision        | 50    |
 | Origin entries in a case              | 8     |
 | Origin namespaces named in a revision | 16    |
+| Characters in a result set's address  | 1,024 |
 | Outcomes in a result set              | 200   |
 | Pairs in a result set's `config`      | 16    |
 | Pending drafts of a suite             | 200   |
