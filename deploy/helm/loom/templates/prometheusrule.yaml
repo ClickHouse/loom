@@ -1,14 +1,17 @@
 {{- if .Values.alerts.prometheusRule.enabled }}
-# Alerts on the failing code-index tiers, on an audit verifier that falls behind, on
-# retention changes that do not reach their rows and on an org usage measure that is not
-# taken,
-# for a deployment that exports Loom's metrics over OTLP into Prometheus (the
-# Prometheus Operator's PrometheusRule).
-# The gauge reports exactly the tiers the `code_tier_failing` health problem reports,
-# with each tier's severity as the problem grades it, so its thresholds are the
-# LOOM_CODE_TIER_FAILING_* settings; the fix is in /v1/health and code.repos.
-# The rules group by entry and tier only: the error kind and severity can change
-# during a run of failures, and a new series would restart each rule's `for`.
+{{- $r := .Values.alerts.prometheusRule }}
+{{- $min := $r.codeTierMinEntries }}
+{{- $orgs := printf "clamp_max(max by (tier) (loom_code_tier_orgs), %v)" $r.codeTierFailingMinOrgs }}
+{{- $failing := "max by (tier) (sum without (severity, kind, owner) (loom_code_tiers_failing{owner=~\"operator|shared\"}))" }}
+{{- $failingAgo := "max by (tier) (sum without (severity, kind, owner) (loom_code_tiers_failing{owner=~\"operator|shared\"} offset 1h))" }}
+# Alerts on the code-index fleet, on an audit verifier that falls behind, on retention
+# changes that do not reach their rows and on an org usage measure that is not taken, for
+# a deployment that exports Loom's metrics over OTLP into Prometheus (the Prometheus
+# Operator's PrometheusRule).
+# The code rules group by tier only: a tenant's own failure (owner tenant) never pages,
+# and each rule fires only above a fleet-relative floor of entries and, for failures,
+# orgs, so one tenant's entries stay on the dashboard and in its code.repos tier_health.
+# Every replica exports the same counts, so the rules take the max across instances.
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -22,22 +25,71 @@ spec:
   groups:
     - name: loom-code-tiers
       rules:
-        - alert: LoomCodeTierFailing
-          expr: max by (loom_org, loom_namespace, tier) (loom_code_tier_failing) > 0
+        - alert: LoomCodeTiersFailing
+          expr: >-
+            {{ $failing }} >= {{ $min }}
+            and {{ $failing }} / max by (tier) (loom_code_tier_entries) > {{ $r.codeTierFailingRatio }}
+            and max by (tier) (loom_code_tiers_failing_orgs) >= {{ $orgs }}
           for: 15m
           labels:
             severity: warning
           annotations:
-            summary: {{ "{{ $labels.loom_org }}/{{ $labels.loom_namespace }}: the {{ $labels.tier }} code-index tier is failing" | quote }}
-            description: {{ "The tier has failed {{ $value }} passes in a row, so what it answers trails the branch. The fix is in /v1/health (code_tier_failing) and in code.repos tier_health." | quote }}
-        - alert: LoomCodeTierFailingFarBehind
-          expr: max by (loom_org, loom_namespace, tier) (loom_code_tier_failing{severity="error"}) > 0
+            summary: {{ "{{ $value }} entries are failing the {{ $labels.tier }} code-index tier for operator-side or shared causes" | quote }}
+            description: {{ "Failing entries across several orgs point at a host, the egress path, a git proxy credential or an indexer image. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix." | quote }}
+        - alert: LoomCodeTiersFailingRose
+          expr: >-
+            {{ $failing }} - {{ $failingAgo }}
+            >= clamp_min(max by (tier) (loom_code_tier_entries) * {{ $r.codeTierFailingRiseRatio }}, {{ $min }})
+            and max by (tier) (loom_code_tiers_failing_orgs) >= {{ $orgs }}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ "{{ $value }} more entries are failing the {{ $labels.tier }} code-index tier than an hour ago" | quote }}
+            description: {{ "A correlated new failure across orgs. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix." | quote }}
+        - alert: LoomCodeTiersFailingFarBehind
+          expr: >-
+            max by (tier) (sum without (severity, kind, owner) (loom_code_tiers_failing{owner=~"operator|shared",severity="error"}))
+            >= clamp_min(max by (tier) (loom_code_tier_entries) * {{ $r.codeTierFailingErrorRatio }}, {{ $min }})
+            and max by (tier) (loom_code_tiers_failing_orgs) >= {{ $orgs }}
           for: 15m
           labels:
             severity: critical
           annotations:
-            summary: {{ "{{ $labels.loom_org }}/{{ $labels.loom_namespace }}: the failing {{ $labels.tier }} tier is far behind" | quote }}
-            description: {{ "The tier is failing and at least LOOM_CODE_TIER_FAILING_ERROR_LAG_COMMITS behind, so what the tier answers is far from the branch (loom_code_tier_lag_commits has the count). The fix is in /v1/health (code_tier_failing) and in code.repos tier_health." | quote }}
+            summary: {{ "{{ $value }} entries failing the {{ $labels.tier }} code-index tier are far behind their branch" | quote }}
+            description: {{ "Each is failing and at least LOOM_CODE_TIER_FAILING_ERROR_LAG_COMMITS behind the fetched tip, so what the tier answers is far from the branch. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix." | quote }}
+        - alert: LoomCodeTiersBehind
+          expr: >-
+            max by (tier) (loom_code_tiers_behind) >= {{ $min }}
+            and max by (tier) (loom_code_tiers_behind) / max by (tier) (loom_code_tiers_measured) > {{ $r.codeTierBehindRatio }}
+            and max by (tier) (loom_code_tiers_behind_orgs) >= {{ $orgs }}
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ "{{ $value }} entries are more than LOOM_CODE_STALE_AFTER_COMMITS behind on the {{ $labels.tier }} code-index tier" | quote }}
+            description: {{ "The tier is not keeping up with the branches it follows, with no failure recorded: a worker that stopped or falls behind its entries. code.status gives one entry's lag." | quote }}
+        - alert: LoomCodeTierLagsUnmeasured
+          expr: >-
+            max by (tier) (loom_code_tiers_unmeasured) >= {{ $min }}
+            and max by (tier) (loom_code_tiers_unmeasured) / max by (tier) (loom_code_tier_entries) > {{ $r.codeTierUnmeasuredRatio }}
+            and max by (tier) (loom_code_tiers_unmeasured_orgs) >= {{ $orgs }}
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ "{{ $value }} entries running the {{ $labels.tier }} code-index tier have no known lag" | quote }}
+            description: {{ "The ingest pass has not fetched them within two of its passes: it falls behind its entries, their fetches fail, or nothing runs it. Check the code_ingest worker in /v1/admin/workers.status." | quote }}
+        - alert: LoomMemoryCodeLinksBehindRose
+          expr: >-
+            max(loom_memory_code_link_repos_behind) - max(loom_memory_code_link_repos_behind offset 1h)
+            >= clamp_min(max(loom_memory_code_link_repos) * {{ $r.codeLinksBehindRiseRatio }}, {{ $min }})
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ "{{ $value }} more repositories' memory links trail their indexed head than an hour ago" | quote }}
+            description: {{ "The memory link pass is failing, cut or skipped, so memories keep the link states of older commits. /v1/health (memory_links_behind) names the cause." | quote }}
     # Every process reports the lag from the verifier's durable progress row, so the
     # series grows when the process running the verifier wedges or none runs it.
     - name: loom-audit

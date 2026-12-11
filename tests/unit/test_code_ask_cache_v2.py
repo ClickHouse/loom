@@ -1529,9 +1529,7 @@ def test_output_and_labels() -> None:
     assert cache_outcome_label(f"reused_from:{NS}") == "reused"
     for label in ("hit", "miss", "stale", "guarded", "key_mismatch", "negative", "bypassed"):
         assert cache_outcome_label(label) == label
-        record_code_ask_cache(
-            cache=label, namespace=NS, saved_ms=5, saved_usd=0.001
-        )  # never raises
+        record_code_ask_cache(cache=label, saved_ms=5, saved_usd=0.001)  # never raises
 
 
 # ---- 9. access control and the unresolved namespace ------------------------------

@@ -372,6 +372,59 @@ async def test_releasing_a_pooled_connection_sends_nothing(
         await pg.close_pool()
 
 
+@pytest.mark.parametrize("statement", ["answers", "times out"])
+async def test_a_session_ended_while_its_connection_is_released_keeps_the_blocks_outcome(
+    pg_conn: Any, monkeypatch: pytest.MonkeyPatch, statement: str
+) -> None:
+    """asyncpg's pool checks that a connection is still checked out, then starts its
+    holder's release a loop turn later. A session the server ends in between is taken
+    back by the driver's cleanup, and the holder refuses the release. The block's outcome
+    stands (the rows of a statement that answered, the 503 of one that timed out), the
+    pool's place is free, and the next checkout gets a session of its own."""
+    from asyncpg.pool import PoolConnectionHolder
+
+    from server.core import pg
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "pg_pool_min_size", 1)
+    monkeypatch.setattr(settings, "pg_pool_max_size", 1)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 500)
+    await pg.close_pool()
+    release = PoolConnectionHolder.release
+    refused: list[str] = []
+
+    async def cut_then_release(holder: Any, timeout: float | None) -> None:  # noqa: ASYNC109
+        # Set once the driver read the session's end, in the cleanup that frees the holder.
+        gone = asyncio.Event()
+        holder._con.add_termination_listener(lambda _: gone.set())
+        assert await pg_conn.fetchval(
+            "SELECT pg_terminate_backend($1)", holder._con.get_server_pid()
+        )
+        async with asyncio.timeout(30):
+            await gone.wait()
+        try:
+            await release(holder, timeout)
+        except Exception as e:
+            refused.append(str(e))
+            raise
+
+    try:
+        pid = await pg.fetchval("SELECT pg_backend_pid()")
+        with monkeypatch.context() as cut:
+            cut.setattr(PoolConnectionHolder, "release", cut_then_release)
+            if statement == "answers":
+                assert await pg.fetchval("SELECT pg_backend_pid()") == pid
+            else:
+                with pytest.raises(pg.PostgresUnavailableError) as raised:
+                    await pg.fetch("SELECT pg_sleep(30)")
+                assert raised.value.status_code == 503
+        assert refused == ["PoolConnectionHolder.release() called on a free connection holder"]
+        assert pg.pool_reading()["in_use"] == 0
+        assert await pg.fetchval("SELECT pg_backend_pid()") != pid
+    finally:
+        await pg.close_pool()
+
+
 @pytest.mark.usefixtures("pg_authority")
 async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_conn: Any) -> None:
     """memory.set reads the head, the policy generations and the namespace's watermark,
@@ -3216,6 +3269,30 @@ async def test_a_write_built_before_an_erasure_never_brings_the_memory_back(
         )
         == 0
     )
+
+
+@pytest.mark.parametrize("scope_type", ["namespace", "user_id"])
+async def test_an_erasure_saga_skips_the_pre_copy_step(
+    call: Any, org: str, ch_client: Any, scope_type: str
+) -> None:
+    """Under the Postgres authority the copy is the authority: the saga leaves out the
+    step that reaches a `loom authority migrate` pre-copy and writes no checkpoint for it."""
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    made = await call("memory.set", _set(ns, "k", "a fact to erase", user_id=user))
+    assert made.status_code == 200, made.text
+    scope = user if scope_type == "user_id" else ns
+    r = await call(
+        "erasure.request", {"scope_type": scope_type, "scope_value": scope, "requester": "t"}
+    )
+    assert r.status_code == 200 and r.json()["status"] == "completed", r.text
+    ((status, steps),) = ch_client.query(
+        "SELECT status, steps_completed FROM loom.erasure_requests FINAL "
+        "WHERE org = {o:String} AND id = {id:UUID}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "id": r.json()["erasure_id"]},
+    ).result_rows
+    assert status == "completed"
+    assert "pg_memory.delete" in steps and "authority_copy.forget" not in steps
 
 
 async def test_a_user_erasure_leaves_a_consolidated_row_another_namespace_built(

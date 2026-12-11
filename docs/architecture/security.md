@@ -1450,7 +1450,11 @@ downloads everything else, PDF and SVG included.
 class) and per (org, credential, op class), plus an optional per-actor tier
 (`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket refuses, none is decremented. The org and
 credential buckets are drawn from the verified token before authorization reads anything,
-so a caller that earns only refusals still spends its own credential's budget.
+so a caller that earns only refusals still spends its own credential's budget. For the two
+worker classes an agent's call (`sa:<trust>:<agent>`, a service account's token) also draws
+its trust domain's bucket per (org, trust, op class), sized as the org's limit divided by
+the trust domains of the org active in the last minute, so one trust's fleet cannot take
+the part of the org's worker budget that another's draws.
 
 | Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                                                                                                                                       |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
