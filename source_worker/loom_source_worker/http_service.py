@@ -1,5 +1,5 @@
-"""Private HTTP callbacks for Loom's transient reads, an account's listing and search,
-connection enrollment and a person's own authorization."""
+"""Private HTTP callbacks for Loom's transient reads, an account's listing, search and
+capability report, connection enrollment and a person's own authorization."""
 
 from __future__ import annotations
 
@@ -98,6 +98,20 @@ def _listing_answer(service: ReadService) -> Callable[[str], _Answer]:
                 "items": [{"id": identity, "title": title} for identity, title in listing.items],
                 "next_cursor": listing.next_cursor,
                 "complete": listing.complete,
+            }
+            yield body, deadline
+
+    return answer
+
+
+def _capabilities_answer(service: ReadService) -> Callable[[str], _Answer]:
+    @asynccontextmanager
+    async def answer(token: str) -> AsyncIterator[tuple[dict[str, Any], float]]:
+        async with service.admitted_capabilities(token) as (result, deadline):
+            body = {
+                "status": "ok",
+                "request_id": str(result.request_id),
+                "capabilities": result.report.model_dump(),
             }
             yield body, deadline
 
@@ -264,9 +278,9 @@ def create_app(
     enrollment: EnrollmentService | None = None,
     authorization: AuthorizationService | None = None,
 ) -> Starlette:
-    """Serve the read routes and the listing route, the enrollment route only with an
-    enrollment key, and the three authorization routes only when a profile carries an
-    authorization block."""
+    """Serve the read routes, the listing route and the capabilities route, the
+    enrollment route only with an enrollment key, and the three authorization routes
+    only when a profile carries an authorization block."""
     routes = [
         Route("/v1/live", _ReadRoute(_read_answer(service, "live")), methods=["POST"], name="live"),
         Route(
@@ -277,6 +291,12 @@ def create_app(
         ),
         # One route serves a listing and a search: the grant names which.
         Route("/v1/list", _ReadRoute(_listing_answer(service)), methods=["POST"], name="list"),
+        Route(
+            "/v1/capabilities",
+            _ReadRoute(_capabilities_answer(service)),
+            methods=["POST"],
+            name="capabilities",
+        ),
     ]
     if enrollment is not None:
         routes.append(

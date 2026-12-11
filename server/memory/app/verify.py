@@ -123,8 +123,8 @@ async def _resolve_row(input: MemoryVerifyInput) -> MemoryRow | None:
         org=input.org,
         namespace=input.namespace,
         agent=input.agent or "-",
-        user_id=input.user_id or "-",
-        session_id=input.session_id or "-",
+        user_id=input.user_id,
+        session_id=input.session_id,
     )
     # Read current: verify often follows set in the same breath, and the attestation is a
     # version built from what this reads.

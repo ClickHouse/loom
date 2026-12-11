@@ -3720,7 +3720,65 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      serves. `tests/unit/test_definition_disputes.py` checks N's reading, and the
      mixed-version gate does not check this rule
      ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
-198. **An object value's strings are served as written** (no migration; the two date
+198. **An empty user or session is the default one** (no migration): N reads `user_id: ""`
+     or `session_id: ""` as `'-'` on every op that writes or addresses a memory by the
+     identity its request names: the ops built on the shared identity model (`memory.set`,
+     `memory.get`, `memory.list`, `memory.delete`, `memory.restore`, `memory.touch` and
+     `memory.history` among them), `memory.promote`, `memory.copy_to` for `from_user_id`
+     and `from_session_id`, the `procedure.*` ops, `observe.record`,
+     `observe.crystallize`, `memory.record.write`, `knowledge.reports.submit`,
+     `knowledge.corrections.open` and the target of each plan item of
+     `knowledge.corrections.close`. N-1 stores and addresses the empty string as sent on
+     each of them; `decision.record`, `memory.verify` and `memory.outcome` read it as
+     `'-'` on both builds. Until the rollout ends the two answer apart for a caller that
+     sends `""`: a write through N-1 is stored under the empty string and a write through
+     N under `'-'`, and each build looks under its own spelling. A row stored under the
+     empty string stays as it is, and
+     `SELECT org, namespace, agent, memory_key FROM loom.memory FINAL WHERE tombstoned_at IS NULL AND (user_id = '' OR session_id = '')`
+     lists the live ones. For a request that names its agent and sends `""`, those ops on
+     N do not address a row under an empty user. Under `agent: "*"`, the default
+     `from_agent` of `memory.copy_to`, the ops that look a key up across the namespace
+     (`memory.get`, `memory.bulk_get`, `memory.touch`, `memory.unpin` and
+     `memory.copy_to`) reach such a row on both builds: N reads the key under any user and
+     session, and N-1 does too except in `memory.bulk_get` and a `memory.touch` of several
+     keys, which read it under the empty user as sent. `procedure.fork` reads its source
+     under `agent: "*"` whatever its request names, and `procedure.locate` does under
+     `agent: "*"`, its default over HTTP (MCP fills the client's agent into a call that
+     names none, outside the assistant toolset), so both reach such a row on both builds.
+     Under an empty session alone `memory.get`, `memory.delete` and `memory.unpin` still
+     reach the row, since they look the key up under any agent and session of the same
+     user, and so do `procedure.locate` and `procedure.record_run`, which read their
+     procedure through `memory.get`; `procedure.evolve` and `procedure.revise` read it the
+     same way and answer `INTERNAL_ERROR`, since their write looks under `'-'`, and the
+     other ops do not reach it. An observation stored under an empty user or session is not
+     marked ready by an `observe.crystallize` that sends `""`; the extraction worker
+     distills it only where a buffer threshold is set (`LOOM_OBSERVE_EXTRACT_BUFFER_CHARS`,
+     off by default), once its session holds `LOOM_OBSERVE_EXTRACT_BUFFER_MIN_OBSERVATIONS`
+     pending observations (8 by default) and their text reaches the threshold.
+     `memory.search`, `memory.update`, `memory.amend` and the ops addressed by id address
+     such a row on both builds, and `memory.changes` and `memory.clear` match a `user_id`
+     as sent on both, so an empty one there names the rows stored under the empty string. A
+     correction plan N-1 stored with `""` in a target keeps it. N serves the item with
+     `readers: user` and publishes none of it. An `add` item, and an item that changes a
+     row stored under an empty user, make an accept through N store the plan `stale`
+     (`target_changed`, or `target_not_found` for a `procedure` item), since the item was
+     checked as one user's row and N would write it under `'-'`. An item that changes a row
+     stored under an empty session alone is not published either: N finds the row, and the
+     item's write, which looks under `'-'`, fails, so a `revise` item is recorded `refused`
+     (`PRECONDITION_FAILED`) and a `procedure` item ends the accept with `INTERNAL_ERROR`.
+     The same `close` sent again through N answers 409 `state` where its request sent the
+     `""`, in an `add` or a `procedure` target; a plan whose every `""` came from a row a
+     `revise` names is answered as stored. The next attempt is checked under `'-'`, so a
+     `revise` of a row stored under the empty string is refused at its `close`
+     (`PRECONDITION_FAILED`).
+     After a rollback N-1 addresses the empty string again, and a row N stored for such a
+     request is read by a request that leaves the field out.
+     `tests/unit/test_update_identity_sentinels.py` and
+     `tests/unit/test_correction_plan.py` check N's side,
+     `tests/integration/test_identity_sentinels.py` checks the rows stored under the empty
+     string, and the mixed-version gate does not check this rule.
+
+199. **An object value's strings are served as written** (no migration; the two date
      inference settings of the ClickHouse client and the read of an object from its
      stored text): nothing is gated. N-1 sends its statements with ClickHouse's date
      inference on, so the `value_json` column of a row it writes holds a string that
