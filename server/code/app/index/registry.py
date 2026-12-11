@@ -67,7 +67,7 @@ async def ensure_registered(
     its own claim is released. `account_held`: the caller holds the namespace's account
     claim. `taken_back`: the caller took the name back from its soft-deleted row
     (`registration.namespace_claimable`), so that row is registered again, even for a name
-    this process registered."""
+    this process registered; no pass writes it again, so the caller answers a False."""
     from server.auth.grant_claims import account_change, admins_change
     from server.core.ch import get_client
 
@@ -88,14 +88,7 @@ async def ensure_registered(
         if sync:
             await sync_maintainers(cfg, client)
         return inserted
-    except Exception as e:  # an ingest pass retries and must not stop; a take-back answers
-        if taken_back:  # no pass writes a soft-deleted row again
-            from server.core.errors import LoomServerError
-
-            raise LoomServerError(
-                f"{cfg.namespace} is added, but its directory row was not written: an admin "
-                "of it registers it with namespace.register and active: true"
-            ) from e
+    except Exception as e:  # noqa: BLE001 — the next ingest pass retries; indexing must not stop
         logger.warning(
             "code namespace registration skipped for %s/%s: %s", cfg.org, cfg.namespace, e
         )

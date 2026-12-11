@@ -239,13 +239,21 @@ async def _register(
             (c for c in registry_repos() if c.org == org and c.namespace == namespace),
             None,
         )
+        written = False
         if cfg is not None:
             # synced after the claim
-            await ensure_registered(cfg, sync=False, account_held=True, taken_back=taken_back)
+            written = await ensure_registered(
+                cfg, sync=False, account_held=True, taken_back=taken_back
+            )
     if cfg is not None:  # outside the account claim, as the fan-out's own claims wait
         await sync_maintainers(cfg, get_client())
     code_repo = CodeRepo()
     await set_stage(code_repo, org, namespace, "queued", remote_head=remote_head[:12])
+    if taken_back and not written:  # no pass writes a soft-deleted row again
+        raise LoomServerError(
+            f"{repo} @ {branch} is added and queued, but {namespace} is still deleted: an "
+            "admin of it registers it with namespace.register and active: true"
+        )
     return CodeRepoAddOutput(
         org=org,
         namespace=namespace,

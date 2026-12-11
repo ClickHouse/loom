@@ -152,20 +152,66 @@ async def test_a_take_back_registers_again_a_name_this_process_registered_before
     assert [r["active"] for r in client.inserted] == [True]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("taken_back", [True, False])
-async def test_a_failed_take_back_write_is_answered(taken_back: bool) -> None:
-    """An ingest pass retries a failed write; no pass writes a soft-deleted row again."""
-    client = _Client(_deleted(), ACCESS)
-    client.fail = True
-    call = registry.ensure_registered(
-        _cfg(), ch=client, sync=False, account_held=True, taken_back=taken_back
+def _stub_code_add(monkeypatch: pytest.MonkeyPatch, ensure: AsyncMock) -> dict[str, AsyncMock]:
+    """Stubs `repo_admin._register`'s writes for acme/p; returns them by name."""
+    from server.code.app import repo_admin
+    from server.code.app.index import bootstrap
+
+    stubs = {"entry": AsyncMock(), "stage": AsyncMock(), "sync": AsyncMock(), "ensure": ensure}
+    cfg = SimpleNamespace(org="acme", namespace="code-p")
+    monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
+    monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
+    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
+    monkeypatch.setattr("server.identity.app.registration.grant_self_admin", AsyncMock())
+    monkeypatch.setattr(repo_admin.reg, "insert_entry", stubs["entry"])
+    monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", AsyncMock())
+    monkeypatch.setattr(repo_admin, "registry_repos", lambda: [cfg])
+    monkeypatch.setattr(registry, "ensure_registered", ensure)
+    monkeypatch.setattr(registry, "sync_maintainers", stubs["sync"])
+    monkeypatch.setattr(bootstrap, "set_stage", stubs["stage"])
+    return stubs
+
+
+async def _code_add(join_policy: str = "open") -> Any:
+    from server.code.app import repo_admin
+
+    return await repo_admin._register(
+        org="acme",
+        namespace="code-p",
+        repo="acme/p",
+        git_remote="https://github.com/acme/p",
+        provider="github",
+        branch="master",
+        classification="standard",
+        join_policy=join_policy,
+        github_token="",
+        path_prefixes=[],
+        exclude=[],
+        remote_head="abc",
     )
-    if taken_back:
-        with pytest.raises(LoomServerError, match="namespace.register and active: true"):
-            await call
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", [_deleted(), None], ids=["taken back", "never registered"])
+async def test_an_add_whose_directory_write_fails_is_queued(
+    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None
+) -> None:
+    """The add stores, syncs and queues the repository either way; a name never registered
+    is written by the next ingest pass, and a take-back, which no pass writes again,
+    answers with the remedy."""
+
+    async def _row(org: str, namespace: str, **_k: Any) -> dict[str, Any] | None:
+        return row
+
+    monkeypatch.setattr("server.identity.app.registration.namespace_row", _row)
+    stubs = _stub_code_add(monkeypatch, AsyncMock(return_value=False))
+    if row is None:
+        assert (await _code_add()).index_stage == "queued"
     else:
-        assert not await call
+        with pytest.raises(LoomServerError, match="namespace.register and active: true"):
+            await _code_add()
+    for name in ("entry", "sync", "stage"):
+        stubs[name].assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -239,8 +285,6 @@ async def test_a_name_taken_back_keeps_its_restriction(
     tracker source is refused a standard namespace there, as its restriction decides what
     it reads, and takes a restricted one with a closed rule kept. Only a soft-deleted row
     is a take-back."""
-    from server.code.app import repo_admin
-    from server.code.app.index import bootstrap
     from server.tracker.app import sources
 
     async def _row(org: str, namespace: str, **_k: Any) -> dict[str, Any] | None:
@@ -266,37 +310,12 @@ async def test_a_name_taken_back_keeps_its_restriction(
     assert answer["join_policy"] == ("closed" if kept == "closed" else "approval")
     assert tracker_entry.await_args_list[0].kwargs["taken_back"] is (deleted is not None)
 
-    entry = AsyncMock()
-    ensure = AsyncMock(return_value=True)
-    cfg = SimpleNamespace(org="acme", namespace="code-p")
-    monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
-    monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
-    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
-    monkeypatch.setattr("server.identity.app.registration.grant_self_admin", AsyncMock())
-    monkeypatch.setattr(repo_admin.reg, "insert_entry", entry)
-    monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", AsyncMock())
-    monkeypatch.setattr(repo_admin, "registry_repos", lambda: [cfg])
-    monkeypatch.setattr(registry, "ensure_registered", ensure)
-    monkeypatch.setattr(registry, "sync_maintainers", AsyncMock())
-    monkeypatch.setattr(bootstrap, "set_stage", AsyncMock())
-    out = await repo_admin._register(
-        org="acme",
-        namespace="code-p",
-        repo="acme/p",
-        git_remote="https://github.com/acme/p",
-        provider="github",
-        branch="master",
-        classification="standard",
-        join_policy=asked,
-        github_token="",
-        path_prefixes=[],
-        exclude=[],
-        remote_head="abc",
-    )
+    stubs = _stub_code_add(monkeypatch, AsyncMock(return_value=True))
+    out = await _code_add(asked)
     narrower = "closed" if "closed" in (kept, asked) else "approval"
     want = ("restricted", narrower) if kept else ("standard", asked)
-    (call,) = entry.await_args_list
+    (call,) = stubs["entry"].await_args_list
     got = call.kwargs
     assert (got["classification"], got["join_policy"]) == want
     assert (out.classification, out.join_policy) == want
-    assert ensure.await_args_list[0].kwargs["taken_back"] is (deleted is not None)
+    assert stubs["ensure"].await_args_list[0].kwargs["taken_back"] is (deleted is not None)
