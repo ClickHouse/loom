@@ -1270,8 +1270,16 @@ describe("RepositoryCard — Markdown files as documents", () => {
   });
 
   function mountWith(documents: CodeRepoDocuments | undefined, my_role: "viewer" | "admin" = "admin") {
-    const out = mount([branch({ my_status: "member", my_role, docs_namespace: "code-clickhouse", documents })], []);
-    return { ...out, section: () => screen.getByRole("region", { name: "Markdown files as documents" }) };
+    const rows = (entry: CodeRepoDocuments | undefined) => [
+      branch({ my_status: "member", my_role, docs_namespace: "code-clickhouse", documents: entry }),
+    ];
+    const out = mount(rows(documents), []);
+    // The page read the repositories again: the mounted card is given the row that read brought.
+    const reread = (entry: CodeRepoDocuments) => {
+      const [card] = buildCards(rows(entry), []);
+      out.rerender(<RepositoryCard card={card} busy={null} code={out.code} record={out.record} defaultOpen />);
+    };
+    return { ...out, reread, section: () => screen.getByRole("region", { name: "Markdown files as documents" }) };
   }
   const stored = (over: Partial<CodeRepoDocuments>) => ({ org: "dev", ...ON, ...over });
 
@@ -1370,6 +1378,62 @@ describe("RepositoryCard — Markdown files as documents", () => {
     expect(
       await screen.findByText("Markdown files of this repository are searched as documents and are not listed here."),
     ).toBeInTheDocument();
+  });
+
+  it("an untouched section follows the row when the repositories are read again", async () => {
+    // A reader: the option was turned on elsewhere, and the listing's cached status caught up.
+    const reader = mountWith(OFF, "viewer");
+    expect(screen.getByRole("switch", { name: "Markdown files as documents" })).not.toBeChecked();
+    reader.reread(ON);
+    expect(screen.getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
+    expect(screen.getByText(/1,234 files are documents/)).toBeInTheDocument();
+    cleanup();
+    // A maintainer: the form holds the row's paths and template, so a save sends those.
+    const user = userEvent.setup();
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ enabled: false }));
+    const { section, reread } = mountWith(OFF);
+    reread(ON);
+    const toggle = within(section()).getByRole("switch", { name: "Markdown files as documents" });
+    expect(toggle).toBeChecked();
+    expect(within(section()).getByLabelText("Paths")).toHaveValue("docs/**/*.md");
+    expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled();
+    await user.click(toggle);
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    expect(setCodeRepoDocuments).toHaveBeenCalledExactlyOnceWith("dev", "code-clickhouse", {
+      enabled: false,
+      paths: ["docs/**/*.md"],
+      link_template: "https://example.com/blob/{commit}/{path}",
+    });
+  });
+
+  it("a form somebody is editing keeps what was typed when the repositories are read again", async () => {
+    const user = userEvent.setup();
+    const { section, reread } = mountWith(ON);
+    const link = within(section()).getByLabelText("Link template");
+    await user.clear(link);
+    await user.click(link);
+    await user.paste(TEMPLATE);
+    reread({ ...ON, paths: ["README.md"] });
+    expect(within(section()).getByLabelText("Link template")).toHaveValue(TEMPLATE);
+    expect(within(section()).getByLabelText("Paths")).toHaveValue("docs/**/*.md");
+    expect(within(section()).getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  it("the card shows the row again once it says what a save stored", async () => {
+    const user = userEvent.setup();
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({}));
+    const { section, reread, code } = mountWith(OFF);
+    await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    // The row says what was saved; then the option is turned off elsewhere.
+    reread(ON);
+    reread({ ...ON, enabled: false });
+    const fold = screen.getByRole("button", { name: "ClickHouse/ClickHouse" });
+    await user.click(fold);
+    await user.click(fold);
+    expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).not.toBeChecked();
+    expect(screen.queryByText(/are searched as documents and are not listed here/)).toBeNull();
   });
 
   it("turning it off asks for confirmation", async () => {

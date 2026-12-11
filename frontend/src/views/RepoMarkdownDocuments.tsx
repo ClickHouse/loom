@@ -45,10 +45,11 @@ const optionOf = (o: StoredOption): Option => ({
   link_template: o.link_template,
 });
 
+const sameForm = (x: Option, y: Option): boolean =>
+  x.enabled === y.enabled && x.paths === y.paths && x.link_template === y.link_template;
+
 export function sameOption(a: StoredOption, b: StoredOption): boolean {
-  const x = optionOf(a);
-  const y = optionOf(b);
-  return x.enabled === y.enabled && x.paths === y.paths && x.link_template === y.link_template;
+  return sameForm(optionOf(a), optionOf(b));
 }
 
 /** "1,234 files are documents, at commit 0123456789ab", then the files left out. */
@@ -88,7 +89,7 @@ export function RepoMarkdownDocuments({
 }) {
   // The stored option. The repositories listing serves it from a cached status, so after a
   // save the form keeps the op's answer instead of the row, and the card hands the answer
-  // back in `entry` when it opens again.
+  // back in `entry` until the row says the same.
   const [saved, setSaved] = useState<Option>(() => optionOf(entry));
   const [draft, setDraft] = useState<Option>(saved);
   const [saving, setSaving] = useState(false);
@@ -107,6 +108,14 @@ export function RepoMarkdownDocuments({
   const tooMany = paths.length > MAX_PATHS ? `At most ${MAX_PATHS} paths; this is ${paths.length}.` : "";
   const dirty = draft.enabled !== saved.enabled || paths.join("\n") !== saved.paths || link !== saved.link_template;
   const off = busy || saving;
+
+  // An untouched form follows the row: the listing serves the option from a cached status,
+  // and the page reads the repositories again on a timer and after each write of the card.
+  const listed = optionOf(entry);
+  if (!dirty && !saving && !sameForm(listed, saved)) {
+    setSaved(listed);
+    setDraft(listed);
+  }
 
   const save = async () => {
     if (
