@@ -7,8 +7,9 @@ the answer in: the namespace directory the auth gate and the ledger read,
 the domain facts the state gauges read, the observer the ClickHouse client
 calls after each insert (the memory plane's recent writes and the entity
 graph's write marks), the retention stamps it puts on each row of a table under
-namespace retention, the writer a Postgres commit's audit row names, and the
-reader of the required regression suites a memory commit asks.
+namespace retention, the writer a Postgres commit's audit row names and a namespace's
+review rule judges, and the reader of the required regression suites a memory commit
+asks.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -37,7 +38,14 @@ def wire() -> None:
         suite_holds,
     )
     from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
-    from server.memory.store import blacklist_policy, key_slices, pg_publish, refusals, suite_gate
+    from server.memory.store import (
+        blacklist_policy,
+        key_slices,
+        pg_publish,
+        refusals,
+        review_gate,
+        suite_gate,
+    )
     from server.observability.budget_notifications import use_observer
     from server.observability.state_inputs import StateInputs, use_state_inputs
     from server.settings import settings
@@ -49,6 +57,7 @@ def wire() -> None:
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)
     refusals.use_writer(provenance.writer_actor)
+    review_gate.use_writer(provenance.writer_actor)
     suite_gate.use_reader(
         lambda org, namespace, pairs, ch: suite_holds.read_required(org, namespace, pairs, ch=ch)
     )
