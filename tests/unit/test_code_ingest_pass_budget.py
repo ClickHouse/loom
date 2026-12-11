@@ -401,7 +401,38 @@ def test_a_walk_whose_budget_is_spent_after_the_reconcile_does_not_start_the_rec
     result = ingest_budget.CodeIngestResult()
     spent = ingest_budget.PassBudget(started=0.0, stop_after=0.0)
     asyncio.run(w._steady_state(object(), _cfg(), "h", result, budget=spent))
-    assert calls == ["reconcile"] and result.resume == "o/code-a:rechunk"
+    assert calls == [] and result.resume == "o/code-a:rechunk"
+
+
+def test_a_retirement_that_spends_the_budget_starts_no_reconcile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    budget = ingest_budget.PassBudget(started=0.0, stop_after=1e12)
+
+    async def retire(*a: Any, **k: Any) -> None:
+        calls.append("retire")
+        budget.stop_after = 0.0
+
+    async def reconcile_(*a: Any, **k: Any) -> None:
+        calls.append("reconcile")
+
+    async def rechunk(*a: Any, **k: Any) -> None:
+        calls.append("rechunk")
+
+    monkeypatch.setattr(w, "_retire_refused", retire)
+    monkeypatch.setattr(w, "_maybe_reconcile", reconcile_)
+    monkeypatch.setattr(w, "_maybe_rechunk", rechunk)
+    result = ingest_budget.CodeIngestResult()
+    asyncio.run(w._steady_state(object(), _cfg(), "h", result, budget=budget))
+    assert calls == ["retire"] and result.partial
+
+    calls.clear()
+    left = ingest_budget.PassBudget(started=0.0, stop_after=1e12)
+    asyncio.run(
+        w._steady_state(object(), _cfg(), "h", ingest_budget.CodeIngestResult(), budget=left)
+    )
+    assert calls == ["retire", "reconcile", "rechunk"]
 
 
 # ---------------------------------------------------------------------------

@@ -131,6 +131,7 @@ _PHASE_OF_LEG = {
     "walk": "walk",
     "rechunk": "walk",
     "heal": "walk",
+    "retire": "walk",
     "documents": "documents",
 }
 

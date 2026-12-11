@@ -514,6 +514,9 @@ async def _steady_state(
     in rounds that stop starting at the pass budget. The `embedding` → `ready` flip
     runs after the cursors, in `_post_steps`."""
     await _retire_refused(repo, cfg, head, result, budget=budget)
+    if budget is not None and budget.exhausted():
+        result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
+        return
     await _maybe_reconcile(repo, cfg, head, result, budget=budget)
     if budget is not None and budget.exhausted():
         result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
