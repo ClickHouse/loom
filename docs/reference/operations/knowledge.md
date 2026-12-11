@@ -561,6 +561,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `namespaces` | `list[str]` | *(computed)* | Also list the documents of these namespaces (or `@me`), each read-checked (403 for the first refused), with a `next_cursor` that holds only for the same namespaces; empty = `namespace` alone. |
 | `tags` | `list[str]` | *(computed)* | Documents carrying any one of these tags, in any case. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one; default off. |
+| `tags_none` | `list[str]` | *(computed)* | Leave out a document carrying any one of these tags, as written, at most 8; empty (the default) leaves none out. |
 | `since` | `AwareDatetime \| None` | `None` | Documents dated at or after this time, ISO 8601 with an offset: a document's date is its `source_modified_at`, or its write time when it has none. |
 | `until` | `AwareDatetime \| None` | `None` | Documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: documents whose source_uri starts with one of these prefixes; empty = no prefix filter. |

@@ -719,6 +719,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # The list without the copies of a withheld source and of an unread namespace.
     await D.list_with_chunk_counts(ORG, [NS, "n2"], exclude=_WITHHELD.sql, ch=ch)
+    # A repository's list of attached documents: the documents made from its files left out.
+    await D.list_with_chunk_counts(ORG, [NS], tags_none=["source-kind:repo_file"], ch=ch)
 
 
 async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:

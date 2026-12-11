@@ -1922,6 +1922,22 @@ loom call knowledge.search query="deploy window" tags:='["runbook","prod"]' \
 loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
 ```
 
+### Leaving tagged documents out of a list
+
+`tags_none` on `knowledge.list` leaves out every document carrying any one of the tags
+it names, at most 8, each compared as written (`tags` matches in any case). It is a term
+of the list's statement and of the pass over a
+[mirrored source's](#who-reads-a-sources-copies) copies, so a page fills from the
+documents outside it and a cursor continues past the ones left out; sent with `tags`, a
+document must pass both. A repository's list of attached documents sends
+`["source-kind:repo_file"]` to leave out the documents made from the repository's
+[Markdown files](code-index/repositories.md#markdown-files-as-documents). The MCP tool
+does not list the field.
+
+```bash
+loom call knowledge.list namespace=code-widgets tags_none:='["source-kind:repo_file"]'
+```
+
 ### Listing by date
 
 `knowledge.list` lists newest first by the time Loom wrote each document

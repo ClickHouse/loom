@@ -15,8 +15,9 @@
  * symbols, your access, and a menu per branch: Open, Refresh, Leave, Join, Withdraw, a
  * maintainer's Remove branch) with Add branch at its foot, the tracker line (the tracker
  * scopes whose `repos` name the repository, and a maintainer's links), a folded Settings
- * for maintainers (access, join policy, the details), then the docs and the document
- * sources they are pulled from.
+ * for maintainers (access, join policy, the details), then the docs (the attached
+ * documents, and whether the repository's Markdown files are documents too) and the
+ * document sources they are pulled from.
  *
  * Five words on both facets: Open · Join · Request access · Withdraw request · Leave. A
  * branch name is never in a button's label; it is in a menu item or the table.
@@ -60,6 +61,7 @@ import {
 } from "../lib/repositoryCard";
 import { RecordSourceDetails } from "./TrackerSources";
 import { RepoDocsList } from "./RepoDocs";
+import { RepoMarkdownDocuments } from "./RepoMarkdownDocuments";
 import { oneOf } from "../lib/oneOf";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCallOn } from "../lib/canCall";
@@ -412,6 +414,8 @@ export interface CodeActions {
   ) => void;
   /** The repository's trackers in order, primary first ([] unlinks all). */
   onSetSource?: (facet: CodeFacet, tracker_namespaces: string[]) => void;
+  /** The card stored the repository's Markdown-files option: read the repositories again. */
+  onDocumentsChanged?: () => void;
   /** The registered records the binding picks from, and the register dialog (absent when
    *  the deployment turned self-service off). */
   trackerSources?: TrackerSource[];
@@ -946,6 +950,9 @@ export const RepositoryCard = memo(function RepositoryCard({
   const docsNs = card.code?.branches.find((b) => b.docs_namespace)?.docs_namespace ?? "";
   const docs = docsNs ? (card.code?.branches.find((b) => b.namespace === docsNs) ?? null) : null;
   const whoami = useStore((s) => s.whoami);
+  // Whether the Markdown files are documents, once a save here said so: the row serves the
+  // option from a cached status and follows later.
+  const [filesOn, setFilesOn] = useState<boolean | null>(null);
   const settings = card.maintained || (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin"));
 
   return (
@@ -1007,7 +1014,22 @@ export const RepositoryCard = memo(function RepositoryCard({
                   repo={card.repo}
                   writable={canCallOn("knowledge.add", docs, whoami)}
                   busy={anyBusy}
+                  filesAreDocuments={filesOn ?? docs.documents?.enabled === true}
                 />
+                {docs.documents && (
+                  <RepoMarkdownDocuments
+                    org={docs.org}
+                    namespace={docs.namespace}
+                    repo={card.repo}
+                    entry={docs.documents}
+                    editable={canCallOn("code.repo.set_documents", docs, whoami)}
+                    busy={anyBusy}
+                    onSaved={(enabled) => {
+                      setFilesOn(enabled);
+                      code.onDocumentsChanged?.();
+                    }}
+                  />
+                )}
               </FacetRow>
             )}
             {docs && (

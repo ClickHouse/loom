@@ -31144,6 +31144,12 @@ pub struct KnowledgeListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tags_none: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub since: Option<Option<String>>,
@@ -31203,6 +31209,7 @@ impl KnowledgeListInput {
             namespaces: None,
             tags: None,
             tags_every: None,
+            tags_none: None,
             since: None,
             until: None,
             uri_prefix: None,
@@ -31231,6 +31238,10 @@ impl KnowledgeListInput {
     }
     pub fn tags_every(mut self, tags_every: bool) -> Self {
         self.tags_every = Some(tags_every);
+        self
+    }
+    pub fn tags_none(mut self, tags_none: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags_none = Some(tags_none.into_iter().map(Into::into).collect());
         self
     }
     pub fn since(mut self, since: impl Into<String>) -> Self {

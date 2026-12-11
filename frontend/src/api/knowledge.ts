@@ -58,6 +58,8 @@ export async function listKnowledge(
     /** Newest first by upload (`ingested`, the default) or by the document's date at its
      *  source (`recent`); a cursor continues only in the order it was made in. */
     order?: "ingested" | "recent";
+    /** Leave out the documents carrying any one of these tags, as written. */
+    tagsNone?: string[];
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
   const body: Record<string, unknown> = {
@@ -67,6 +69,9 @@ export async function listKnowledge(
     tags: opts.tags || [],
     // Two or more must all match (a build that predates `tags_every` matches any one).
     ...((opts.tags?.length ?? 0) > 1 ? { tags_every: true } : {}),
+    // A build that predates `tags_none` lists those documents too and names the field in
+    // `ignored_args`.
+    ...(opts.tagsNone?.length ? { tags_none: opts.tagsNone } : {}),
     include_superseded: opts.include_superseded || false,
     limit: opts.limit || 100,
     ...(opts.uriPrefix?.length ? { uri_prefix: opts.uriPrefix } : {}),
