@@ -74,6 +74,20 @@ async def _admin(sql: str, *args: Any) -> Any:
         await conn.close()
 
 
+@contextlib.asynccontextmanager
+async def _other_client() -> AsyncIterator[Any]:
+    """A session of another client of the cell's database. It takes no place under this
+    process's dedicated-session cap, which the Postgres CI job sets to one: the case's own
+    `pg.dedicated()` session holds that place."""
+    import asyncpg
+
+    conn = await asyncpg.connect(settings.pg_dsn)
+    try:
+        yield conn
+    finally:
+        await conn.close()
+
+
 @pytest.fixture(scope="module")
 def cell_clickhouse_databases() -> Iterator[tuple[str, str]]:
     """Migrate one owned pair; no authority write can replace the suite server's row."""
@@ -601,7 +615,7 @@ async def test_a_disabled_subscription_refuses(cell_stores) -> None:
 @pytest.mark.asyncio
 async def test_step_4_waits_for_a_transaction_that_may_have_read_recording(cell_stores) -> None:
     await _prepare(cell_stores, _Network())
-    async with pg.dedicated() as writer, pg.dedicated() as poller:
+    async with _other_client() as writer, pg.dedicated() as poller:
         tx = writer.transaction()
         await tx.start()
         await writer.execute("INSERT INTO loom.scope_generations (org, scope) VALUES ('w', '*')")
@@ -653,7 +667,7 @@ async def test_the_mode_commit_waits_out_a_for_share_holder(cell_stores) -> None
     async def ok() -> list[Refusal]:
         return []
 
-    async with pg.dedicated() as holder, pg.dedicated() as conn:
+    async with _other_client() as holder, pg.dedicated() as conn:
         tx = holder.transaction()
         await tx.start()
         await holder.execute("SELECT mode FROM loom.tenancy_mode FOR SHARE")
@@ -809,7 +823,7 @@ async def test_a_function_owner_counts_though_it_owns_no_table(cell_stores) -> N
 @pytest.mark.asyncio
 async def test_a_repeatable_read_snapshot_from_before_x_holds_step_4(cell_stores) -> None:
     await _prepare(cell_stores, _Network())
-    async with pg.dedicated() as reader, pg.dedicated() as poller:
+    async with _other_client() as reader, pg.dedicated() as poller:
         tx = reader.transaction(isolation="repeatable_read")
         await tx.start()
         await reader.fetchval("SELECT mode FROM loom.tenancy_mode")  # its snapshot, no xid
@@ -1007,12 +1021,12 @@ async def test_signaling_another_role_requires_an_effective_signal_grant(cell_st
         victim = await asyncpg.connect(settings.pg_dsn, user=target, password=password)
         try:
             pid = await victim.fetchval("SELECT pg_backend_pid()")
-            async with pg.dedicated() as admin, pg.dedicated() as signal:
-                await admin.execute(f"GRANT pg_signal_backend TO {caller} WITH INHERIT FALSE")
+            async with pg.dedicated() as signal:
+                await _admin(f"GRANT pg_signal_backend TO {caller} WITH INHERIT FALSE")
                 await signal.execute(f"SET SESSION AUTHORIZATION {caller}")
                 with pytest.raises(asyncpg.InsufficientPrivilegeError):
                     await signal.fetchval("SELECT pg_terminate_backend($1)", pid)
-                await admin.execute(f"GRANT pg_signal_backend TO {caller} WITH INHERIT TRUE")
+                await _admin(f"GRANT pg_signal_backend TO {caller} WITH INHERIT TRUE")
                 assert await signal.fetchval("SELECT pg_terminate_backend($1)", pid)
         finally:
             await victim.close()
