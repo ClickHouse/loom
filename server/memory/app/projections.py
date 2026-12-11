@@ -310,7 +310,8 @@ async def write_entity_types(
     """The `entity_type_rows` of the entries `types` names (memory key -> {entity: an
     accepted type}): one per entity the entry's row names, as resolved there, with the
     value the row holds and the row's identity, which the type read checks it by. Mentions
-    that resolve to one entity give it the type of the first by name: one row, one vote."""
+    that resolve to one entity give it the type of the first by name, so one write gives
+    each entity one vote."""
     from server.memory.app.entity_resolution import apply_entity_resolution
 
     rows: list[dict[str, Any]] = []

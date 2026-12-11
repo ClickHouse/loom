@@ -48,10 +48,11 @@ def _prompt(types: Sequence[tuple[str, str]] = (), verbs: Sequence[str] = (), **
     )
 
 
-def _accepts(monkeypatch: pytest.MonkeyPatch, *types: str) -> None:
+def _accepts(monkeypatch: pytest.MonkeyPatch, *types: str, verbs: tuple[str, ...] = ()) -> None:
     from server.identity.app import namespace_ontology
 
     entries = tuple(namespace_ontology.OntologyEntry("entity_type", t, "", "") for t in types)
+    entries += tuple(namespace_ontology.OntologyEntry("relation_verb", v, "", "") for v in verbs)
 
     async def load(org: str, namespace: str) -> tuple[Any, ...]:
         return entries
@@ -486,7 +487,7 @@ async def test_a_failed_ontology_read_is_said_and_read_again(
 async def test_no_type_is_read_while_the_namespace_accepts_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _accepts(monkeypatch)
+    _accepts(monkeypatch, verbs=("own_by",))  # verbs only
     ch = RecordingCH().on("FROM loom.entity_triples", [_TRIPLE])
     monkeypatch.setattr(facts, "get_client", lambda: ch)
     out = await facts.handle_facts_list(FactsListInput(org="o", namespace="n"))

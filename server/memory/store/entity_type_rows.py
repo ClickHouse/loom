@@ -17,14 +17,14 @@ from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 # pages past it need their types.
 MAX_ROWS_READ = 2_000_000
 # Memory rows of one entity the read checks: an entity typed in more is voted on this
-# many, chosen by a hash of the row id among every row that ever typed it (a retired or
-# deleted row takes a place and gives no vote), so it costs at most this many
+# many, chosen by a hash of the row id among every row that ever gave it an accepted type
+# (a retired or deleted row takes a place and gives no vote), so it costs at most this many
 # `loom.memory` granules in each part that holds the namespace's rows, however many rows
 # type it.
 VOTE_SAMPLE = 256
-# The entity types the namespace accepts when the statement runs. `entity_type` follows
-# `entity` in the sort key, so a type no longer accepted has its rows skipped by key: they
-# are not read, count toward no cap and take no place in an entity's sample.
+# The entity types the namespace accepts when the statement runs. A type no longer
+# accepted takes no place in an entity's sample, and as `entity_type` follows `entity` in
+# the sort key, the granules that hold only its rows are skipped and count toward no cap.
 ACCEPTED_SQL = (
     "SELECT name FROM loom.namespace_ontology FINAL WHERE org = {org:String} "
     "AND namespace = {ns:String} AND kind = 'entity_type' AND status = 'accepted'"

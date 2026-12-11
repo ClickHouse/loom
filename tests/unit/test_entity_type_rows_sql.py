@@ -46,9 +46,11 @@ def _row(
     }
 
 
-def _accept(*names: str, status: str = "accepted", at: str = "now()") -> str:
-    """`loom.namespace_ontology` entries of `names` as entity types of namespace (o, n)."""
-    values = ", ".join(f"('o', 'n', 'entity_type', '{n}', '{status}', {at})" for n in names)
+def _accept(
+    *names: str, status: str = "accepted", at: str = "now()", org: str = "o", ns: str = "n"
+) -> str:
+    """`loom.namespace_ontology` entries of `names` as entity types of namespace (org, ns)."""
+    values = ", ".join(f"('{org}', '{ns}', 'entity_type', '{n}', '{status}', {at})" for n in names)
     return (
         "INSERT INTO loom.namespace_ontology (org, namespace, kind, name, status, updated_at) "
         f"VALUES {values}"
@@ -136,7 +138,9 @@ async def test_a_type_counts_while_its_row_holds_the_value_its_window_ended_or_n
             _row("atlas", "team", D),
             _row("ledger", "service", J),
             _row("maria", "person", B, org="other"),
-            _row("ledger", "team", J, org="other"),  # would type `ledger` in org `o`
+            # Read without the org filter, these two would type `ledger` `team` in org `o`.
+            _row("ledger", "team", J, org="other"),
+            _row("ledger", "team", A, org="other"),
         ],
     )
     entities = ["maria", "billing api", "atlas", "ledger", "nobody"]
@@ -152,8 +156,10 @@ async def test_a_type_counts_while_its_row_holds_the_value_its_window_ended_or_n
         "billing api": "service",
         "ledger": "service",
     }
-    # A retired type is not served, and the other org's `team` row does not type `ledger`.
-    await ch.execute(_accept("person", "service", status="retired", at="now() + 1"))
+    # A tombstoned type is not served, though another namespace and another org accept it.
+    await ch.execute(_accept("service", ns="elsewhere"))
+    await ch.execute(_accept("service", org="other"))
+    await ch.execute(_accept("person", "service", status="tombstoned", at="now() + 1"))
     assert await types() == {"maria": "team"}
     # Restoring the value that typed `atlas` brings its vote back.
     await ch.execute(_memory(D, SHA[D], version=2))
@@ -264,7 +270,7 @@ async def test_a_type_no_longer_accepted_is_not_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`entity_type` follows `entity` in the sort key, so the accepted types' subquery skips
-    a retired type's granules: its rows count toward no cap."""
+    the granules that hold only a tombstoned type's rows: they count toward no cap."""
     retired = [f"00000000-0000-0000-0001-{n:012x}" for n in range(1000)]
     ch = KeptCH(
         tmp_path,
@@ -273,7 +279,7 @@ async def test_a_type_no_longer_accepted_is_not_read(
         ddl("entity_type_rows"),
         ddl("namespace_ontology"),
         _accept("person"),
-        _accept("service", status="retired"),
+        _accept("service", status="tombstoned"),
         _memory(A, SHA[A]),
     )
     await ch.insert(

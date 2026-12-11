@@ -132,19 +132,19 @@ entities and no relation, is not offered the verbs. A fact may then give some of
 outside the accepted set is not stored and yields an `ontology_warnings` entry. Each typed entity of a row the write
 stores becomes a `loom.entity_type_rows` row, under the entity's name as the row stores it.
 
-- An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie; an entity typed
-  in more than 256 rows is voted on 256 of them, chosen by a hash of the row id among every row that ever gave it an
-  accepted type, so a retired or deleted row takes a place and gives no vote. `facts.list` returns it as `subject_type` and
-  `object_type`, and `facts.related` as `entity_type`; "" when it has none. While the namespace accepts no type, no
+- An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie; an entity typed in
+  more than 256 rows is voted on 256 of them, chosen by a hash of the row id among every row that ever gave it an
+  accepted type, so a retired or deleted row takes a place and gives no vote. `facts.list` returns it as `subject_type`
+  and `object_type`, and `facts.related` as `entity_type`; "" when it has none. While the namespace accepts no type, no
   read looks it up.
 - A namespace with no accepted type, or with verbs only, gets the extraction prompt with no entity-types block.
 - A `high` row gets no type: a type is read from the row's text.
-- A type counts while its row holds the value that gave it: deleting, revising, retiring or expiring the row, or
-  making it `high`, stops its vote, and restoring that value brings it back. The end of the row's validity window does
-  not: a type belongs to the entity, not to the dated fact. A type that is no longer accepted is no longer served, and its
-  rows are not read: the read takes the accepted types from `loom.namespace_ontology` in the same statement, and
-  the table's sort key skips the other types' rows, so they count toward neither the row cap nor an entity's 256
-  votes.
+- A type counts while its row holds the value that gave it: deleting, revising, retiring or expiring the row, or making
+  it `high`, stops its vote, and restoring that value brings it back. The end of the row's validity window does not: a
+  type belongs to the entity, not to the dated fact. A type that is no longer accepted is no longer served, and its rows
+  take no place in an entity's 256 votes: the read takes the accepted types from `loom.namespace_ontology` in the same
+  statement, and the table's sort key skips the granules that hold only the other types' rows, so those count toward no
+  row cap.
 - Only a write that stores a row types it: an extraction that restates a stored fact unchanged stores nothing, so a
   row stored before its namespace accepted a type gets one only when a write changes it.
 - `memory.consolidate` writes its summary as a new value with no type rows and retires the cluster's rows, so their
