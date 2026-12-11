@@ -2,7 +2,7 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { post } from "../api";
-import type { Identity, RequestOpts } from "../api";
+import type { BudgetStatus, ClaimReleaseResponse, ConnectedAgentRow, Identity, RequestOpts } from "../api";
 
 /** One row of the coding agent's own spend (`server/insights/api/models_cost.py`). */
 export interface AgentSpendRow {
@@ -1229,4 +1229,29 @@ export async function adminSettingReset(name: string, expected: unknown): Promis
 export async function adminSettingsHistory(name = "", limit = 50, opts: RequestOpts = {}): Promise<SettingChange[]> {
   const out = await post<{ changes: SettingChange[] }>("/v1/admin/settings.history", { name, limit }, opts.signal);
   return out.changes;
+}
+
+/** Per-agent rollup over agent_events. Filters out sentinels server-side
+ *  so the UI only sees real clients. Empty namespace = org-wide. */
+export async function listConnectedAgents(
+  id: Pick<Identity, "org"> & { namespace?: string; window_hours?: number },
+  opts: RequestOpts = {},
+): Promise<{ rows: ConnectedAgentRow[]; window_hours: number }> {
+  const body: Record<string, unknown> = {
+    org: id.org,
+    window_hours: id.window_hours ?? 24,
+  };
+  if (id.namespace) body["namespace"] = id.namespace;
+  return post("/v1/agents.connected", body, opts.signal);
+}
+
+/** Org-wide 24h LLM spend rollup (all namespaces in the org). For
+ *  admin visibility into "what's this tenant burning across the
+ *  whole org" without per-namespace summation. */
+export async function getOrgBudgetStatus(id: Pick<Identity, "org">, opts: RequestOpts = {}): Promise<BudgetStatus> {
+  return post("/v1/cost.budget_status", { org: id.org }, opts.signal);
+}
+
+export async function claimRelease(org: string, namespace: string, reason: string = ""): Promise<ClaimReleaseResponse> {
+  return post<ClaimReleaseResponse>("/v1/admin/claim_release", { org, namespace, reason });
 }
