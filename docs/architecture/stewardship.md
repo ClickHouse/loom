@@ -576,7 +576,7 @@ rollback, an erasure the older build runs leaves the rows; the
 
 A build without the `target_revision` column writes a review that stores no revision
 and serves an item without `rewritten_since_review`; such a review never carries the
-flag on any build (rule 195). No write is held for it: the older reader ignores the
+flag on any build (rule 196). No write is held for it: the older reader ignores the
 column and the older writer's default is the value that flags nothing.
 
 A build without the `reminder_inbox` column resets a namespace's inbox to none on a

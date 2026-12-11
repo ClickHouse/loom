@@ -993,6 +993,30 @@ def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
     writes._retire_overtaken, writes._retire_late_chunks = original
 
 
+@pytest.fixture(autouse=True)
+def _no_relink_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A walk or a path over pairs reads the relink worker's cursor to learn whether
+    the first sweep has gone past its namespace (`server/memory/app/graph_support.py`),
+    and fails when the read does. The unit fakes hold no status row, so here no sweep
+    has gone past any namespace and the read follows every open pair, unless a test is
+    marked `relink_cursor` and answers the read."""
+    from server.memory.app import graph_support
+
+    if request.node.get_closest_marker("relink_cursor"):
+        graph_support.forget()
+        yield
+        graph_support.forget()
+        return
+
+    async def _before_the_sweep(org: str, namespace: str) -> bool:
+        return False
+
+    original = graph_support.applies
+    graph_support.applies = _before_the_sweep  # type: ignore[assignment]
+    yield
+    graph_support.applies = original  # type: ignore[assignment]
+
+
 @pytest.fixture
 def subjects_not_revoked(monkeypatch: pytest.MonkeyPatch) -> None:
     """Token-minting paths read the subject's revocations from ClickHouse;

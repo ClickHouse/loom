@@ -3655,7 +3655,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      reads public rows only. `tests/unit/test_take_back_registers_again.py` checks N's
      side, and the mixed-version gate does not check this rule.
 
-195. **The revision a document review read** (migration
+195. **A walk over pairs reads row links** (`loom.entity_edge_rows`,
+     `loom.entity_edge_memories`, `loom.memory_versions`, `loom.memory`; no migration):
+     N's `facts.traverse` without `labeled` or `relations`, and its `facts.path` over
+     pairs, follow a pair only while a live row links it at the value the row holds now,
+     in a namespace the `graph_relink` worker's first sweep has gone past (rule 126).
+     N-1 follows every open pair, so the two builds can answer one walk differently
+     until N-1 stops serving. A pair an N-1 revision leaves linked at the replaced value
+     (rule 126) is not followed by N until the worker's next sweep links it at the
+     current value. N finds the rows of the links through the key links, which N-1
+     writes with every pair as N does, and the `by_key` projection of rule 180; a part
+     of `loom.memory_versions` that does not hold the projection yet is read through the
+     key's skip index, with the same answer. The change adds no column and no stored
+     shape; the graph write marks N records for memory writes are rows N-1 already
+     reads. N-1 records no mark for a memory write, so a walk N remembered can serve the
+     pairs of a row N-1 retired with no graph insert, or leave out the pairs of an
+     expired row N-1 made live again, until the walk's lifetime ends
+     (`LOOM_MEMORY_FACTS_TRAVERSE_TTL_S`). After a rollback N-1 follows every open pair
+     again. `tests/integration/test_graph_walk_support.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+196. **The revision a document review read** (migration
      `190_stewardship_target_revision.sql`, the column `target_revision` of
      `loom.stewardship_events`, default -1). N writes the document's revision on a
      document's `review` row, reads the column in both statements of the table and
@@ -3722,7 +3742,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   column writes it, reads on this build, once the text is stored again under the same
   hash, with `last_review.target_revision` null and `rewritten_since_review` false; a
   base build without the column serves the item with neither field, and one with it
-  answers as this build does (`review_without_revision_across`, rule 195; skipped where
+  answers as this build does (`review_without_revision_across`, rule 196; skipped where
   the base build has no stewardship ops);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
