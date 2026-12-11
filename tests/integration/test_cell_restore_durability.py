@@ -60,12 +60,14 @@ class Drill:
         async with asyncio.timeout(8):
             while True:
                 assert not task.done(), "restore acknowledged before standby flush"
+                # A commit seen waiting before the pause may still be acknowledged.
+                paused = self.paused
                 pid = await self.observer.fetchval(
                     "SELECT pid FROM pg_stat_activity WHERE application_name = $1 "
                     "AND wait_event = 'SyncRep'",
                     application,
                 )
-                if pid is not None:
+                if paused and pid is not None:
                     assert not task.done()
                     return pid
                 await asyncio.sleep(0.02)
@@ -401,7 +403,16 @@ async def test_restore_fences_survive_physical_standby_promotion(
                 "SELECT checksum FROM loom.pg_migrations WHERE filename=$1", pending.name
             ) == pg_migrate.checksum(pending)
 
-    await drill.pause()
+    apply = pg_migrate._apply
+
+    async def pause_before_pending(conn, name, *args, **kwargs):
+        # Each run commits a flush at every recorded online index, so the standby
+        # pauses only after the shipped files, when the next commit is this file's.
+        if name == pending.name and not drill.paused:
+            await drill.pause()
+        await apply(conn, name, *args, **kwargs)
+
+    monkeypatch.setattr(pg_migrate, "_apply", pause_before_pending)
     await drill.cancel_and_retry(
         lambda: _local_work(descriptor, "restore-pending-schema", _migrate),
         "restore-pending-schema",
