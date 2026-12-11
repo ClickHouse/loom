@@ -139,28 +139,37 @@ health is its notes skipped (a 5xx, a timeout or a failed read) and its notes wh
 entity types degraded, as a write's or a type read's `degraded` says: a write that
 ran without the ontology (`entity_types_unread`) or dropped its types
 (`memory.bulk_set: entity_types_dropped`), or a `facts.related` that answered
-without them. A note is counted once, as skipped when it was, and a note any run
-skipped is left out of every arm's scores, so a failed request is never a miss.
+without them. A note is counted once, as skipped when it was. The typed summary
+leaves a note any run skipped out of every arm's scores and prints how many it left
+out, overall and cue-free, so a failed request is no miss there; the main table
+scores a skipped note as no candidates and reports coverage.
 
-On the per-note layout the summary applies the decision rule, each bound a 95%
+On the per-note layout the summary applies the decision rule. Each bound is a 95%
 paired bootstrap (`bench/bootstrap.py`) over the notes the criterion's ratio counts,
 clustered by name: a cue-free note by its cue-free name, any other note by its first
 labelled entity's, since a model's type for a name repeats on every note that names
-it. Typing ships when (a) loom-typed's cue-free F1 minus the suffix rule's clears
-the A/A band at the lower bound and that F1's own lower bound is at least 0.6, (b)
-its all-entity F1's lower bound is at least 0.85, (c) its null precision's at least
-0.9, and (d) its span and edge F1 minus loom-extract's are not below minus the A/A
-band at the lower bound. A criterion whose arms did not run, or whose counts are all
-0 (a run with no cue-free label), is unresolved. The declared-verb relation F1 is
-reported beside (d) and decides nothing: only the typed arm is offered `own_by` and
-`depend_on`. A model that answers deterministically gives an A/A band of 0. The
-decision is withheld, as `unresolved` with the reasons and no bound, when a run
-skipped or degraded more than 2% of its notes, when a typed run has no prompt
+it; (c) clusters a note by its distractor's value instead, since its counts come
+mostly from the distractors. A criterion passes when its lower bound clears the
+threshold, fails when its upper bound is below it, and is unresolved when the
+interval straddles it (`docs/benchmarks/methodology.md`). Typing ships when (a)
+loom-typed's cue-free F1 minus the suffix rule's is above 0 and that F1 is at least
+0.6, (b) its all-entity F1 is at least 0.85, (c) its null precision is at least 0.9,
+and (d) its span and edge F1 minus loom-extract's are not below minus a
+non-inferiority margin of 0.02 F1, or the A/A band when that is wider. It is not
+shipped only when a criterion fails. A criterion whose arms did not run, or whose
+counts are all 0 (a run with no cue-free label), is unresolved. The declared-verb
+relation F1 is reported beside (d) and decides nothing: only the typed arm is
+offered `own_by` and `depend_on`. A model that answers deterministically gives an
+A/A band of 0, which the margin covers. The decision is withheld, as `unresolved`
+with the reasons, when a run skipped or degraded more than 2% of its notes, when the
+notes skipped in some run are more than 2% of all, when a typed run has no prompt
 tokens, or when a run of the plan the file stores (`--arms` and `--repeats`) is
 missing: it was unavailable, the run was cut, or the file holds no plan. A void
-result is `void`, with no bound either.
+result is `void`. Neither prints a score or a bound, only the health and the
+treatment proof.
 
-`--check-drafts` writes every note through loom-extract into one namespace, calls
+`--typed --check-drafts` writes every note of the typed corpus (`--check-drafts`
+alone reads `--dataset`) through loom-extract into one namespace, calls
 `namespace.tune` with `draft_entity_types` on it `--repeats` times (each call's
 drafts, `model_used`, `skipped` and latency are kept), accepts the first call's
 drafted types and verbs in a second namespace through each draft's `apply`, and
@@ -208,8 +217,8 @@ extraction per note on the server's LLM and embeds what it writes, so on a hoste
 provider it is a paid run: the decision run (loom-extract, loom-typed and
 loom-typed-aa, 3 repeats, 320 notes) makes 2,880 extractions in 2,880 namespaces,
 one per note, each run's erased when it ends, and takes about 48 hours at
-loom-extract's rate; `--check-drafts` makes 640 extractions and one model call per
-tune call.
+loom-extract's rate; `--typed --check-drafts` makes 640 extractions and one model
+call per tune call.
 
     PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
         --arms writer,rules,spans,chat --chat-base-url http://localhost:11434/v1 \
@@ -218,6 +227,8 @@ tune call.
         --rescore bench/results/local_relation_extraction_chat.json
     PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --typed \
         --arms loom-extract,loom-typed,loom-typed-aa --repeats 3 --out bench/out/typed.json
+    PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --typed \
+        --check-drafts --repeats 5 --out bench/out/drafts.json
 """
 
 from __future__ import annotations
@@ -1285,16 +1296,6 @@ class LoomExtractArm:
             attempts=attempts,
         )
 
-    def call(self, op: str, body: dict[str, Any], attempts: int = 1) -> Any:
-        """One op on the arm's server, in its org and as its agent; a 5xx is sent again
-        until `attempts` requests have gone."""
-        return self._post(op, body, attempts=attempts)
-
-    @property
-    def namespaces(self) -> list[str]:
-        """The namespaces the arm registered, in order."""
-        return list(self._registered)
-
     def _bookkeeping(self, path: str, body: dict[str, Any]) -> Any:
         """The POST the namespace helpers send a registration or an erasure through."""
         return self._post(path.removeprefix("/v1/"), body)
@@ -2088,11 +2089,14 @@ BASELINES: dict[str, tuple[str, Any]] = {
     "suffix-canonical": ("loom-typed", lambda name, labels: suffix_type(name, canonical=True)),
 }
 TYPED_ARMS = ("loom-typed", "loom-typed-aa")
-# The decision rule's floors, each on a paired lower bound: (a) the cue-free typed F1,
-# (b) the all-entity typed F1, (c) the null precision.
+# The decision rule's floors: (a) the cue-free typed F1, (b) the all-entity typed F1,
+# (c) the null precision.
 CUE_FREE_FLOOR, ALL_F1_FLOOR, NULL_PRECISION_FLOOR = 0.6, 0.85, 0.9
+# (d)'s non-inferiority margin in F1, stated before any run: the A/A band widens it, and
+# a band of 0 does not make (d) a superiority test.
+NON_INFERIORITY_MARGIN = 0.02
 # The decision is withheld when a run skipped, or degraded the entity types of, more than
-# this share of its notes.
+# this share of its notes, or the runs together skipped more than this share of all.
 BROKEN_SHARE_CEILING = 0.02
 
 
@@ -2137,28 +2141,66 @@ def note_clusters(notes: list[Note]) -> dict[str, str]:
     return out
 
 
+def null_clusters(notes: list[Note]) -> dict[str, str]:
+    """(c)'s cluster of each note: its distractor's value, else its `note_clusters` one.
+    Null precision counts the names read back that no label types, most of them the
+    distractors, and a model types one value (12 over about 120 notes) the same way on
+    every note that holds it."""
+    by_name = note_clusters(notes)
+    return {
+        n.id: f"untyped:{name_key(n.text[n.untyped[0].start : n.untyped[0].end])}"
+        if n.untyped
+        else by_name[n.id]
+        for n in notes
+    }
+
+
+def _verdict(r: Any, at: float | None, *, strictly: bool = False) -> bool | None:
+    """Pass when the lower bound reaches `at` (passes it, with `strictly`), fail when the
+    upper bound is below it, else unresolved (None), as `docs/benchmarks/methodology.md`
+    reads an interval; unresolved too without a bound or a threshold."""
+    if r is None or at is None:
+        return None
+    if r.lb > at or (r.lb == at and not strictly):
+        return True
+    return False if r.ub < at else None
+
+
+def _every(*verdicts: bool | None) -> bool | None:
+    """False when one verdict fails, True when all pass, else unresolved (None)."""
+    return False if False in verdicts else (True if all(verdicts) else None)
+
+
 def decide(
     pooled: dict[str, dict[str, Counter[str]]],
     resamples: int = 10_000,
     clusters: dict[str, str] | None = None,
+    null_clusters: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """The decision rule, each bound a 95% paired bootstrap over the notes the metric's
-    ratio counts in either arm, whole `clusters` resampled (a note not in it is its own):
-    typing ships when (a) the typed arm's
-    cue-free F1 minus the suffix rule's clears the A/A band at the lower bound and its own
-    lower bound is at least 0.6, (b) its all-entity F1's lower bound is at least 0.85, (c)
-    its null precision's at least 0.9, and (d) its span and edge F1 minus the untyped arm's
-    are not below minus the A/A band at the lower bound. The edge test reads every verb,
-    so the untyped arm's own verbs count as the declared ones the typed arm is offered,
-    and a verb stating a declared relation on a pair the labels leave unjudged is wrong
-    for either arm; the
-    declared-verb relation F1 is reported beside it and decides nothing. The A/A band is
-    the larger end of the 95% interval of loom-typed-aa minus loom-typed; a model that
-    answers deterministically gives a band of 0. A criterion
-    whose arms did not run, or whose ratio has no counts in an arm (a run with no
-    cue-free label has no cue-free F1), is unresolved (None)."""
+    """The decision rule. Each bound is a 95% paired bootstrap over the notes the
+    criterion's ratio counts in either arm, whole clusters resampled (a note in none is
+    its own): `null_clusters` for (c), `clusters` for the rest. A criterion passes when
+    its lower bound clears its threshold, fails when its upper bound is below it, and is
+    unresolved (None) when the interval straddles it, or when its arms did not run or
+    its ratio has no counts in an arm. Typing ships when every criterion passes, and does
+    not ship only when one fails:
 
-    def boot(metric: str, b: str, a: str | None = None) -> Any:
+    (a) loom-typed's cue-free F1 minus the suffix rule's is above 0, and that F1 is at
+        least 0.6;
+    (b) its all-entity F1 is at least 0.85;
+    (c) its null precision is at least 0.9;
+    (d) its span and edge F1 minus loom-extract's are not below minus the
+        non-inferiority margin, the larger of `NON_INFERIORITY_MARGIN` (0.02 F1) and the
+        A/A band.
+
+    The A/A band is the larger end of the 95% interval of loom-typed-aa minus
+    loom-typed. A model that answers deterministically gives a band of 0, and the fixed
+    margin keeps (d) a non-inferiority test then; (a) reports the band beside its gain.
+    The edge test reads every verb, so the untyped arm's own verbs count as the declared
+    ones the typed arm is offered, and the declared-verb relation F1, reported beside
+    (d), decides nothing."""
+
+    def boot(metric: str, b: str, a: str | None = None, by: dict[str, str] | None = None) -> Any:
         if b not in pooled or (a is not None and a not in pooled):
             return None
         arms = [arm for arm in (b, a) if arm]
@@ -2167,49 +2209,52 @@ def decide(
         pairs = {arm: [ratio_pair(pooled[arm][i], metric) for i in ids] for arm in arms}
         if not all(sum(den for _, den in arm_pairs) for arm_pairs in pairs.values()):
             return None
-        keys = [(clusters or {}).get(i, i) for i in ids]
+        keys = [(by or {}).get(i, i) for i in ids]
         return _bootstrap().paired_ratio_bootstrap(
             pairs[b], pairs[a] if a else None, keys, resamples=resamples
         )
 
     def band(metric: str) -> float | None:
-        aa = boot(metric, "loom-typed-aa", "loom-typed")
+        aa = boot(metric, "loom-typed-aa", "loom-typed", clusters)
         return None if aa is None else round(max(abs(aa.lb), abs(aa.ub)), 4)
 
-    def floor(r: Any, at: float) -> bool | None:
-        return None if r is None else r.lb >= at
+    def margin(aa_band: float | None) -> float | None:
+        return None if aa_band is None else max(NON_INFERIORITY_MARGIN, aa_band)
 
-    own, gain = boot("cue_free_f1", "loom-typed"), boot("cue_free_f1", "loom-typed", "suffix")
-    every, null = boot("all_f1", "loom-typed"), boot("null_precision", "loom-typed")
+    own = boot("cue_free_f1", "loom-typed", by=clusters)
+    gain = boot("cue_free_f1", "loom-typed", "suffix", clusters)
+    every = boot("all_f1", "loom-typed", by=clusters)
+    null = boot("null_precision", "loom-typed", by=null_clusters)
     span, edge, rel = (
-        boot(f"{m}_f1", "loom-typed", "loom-extract") for m in ("span", "edge", "relation")
+        boot(f"{m}_f1", "loom-typed", "loom-extract", clusters)
+        for m in ("span", "edge", "relation")
     )
     cue_band, span_band, edge_band = (band(f"{m}_f1") for m in (CUE_FREE, "span", "edge"))
-    kept = cleared = None
-    if span and edge and span_band is not None and edge_band is not None:
-        kept = span.lb >= -span_band and edge.lb >= -edge_band
-    if own and gain and cue_band is not None:
-        cleared = gain.lb > cue_band and own.lb >= CUE_FREE_FLOOR
+    span_margin, edge_margin = margin(span_band), margin(edge_band)
     out: dict[str, Any] = {
         "a": {
-            "pass": cleared,
+            "pass": _every(_verdict(gain, 0, strictly=True), _verdict(own, CUE_FREE_FLOOR)),
             "cue_free_f1": _bound(own),
             "minus_suffix": _bound(gain),
             "aa_band": cue_band,
         },
-        "b": {"pass": floor(every, ALL_F1_FLOOR), "all_f1": _bound(every)},
-        "c": {"pass": floor(null, NULL_PRECISION_FLOOR), "null_precision": _bound(null)},
+        "b": {"pass": _verdict(every, ALL_F1_FLOOR), "all_f1": _bound(every)},
+        "c": {"pass": _verdict(null, NULL_PRECISION_FLOOR), "null_precision": _bound(null)},
         "d": {
-            "pass": kept,
+            "pass": _every(
+                _verdict(span, None if span_margin is None else -span_margin),
+                _verdict(edge, None if edge_margin is None else -edge_margin),
+            ),
             "span_minus_untyped": _bound(span),
             "span_aa_band": span_band,
+            "span_margin": span_margin,
             "edge_minus_untyped": _bound(edge),
             "edge_aa_band": edge_band,
+            "edge_margin": edge_margin,
         },
         "declared_verb_f1_minus_untyped": _bound(rel),
     }
-    verdicts = [out[k]["pass"] for k in "abcd"]
-    out["ship"] = False if False in verdicts else (True if all(verdicts) else None)
+    out["ship"] = _every(*(out[k]["pass"] for k in "abcd"))
     return out
 
 
@@ -2301,17 +2346,19 @@ def typed_summary(
     """What the labels say of each Loom extract arm's entities and triples, its repeats
     pooled, beside the no-model baselines over the same entities; each typed run's
     treatment proof; each run's health; and, on the per-note layout, the decision rule. A
-    note any run skipped is left out of every arm. A typed run with no typed entity, or a
-    `prompt_gain` not above 0, makes the result void; a missing run (`missing_runs`
-    against `plan`, the arms and repeats the run was given), a typed run with no prompt
-    tokens, or a run whose skipped or degraded share is above `BROKEN_SHARE_CEILING`,
-    withholds the decision. A void or withheld decision holds the reasons and no bound.
-    None when no run read entities."""
+    note any run skipped is left out of every arm, and counted (`excluded`). A typed run
+    with no typed entity, or a `prompt_gain` not above 0, makes the result void; a
+    missing run (`missing_runs` against `plan`, the arms and repeats the run was given),
+    a typed run with no prompt tokens, a run whose skipped or degraded share is above
+    `BROKEN_SHARE_CEILING`, or excluded notes above that share of all, withholds the
+    decision. A void or withheld summary holds the reasons, the health and the treatment
+    proof, and no score or bound. None when no run read entities."""
     runs = [a for a in arms if a.get("available") and a.get("layout")]
     if not runs:
         return None
     ran = {i for a in runs for i in [*a.get("loom_calls", {}), *_skipped_ids(a)]}
     skipped = {i for a in runs for i in _skipped_ids(a)}
+    cue_free = {n.id for n in notes if n.category == CUE_FREE}
     notes = [n for n in notes if n.id in ran - skipped]
     shared = runs[0]["layout"] == "namespace"
     labels = {"*": labels_of(notes)} if shared else {n.id: labels_of([n]) for n in notes}
@@ -2359,24 +2406,38 @@ def typed_summary(
             "completion_tokens_per_memory": _ratio(t["tokens_out"], t["written"]),
         }
     health = [run_health(a) for a in runs]
+    excluded = ran & skipped
     out: dict[str, Any] = {
         "layout": runs[0]["layout"],
         "arms": table,
         "treatment": treatment,
         "health": health,
+        "excluded": {
+            "notes": len(excluded),
+            "of": len(ran),
+            "cue_free": len(excluded & cue_free),
+            "cue_free_of": len(ran & cue_free),
+        },
         "void": any(_void(t) for t in treatment),
     }
-    if not shared and any(a.get("arm") == "loom-typed" for a in arms):
+    planned = (plan or {}).get("arms") or [a.get("arm") for a in arms]
+    if not shared and any(arm in TYPED_ARMS for arm in planned):
         unproven = [
             f"{t['arm']} repeat {t['repeat']} has no prompt tokens beside loom-extract's"
             for t in treatment
             if t["prompt_gain_median"] is None
         ]
-        reasons = missing_runs(arms, plan) + unproven + withheld(health)
+        lost = []
+        if len(excluded) > BROKEN_SHARE_CEILING * len(ran):
+            lost = [f"{len(excluded)} of {len(ran)} notes are left out, skipped in some run"]
+        reasons = missing_runs(arms, plan) + unproven + withheld(health) + lost
         if out["void"] or reasons:
+            # No score while the decision is void or withheld: the health and the proof only.
+            del out["arms"]
             out["decision"] = {"ship": None, "withheld": reasons}
         else:
-            out["decision"] = {**decide(pooled, resamples, note_clusters(notes)), "withheld": []}
+            decision = decide(pooled, resamples, note_clusters(notes), null_clusters(notes))
+            out["decision"] = {**decision, "withheld": []}
     return out
 
 
@@ -2437,7 +2498,9 @@ def render_typed(summary: dict[str, Any]) -> str:
     """The entity-level table, each typed run's treatment proof, each run's health and the
     decision."""
     layout = "one namespace per note" if summary["layout"] == "note" else "one namespace"
-    lines = [f"Typed entities, {layout}, repeats pooled:", "", *_typed_table(summary["arms"])]
+    lines = [f"Typed entities, {layout}, repeats pooled:"]
+    if "arms" in summary:
+        lines += ["", *_typed_table(summary["arms"])]
     lines += ["", "Treatment proof:"]
     for t in summary["treatment"]:
         gain = t["prompt_gain_median"]
@@ -2448,6 +2511,11 @@ def render_typed(summary: dict[str, Any]) -> str:
             + ("  VOID" if _void(t) else "")
         )
     lines += ["", *_health_lines(summary["health"])]
+    gone = summary["excluded"]
+    lines.append(
+        f"  left out of every arm: {gone['notes']} of {gone['of']} notes, "
+        f"{gone['cue_free']} of {gone['cue_free_of']} cue-free, skipped in some run"
+    )
     decision = summary.get("decision")
     if decision is None:
         return "\n".join(lines)
@@ -2463,14 +2531,16 @@ def render_typed(summary: dict[str, Any]) -> str:
         return "\n".join(lines)
     a, b, c, d = (decision[k] for k in "abcd")
     lines += [
-        f"  (a) {_passed(a['pass'])}: cue-free typed F1 {a['cue_free_f1']}, minus the suffix "
-        f"rule {a['minus_suffix']}, A/A band {a['aa_band']}, floor {CUE_FREE_FLOOR}",
+        f"  (a) {_passed(a['pass'])}: cue-free typed F1 {a['cue_free_f1']}, floor "
+        f"{CUE_FREE_FLOOR}; minus the suffix rule {a['minus_suffix']}, above 0 (A/A band "
+        f"{a['aa_band']})",
         f"  (b) {_passed(b['pass'])}: all-entity typed F1 {b['all_f1']}, floor {ALL_F1_FLOOR}",
         f"  (c) {_passed(c['pass'])}: null precision {c['null_precision']}, floor "
         f"{NULL_PRECISION_FLOOR}",
-        f"  (d) {_passed(d['pass'])}: span F1 minus untyped {d['span_minus_untyped']}, A/A band "
-        f"{d['span_aa_band']}; edge F1 minus untyped {d['edge_minus_untyped']}, A/A band "
-        f"{d['edge_aa_band']}",
+        f"  (d) {_passed(d['pass'])}: not below minus the margin, max({NON_INFERIORITY_MARGIN}, "
+        f"A/A band): span F1 minus untyped {d['span_minus_untyped']}, margin "
+        f"{d['span_margin']} (A/A band {d['span_aa_band']}); edge F1 minus untyped "
+        f"{d['edge_minus_untyped']}, margin {d['edge_margin']} (A/A band {d['edge_aa_band']})",
         "  declared-verb relation F1 minus untyped "
         f"{decision['declared_verb_f1_minus_untyped']}: descriptive, no criterion",
     ]
@@ -2517,11 +2587,11 @@ def check_drafts(notes: list[Note], args: argparse.Namespace) -> dict[str, Any]:
     }
     with untyped.erasing():
         report["untyped_skipped"] = _ingest(untyped, notes)
-        tune = {"namespace": untyped.namespaces[0], "draft_entity_types": True}
+        tune = {"namespace": untyped._registered[0], "draft_entity_types": True}
         for _ in range(args.repeats):
             started = time.perf_counter()
             body = {**tune, "max_ontology_proposals": 10}
-            tuned = untyped.call("namespace.tune", body, attempts=RETRY_ATTEMPTS)
+            tuned = untyped._post("namespace.tune", body, attempts=RETRY_ATTEMPTS)
             drafts = [p for p in tuned["proposals"] if p["target"] == "namespace.ontology"]
             report["tunes"].append(
                 {
@@ -2887,8 +2957,9 @@ def main() -> int:
     parser.add_argument(
         "--check-drafts",
         action="store_true",
-        help="ingest untyped into one namespace, draft entity types with namespace.tune, accept "
-        "them and ingest again into a second one, on --loom-url",
+        help="ingest the dataset (--typed: the typed corpus) untyped into one namespace, draft "
+        "entity types with namespace.tune, accept them and ingest again into a second one, on "
+        "--loom-url",
     )
     parser.add_argument(
         "--rescore",

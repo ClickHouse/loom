@@ -183,8 +183,8 @@ built from it is right.
   the typed corpus: loom-typed against loom-extract and an A/A partner, typed
   precision, recall and F1, null precision, edge and span F1 beside no-model
   baselines, each run's treatment proof and health, and the paired-bound
-  decision on whether typing entities ships. `--check-drafts` measures whether
-  `namespace.tune` drafts recover the types. `--rescore` recomputes a run file's
+  decision on whether typing entities ships. `--typed --check-drafts` measures
+  whether `namespace.tune` drafts recover the types. `--rescore` recomputes a run file's
   scores and typed summary, a retirement file's verdicts or a drafts file's
   scores from the raw output it stores, against the dataset the file names,
   with no model and no server.

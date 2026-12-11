@@ -1228,8 +1228,9 @@ def _pooled(
     suffix_right: int = 0,
     aa_cue_free_wrong: int = 0,
     spans_missed: int = 0,
+    n: int = 40,
 ) -> dict[str, dict[str, Counter]]:
-    """Per-note counts of 40 notes: loom-typed types every cue-free entity right but the
+    """Per-note counts of `n` notes: loom-typed types every cue-free entity right but the
     first `cue_free_wrong`, every cued one but the first `cued_wrong`, finds every edge
     but the first `edges_missed` and both spans but on the first `spans_missed`; the
     suffix rule types the first `suffix_right` cue-free entities right and no other; the
@@ -1251,19 +1252,19 @@ def _pooled(
             null_left=null_left,
         )
 
-    ids = [f"n{i}" for i in range(40)]
-    typed = {n: counts(i, cue_free_wrong, set(range(edges_missed))) for i, n in enumerate(ids)}
-    partner = set(range(40 - aa_edges_missed, 40)) | set(range(edges_missed))
+    ids = [f"n{i}" for i in range(n)]
+    typed = {k: counts(i, cue_free_wrong, set(range(edges_missed))) for i, k in enumerate(ids)}
+    partner = set(range(n - aa_edges_missed, n)) | set(range(edges_missed))
     aa_wrong = cue_free_wrong + aa_cue_free_wrong
-    right = counts(40, 0, set())
+    right = counts(n, 0, set())
     return {
         "loom-typed": typed,
-        "loom-typed-aa": {n: counts(i, aa_wrong, partner) for i, n in enumerate(ids)},
+        "loom-typed-aa": {k: counts(i, aa_wrong, partner) for i, k in enumerate(ids)},
         "suffix": {
-            n: right if i < suffix_right else right + wrong - Counter(cue_free_tp=1)
-            for i, n in enumerate(ids)
+            k: right if i < suffix_right else right + wrong - Counter(cue_free_tp=1)
+            for i, k in enumerate(ids)
         },
-        "loom-extract": {n: Counter(span_tp=2, relation_tp=1, edge_tp=1) for n in ids},
+        "loom-extract": {k: Counter(span_tp=2, relation_tp=1, edge_tp=1) for k in ids},
     }
 
 
@@ -1272,48 +1273,81 @@ def test_the_decision_rule_ships_only_when_every_criterion_clears_its_bound() ->
     assert [decision[k]["pass"] for k in "abcd"] == [True] * 4 and decision["ship"] is True
     assert decision["a"]["cue_free_f1"] == {"mean": 1.0, "lb": 1.0, "ub": 1.0, "clusters": 40}
     assert decision["a"]["aa_band"] == 0.0
-    # A typer right on half the cue-free entities has a lower bound under 0.6.
-    half = lre.decide(_pooled(cue_free_wrong=20), resamples=200)
-    assert half["a"]["pass"] is False and half["a"]["cue_free_f1"]["lb"] < lre.CUE_FREE_FLOOR
-    assert half["ship"] is False
+    assert decision["d"]["edge_margin"] == decision["d"]["span_margin"] == 0.02
+    # A typer right on a quarter of the cue-free entities: even the upper bound is under 0.6.
+    quarter = lre.decide(_pooled(cue_free_wrong=30), resamples=200)
+    assert quarter["a"]["cue_free_f1"]["ub"] < lre.CUE_FREE_FLOOR
+    assert (quarter["a"]["pass"], quarter["ship"]) == (False, False)
     typing_dates = lre.decide(_pooled(null_left=0), resamples=200)
     assert (typing_dates["c"]["pass"], typing_dates["ship"]) == (False, False)
-    # Without the A/A pair the band is unknown: (a) and (d) are unresolved, not passed.
+    # Without the A/A pair (d)'s margin is unknown: (d) is unresolved, not passed. (a)
+    # reads its gain alone.
     no_aa = {k: v for k, v in _pooled().items() if k != "loom-typed-aa"}
     decision = lre.decide(no_aa, resamples=200)
-    assert (decision["a"]["pass"], decision["d"]["pass"], decision["ship"]) == (None, None, None)
+    assert (decision["a"]["pass"], decision["d"]["pass"], decision["ship"]) == (True, None, None)
 
 
-def test_a_typed_arm_that_ties_the_suffix_rule_fails_a_whatever_its_own_f1() -> None:
+def test_an_interval_across_a_threshold_is_unresolved_not_a_failure() -> None:
+    # Right on half the cue-free entities: F1 0.5, whose interval reaches past 0.6.
+    half = lre.decide(_pooled(cue_free_wrong=20), resamples=1000)
+    own = half["a"]["cue_free_f1"]
+    assert own["lb"] < lre.CUE_FREE_FLOOR < own["ub"] and half["a"]["pass"] is None
+    # Its all-entity F1 of 0.75 has an upper bound under 0.85: that failure decides.
+    assert (half["b"]["pass"], half["ship"]) == (False, False)
+    # A tie with the suffix rule shows no gain, and no loss either.
     tie = lre.decide(_pooled(suffix_right=40), resamples=200)
-    assert tie["a"]["cue_free_f1"]["lb"] == 1.0 >= lre.CUE_FREE_FLOOR
-    assert tie["a"]["minus_suffix"]["mean"] == 0.0 and tie["a"]["aa_band"] == 0.0
-    assert (tie["a"]["pass"], tie["ship"]) == (False, False)
+    assert tie["a"]["minus_suffix"] == {"mean": 0.0, "lb": 0.0, "ub": 0.0, "clusters": 40}
+    assert (tie["a"]["pass"], tie["ship"]) == (None, None)
+    # 8 of 40 cued entities typed wrong: all-entity F1 0.9 clears 0.85, its bound does not.
+    decision = lre.decide(_pooled(cued_wrong=8), resamples=500)
+    every = decision["b"]["all_f1"]
+    assert every["mean"] == 0.9 >= lre.ALL_F1_FLOOR > every["lb"]
+    assert (decision["b"]["pass"], decision["ship"]) == (None, None)
+    assert lre.decide(_pooled(cued_wrong=6), resamples=500)["b"]["pass"] is True
+    # 2 of 40 unlabelled entities typed: null precision 0.95 clears 0.9, its bound does not.
+    pooled = _pooled()
+    pooled["loom-typed"] = {
+        k: c - Counter(null_left=1) if i < 2 else c
+        for i, (k, c) in enumerate(pooled["loom-typed"].items())
+    }
+    null = lre.decide(pooled, resamples=500)["c"]
+    assert null["null_precision"]["mean"] == 0.95 > lre.NULL_PRECISION_FLOOR
+    assert null["null_precision"]["lb"] < lre.NULL_PRECISION_FLOOR and null["pass"] is None
 
 
-def test_a_cue_free_gain_inside_a_non_zero_a_a_band_fails_a() -> None:
-    # The suffix rule is right on 30 of 40 cue-free entities: a gain of 0.25 whose lower
-    # bound clears 0 and passes while the A/A pair agree.
-    assert lre.decide(_pooled(suffix_right=30), resamples=1000)["a"]["pass"] is True
-    # The A/A partner types 10 cue-free entities wrong: its band swallows the gain.
+def test_a_reads_its_gain_above_0_and_reports_the_a_a_band_beside_it() -> None:
+    # The suffix rule is right on 30 of 40 cue-free entities: a gain of 0.25. The A/A
+    # partner types 10 more cue-free entities wrong: its band is wider than the gain's
+    # lower bound, which still clears 0.
     noisy = lre.decide(_pooled(suffix_right=30, aa_cue_free_wrong=10), resamples=1000)["a"]
-    assert noisy["aa_band"] > noisy["minus_suffix"]["lb"] > 0
-    assert noisy["cue_free_f1"]["lb"] == 1.0 and noisy["pass"] is False
+    assert noisy["aa_band"] > noisy["minus_suffix"]["lb"] > 0 and noisy["pass"] is True
 
 
-def test_spans_lost_beyond_their_a_a_band_fail_d_while_the_edges_hold() -> None:
-    lost = lre.decide(_pooled(spans_missed=3), resamples=500)["d"]
-    assert lost["span_aa_band"] == 0.0 and lost["span_minus_untyped"]["lb"] < 0
-    assert lost["edge_minus_untyped"]["lb"] >= -lost["edge_aa_band"]
-    assert lost["pass"] is False
+def test_d_is_non_inferiority_within_its_margin() -> None:
+    # Spans lost on 20 of 40 notes: the upper bound is below minus the margin.
+    lost = lre.decide(_pooled(spans_missed=20), resamples=500)["d"]
+    assert lost["span_minus_untyped"]["ub"] < -lost["span_margin"] and lost["pass"] is False
+    # An equivalent arm trades one edge for one over 400 notes: a difference of 0 whose
+    # narrow interval dips under 0, which the A/A band of 0 alone would fail.
+    pooled = _pooled(edges_missed=1, n=400)
+    pooled["loom-extract"]["n1"] = Counter(span_tp=2, relation_tp=1, edge_fn=1)
+    d = lre.decide(pooled, resamples=1000)["d"]
+    edge = d["edge_minus_untyped"]
+    assert edge["mean"] == 0.0 and d["edge_aa_band"] == 0.0 > edge["lb"] >= -d["edge_margin"]
+    assert d["pass"] is True
+    # One edge lost, and the A/A pair differ by 3: a band wider than 0.02 sets the margin.
+    noisy = lre.decide(_pooled(edges_missed=1, aa_edges_missed=3), resamples=500)["d"]
+    assert noisy["edge_margin"] == noisy["edge_aa_band"] > lre.NON_INFERIORITY_MARGIN
+    assert -noisy["edge_margin"] <= noisy["edge_minus_untyped"]["lb"] < 0
+    assert noisy["pass"] is True
 
 
 def test_a_criterion_with_no_counts_in_an_arm_is_unresolved_not_zero() -> None:
     # No note holds a cue-free label: cue-free F1 is 0/0 in every arm.
     pooled = {
         arm: {
-            n: Counter({k: v for k, v in c.items() if not k.startswith("cue_free")})
-            for n, c in per_note.items()
+            k: Counter({key: v for key, v in c.items() if not key.startswith("cue_free")})
+            for k, c in per_note.items()
         }
         for arm, per_note in _pooled().items()
     }
@@ -1323,18 +1357,18 @@ def test_a_criterion_with_no_counts_in_an_arm_is_unresolved_not_zero() -> None:
     assert [decision[k]["pass"] for k in "bcd"] == [True] * 3 and decision["ship"] is None
 
 
-def test_a_and_d_read_their_lower_bounds_not_their_means() -> None:
+def test_a_and_d_read_their_bounds_not_their_means() -> None:
     # The suffix rule misses 2 of 40 cue-free entities: a gain of 0.05 whose lower bound
-    # is 0, no more than the band.
+    # is 0.
     gain = lre.decide(_pooled(suffix_right=38), resamples=1000)["a"]
-    assert gain["minus_suffix"]["mean"] > gain["aa_band"] >= gain["minus_suffix"]["lb"]
-    assert gain["cue_free_f1"]["lb"] >= lre.CUE_FREE_FLOOR and gain["pass"] is False
+    assert gain["minus_suffix"]["mean"] > 0 == gain["minus_suffix"]["lb"]
+    assert gain["cue_free_f1"]["lb"] >= lre.CUE_FREE_FLOOR and gain["pass"] is None
     # 15 of 40 cue-free entities typed wrong: F1 0.625 clears 0.6, its lower bound does not.
     own = lre.decide(_pooled(cue_free_wrong=15), resamples=1000)["a"]
     assert own["cue_free_f1"]["mean"] >= lre.CUE_FREE_FLOOR > own["cue_free_f1"]["lb"]
-    assert own["minus_suffix"]["lb"] > own["aa_band"] and own["pass"] is False
+    assert own["minus_suffix"]["lb"] > 0 and own["pass"] is None
     # Each arm loses 2 edges, or 2 spans, the other finds: the difference is 0 on average
-    # and its lower bound under minus the band of 0.
+    # and its lower bound under minus the margin.
     missed = {
         "edge": ({"edges_missed": 2}, Counter(span_tp=2, relation_tp=1, edge_fn=1)),
         "span": ({"spans_missed": 2}, Counter(span_tp=1, span_fn=1, relation_tp=1, edge_tp=1)),
@@ -1343,40 +1377,9 @@ def test_a_and_d_read_their_lower_bounds_not_their_means() -> None:
         pooled = _pooled(**typed_misses)
         pooled["loom-extract"] |= {"n2": untyped_miss, "n3": untyped_miss}
         d = lre.decide(pooled, resamples=1000)["d"]
-        diff, band = d[f"{metric}_minus_untyped"], d[f"{metric}_aa_band"]
-        assert diff["mean"] == 0.0 and band == 0.0 > diff["lb"], metric
-        assert d["pass"] is False, metric
-
-
-def test_the_all_entity_floor_is_read_on_the_lower_bound_not_the_point() -> None:
-    # 8 of 40 cued entities typed wrong: all-entity F1 0.9 clears 0.85, its bound does not.
-    decision = lre.decide(_pooled(cued_wrong=8), resamples=500)
-    every = decision["b"]["all_f1"]
-    assert every["mean"] == 0.9 >= lre.ALL_F1_FLOOR > every["lb"]
-    assert (decision["b"]["pass"], decision["ship"]) == (False, False)
-    assert lre.decide(_pooled(cued_wrong=6), resamples=500)["b"]["pass"] is True
-    # 2 of 40 unlabelled entities typed: null precision 0.95 clears 0.9, its bound does not.
-    pooled = _pooled()
-    pooled["loom-typed"] = {
-        n: c - Counter(null_left=1) if i < 2 else c
-        for i, (n, c) in enumerate(pooled["loom-typed"].items())
-    }
-    null = lre.decide(pooled, resamples=500)["c"]
-    assert null["null_precision"]["mean"] == 0.95 > lre.NULL_PRECISION_FLOOR
-    assert null["null_precision"]["lb"] < lre.NULL_PRECISION_FLOOR and null["pass"] is False
-
-
-def test_an_edge_lost_beyond_the_a_a_band_fails_d_and_one_within_it_passes() -> None:
-    # The typed arm loses 3 of 40 edges the untyped arm finds, and the A/A pair agree.
-    lost = lre.decide(_pooled(edges_missed=3), resamples=500)
-    assert lost["d"]["edge_aa_band"] == 0.0 and lost["d"]["edge_minus_untyped"]["lb"] < 0
-    assert (lost["d"]["pass"], lost["ship"]) == (False, False)
-    # One edge lost, and the A/A pair differ by 3: inside a non-zero band.
-    noisy = lre.decide(_pooled(edges_missed=1, aa_edges_missed=3), resamples=500)
-    band, edge = noisy["d"]["edge_aa_band"], noisy["d"]["edge_minus_untyped"]
-    assert band > 0 and -band <= edge["lb"] < 0
-    assert (noisy["d"]["pass"], noisy["ship"]) == (True, True)
-    assert lre.decide(_pooled(edges_missed=1), resamples=500)["d"]["pass"] is False
+        diff, margin = d[f"{metric}_minus_untyped"], d[f"{metric}_margin"]
+        assert diff["mean"] == 0.0 >= -margin > diff["lb"], metric
+        assert d["pass"] is None, metric
 
 
 def test_the_declared_verbs_are_reported_beside_d_and_decide_nothing() -> None:
@@ -1447,9 +1450,10 @@ def test_cue_free_notes_cluster_by_their_name_whatever_its_sense() -> None:
 
 class _TypedLoom:
     """A Loom server behind an arm's `_post`. Each write states one memory whose entities
-    are the note's labelled spans; a typed namespace types the first of them a service.
-    `degraded` maps an op to the notes its next answers carry, and `refuse` an op to the
-    calls it fails with a 503 first; `attempts` records each op's request budget."""
+    are the note's labelled spans, its distractor last; a typed namespace types the first
+    of them a service. `degraded` maps an op to the notes its next answers carry, and
+    `refuse` an op to the calls it fails with a 503 first; `attempts` records each op's
+    request budget."""
 
     def __init__(self, notes: list[lre.Note], typed: bool = True) -> None:
         self.sent: list[tuple[str, dict[str, object]]] = []
@@ -1473,7 +1477,8 @@ class _TypedLoom:
         if op == "memory.set_from_messages":
             note = self._notes[body["messages"][0]["content"]]  # type: ignore[index]
             self._last = f"k{sum(map(len, self.memories.values())) + 1}"
-            held[self._last] = [canon(note.text[e.start : e.end]) for e in note.entities]
+            spans = (*note.entities, *note.untyped)
+            held[self._last] = [canon(note.text[e.start : e.end]) for e in spans]
             return {
                 "llm_provider": "p",
                 "llm_model": "m",
@@ -1638,18 +1643,25 @@ def test_the_typed_summary_reports_baselines_treatment_and_a_void_run(
     assert proof["typed_entities"] == len(notes) and not summary["void"]
     assert proof["prompt_gain_median"] == 300.0
     assert [h["skipped"] + h["types_degraded"] for h in summary["health"]] == [0, 0]
+    assert summary["excluded"] == {"notes": 0, "of": 6, "cue_free": 0, "cue_free_of": 4}
     decision = summary["decision"]
-    assert decision["a"]["pass"] is None and decision["withheld"] == [], "no A/A pair"
-    # The cue-free bound rests on the 4 notes with a cue-free label, not all 6.
+    assert decision["withheld"] == [] and decision["d"]["pass"] is None, "no A/A pair"
+    # The typed arm types no cue-free entity. The bound rests on the 4 notes with a
+    # cue-free label, not all 6.
     assert decision["a"]["cue_free_f1"]["clusters"] == 4
+    assert (decision["a"]["pass"], decision["ship"]) == (False, False)
     rendered = lre.render_typed(summary)
-    assert "  (a) unresolved: cue-free typed F1" in rendered
+    assert "  (a) FAIL: cue-free typed F1" in rendered and "above 0 (A/A band None)" in rendered
+    assert "not below minus the margin, max(0.02, A/A band)" in rendered
+    assert "left out of every arm: 0 of 6 notes, 0 of 4 cue-free" in rendered
+    assert "Decision: do not ship" in rendered and "| loom-typed |" in rendered
     assert "median prompt gain 300.0 tokens\n" in rendered
     assert "loom-typed repeat 0: 0 of 6 notes skipped, 0 with entity types degraded" in rendered
     # A file that holds no run plan cannot show that every planned run is in it.
     unplanned = lre.typed_summary(notes, results, resamples=50)
     assert unplanned is not None
     assert unplanned["decision"] == {"ship": None, "withheld": ["the file holds no run plan"]}
+    assert "arms" not in unplanned, "a withheld summary holds no score"
     # A typed run that read no type back proves nothing ran: the result is void.
     stored = results[1]["loom_entities"]
     results[1]["loom_entities"] = {k: dict.fromkeys(v, "") for k, v in stored.items()}
@@ -1658,6 +1670,7 @@ def test_the_typed_summary_reports_baselines_treatment_and_a_void_run(
     assert "a" not in void["decision"], "a void result reads no bound"
     rendered = lre.render_typed(void)
     assert "Decision: void" in rendered and "(a)" not in rendered and "Run health" in rendered
+    assert "| arm |" not in rendered and "Treatment proof:" in rendered
     # A rescore recomputes the summary from the entities and the plan the file stores.
     rescored, copied = lre.rescore({"plan": PLAN, "arms": results}, notes)
     assert copied == [] and rescored["typed"] == void
@@ -1770,18 +1783,35 @@ def test_every_typed_run_shows_the_types_block_against_its_own_repeat(
     }
 
 
-def test_a_note_any_run_skipped_is_left_out_of_every_arm(monkeypatch: pytest.MonkeyPatch) -> None:
-    results, notes = _typed_runs(monkeypatch)
-    first = notes[0].id
-    # loom-typed failed on the note after its write; loom-extract read one more name there.
-    del results[1]["loom_entities"][first], results[1]["loom_triples"][first]  # type: ignore[attr-defined]
-    results[1]["skipped"] = [f"{first}: HTTPStatusError: 503"]
-    results[0]["loom_entities"][first]["invoice"] = ""  # type: ignore[index]
+def test_a_note_any_run_skipped_is_left_out_of_every_arm_and_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    corpus = lre.load_notes(lre.TYPED_FIXTURE)
+    ids = [n.id for n in (*corpus[:30], *corpus[240:261])]
+    results, notes = _typed_runs(monkeypatch, ids=ids)
+    cue_free = next(n.id for n in notes if n.category == lre.CUE_FREE)
+
+    def skip(run: dict[str, object], note: str) -> None:
+        del run["loom_entities"][note], run["loom_triples"][note]  # type: ignore[attr-defined]
+        run["skipped"] = [f"{note}: HTTPStatusError: 503"]
+
+    # loom-typed failed on a cue-free note after its write; loom-extract read one more name
+    # there.
+    skip(results[1], cue_free)
+    results[0]["loom_entities"][cue_free]["invoice"] = ""  # type: ignore[index]
     summary = lre.typed_summary(notes, results, 50, PLAN)
     assert summary is not None
+    assert summary["excluded"] == {"notes": 1, "of": 51, "cue_free": 1, "cue_free_of": 21}
+    assert summary["decision"]["withheld"] == [], "1 note in 51 is within 2%"
     assert summary["arms"]["loom-typed"]["span_recall"] == 1.0, "a failed request is no miss"
     assert summary["arms"]["loom-extract"]["span_precision"] == 1.0, "and leaves both arms"
-    assert summary["decision"]["withheld"] == ["loom-typed repeat 0 skipped 1 of 6 notes"]
+    assert "left out of every arm: 1 of 51 notes, 1 of 21 cue-free" in lre.render_typed(summary)
+    # The other arm skips another note: each run is within 2%, the 2 notes they leave out
+    # together are not.
+    skip(results[0], notes[0].id)
+    summary = lre.typed_summary(notes, results, 50, PLAN)
+    assert summary is not None
+    assert summary["decision"]["withheld"] == ["2 of 51 notes are left out, skipped in some run"]
 
 
 def test_the_decision_resamples_the_notes_of_a_name_together(
@@ -1793,6 +1823,49 @@ def test_the_decision_resamples_the_notes_of_a_name_together(
     summary = lre.typed_summary(notes, results, 50, PLAN)
     assert summary is not None and summary["decision"]["withheld"] == []
     assert summary["decision"]["b"]["all_f1"]["clusters"] == 2
+
+
+def test_null_precision_resamples_the_notes_of_a_distractor_value_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    corpus = lre.load_notes(lre.TYPED_FIXTURE)
+    by_value: dict[str, list[str]] = {}
+    for n in corpus:
+        if n.untyped:
+            by_value.setdefault(n.text[n.untyped[0].start : n.untyped[0].end], []).append(n.id)
+    assert len(by_value) == 12
+    null = lre.null_clusters(corpus)
+    assert len({null[n.id] for n in corpus if n.untyped}) == 12
+    ids = [i for value in sorted(by_value)[:2] for i in by_value[value][:3]]
+    results, notes = _typed_runs(monkeypatch, ids=ids)
+    assert len({lre.note_clusters(notes)[i] for i in ids}) > 2, "the names would split them"
+    summary = lre.typed_summary(notes, results, 50, PLAN)
+    assert summary is not None and summary["decision"]["withheld"] == []
+    assert summary["decision"]["c"]["null_precision"]["clusters"] == 2
+
+
+def test_a_typed_run_file_of_the_decision_run_is_rescored(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A run file in the layout `--typed --arms loom-extract,loom-typed,loom-typed-aa
+    # --repeats 2` writes, its summary as an earlier build of the summary stored it: three
+    # typed notes, every server call answered by `_TypedLoom`.
+    path = lre.TYPED_FIXTURE.with_name("service_notes_typed_run.json")
+    stored = json.loads(path.read_text())
+    out = tmp_path / "rescored.json"
+    monkeypatch.setattr(sys, "argv", ["lre", "--rescore", str(path), "--out", str(out)])
+    assert lre.main() == 0
+    printed, written = capsys.readouterr().out, json.loads(out.read_text())
+    assert "copied unchanged" not in printed
+    raw = ("loom_calls", "loom_entities", "loom_triples", "skipped", "repeat")
+    assert [{k: a[k] for k in raw} for a in written["arms"]] == [
+        {k: a[k] for k in raw} for a in stored["arms"]
+    ]
+    typed = written["typed"]
+    assert typed["excluded"] == {"notes": 0, "of": 3, "cue_free": 0, "cue_free_of": 1}
+    assert [t["prompt_gain_median"] for t in typed["treatment"]] == [300] * 4
+    assert typed["decision"]["withheld"] == [] and "d" in typed["decision"]
+    assert "Decision: " in printed and "  (d) " in printed
 
 
 def test_degraded_entity_types_or_skipped_notes_withhold_the_decision(
@@ -1831,7 +1904,10 @@ def test_degraded_entity_types_or_skipped_notes_withhold_the_decision(
     results[0]["skipped"] = [f"{first}: HTTPStatusError: 503"]
     summary = lre.typed_summary(notes, results, 50, PLAN)
     assert summary is not None
-    assert summary["decision"]["withheld"] == ["loom-extract repeat 0 skipped 1 of 6 notes"]
+    assert summary["decision"]["withheld"] == [
+        "loom-extract repeat 0 skipped 1 of 6 notes",
+        "1 of 6 notes are left out, skipped in some run",
+    ]
     assert summary["decision"] == {"ship": None, "withheld": summary["decision"]["withheld"]}
     assert "(a)" not in lre.render_typed(summary), "a withheld decision reads no bound"
     # A note that failed after its write keeps its call: it is counted once, as skipped.
@@ -1874,6 +1950,11 @@ def test_a_missing_run_withholds_the_decision(monkeypatch: pytest.MonkeyPatch) -
         "loom-extract ran 1 of 2 planned runs",
         "loom-typed ran 1 of 2 planned runs",
     ]
+    # A run cut before loom-typed ran still prints the decision, withheld.
+    summary = lre.typed_summary(notes, [results[0]], 50, PLAN)
+    assert summary is not None
+    assert summary["decision"] == {"ship": None, "withheld": ["loom-typed ran 0 of 1 planned runs"]}
+    assert "Decision: unresolved: loom-typed ran 0 of 1 planned runs" in lre.render_typed(summary)
     # Every typed run missing: the decision is still withheld, not left out.
     summary = lre.typed_summary(notes, [results[0], unavailable], 50, PLAN)
     assert summary is not None and summary["decision"]["ship"] is None
