@@ -608,8 +608,12 @@ differs and gone when it is absent. Rows without a blob fall back to one
 The entry's rules, not the row, say what its namespace holds: an indexed path the
 scope refuses — a branch a worker of an earlier build bootstrapped under `.loomignore`
 before the row's `ignore_file` was readable, a prefix list or ignore file narrowed
-since — is reported `dropped` and judged gone with the paths head lacks, so the heal
-tombstones it instead of re-indexing it.
+since — is tombstoned. Every `code_ingest` pass does that for an entry whose first index
+exists, whether or not reconciliation is enabled, from the file rows and the rules at head,
+with no commit walk. A reconcile that still finds such a row reports it `dropped` and judges
+it gone with the paths head lacks, so the heal never re-indexes it. A file refused only as
+generated stays: ingest keeps its declarations. A worker of an earlier build that is still
+running can index a retired path again, and the next pass of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to

@@ -230,8 +230,8 @@ def test_the_journal_files() -> None:
         "181_oauth_signin_state_key_limit.sql",
         "182_org_usage_counts_gate.sql",
         "183_sql_runs_view.sql",
-        "184_code_repo_embed_exclude.sql",
-        "185_code_repo_indexing_fields.sql",
+        "188_code_repo_embed_exclude.sql",
+        "189_code_repo_indexing_fields.sql",
     ]
 
 

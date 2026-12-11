@@ -1506,3 +1506,90 @@ async def test_a_branch_added_while_an_older_worker_serves_settles_no_path_its_r
     assert tombstoned == ["excluded.py"], "retired, never healed at head"
     assert detail["dropped"] == 1 and detail["gone"] == 1
     assert detail["stale"] == 0 and detail["healed"] == 0, "the old worker's row is not kept"
+
+
+class _Pass(_RepoWithBlobs):
+    """The rows one ingest pass reads, and the paths it tombstones."""
+
+    def __init__(self, rows3):
+        super().__init__(rows3)
+        self.tombstoned: list[str] = []
+
+    async def retire(self, _repo, _cfg, paths):
+        self.tombstoned.extend(paths)
+        self.rows3 = [r for r in self.rows3 if r[0] not in paths]
+        return []
+
+
+async def _one_pass(monkeypatch, repo, cfg, files):
+    """`_steady_state`, the walk an ingest pass owes the entry, over a head that holds
+    each indexed path at the blob its row records."""
+    from server.code.app.index import ingest_pass as w
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", False)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
+    monkeypatch.setattr(settings, "code_closure_repair_enabled", False)
+    tree = {p: b for p, _c, b in repo.rows3}
+
+    async def show_file(git_dir, sha, path, **_kwargs):
+        return files.get(path, b"")
+
+    async def ls_tree_blobs(git_dir, sha):
+        return dict(tree)
+
+    async def no_backfill(*_a, **_k):
+        return None, {}, {}
+
+    result = ingest_budget.CodeIngestResult()
+    with (
+        patch("server.code.app.index.gitrepo.show_file", new=show_file),
+        patch("server.code.app.index.gitrepo.ls_tree_blobs", new=ls_tree_blobs),
+        patch("server.code.app.index.ingest_pass._tombstone_gone", new=repo.retire),
+        patch("server.code.app.index.ingest_pass._backfill_missing", new=no_backfill),
+    ):
+        await w._steady_state(repo, cfg, HEAD, result)
+    assert result.errors == []
+
+
+@pytest.mark.asyncio
+async def test_a_pass_retires_a_path_the_rules_refuse_with_reconciliation_disabled(monkeypatch):
+    """An older worker indexed `excluded.py` under `.loomignore`, at head's blob. The
+    branch's `.indexignore` refuses it, and with reconciliation off the pass still
+    retires the row, without writing the reconcile's state."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_reconcile_enabled", False)
+    cfg = repo_config(org="o", namespace="pr-1", path_prefixes=("",), ignore_file=".indexignore")
+    repo = _Pass([("excluded.py", HEAD, "b-ex"), ("kept.py", HEAD, "b-k")])
+
+    await _one_pass(monkeypatch, repo, cfg, {".indexignore": b"excluded.py\n"})
+
+    assert repo.tombstoned == ["excluded.py"]
+    assert [r[0] for r in repo.rows3] == ["kept.py"]
+    assert "reconcile" not in repo.state
+
+
+@pytest.mark.parametrize("reconcile_enabled", [False, True])
+@pytest.mark.asyncio
+async def test_a_pass_keeps_a_generated_file_indexed_for_its_declarations(
+    monkeypatch, reconcile_enabled
+):
+    """The built-in rules refuse a `.generated.` file's text, and ingest still writes its
+    declarations, so neither the pass nor its reconcile may take the row for gone."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_reconcile_enabled", reconcile_enabled)
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    monkeypatch.setattr(settings, "code_ingest_denylist_builtin", True)
+    cfg = repo_config(org="o", namespace="n", path_prefixes=("",))
+    repo = _Pass([("src/api.generated.ts", HEAD, "b-g"), ("vendor/x.py", HEAD, "b-v")])
+
+    await _one_pass(monkeypatch, repo, cfg, {})
+
+    assert repo.tombstoned == ["vendor/x.py"]
+    assert [r[0] for r in repo.rows3] == ["src/api.generated.ts"]
+    if reconcile_enabled:
+        detail = json.loads(repo.state["reconcile"]["detail"])
+        assert detail["dropped"] == 0 and detail["gone"] == 0

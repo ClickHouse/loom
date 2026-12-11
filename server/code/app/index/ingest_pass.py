@@ -496,10 +496,11 @@ async def _steady_state(
     *,
     budget: PassBudget | None = None,
 ) -> None:
-    """The walk every pass owes an entry whose first index exists: the
-    reconcile heal, then the extractor re-chunk, each in rounds that stop
-    starting at the pass budget. The `embedding` → `ready` flip runs after the
-    cursors, in `_post_steps`."""
+    """The walk every pass owes an entry whose first index exists: retiring the
+    paths its rules refuse, the reconcile heal, then the extractor re-chunk, each
+    in rounds that stop starting at the pass budget. The `embedding` → `ready` flip
+    runs after the cursors, in `_post_steps`."""
+    await _retire_refused(repo, cfg, head, result, budget=budget)
     await _maybe_reconcile(repo, cfg, head, result, budget=budget)
     if budget is not None and budget.exhausted():
         result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
@@ -514,12 +515,13 @@ _UNINDEXABLE_KEPT = 2000
 
 async def _scope_of(cfg: Any, head: str) -> Any:
     """The entry's scope as a path predicate: under a configured prefix and not
-    refused by the path layers of its denylist (content rules need the bytes)."""
+    refused by the path layers of its denylist (content rules need the bytes). A path
+    refused only as generated is in scope, as ingest keeps its declarations."""
     from server.code.app.index import gitrepo
     from server.code.app.index.denylist import load_denylist, takes_path
 
     denylist = await load_denylist(cfg, head, gitrepo.show_file)
-    return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=False)
+    return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=True)
 
 
 async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[FileIngestStats]:
@@ -545,6 +547,56 @@ async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[FileIng
         except Exception as e:  # noqa: BLE001 — one bad path must not stop the pass
             logger.warning("code_ingest: reconcile tombstone %s failed: %s", path, e)
     return done
+
+
+async def _retire_refused(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    result: CodeIngestResult,
+    *,
+    budget: PassBudget | None = None,
+) -> None:
+    """Tombstone the live paths the entry's rules refuse, on every pass and whatever
+    `code_reconcile_enabled` says: a worker of an earlier build indexes under the rules
+    it can read, and no later commit need touch what it wrote. It reads the file rows
+    and the rules at `head`, and walks no commits. Their dependents are recorded
+    before each batch is written, as the reconcile records them."""
+    try:
+        in_scope = await _scope_of(cfg, head)
+        rows = await repo.file_identities(cfg.org, cfg.namespace)
+        refused = sorted(str(p) for p, _c, _b in rows if not in_scope(str(p)))
+        if not refused:
+            return
+        from server.code.app.index.dependents import read_owed
+        from server.code.app.index.reconcile import owe_dependents, resolve_owed_dependents
+
+        stop_after = budget.stop_after if budget is not None else None
+        size = max(1, int(settings.code_reconcile_heal_per_pass))
+        owed = await read_owed(repo, cfg.org, cfg.namespace)
+        for start in range(0, len(refused), size):
+            if budget is not None and budget.exhausted():
+                result.cut(f"{cfg.namespace}:retire@{start}/{len(refused)}", cfg=cfg)
+                return
+            batch = refused[start : start + size]
+            await owe_dependents(repo, cfg, owed, batch)
+            done = await _tombstone_gone(repo, cfg, batch)
+            await resolve_owed_dependents(
+                repo, cfg, head, owed, result=result, stop_after=stop_after
+            )
+            owed = {}
+            logger.info(
+                "code_ingest: %s: retired %d of %d paths the entry's rules refuse",
+                cfg.label,
+                len(done),
+                len(batch),
+            )
+    except customer.HOLDS:
+        raise  # the dependents step re-ingests: the repository waits
+    except Exception as e:
+        result.errors.append(f"retire: {type(e).__name__}: {e}")
+        logger.exception("code_ingest: retiring refused paths failed for %s", cfg.label)
+        result.tier_failed(cfg, "ingest", f"retire: {caller_text(e)}")
 
 
 async def _drain_dependents(
