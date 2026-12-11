@@ -178,8 +178,9 @@ and with it off no write is changed or refused by it.
     namespace requires independent review. Prepare a correction
     (`knowledge.corrections.open`) for an admin to accept." The fact is unchanged. A
     lock, a pin and a failed `if_match_sha256` are answered first.
-  - A restatement of the value the key serves is stored as with the rule off, with no
-    advisory. A restatement of a pending proposal stays a proposal.
+  - A restatement of the value the key serves, or of a row marked a duplicate of
+    another, is stored as with the rule off, with no advisory. A restatement of a
+    pending proposal stays a proposal.
   - A `merge` or a `duplicate` verdict answers as with the rule off, with no advisory:
     neither adds served text.
   - `dry_run=true` answers the same and stores nothing: the 409 over a fact, else the

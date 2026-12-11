@@ -168,11 +168,22 @@ def decides(writer: str, user_id: str, session_id: str, *, dry_run: bool) -> boo
     return applies(writer, user_id, session_id)
 
 
+def _held(row: Any) -> bool:
+    """A live row its key holds as an accepted fact (`reads.keys_holding_facts`): one it
+    serves, or one marked a duplicate of another row, which serves nothing."""
+    return _served(row) or (
+        row is not None
+        and row_field(row, "status") == "duplicate"
+        and row_field(row, "tombstoned_at") is None
+    )
+
+
 def proposes(rule: Any, existing: Any, restated: bool) -> bool:
     """Whether a covered `memory.set` is stored as a proposal under the stored `rule`:
-    every write but a restatement of the row its key serves under this identity, which
-    adds no content. A restatement of a pending proposal stays a proposal."""
-    return rule_on(rule) and not (restated and _served(existing))
+    every write but a restatement of the fact its key holds under this identity, which
+    adds no content and which a proposal could not land on. A restatement of a pending
+    proposal stays a proposal."""
+    return rule_on(rule) and not (restated and _held(existing))
 
 
 def enforce_policy(

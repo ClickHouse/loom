@@ -737,6 +737,10 @@ def test_only_a_move_enters_the_replacing_permit() -> None:
         (rp.INDEPENDENT, "active", False, True),  # a changed value: refused over the fact
         (rp.INDEPENDENT, "active", True, False),  # a restatement of the served row
         (rp.INDEPENDENT, "conflicted", True, False),
+        # A duplicate serves nothing and its key holds it as a fact: as a proposal the
+        # restatement would be refused over that fact.
+        (rp.INDEPENDENT, "duplicate", True, False),
+        (rp.INDEPENDENT, "duplicate", False, True),
         (rp.INDEPENDENT, "proposed", True, True),  # a restatement of a pending proposal
         (rp.INDEPENDENT, "superseded", True, True),
         ("a word this build does not know", None, False, True),
@@ -747,9 +751,9 @@ def test_only_a_move_enters_the_replacing_permit() -> None:
 def test_under_the_rule_every_write_but_a_restatement_of_the_served_row_is_a_proposal(
     rule: str, status: str | None, restated: bool, proposal: bool
 ) -> None:
-    """Fails when a restatement of a row that is not served is stored as served, when a
-    restatement of the served row becomes a proposal, or when an unparseable rule
-    stores a served row."""
+    """Fails when a restatement of a proposal or of a superseded row is stored as
+    served, when a restatement of the fact its key holds becomes a proposal, or when an
+    unparseable rule stores a served row."""
     existing = None if status is None else _row(status=status)
     assert rp.proposes(rule, existing, restated) is proposal
 
