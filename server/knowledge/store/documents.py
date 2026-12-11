@@ -10,14 +10,15 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence, Set
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence, Set
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
 from server.core import org_quota
-from server.core.ch import sequential_reads, sequential_reads_active
+from server.core.ch import own_write_reads, sequential_reads, sequential_reads_active
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import hash_text, sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
@@ -226,7 +227,7 @@ async def get_many_by_uris(
     source_uris: list[str],
     *,
     include_superseded: bool = False,
-    confirm_headless: bool = False,
+    own_write: bool = False,
     ch: _CHClient | None = None,
 ) -> list[DocumentRow]:
     """Bulk read across N URIs in one round-trip. Empty list → no CH call.
@@ -236,18 +237,13 @@ async def get_many_by_uris(
     have yet, and ClickHouse a write of a build that commits no heads (one serving
     beside this one in a rolling upgrade, or after a rollback), which the source's next
     commit adopts (`pg_documents.commit`). A head that owes nothing while ClickHouse
-    holds no row at its version, read where every write is, was erased by such a build:
-    it is dropped, not served.
+    holds no row at its version, read with sequential consistency, was erased by such a
+    build: it is dropped, not served.
 
-    With `confirm_headless`, a source that no head backs and that the read found live is
-    read again where every write is, in the statement that confirms the heads above:
-    what a read made without sequential consistency needs under this authority, where a
-    source with no head can only have moved toward deleted, absent or an earlier row
-    ClickHouse already holds. A stale deleted or absent answer is not read again: it
-    answers as missing, which grants nothing."""
-    newest = await _newest(
-        org, namespace, source_uris, include_superseded, ch, confirm_headless=confirm_headless
-    )
+    With `own_write` the read sees the caller's own acknowledged write on any replica:
+    under the ClickHouse authority it reads with sequential consistency; under the
+    Postgres authority the head answers for the write (`_headless`)."""
+    newest = await _newest(org, namespace, source_uris, include_superseded, ch, own_write=own_write)
     return [
         _hydrate(r) for r in newest.values() if include_superseded or r.get("superseded_at") is None
     ]
@@ -299,7 +295,7 @@ async def _newest(
     include_superseded: bool,
     ch: _CHClient | None,
     columns: tuple[str, ...] = (),
-    confirm_headless: bool = False,
+    own_write: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it. With `columns` a row holds
     those columns alone (`source_uri` and `version` among them), and a head is never
@@ -309,7 +305,8 @@ async def _newest(
     if not source_uris:
         return {}
     if not pg.enabled():
-        rows = await _read(org, namespace, source_uris, include_superseded, ch, columns)
+        with _own_write_scope(own_write):
+            rows = await _read(org, namespace, source_uris, include_superseded, ch, columns)
         return {str(r["source_uri"]): r for r in rows}
     from server.knowledge.store import pg_documents
 
@@ -319,28 +316,21 @@ async def _newest(
     }
     # A head that owes nothing is published: a replica showing nothing at its version is
     # behind, or a build that keeps no heads erased it (a purge leaves older writers'
-    # rows). Confirmed where every write is, then dropped.
+    # rows). Confirmed with sequential consistency, then dropped.
     unbacked = [
         u
         for u, h in heads.items()
         if not h.owed and int(newest.get(u, {}).get("version", 0)) < int(h.row["version"])
     ]
-    headless = []
-    if confirm_headless and not sequential_reads_active():
-        headless = [
-            u for u, r in newest.items() if u not in heads and r.get("superseded_at") is None
-        ]
+    live = (u for u, r in newest.items() if r.get("superseded_at") is None)
+    headless = _headless(own_write, live, heads)
     if unbacked or headless:
         with sequential_reads():
             confirmed = {
                 r["source_uri"]: r
                 for r in await _read(org, namespace, unbacked + headless, True, ch, columns)
             }
-        for uri in headless:
-            if uri in confirmed:
-                newest[uri] = confirmed[uri]
-            else:
-                newest.pop(uri)
+        _adopt(newest, headless, confirmed)
         for uri in unbacked:
             got = confirmed.get(uri)
             if got is not None and int(got["version"]) >= int(heads[uri].row["version"]):
@@ -361,6 +351,34 @@ async def _newest(
         if uri not in newest or int(newest[uri]["version"]) < int(head.row["version"]):
             newest[uri] = head.row
     return newest
+
+
+def _own_write_scope(own_write: bool) -> AbstractContextManager[None]:
+    """Sequential consistency for an own-write read under the ClickHouse authority, the
+    only way it sees the write on every replica."""
+    from server.core import pg
+
+    return own_write_reads() if own_write and not pg.enabled() else nullcontext()
+
+
+def _headless(own_write: bool, live: Iterable[str], heads: Collection[str]) -> list[str]:
+    """The live sources no head backs, which an own-write read under the Postgres
+    authority reads again with sequential consistency: a lagging replica may still show
+    one erased or taken back. Without a head a source only moves toward deleted, absent
+    or an earlier row, so a stale deleted or absent answer is left as missing. None
+    inside a sequential scope, whose first read already was."""
+    if not own_write or sequential_reads_active():
+        return []
+    return [uri for uri in live if uri not in heads]
+
+
+def _adopt(newest: dict[str, Any], uris: list[str], confirmed: Mapping[str, Any]) -> None:
+    """Each of `uris` as the read with sequential consistency found it, or dropped."""
+    for uri in uris:
+        if uri in confirmed:
+            newest[uri] = confirmed[uri]
+        else:
+            newest.pop(uri)
 
 
 async def _read(
@@ -484,7 +502,7 @@ async def revision_heads(
     namespace: str,
     source_uris: list[str],
     *,
-    confirm_headless: bool = False,
+    own_write: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[str, RevisionHead]:
     """Each source's live document as a `RevisionHead`, read without its text; a source
@@ -494,15 +512,15 @@ async def revision_heads(
     ClickHouse row answers, as in `get_many_by_uris`, so a commit ClickHouse does not
     have yet counts. A head whose text Postgres keeps in base64 is measured larger than
     it is. A head that ClickHouse no longer backs is not dropped here: the text read
-    drops it. `confirm_headless` reads a live source no head backs again where every
-    write is, as in `get_many_by_uris`."""
+    drops it. `own_write` is as in `get_many_by_uris`."""
     from server.core import pg
 
     if not source_uris:
         return {}
     ch = ch or _default_client()
     authority = pg.enabled()
-    newest = await _revision_rows(ch, org, namespace, source_uris, authority)
+    with _own_write_scope(own_write):
+        newest = await _revision_rows(ch, org, namespace, source_uris, authority)
     if authority:
         from server.knowledge.store import pg_documents
 
@@ -516,17 +534,12 @@ async def revision_heads(
                     RevisionHead(head.revision, head.version, head.text_bytes),
                     head.deleted,
                 )
-        headless = []
-        if confirm_headless and not sequential_reads_active():
-            headless = [u for u, (_, deleted) in newest.items() if u not in heads and not deleted]
+        live = (u for u, (_, deleted) in newest.items() if not deleted)
+        headless = _headless(own_write, live, heads)
         if headless:
             with sequential_reads():
                 confirmed = await _revision_rows(ch, org, namespace, headless, authority)
-            for uri in headless:
-                if uri in confirmed:
-                    newest[uri] = confirmed[uri]
-                else:
-                    newest.pop(uri)
+            _adopt(newest, headless, confirmed)
     return {uri: head for uri, (head, deleted) in newest.items() if not deleted}
 
 

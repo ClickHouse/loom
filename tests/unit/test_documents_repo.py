@@ -357,13 +357,13 @@ async def test_under_postgres_a_published_head_an_older_build_purged_is_dropped(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("read", ["get_many_by_uris", "revision_heads"])
-async def test_under_postgres_confirm_headless_rereads_only_live_sources_no_head_backs(
+async def test_under_postgres_an_own_write_read_rereads_only_live_sources_with_no_head(
     monkeypatch: pytest.MonkeyPatch, read: str
 ) -> None:
-    """Read without sequential consistency, a live source no head backs may be a row
-    since erased or taken back: with `confirm_headless` it is read again where every
-    write is, in the statement that confirms a published head ClickHouse lacks. A
-    head-backed source and a headless deleted one are not read again."""
+    """Read without sequential consistency, a live source with no head may be a row
+    since erased or taken back: with `own_write` it is read again with sequential
+    consistency, in the statement that confirms a published head ClickHouse lacks. A
+    head-backed source and a deleted one with no head are not read again."""
     from server.core import ch as ch_module
     from server.core import pg
     from server.knowledge.store import documents, pg_documents
@@ -414,7 +414,7 @@ async def test_under_postgres_confirm_headless_rereads_only_live_sources_no_head
     uris = ["a", "b", "c", "d"]
 
     ch = _CH()
-    await reader("o", "n", uris, confirm_headless=True, ch=ch)
+    await reader("o", "n", uris, own_write=True, ch=ch)
     assert [(p["uris"], p["sequential"]) for _, p in ch.query_all_calls] == [
         (uris, False),
         (["d", "b"] if read == "get_many_by_uris" else ["b"], True),
@@ -425,11 +425,36 @@ async def test_under_postgres_confirm_headless_rereads_only_live_sources_no_head
         ch = _CH()
         if scope:
             with ch_module.sequential_reads():
-                await reader("o", "n", uris, confirm_headless=flag, ch=ch)
+                await reader("o", "n", uris, own_write=flag, ch=ch)
         else:
-            await reader("o", "n", uris, confirm_headless=flag, ch=ch)
+            await reader("o", "n", uris, own_write=flag, ch=ch)
         reread = [p["uris"] for _, p in ch.query_all_calls[1:]]
         assert reread == ([["d"]] if read == "get_many_by_uris" else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["get_many_by_uris", "revision_heads"])
+@pytest.mark.parametrize("own_write", [False, True])
+async def test_under_clickhouse_own_write_makes_the_one_statement_sequential(
+    monkeypatch: pytest.MonkeyPatch, read: str, own_write: bool
+) -> None:
+    """Under the ClickHouse authority `own_write` runs the read's one statement with
+    sequential consistency, and the scope ends with the read."""
+    from server.core import ch as ch_module
+    from server.core import pg
+    from server.knowledge.store import documents
+
+    class _CH(StubCH):
+        async def query_all(self, sql, params=None):
+            sequential = ch_module.sequential_reads_active()
+            self.query_all_calls.append((sql, {**(params or {}), "sequential": sequential}))
+            return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = _CH()
+    await getattr(documents, read)("o", "n", ["a", "b"], own_write=own_write, ch=ch)
+    assert [p["sequential"] for _, p in ch.query_all_calls] == [own_write]
+    assert not ch_module.sequential_reads_active()
 
 
 @pytest.mark.asyncio

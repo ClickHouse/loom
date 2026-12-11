@@ -401,13 +401,11 @@ async def test_a_source_written_before_its_namespace_had_heads_is_adopted(
     assert (await call("knowledge.get", {"source_uri": uri}))["content"] == "Written after heads."
 
 
-async def test_a_citation_of_a_source_no_head_backs_is_checked_where_every_write_is(
+async def test_a_deleted_source_is_missing_and_a_live_one_without_a_head_is_found(
     call: Any, pg_conn: Any, org: str, ns: str
 ) -> None:
-    """`knowledge.citations.check` reads its documents without sequential consistency,
-    the head answering for each write. A deleted document is missing, and a live one
-    whose head is gone is still found: its live row is read again where every write
-    is."""
+    """`knowledge.citations.check` answers a deleted document as missing, and a live one
+    whose head is gone as found."""
     quote = "keeps every pinned row"
     texts = {"docs/a.md": "Retention keeps every pinned row.", "docs/b.md": f"B {quote}."}
     for uri, text in texts.items():

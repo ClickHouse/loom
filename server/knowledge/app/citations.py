@@ -17,15 +17,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable, Mapping, Sequence
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
 from server.auth import authz
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
-from server.core import pg, request_work
-from server.core.ch import own_write_reads
+from server.core import request_work
 from server.core.errors import ValidationError
 from server.core.naming import is_reserved_name
 from server.identity.app.restricted_access import note_restricted_access
@@ -255,8 +253,7 @@ async def _identified(
     """One identifier read per readable namespace, no text. Returns the documents whose
     live row may be the cited text, with the citations that name each. The read
     sees the caller's own acknowledged write, as `knowledge.get` does: a replica that
-    has not replicated it would answer for the revision the write replaced. Under the
-    Postgres authority the write's head answers for it (`_document_reads`)."""
+    has not replicated it would answer for the revision the write replaced."""
     needed: dict[tuple[str, str], _Document] = {}
     for ns, pending in by_namespace.items():
         if not await _readable(org, ns):
@@ -264,8 +261,7 @@ async def _identified(
             continue
         listed = _keys_that_fit(pending)
         served = await copy_freshness.served(org, ns, listed)
-        with _document_reads():
-            heads = await documents_repo.revision_heads(org, ns, served, confirm_headless=True)
+        heads = await documents_repo.revision_heads(org, ns, served, own_write=True)
         for p in pending:
             head = heads.get(p.ref.key)
             if p.ref.key not in listed:
@@ -313,8 +309,7 @@ async def _compared(
     for ns, documents in chosen.items():
         # Asked again: a source may pass the bound between the two reads.
         served = await copy_freshness.served(org, ns, [d.key for d in documents])
-        with _document_reads():
-            read = await documents_repo.get_many_by_uris(org, ns, served, confirm_headless=True)
+        read = await documents_repo.get_many_by_uris(org, ns, served, own_write=True)
         rows = {row.source_uri: row for row in read}
         for document in documents:
             row = rows.pop(document.key, None)
@@ -345,15 +340,6 @@ async def _compared(
                         answer._doc_source_class = row.source_class
                         answer._doc_ingested_at = row.ingested_at
                 answers.update(compared)
-
-
-def _document_reads() -> AbstractContextManager[None]:
-    """The consistency of the check's document reads. Under the ClickHouse authority a
-    check sent right after the caller's write sees it on any replica only with
-    sequential consistency. Under the Postgres authority the write's head answers for
-    it, and the store reads again, where every write is, only a live source no head
-    backs."""
-    return nullcontext() if pg.enabled() else own_write_reads()
 
 
 async def _readable(org: str, namespace: str) -> bool:

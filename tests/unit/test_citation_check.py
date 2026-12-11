@@ -839,14 +839,13 @@ async def test_personal_alias_without_an_end_user_is_unreadable(
 
 
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
-async def test_both_reads_see_the_callers_own_write(
+async def test_which_reads_are_sequential_under_each_authority(
     docs: Documents, monkeypatch: pytest.MonkeyPatch, authority: str
 ) -> None:
     """Under the ClickHouse authority the identifier read and the text read run with
     sequential consistency, as `knowledge.get` reads, so a check sent right after a
-    write is answered for that write on any replica. Under the Postgres authority the
-    write's head answers for it, and neither read needs it. The scope ends with each
-    read."""
+    write is answered for that write on any replica. Under the Postgres authority, with
+    a head for every document, neither does. The scope ends with each read."""
     docs.put("doc")
     docs.put("doc", namespace="team")
     ch = docs.install(monkeypatch)
@@ -937,9 +936,9 @@ async def test_statement_bound_per_namespace_under_the_postgres_authority(
     """Under the Postgres authority each of the two reads also reads the heads: a
     readable namespace costs two ClickHouse and two Postgres statements, none of them
     sequential. A published head ClickHouse does not show costs the text read one more
-    ClickHouse read, where every write is, and the delete of that head when that read
-    does not find it either: what `get_many_by_uris` does for every reader. A source no
-    head backs costs each read one more ClickHouse read, where every write is."""
+    ClickHouse read with sequential consistency, and the delete of that head when that
+    read does not find it either: what `get_many_by_uris` does for every reader. A
+    source with no head costs each read one more sequential ClickHouse read."""
     from server.knowledge.store import pg_documents
 
     namespaces = [NS, "a", "b", "c"]
@@ -978,23 +977,21 @@ async def test_statement_bound_per_namespace_under_the_postgres_authority(
     assert len(postgres) == 8
 
 
-@pytest.mark.parametrize(
-    "case", ["drop_version", "erasure", "drop_unbacked", "pre_authority", "unstorable_key"]
-)
-async def test_under_postgres_a_source_no_head_backs_is_confirmed_where_every_write_is(
+@pytest.mark.parametrize("case", ["no_row", "erasure", "pre_authority", "unstorable_key"])
+async def test_under_postgres_a_source_with_no_head_is_confirmed_sequentially(
     docs: Documents, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    """Postgres holds no head of a source whose commit was taken back (`drop_version`),
-    that was erased or whose head `drop_unbacked` deleted, of one written before the
-    namespace had heads, or of a key it cannot store. A replica behind may still show
-    such a source live, so a live answer read without sequential consistency is read
-    again where every write is: a source since taken back or erased is missing, never
+    """Postgres holds no head of a source with no row left (a commit taken back by
+    `drop_version`, a head `drop_unbacked` deleted), of an erased one, of one written
+    before the namespace had heads, or of a key it cannot store. A replica behind may
+    still show such a source live, so a live answer read without sequential consistency
+    is read again with it: a source since taken back or erased is missing, never
     found."""
     from server.core import pg
 
     key = "doc\x00" if case == "unstorable_key" else "doc"
     docs.put(key)
-    taken = case in ("drop_version", "erasure", "drop_unbacked")
+    taken = case in ("no_row", "erasure")
     if taken:
         docs.lag(key)
         if case == "erasure":
@@ -1028,8 +1025,8 @@ async def test_under_postgres_a_head_backed_check_reads_without_sequential_consi
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every write that made a document live committed its head, and the head answers
-    for it: a commit no replica has yet is answered by version, with no read where every
-    write is."""
+    for it: a commit no replica has yet is answered by version, with no sequential
+    read."""
     from server.knowledge.store import pg_documents
 
     docs.put("doc")
@@ -1046,8 +1043,8 @@ async def test_under_postgres_a_published_write_a_lagging_replica_lacks_is_confi
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Right after a write is published its head is owed nothing, so a replica behind it
-    costs the text read one read where every write is, which finds the write: the head
-    stays. The identifier read is answered by the head."""
+    costs the text read one sequential read, which finds the write: the head stays. The
+    identifier read is answered by the head."""
     docs.put("doc")
     docs.lag("doc")
     docs.put("doc", revision=2)
@@ -1063,9 +1060,9 @@ async def test_under_postgres_a_taken_back_copy_answers_its_earlier_row(
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A move that copied over a live row and then took the copy back leaves the source
-    with no head and live at its earlier row: read again where every write is, that row
-    answers. A replica that shows no row of the source answers missing without a second
-    read, which grants nothing."""
+    with no head and live at its earlier row: read again sequentially, that row answers.
+    A replica that shows no row of the source answers missing without a second read,
+    which grants nothing."""
     docs.put("doc", revision=2)
     docs.lag("doc")
     docs.put("doc", revision=1)
