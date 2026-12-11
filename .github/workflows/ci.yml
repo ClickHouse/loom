@@ -898,7 +898,8 @@ jobs:
     name: pytest integration ${{ matrix.part == 'isolation' && 'isolation gates' || format('part {0} of 6', matrix.part) }}
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # A part's files take about 45 minutes; the limit leaves room above that.
+    # A part's files weigh about 42 minutes in tests/shard_weights.json, before the
+    # setup; the limit leaves room above that.
     timeout-minutes: 60
     strategy:
       fail-fast: false
