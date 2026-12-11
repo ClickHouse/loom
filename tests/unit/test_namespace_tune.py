@@ -992,3 +992,17 @@ async def test_the_ontology_drafts_follow_the_guide_under_the_callers_policy(
             "the extraction rules"
         ]
     )
+
+
+@pytest.mark.asyncio
+async def test_extractions_writers_are_read_once_a_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[int] = []
+
+    async def writers(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        reads.append(1)
+        return [{"agent": "bot", "rows": 3, "total": 1, "total_rows": 3}]
+
+    monkeypatch.setattr(tune.store, "extraction_writers", writers)
+    run = tune.TuneRun(_inp())
+    assert await run.extraction_writers() == await run.extraction_writers()
+    assert len(reads) == 1

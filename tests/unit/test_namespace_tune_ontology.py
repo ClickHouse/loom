@@ -133,8 +133,8 @@ async def _drafts(
     `policy=None`, for one who does not, `unavailable` saying why."""
     run = tune.TuneRun(NamespaceTuneInput(org="o", namespace="ns", **kw))
     out = NamespaceTuneOutput(org="o", namespace="ns", computed_at=tune.naive_utc_now())
-    out.extraction_policy_unavailable = unavailable
-    return await onto.ontology_drafts(run, out, policy), out, run
+    out.extraction_policy, out.extraction_policy_unavailable = policy, unavailable
+    return await onto.ontology_drafts(run, out), out, run
 
 
 def _verb(name: str, memories: int = 7) -> dict[str, Any]:
@@ -182,7 +182,7 @@ async def test_a_failed_writers_read_leaves_the_drafts_with_no_agents(world: Wor
     world.writers_fail = True
     (d,), _, run = await _drafts()
     assert (d.affected_agents, d.affected_agents_total) == ([], None)
-    assert run.skipped == ["ontology.writers: RuntimeError"]
+    assert run.skipped == ["extraction.writers: RuntimeError"]
 
 
 @pytest.mark.asyncio
@@ -449,53 +449,49 @@ async def test_a_verb_counts_stated_triples_of_live_revisions_only() -> None:
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
-async def test_the_sample_is_the_most_connected_entities_no_live_row_types() -> None:
-    def edge(a: str, b: str, n: int, *, ns: str = "ns", gone: bool = False) -> str:
-        return (
-            "INSERT INTO loom.entity_edges (org, namespace, entity_a, entity_b, co_occur, "
-            f"invalid_at) VALUES ('o', '{ns}', '{a}', '{b}', {n}, {'now()' if gone else 'NULL'})"
-        )
-
+async def test_the_sample_ranks_the_entities_counted_rows_state_facts_about() -> None:
     def typed(entity: str, entity_type: str, n: int, sha: str = "a") -> str:
         return (
             "INSERT INTO loom.entity_type_rows VALUES "
             f"('o', 'ns', '{entity}', '{entity_type}', '{_id(n)}', '-', '{sha * 64}')"
         )
 
-    rows = [
-        edge("alice", "bob", 3),
-        edge("alice", "carol", 7),
-        edge("billing-api", "src/app.py", 8),
-        edge("src/app.py", "zed", 12),
-        edge("dave", "erin", 50, gone=True),  # a retired edge
-        edge("zed", "yan", 99, ns="other"),
-        _memory(1),
-        _memory(2),
-        _memory(3, gone=True),
-        _memory(4, high=True),
+    rows = [_memory(n) for n in range(1, 7)] + [_memory(9)]
+    rows += [_memory(7, gone=True), _memory(8, high=True)]
+    rows += [
+        _triple(1, "src/app.py", "import", "billing-api"),
+        _triple(2, "src/app.py", "import", "zed"),
+        _triple(3, "alice", "own", "src/app.py"),
+        _triple(4, "alice", "know", "carol"),
+        _triple(5, "bob", "know", "carol"),
+        _triple(6, "zed", "use", "carol", sha="b"),  # an older revision's fact
+        # A deleted row's and a 'high' row's facts, and an inferred one: none counts.
+        *(_triple(n, "dave", "know", "erin") for n in (7, 8)),
+        _triple(1, "frank", "know", "alice", inferred=True),
+        _triple(1, "yan", "know", "yuri", ns="other"),
         typed("billing-api", "service", 1),
-        typed("bob", "person", 2, sha="b"),  # a revised row's type: no longer live
-        typed("carol", "service", 3),  # a deleted row's type
-        typed("zed", "service", 4),  # a 'high' row's type
+        typed("bob", "person", 9, sha="b"),  # a revised row's type: no longer counted
+        typed("carol", "service", 7),  # a deleted row's type
+        typed("zed", "service", 8),  # a 'high' row's type
     ]
     ch = LocalCH(
         "SET enable_quantized_codec = 1",
         ddl("memory"),
-        ddl("entity_edges"),
+        ddl("entity_triple_rows"),
         ddl("entity_type_rows"),
         *rows,
     )
-    # Degree: src/app.py 20, zed 12, alice 10, carol 7, bob 3; billing-api is typed.
+    # Rows: src/app.py 3, alice 2, carol 2, bob 1, zed 1; billing-api is typed.
     assert await onto.store.untyped_entities("o", "ns", ["service", "person"], limit=10, ch=ch) == [
         "src/app.py",
-        "zed",
         "alice",
         "carol",
         "bob",
+        "zed",
     ]
     assert await onto.store.untyped_entities("o", "ns", [], limit=2, ch=ch) == [
         "src/app.py",
-        "zed",
+        "alice",
     ]
 
 

@@ -1363,7 +1363,8 @@ at any status, so a name an admin rejected is not drafted again. Each draft name
 affected the agents whose rows extraction wrote, the only writes an accepted entry
 reaches. The graph reads behind the drafts count a row as the facts reads do: while it
 holds the value that gave its triples and types, its status is live, it has not expired
-or ended, and it is not `high`. The built-in assistant's `namespace.tune` call drafts no
+or ended, and it is not `high`. Once a namespace accepts any verb, extraction answers its
+writers with an `ontology_warnings` entry for each verb it uses that is not accepted. The built-in assistant's `namespace.tune` call drafts no
 ontology entries; the tune card shows them with Accept and Reject.
 
 - **Relation verbs**, with no model: each relation the triples of at least `min_rows`
@@ -1377,10 +1378,11 @@ ontology entries; the tune card shows them with Accept and Reject.
   drafted. Extraction checks a fact's verb against the accepted names stemmed once, so an
   accepted `find_by` still draws an `ontology_warnings` entry for `founded by`.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
-  admin of the namespace: one model call over the namespace's 200 most connected entities
-  by their live edges, leaving out those the facts reads give an accepted type and those
-  whose name has an identifier shape (a path, a URL, a commit, an error code, a version),
-  each with the three relations it takes part in most. The call runs under the
+  admin of the namespace: one model call over the 200 entities the most rows state facts
+  about (as the subject or object of a stated triple), leaving out those the facts reads
+  give an accepted type and those whose name has an identifier shape (a path, a URL, a
+  commit, an error code, a version), each with the three relations it takes part in most.
+  A fact's topics and files are not entities here: extraction never types them. The call runs under the
   namespace's daily spend cap and its customer policy, and waits at most
   `namespace_tune_types_timeout_s` (default 20). The server keeps a type whose name is
   lower case (letters, digits and `_`, at most 32 characters) and that groups at least

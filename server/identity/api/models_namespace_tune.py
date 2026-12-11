@@ -53,10 +53,11 @@ class NamespaceTuneInput(BaseModel):
     # Category drafts returned, most used tags first, 0 to 20 (default 5).
     max_category_proposals: int = Field(default=5, ge=0, le=20)
     # Ontology drafts returned of each kind, relation verbs on the most memories first,
-    # 0 to 10 (default 5).
+    # 0 to 10 (default 5); at most 8 entity types.
     max_ontology_proposals: int = Field(default=5, ge=0, le=10)
-    # Also draft entity types: one model call over the namespace's most connected
-    # entities, for an admin of the namespace, under its spend cap (default false).
+    # Also draft entity types: one model call over the entities the namespace's facts are
+    # most about, for the org's admin or an admin of the namespace, under its spend cap
+    # (default false).
     draft_entity_types: bool = False
 
 
@@ -98,7 +99,7 @@ class TuneEvidence(BaseModel):
     # Rows the change must keep working for: at least this many rows of the smallest
     # population the drafted checks read that none of them flagged, or the tagged rows
     # another category already holds; None when that count could not be read, or for a
-    # guide, which changes no stored row.
+    # guide or an ontology draft, which changes no stored row.
     counter_count: int | None = None
     # For a document draft, the source_uri of documents or sources that show the problem,
     # at most `sample_limit`; `supporting_count` counts them all.

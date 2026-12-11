@@ -1,7 +1,9 @@
 // The Assistant page's reads: namespace.inventory, memory.inspect, knowledge.inspect,
-// namespace.tune, namespace.worklist and namespace.findings_history. All six are VIEWER,
-// read-only and call no model; the types mirror their server models. The page's one write
-// is namespace.tune_apply (WRITER), sent from the tune card's dialog.
+// namespace.tune, namespace.worklist and namespace.findings_history. All six are VIEWER
+// and read-only, and the page never asks namespace.tune for the one draft that calls a
+// model; the types mirror their server models. Its writes are namespace.tune_apply
+// (WRITER), sent from the tune card's dialog, and namespace.register_ontology (ADMIN),
+// an ontology draft's Accept or Reject.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 

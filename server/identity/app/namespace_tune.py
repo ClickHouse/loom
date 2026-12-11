@@ -2,9 +2,10 @@
 memories and cut and extract its documents, from what its rows, its documents and its
 audit show.
 
-Three settings shape the memories a namespace gets: the extraction rules (an org
+Four settings shape the memories a namespace gets: the extraction rules (an org
 admin's namespace policy, or the instructions a request sends), the registered
-categories, and the guide its writers read. Each proposal names one of them, its
+categories, the guide its writers read, and the ontology's accepted entity types and
+relation verbs. Each proposal names one of them, its
 current value, the value it would set, the rows that support it and the rows it must
 keep working for, the agents whose future memories it shapes, and the ordinary write
 that would apply it with the guard that write has. Nothing is applied, and every draft
@@ -170,6 +171,8 @@ class TuneRun:
         self.skipped: list[str] = []
         # Each section whose read failed, with its `skipped` entry.
         self.failed: dict[str, str] = {}
+        # Extraction's writers, once read: the extraction and ontology drafts name them.
+        self._writers: tuple[list[dict[str, Any]] | None] | None = None
 
     async def guarded[T](self, section: str, read: Callable[[], Awaitable[T]], default: T) -> T:
         """One section's read; a failure lands in `skipped` and the default stands."""
@@ -180,6 +183,26 @@ class TuneRun:
             self.failed[section] = f"{section}: {type(exc).__name__}"
             self.skipped.append(self.failed[section])
             return default
+
+    async def extraction_writers(self) -> list[dict[str, Any]] | None:
+        """The agents whose live rows extraction wrote (`store.extraction_writers`), read
+        once a call; None when the read failed."""
+        if self._writers is None:
+            i = self.inp
+            self._writers = (
+                await self.guarded(
+                    "extraction.writers",
+                    partial(
+                        store.extraction_writers,
+                        i.org,
+                        i.namespace,
+                        scope=self.scope,
+                        limit=MAX_AFFECTED_AGENTS,
+                    ),
+                    None,
+                ),
+            )
+        return self._writers[0]
 
     def unread(self, *sections: str) -> str | None:
         """The `skipped` entry of the first of `sections` whose read failed, or None."""
@@ -254,17 +277,7 @@ async def _extraction_proposal(
     drafted = [f for f in fired if _FINDING_RULES[f.code] not in held]
     if not drafted:
         return None
-    writers = await run.guarded(
-        "extraction.writers",
-        partial(
-            store.extraction_writers,
-            i.org,
-            i.namespace,
-            scope=run.scope,
-            limit=MAX_AFFECTED_AGENTS,
-        ),
-        None,
-    )
+    writers = await run.extraction_writers()
     if writers is None:
         return None
     if not writers:
@@ -789,7 +802,7 @@ async def _tune(input: NamespaceTuneInput, run: TuneRun) -> NamespaceTuneOutput:
     # Imported here: the ontology drafts build on this module's run and names.
     from server.identity.app.namespace_tune_ontology import ontology_drafts
 
-    out.proposals += await ontology_drafts(run, out, policy)
+    out.proposals += await ontology_drafts(run, out)
     documents = await run.guarded(
         "documents",
         lambda: document_drafts(input, run.guarded, run.skipped),

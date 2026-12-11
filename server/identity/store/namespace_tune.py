@@ -310,21 +310,26 @@ async def relation_verbs(
 async def untyped_entities(
     org: str, namespace: str, types: Sequence[str], *, limit: int, ch: _CHClient | None = None
 ) -> list[str]:
-    """The namespace's most connected entities (by the co-occurrence of their live edges)
-    that no row the facts reads count labels with one of `types`, up to `limit`. Not
-    `loom.entity_degree`: it sums every edge ever written, so a deleted row's entities
-    would stay on top."""
+    """The entities the most rows state a fact about (the subject or object of a stated
+    triple, of a row the facts reads count) that no such row labels with one of `types`,
+    most rows first, up to `limit`. Not the co-occurrence edges: a delete ends none of its
+    row's edges, and they also join a fact's topics and files, which extraction never
+    types."""
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT node AS entity, sum(co_occur) AS d
-        FROM loom.entity_edges
-        ARRAY JOIN [entity_a, entity_b] AS node
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND invalid_at IS NULL
-          AND node NOT IN (
-              SELECT entity FROM loom.entity_type_rows
-              WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                AND entity_type IN {{types:Array(String)}} AND {_held_value(_TYPED)})
-        GROUP BY node ORDER BY d DESC, entity LIMIT {{lim:UInt32}}
+        SELECT entity, uniqExact(memory_id) AS d FROM (
+            SELECT subject AS entity, memory_id FROM loom.entity_triple_rows
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
+              AND {_held_value(_STATED)}
+            UNION ALL
+            SELECT object AS entity, memory_id FROM loom.entity_triple_rows
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
+              AND {_held_value(_STATED)})
+        WHERE entity NOT IN (
+            SELECT entity FROM loom.entity_type_rows
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND entity_type IN {{types:Array(String)}} AND {_held_value(_TYPED)})
+        GROUP BY entity ORDER BY d DESC, entity LIMIT {{lim:UInt32}}
         """,
         params={"org": org, "ns": namespace, "types": list(types), "lim": int(limit)},
     )

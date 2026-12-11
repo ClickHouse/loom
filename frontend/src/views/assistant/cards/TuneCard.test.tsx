@@ -557,16 +557,20 @@ describe("the tune card's ontology drafts", () => {
     expect(sentTo(REGISTER).map((c) => c.body)).toEqual([{ ...VERB.reject?.args, consumer: "loom-ui" }]);
   });
 
-  it("keeps both buttons when the write fails", async () => {
+  it.each([
+    ["Accept", "Accepting", "Accepted"],
+    ["Reject", "Rejecting", "Rejected"],
+  ])("keeps both buttons when the %s write fails", async (button, doing, done) => {
     serve[REGISTER] = () => {
       throw new Error("connection lost");
     };
     const card = await openTune();
     const item = draftOf(card, VERB);
-    await userEvent.click(within(item).getByRole("button", { name: "Accept depends_on" }));
-    expect(await screen.findByText(/^Accepting the draft failed/)).toBeInTheDocument();
+    await userEvent.click(within(item).getByRole("button", { name: `${button} depends_on` }));
+    expect(await screen.findByText(new RegExp(`^${doing} the draft failed`))).toBeInTheDocument();
     expect(within(item).getByRole("button", { name: "Accept depends_on" })).toBeEnabled();
-    expect(within(item).queryByText("Accepted")).toBeNull();
+    expect(within(item).getByRole("button", { name: "Reject depends_on" })).toBeEnabled();
+    expect(within(item).queryByText(done)).toBeNull();
   });
 
   it("a caller below admin can neither accept nor reject", async () => {

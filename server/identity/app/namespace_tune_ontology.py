@@ -4,8 +4,8 @@ offered once a namespace accepts them.
 Relation verbs come from the triples the namespace's rows already state, with no model,
 each drafted in the stemmed form triples store it in (`managed by` is stored as
 `manag_by`). Entity types, on request (`draft_entity_types`) and for an admin of the
-namespace only, come from one model call over the namespace's most connected entities that
-no accepted type labels, each with the relations it takes part in. A drafted name is one
+namespace only, come from one model call over the entities the most rows state facts about
+that no accepted type labels, each with the relations it takes part in. A drafted name is one
 no entry of the namespace holds at any status, a verb compared in every form a write
 stores it in, so a name an admin rejected is not drafted again. A type's name is no
 sampled entity, its members are names from the sample and its definition names none of
@@ -35,7 +35,6 @@ from server.identity.api.models_namespace_tune import (
 from server.identity.app.namespace_ontology import handle_namespace_list_ontology
 from server.identity.app.namespace_tune import (
     _NAME,
-    MAX_AFFECTED_AGENTS,
     MAX_CANDIDATES,
     TuneRun,
     _memories,
@@ -136,14 +135,12 @@ def _draft(
     )
 
 
-async def ontology_drafts(
-    run: TuneRun, out: NamespaceTuneOutput, policy: str | None
-) -> list[TuneProposal]:
+async def ontology_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TuneProposal]:
     """The relation verb drafts and, with `draft_entity_types`, the entity type drafts.
-    `policy` is the extraction policy the caller reads, None for a caller who does not
-    read the rules or whose copy of the policy could not be read (the reason is
-    `out.extraction_policy_unavailable`); entity types are drafted only for a caller with
-    a policy, so the type drafts take the report's own admission check. Each draft names
+    Entity types are drafted only when the report read the caller's extraction policy
+    (`out.extraction_policy` not None): its admission check is theirs, and a caller who
+    does not read the rules, or whose copy of the policy could not be read, is told why
+    (`out.extraction_policy_unavailable`). Each draft names
     the agents whose rows extraction wrote: an accepted entry reaches only those writes."""
     i = run.inp
     if i.max_ontology_proposals == 0:
@@ -165,7 +162,7 @@ async def ontology_drafts(
         ]
         drafts += await run.guarded(
             "ontology.entity_types",
-            lambda: _type_drafts(run, out, taken, accepted, policy),
+            lambda: _type_drafts(run, out, taken, accepted),
             list[TuneProposal](),
         )
     if drafts:
@@ -178,14 +175,7 @@ async def ontology_drafts(
 async def _extraction_agents(run: TuneRun) -> tuple[list[str], int | None]:
     """The agents whose live rows memory.set_from_messages' extraction wrote, most rows
     first, and how many there are; ([], None) when the read failed."""
-    i = run.inp
-    writers = await run.guarded(
-        "ontology.writers",
-        lambda: store.extraction_writers(
-            i.org, i.namespace, scope=run.scope, limit=MAX_AFFECTED_AGENTS
-        ),
-        None,
-    )
+    writers = await run.extraction_writers()
     if writers is None:
         return [], None
     return [str(r["agent"]) for r in writers], int(writers[0]["total"]) if writers else 0
@@ -248,9 +238,11 @@ async def _verb_drafts(run: TuneRun, taken: set[tuple[str, str]]) -> list[TunePr
                     "Counts the triples stated in each row's current value, not the ones "
                     "inferred from them. A synonym of an accepted verb is drafted on its own, "
                     "and a verb that is not a plain lower-case name is not drafted. "
-                    "Extraction checks a fact's verb against the accepted names stemmed once, "
-                    "so a verb triples store stemmed twice (`find_by` for `founded by`) still "
-                    "draws an ontology warning once accepted."
+                    "Once the namespace accepts any verb, extraction answers the agents named "
+                    "here with an ontology warning for each verb it uses that is not accepted. "
+                    "It checks a fact's verb against the accepted names stemmed once, so a "
+                    "verb triples store stemmed twice (`find_by` for `founded by`) still draws "
+                    "one once accepted."
                 ),
                 refs=_VERB_REFS,
             )
@@ -263,10 +255,9 @@ async def _type_drafts(
     out: NamespaceTuneOutput,
     taken: set[tuple[str, str]],
     accepted: list[str],
-    policy: str | None,
 ) -> list[TuneProposal]:
     i = run.inp
-    if policy is None:
+    if out.extraction_policy is None:
         run.skipped.append(f"ontology.entity_types: {out.extraction_policy_unavailable}")
         return []
     if i.min_rows > MAX_MEMBERS:
@@ -274,7 +265,8 @@ async def _type_drafts(
         run.skipped.append(f"ontology.entity_types: min_rows is above {MAX_MEMBERS} members")
         return []
     # ponytail: an identifier-heavy namespace can leave fewer than SAMPLE_ENTITIES after the
-    # filter; read further pages if that ever starves the drafts.
+    # filter; read further pages if that ever starves the drafts. The sample is ranked by
+    # the rows that state a fact about each entity.
     read = await store.untyped_entities(i.org, i.namespace, accepted, limit=2 * SAMPLE_ENTITIES)
     entities = [e for e in read if not identifier_kind(e)][:SAMPLE_ENTITIES]
     if len(entities) < i.min_rows:

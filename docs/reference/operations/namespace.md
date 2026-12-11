@@ -661,8 +661,8 @@ Draft changes to a namespace's rules, categories, guide, ontology and document s
 | `sample_limit` | `int` | `5` | Supporting rows cited per proposal, 1 to 20 (default 5). |
 | `min_rows` | `int` | `5` | Least support for a draft (default 5): live rows for a tag or key prefix, memories and distinct facts for a relation verb, members for an entity type. |
 | `max_category_proposals` | `int` | `5` | Category drafts returned, most used tags first, 0 to 20 (default 5). |
-| `max_ontology_proposals` | `int` | `5` | Ontology drafts returned of each kind, relation verbs on the most memories first, 0 to 10 (default 5). |
-| `draft_entity_types` | `bool` | `False` | Also draft entity types: one model call over the namespace's most connected entities, for an admin of the namespace, under its spend cap (default false). |
+| `max_ontology_proposals` | `int` | `5` | Ontology drafts returned of each kind, relation verbs on the most memories first, 0 to 10 (default 5); at most 8 entity types. |
+| `draft_entity_types` | `bool` | `False` | Also draft entity types: one model call over the entities the namespace's facts are most about, for the org's admin or an admin of the namespace, under its spend cap (default false). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
