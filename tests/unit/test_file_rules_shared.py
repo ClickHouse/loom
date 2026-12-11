@@ -1468,6 +1468,66 @@ async def test_the_callers_own_rows_in_a_taken_up_namespace_print_the_same_with_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("token_budget", [50, 2000])
+async def test_the_callers_row_that_supersedes_a_taken_up_rule_prints_above_it(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None, token_budget: int
+) -> None:
+    """Fails when the block shows a superseded rule of a taken-up namespace as current: the
+    caller's newer row is left out at `token_budget`, or prints without saying that it
+    supersedes the rule. The read of the caller's own rows never sees the older row."""
+    old = _team_rule("rules/old", value="Retry on code 115.", conflict_with=["id-rules/new"])
+    value = "Never retry on code 115: " + "the reason at length " * 7 + "ends."
+    new = _team_rule(
+        "rules/new",
+        value=value,
+        actor=_ME,
+        conflict_with=["id-rules/old"],
+        updated_at=datetime(2026, 9, 25, 10, 0),
+    )
+    home = [_row(f"note{i}", "A home note of this file. " * 8) for i in range(4)]
+    ch = _TakenCH({"session": home, "team-pay": [old, new]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["team-pay"])
+    _take_up(monkeypatch, ["team-pay"])
+    out = await mff.handle_memory_for_file(
+        _request(include_taken_up=True, token_budget=token_budget)
+    )
+    # Both reads select the caller's row; it is answered once, above the rule it supersedes.
+    assert [(h.namespace, h.memory_key, h.supersedes_key) for h in out.hits][4:] == [
+        ("team-pay", "rules/new", "rules/old"),
+        ("team-pay", "rules/old", ""),
+    ]
+    lines = out.rendered.splitlines()
+    older = next(i for i, line in enumerate(lines) if line.endswith("[id: rules/old]"))
+    assert lines[older - 1] == (
+        '- Team rule (namespace "team-pay", by sa:ci, 2 hours ago; supersedes rule by lee) '
+        f"[constraint]: {value} [id: rules/new]"
+    )
+    assert out.rendered.count("rules/new") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pair_the_caller_wrote_in_a_taken_up_namespace_prints_the_same_with_the_flag(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when the flag moves the newer row of a pair the caller wrote to a taken-up
+    line: the read of their own rows pairs the two, and leaves them out together."""
+    old = _row("old", "retry on 115", actor=_ME, conflict_with=["id-new"])
+    later = datetime(2026, 9, 25, 10, 0)
+    new = _row("new", "never retry", actor=_ME, conflict_with=["id-old"], updated_at=later)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+    _take_up(monkeypatch, ["records"])
+    answers = []
+    for flag in (False, True):
+        monkeypatch.setattr(mff, "get_client", lambda: _TakenCH({"records": [old, new]}))
+        answers.append(await mff.handle_memory_for_file(_request(include_taken_up=flag)))
+    plain, flagged = answers
+    assert [(h.memory_key, h.supersedes_key) for h in plain.hits] == [("new", "old"), ("old", "")]
+    assert flagged.hits == plain.hits and flagged.rendered == plain.rendered
+    assert flagged.printed == plain.printed
+
+
+@pytest.mark.asyncio
 async def test_a_slow_take_up_read_answers_the_home_rows(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

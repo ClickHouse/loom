@@ -387,7 +387,9 @@ decision or constraint included: `memory.get` with the namespace and the id on t
 reads the row whole. The lines are outside `token_budget` and never left out, so they
 add at most six lines, and the other rows print exactly the lines they print without the
 flag. A row the caller wrote in a taken-up namespace that the lookup already answers as
-one of their own rows from another namespace is answered once, on that row's line. A
+one of their own rows from another namespace is answered once, on that row's line. One
+that supersedes another writer's row of that namespace is answered on its taken-up line
+instead, above the row it supersedes: the older rule never prints without it. A
 taken-up row is read by its `files` alone, so its line shows no code state. The taken-up
 namespaces after the third are named in `namespaces_skipped`. The removal footer's call
 names the namespace to delete in: `namespace="<namespace>"` for the rows of an extra

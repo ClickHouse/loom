@@ -1343,8 +1343,14 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         rows = rows + own[: max(int(input.top_k) - len(rows), 0)]
         stale_dropped += own_dropped
     # A row the caller wrote in a taken-up namespace is answered once, as their own row.
+    # One that supersedes another writer's row there keeps its taken-up line instead: only
+    # that read pairs the two, and only its lines are never left out, so the older row
+    # never prints as current without it.
     answered = {_row_id(r) for r in rows}
-    team = [r for r in team if _row_id(r) not in answered]
+    theirs = {_row_id(r) for r in team} - answered
+    above = {_row_id(r) for r in team if theirs.intersection(_older_ids(r))}
+    rows = [r for r in rows if _row_id(r) not in above]
+    team = [r for r in team if _row_id(r) not in answered - above]
     rows, stale_dropped = rows + team, stale_dropped + team_dropped
     await guided_file_rows(input.org, rows)
     # The rows the answer carries, past the head filter (`current_file_rows`): a row it
