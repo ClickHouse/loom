@@ -7770,7 +7770,10 @@ func (s KnowledgeService) SuitesPublish(ctx context.Context, in KnowledgeSuitesP
 }
 
 // SuitesResults calls knowledge.suites.results.
-func (s KnowledgeService) SuitesResults(ctx context.Context, in KnowledgeSuitesResultsInput) (*KnowledgeSuitesResultsOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SuitesResults(ctx context.Context, contentSHA256 string, opts ...Option[KnowledgeSuitesResultsInput]) (*KnowledgeSuitesResultsOutput, error) {
+	in := applyOptions(opts)
+	in.ContentSHA256 = contentSHA256
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}

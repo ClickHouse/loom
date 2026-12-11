@@ -1815,7 +1815,7 @@ Publish one frozen revision of a namespace's regression suite: the memory keys, 
 
 ## `knowledge.suites.results`
 
-The state of one content of a memory key under the suite that covers the key, with the newest result set for that content at the suite's current revision.
+The state of one content of a memory key or of a document under the suite that covers it, with the newest result set for that content at the suite's current revision.
 
 `POST /v1/knowledge.suites.results` · not served over MCP · role `admin` · idempotent
 
@@ -1823,16 +1823,17 @@ The state of one content of a memory key under the suite that covers the key, wi
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `memory_key` | `str` | required | The memory key to read results for. |
+| `memory_key` | `str \| None` | `None` | The memory key to read results for. |
+| `source_uri` | `str \| None` | `None` | The document to read results for, by its `source_uri` exactly as it is stored. |
 | `content_sha256` | `str` | required | The `content_sha256` of the content to read results for. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `covered` | `bool` | False when no suite of the namespace covers the key; every other field is then empty. |
-| `suite` | `str` | The suite that covers the key, and its current revision. |
+| `covered` | `bool` | False when no suite of the namespace covers the key or the document; every other field is then empty. |
+| `suite` | `str` | The suite that covers the key or the document, and its current revision. |
 | `revision` | `int` |  |
 | `required` | `bool` | Whether accepting a proposal on this key needs the state `satisfied` for the proposal's content. |
-| `state` | `Literal['satisfied', 'failed', 'missing', 'outdated', '']` | `satisfied`, `failed` and `missing` describe the newest result set for this content at the current revision; `missing` is also the state when the key has no result set, and `outdated` when its only sets are for other content or an earlier… |
+| `state` | `Literal['satisfied', 'failed', 'missing', 'outdated', '']` | `satisfied`, `failed` and `missing` describe the newest result set for this content at the current revision; `missing` is also the state when the key or the document has no result set, and `outdated` when its only sets are for other… |
 | `passed` | `int` | Cases of the deciding set by their outcome with the candidate; zeros without one. |
 | `failed` | `int` |  |
 | `unavailable` | `int` |  |
@@ -1846,7 +1847,7 @@ The state of one content of a memory key under the suite that covers the key, wi
 
 ## `knowledge.suites.submit_results`
 
-Record how every case of a suite's current revision went for one exact content of a memory key the suite covers.
+Record how every case of a suite's current revision went for one exact content of a memory key or a document the suite covers.
 
 `POST /v1/knowledge.suites.submit_results` · not served over MCP · role `admin` · idempotent · audited
 
@@ -1856,7 +1857,8 @@ Record how every case of a suite's current revision went for one exact content o
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `suite` | `str` | required | The suite whose cases were run. |
 | `revision` | `int` | required | The revision whose cases were run; it must be the suite's current revision. |
-| `memory_key` | `str` | required | The memory key the candidate content is proposed for; the suite must cover it. |
+| `memory_key` | `str \| None` | `None` | The memory key the candidate content is proposed for; the suite must cover it. |
+| `source_uri` | `str \| None` | `None` | The document the candidate content is a revision of, by its `source_uri` exactly as it is stored; the suite must cover it. |
 | `content_sha256` | `str` | required | The `content_sha256` the server served for the candidate content: 64 lower-case hex characters. |
 | `outcomes` | `list[SuiteCaseOutcome]` | required | One entry for every case of the revision, each case once. |
 | `config` | `dict[str, str]` | required | What produced the outcomes, at most 16 pairs: a key of 1 to 32 lower-case letters, digits and `_`, a value of at most 128 characters. |

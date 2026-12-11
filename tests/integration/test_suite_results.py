@@ -1,6 +1,7 @@
 """Results of a regression suite's cases against a running server that enforces auth:
-a runner records one set per run for one exact content of a memory key, and one read
-returns the state of that content with the comparison of its newest set.
+a runner records one set per run for one exact content of a memory key or of a
+document, and one read returns the state of that content with the comparison of its
+newest set.
 
 The runner here is scripted: a table from case id to the outcome on the published
 state and the outcome with the candidate. No model is called."""
@@ -8,15 +9,21 @@ state and the outcome with the candidate. No model is called."""
 from __future__ import annotations
 
 import hashlib
+import statistics
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import as_person, past_rate_limit_sync, unique_org
 
 KEY = "billing/refund-window"
+# A document the suite selects by its address, and a prefix of addresses it selects.
+POLICY = "https://docs.example.com/policies/refunds"
+HANDBOOK = "https://docs.example.com/handbook/"
 CONFIG = {"model": "scripted", "grader": "table", "trials": "1 of 1"}
 _ROWS = (
     "SELECT suite_revision, case_ids FROM loom.knowledge_suite_results "
@@ -75,8 +82,16 @@ def _sha(content: str) -> str:
     return hashlib.sha256(content.encode()).hexdigest()
 
 
-def _publish(url: str, admin: str, base: dict[str, str], cases: list[dict[str, Any]]) -> int:
-    """Publish `cases` as the next revision of `finance` and return its number."""
+def _publish(
+    url: str,
+    admin: str,
+    base: dict[str, str],
+    cases: list[dict[str, Any]],
+    **documents: list[str],
+) -> int:
+    """Publish `cases` as the next revision of `finance` and return its number.
+    `documents` states the suite's document selection (`source_uris`,
+    `source_uri_prefixes`); without it the revision states none."""
     head = _ok(url, admin, "knowledge.suites.get", {**base, "suite": "finance"})
     document = {
         "suite": "finance",
@@ -84,6 +99,7 @@ def _publish(url: str, admin: str, base: dict[str, str], cases: list[dict[str, A
         "memory_keys": [KEY],
         "memory_key_prefixes": ["billing/plans/"],
         "cases": cases,
+        **documents,
     }
     out = _ok(url, admin, "knowledge.suites.publish", {**base, **document})
     assert out["written"] is True, out
@@ -91,10 +107,15 @@ def _publish(url: str, admin: str, base: dict[str, str], cases: list[dict[str, A
 
 
 def _run(
-    table: dict[str, tuple[str | None, str]], sha: str, revision: int = 1, key: str = KEY
+    table: dict[str, tuple[str | None, str]],
+    sha: str,
+    revision: int = 1,
+    key: str = KEY,
+    source_uri: str = "",
 ) -> dict[str, Any]:
     """The scripted runner's body: `table` maps each case id to its outcome on the
-    published state (None when that arm was not run) and with the candidate."""
+    published state (None when that arm was not run) and with the candidate. With
+    `source_uri` the set is about that document, else about memory key `key`."""
     outcomes = [
         {"case_id": case_id, "candidate": candidate} | ({"baseline": baseline} if baseline else {})
         for case_id, (baseline, candidate) in table.items()
@@ -102,7 +123,7 @@ def _run(
     return {
         "suite": "finance",
         "revision": revision,
-        "memory_key": key,
+        **({"source_uri": source_uri} if source_uri else {"memory_key": key}),
         "content_sha256": sha,
         "outcomes": outcomes,
         "config": CONFIG,
@@ -122,6 +143,38 @@ def _results(url: str, admin: str, base: dict[str, str], sha: str, key: str = KE
     return _ok(
         url, admin, "knowledge.suites.results", {**base, "memory_key": key, "content_sha256": sha}
     )
+
+
+def _setup_documents(url: str, mint_test_token: Any) -> tuple[str, dict[str, str]]:
+    """An org whose suite `finance` at revision 1 selects the document `POLICY` and the
+    addresses under `HANDBOOK` beside its memory keys, its admin's token and scope."""
+    org, ns = unique_org("results"), "support"
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="runner")
+    base = {"org": org, "namespace": ns}
+    selected = {"source_uris": [POLICY], "source_uri_prefixes": [HANDBOOK]}
+    assert _publish(url, admin, base, CASES, **selected) == 1
+    return admin, base
+
+
+def _add(url: str, admin: str, base: dict[str, str], address: str, content: str) -> str:
+    """Store `content` as the document at `address` and return the hash `knowledge.get`
+    serves for the stored revision."""
+    _ok(
+        url,
+        admin,
+        "knowledge.add",
+        {**base, "source_uri": address, "title": "Refunds", "content": content},
+    )
+    got = _ok(url, admin, "knowledge.get", {**base, "source_uri": address})
+    assert got["found"] is True and len(got["content_sha256"]) == 64, got
+    return str(got["content_sha256"])
+
+
+def _document_results(
+    url: str, admin: str, base: dict[str, str], sha: str, address: str = POLICY
+) -> Any:
+    body = {**base, "source_uri": address, "content_sha256": sha}
+    return _ok(url, admin, "knowledge.suites.results", body)
 
 
 def _changes(results: dict[str, Any]) -> dict[str, str]:
@@ -162,6 +215,7 @@ def test_a_candidate_that_fixes_one_case_and_breaks_another_reads_failed(
         "baseline": ["pass", "pass", "fail"],
         "config": CONFIG,
         "runner": "process:runner",
+        "target_kind": "memory",
     }
 
     read = _results(url, admin, base, sha)
@@ -457,3 +511,363 @@ def test_concurrent_submissions_all_land(url: str, mint_test_token: Any, ch_clie
     assert len(_stored(ch_client, base)) == 8
     read = _results(url, admin, base, sha)
     assert (read["state"], read["earlier"], read["earlier_failed"]) == ("satisfied", 7, 0)
+
+
+# --- a document revision ----------------------------------------------------------------
+
+_NOT_COVERED = {
+    "covered": False,
+    "suite": "",
+    "revision": 0,
+    "required": False,
+    "state": "",
+    "passed": 0,
+    "failed": 0,
+    "unavailable": 0,
+    "runner": "",
+    "config": {},
+    "recorded_at": None,
+    "earlier": 0,
+    "earlier_failed": 0,
+    "cases": [],
+    "kinds": {},
+}
+
+
+def test_results_for_a_document_revision_read_satisfied(
+    url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A suite that selects an address, a stored document, and a passing set for the hash
+    `knowledge.get` serves. Fails when the set is stored as a memory key's, when the read
+    by address does not find it, or when a memory key of the same text reads it."""
+    admin, base = _setup_documents(url, mint_test_token)
+    sha = _add(url, admin, base, POLICY, "Refunds are accepted for thirty days.")
+    table = {**ALL_PASS, "refund-window": ("fail", "pass")}
+    body = _run(table, sha, source_uri=POLICY)
+    sent = _ok(url, admin, "knowledge.suites.submit_results", {**base, **body})
+    assert sent == {"state": "satisfied", "passed": 3, "failed": 0, "unavailable": 0}
+
+    # the stored row, every column but the server's clock: the address where a key goes
+    params = {"org": base["org"], "ns": base["namespace"]}
+    [row] = ch_client.query(_ROW, parameters=params).named_results()
+    assert row == {
+        "org": base["org"],
+        "namespace": base["namespace"],
+        "suite": "finance",
+        "memory_key": POLICY,
+        "content_sha256": sha,
+        "suite_revision": 1,
+        "case_ids": ["card-number", "old-window", "refund-window"],
+        "candidate": ["pass", "pass", "pass"],
+        "baseline": ["pass", "pass", "fail"],
+        "config": CONFIG,
+        "runner": "process:runner",
+        "target_kind": "document",
+    }
+
+    read = _document_results(url, admin, base, sha)
+    assert (read["covered"], read["suite"], read["revision"], read["required"]) == (
+        True,
+        "finance",
+        1,
+        False,
+    )
+    assert (read["state"], read["passed"], read["failed"], read["unavailable"]) == (
+        "satisfied",
+        3,
+        0,
+        0,
+    )
+    assert (read["runner"], read["config"]) == ("process:runner", CONFIG)
+    assert read["recorded_at"] and (read["earlier"], read["earlier_failed"]) == (0, 0)
+    assert _changes(read) == {
+        "card-number": "same",
+        "old-window": "same",
+        "refund-window": "fixed",
+    }
+    assert read["kinds"] == {"decline": 1, "expect": 1, "must_not_state": 1}
+    # the same text as a memory key is another space: no suite covers it
+    assert _results(url, admin, base, sha, POLICY) == _NOT_COVERED
+    # and a key of the suite holds no set of the document's
+    assert _results(url, admin, base, sha)["state"] == "missing"
+
+    # the audit row names the address under `source_uri`, no key, case or value
+    audit = _ok(url, admin, "audit.list", {**base, "limit": 100})
+    rows = [r for r in audit["rows"] if r["event_type"] == "knowledge.suites.submit_results"]
+    assert len(rows) == 1
+    recorded = str(rows[0])
+    assert sha in recorded and POLICY in recorded and "source_uri" in recorded
+    for text in ("memory_key", "card-number", "old-window", "scripted", "1 of 1"):
+        assert text not in recorded, text
+
+
+def test_a_new_document_revision_reads_outdated_until_it_has_results(
+    url: str, mint_test_token: Any
+) -> None:
+    """Fails when a rewritten document keeps the state its earlier text earned."""
+    admin, base = _setup_documents(url, mint_test_token)
+    first = _add(url, admin, base, POLICY, "Refunds are accepted for thirty days.")
+    body = _run(ALL_PASS, first, source_uri=POLICY)
+    _ok(url, admin, "knowledge.suites.submit_results", {**base, **body})
+    assert _document_results(url, admin, base, first)["state"] == "satisfied"
+
+    second = _add(url, admin, base, POLICY, "Refunds are accepted for fourteen days.")
+    assert second != first
+    read = _document_results(url, admin, base, second)
+    assert (read["covered"], read["state"]) == (True, "outdated")
+    assert (read["passed"], read["failed"], read["unavailable"]) == (0, 0, 0)
+    assert read["cases"] == [] and read["runner"] == "" and read["recorded_at"] is None
+
+    failing = {**ALL_PASS, "old-window": ("pass", "fail")}
+    body = _run(failing, second, source_uri=POLICY)
+    _ok(url, admin, "knowledge.suites.submit_results", {**base, **body})
+    assert _document_results(url, admin, base, second)["state"] == "failed"
+    # each revision's text keeps its own state
+    assert _document_results(url, admin, base, first)["state"] == "satisfied"
+
+
+def test_an_address_no_suite_covers_is_refused(
+    url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when a set is stored for an address outside the suite's selection, when a
+    read of one answers anything but `covered: false`, or when an address under a
+    selected prefix is refused."""
+    admin, base = _setup_documents(url, mint_test_token)
+    sha = _sha("Leave is twenty-five days.")
+    outside = "https://other.example.com/policies/refunds"
+    refusals = {
+        "an address outside the selection": (_run(ALL_PASS, sha, source_uri=outside), outside),
+        "a key of the suite sent as an address": (_run(ALL_PASS, sha, source_uri=KEY), KEY),
+    }
+    for what, (body, names) in refusals.items():
+        r = _post(url, admin, "knowledge.suites.submit_results", {**base, **body})
+        assert r.status_code == 422, (what, r.status_code, r.text[:300])
+        assert r.json()["detail"]["code"] == "VALIDATION_FAILED", (what, r.text[:300])
+        assert f"suite 'finance' does not cover document '{names}'" in r.text, (what, r.text[:300])
+    assert _document_results(url, admin, base, sha, outside) == _NOT_COVERED
+    assert _document_results(url, admin, base, sha, KEY) == _NOT_COVERED
+
+    # both targets, and neither, on the submit and on the read
+    one = "name exactly one of memory_key and source_uri"
+    both = {"memory_key": KEY, "source_uri": POLICY}
+    for op, body in (
+        ("knowledge.suites.submit_results", {**_run(ALL_PASS, sha), **both}),
+        ("knowledge.suites.results", {"content_sha256": sha, **both}),
+        ("knowledge.suites.results", {"content_sha256": sha}),
+    ):
+        r = _post(url, admin, op, {**base, **body})
+        assert r.status_code == 422 and one in r.text, (op, r.status_code, r.text[:300])
+    assert _stored(ch_client, base) == []
+
+    # an address under the selected prefix is covered, with no document stored at it
+    leave = HANDBOOK + "leave"
+    body = _run(ALL_PASS, sha, source_uri=leave)
+    _ok(url, admin, "knowledge.suites.submit_results", {**base, **body})
+    assert _document_results(url, admin, base, sha, leave)["state"] == "satisfied"
+    assert _document_results(url, admin, base, sha, HANDBOOK + "pay")["state"] == "missing"
+    assert len(_stored(ch_client, base)) == 1
+
+    # a namespace whose suites select no document covers no address
+    admin, base = _setup(url, mint_test_token)
+    body = _run(ALL_PASS, sha, source_uri=POLICY)
+    r = _post(url, admin, "knowledge.suites.submit_results", {**base, **body})
+    assert r.status_code == 422 and "does not cover document" in r.text, r.text[:300]
+    assert _document_results(url, admin, base, sha) == _NOT_COVERED
+    assert _stored(ch_client, base) == []
+
+
+async def test_a_document_result_is_refused_until_every_replica_runs_the_migration(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The submit handler on the store, with the fleet one migration below the document
+    columns. Fails when a document's set is stored while a replica would store it as a
+    memory key's, or when a memory key's set waits on that migration."""
+    from server.core.ch import get_client
+    from server.core.errors import OverloadedError
+    from server.knowledge.api.models_suites import (
+        KnowledgeSuitesPublishInput,
+        KnowledgeSuitesSubmitResultsInput,
+    )
+    from server.knowledge.app import suite_results as results_app
+    from server.knowledge.app import suites as suites_app
+
+    async def _one_below(ch: Any, migration: int) -> bool:
+        return migration < suites_app.DOCUMENTS_MIGRATION
+
+    org, ns = unique_org("results"), "support"
+    base = {"org": org, "namespace": ns}
+    sha = _sha("Refunds are accepted for thirty days.")
+
+    def body(**target: str) -> KnowledgeSuitesSubmitResultsInput:
+        run = _run(ALL_PASS, sha, **target)
+        return KnowledgeSuitesSubmitResultsInput(**base, **run)
+
+    client = get_client()
+    await client.connect()
+    try:
+        with as_person("runner@example.com", org, ns):
+            monkeypatch.setattr(suites_app.machines, "fleet_at", AsyncMock(return_value=True))
+            suite = KnowledgeSuitesPublishInput(
+                **base,
+                suite="finance",
+                expected_revision=0,
+                memory_keys=[KEY],
+                memory_key_prefixes=[],
+                source_uris=[POLICY],
+                cases=CASES,
+            )
+            assert (await suites_app.handle_knowledge_suites_publish(suite)).revision == 1
+
+            monkeypatch.setattr(results_app.machines, "fleet_at", _one_below)
+            with pytest.raises(OverloadedError) as refused:
+                await results_app.handle_knowledge_suites_submit_results(body(source_uri=POLICY))
+            # 503 OVERLOADED, with the time to wait before the retry
+            assert (refused.value.status_code, refused.value.code) == (503, "OVERLOADED")
+            assert refused.value.extra["retry_after_s"] == 30
+            assert "stores a document's suite results" in str(refused.value)
+            assert _stored(ch_client, base) == []
+            # a memory key's set is not held by this gate
+            kept = await results_app.handle_knowledge_suites_submit_results(body(key=KEY))
+            assert kept.state == "satisfied"
+            params = {"org": org, "ns": ns}
+            [row] = ch_client.query(_ROW, parameters=params).named_results()
+            assert (row["memory_key"], row["target_kind"], row["runner"]) == (
+                KEY,
+                "memory",
+                "human:runner@example.com",
+            )
+
+            # every replica at the migration: the document's set is taken
+            monkeypatch.setattr(results_app.machines, "fleet_at", AsyncMock(return_value=True))
+            taken = await results_app.handle_knowledge_suites_submit_results(
+                body(source_uri=POLICY)
+            )
+            assert taken.state == "satisfied"
+        kinds = ch_client.query(
+            "SELECT memory_key, target_kind FROM loom.knowledge_suite_results "
+            "WHERE org = {org:String} AND namespace = {ns:String} ORDER BY recorded_at",
+            parameters=params,
+        ).result_rows
+        assert kinds == [(KEY, "memory"), (POLICY, "document")]
+    finally:
+        await client.disconnect()
+
+
+def test_a_namespace_erasure_deletes_document_results(
+    url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when a namespace's erasure leaves a result set that holds a document's
+    address and hash, or a read after it still serves one."""
+    admin, base = _setup_documents(url, mint_test_token)
+    org, ns = base["org"], base["namespace"]
+    _ok(url, admin, "namespace.register", {**base, "owner_email": "runner"})
+    sha = _add(url, admin, base, POLICY, "Refunds are accepted for thirty days.")
+    for address in (POLICY, HANDBOOK + "leave"):
+        body = _run(ALL_PASS, sha, source_uri=address)
+        _ok(url, admin, "knowledge.suites.submit_results", {**base, **body})
+    _ok(url, admin, "knowledge.suites.submit_results", {**base, **_run(ALL_PASS, sha)})
+    assert len(_stored(ch_client, base)) == 3
+
+    erased = _ok(
+        url,
+        admin,
+        "erasure.request",
+        {"org": org, "scope_type": "namespace", "scope_value": ns, "requester": "ops"},
+    )
+    assert erased["status"] == "completed", erased
+    steps = {s["step"]: s for s in erased["steps"]}
+    # one suite revision, two sets about documents and one about a memory key
+    assert steps["knowledge_suites.delete"]["rows_affected"] == 4
+    assert _stored(ch_client, base) == []
+    held = ch_client.query(
+        "SELECT count() FROM loom.knowledge_suite_results WHERE org = {org:String} "
+        "AND (target_kind = 'document' OR content_sha256 = {sha:String})",
+        parameters={"org": org, "sha": sha},
+    ).result_rows
+    assert held == [(0,)]
+    assert _document_results(url, admin, base, sha) == _NOT_COVERED
+
+
+async def test_two_runners_record_the_same_document_revision_at_once(
+    url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Sixteen submissions at once for one address, hash and revision, from two runners:
+    one sends eight passing sets and the other eight failing ones. Fails when a set is
+    lost or replaced, when the state is not the newest set's, when the read of many
+    documents hits its group cap, or when the median submit is over the op's budget."""
+    from server.core.ch import get_client
+    from server.knowledge.app import suite_checks
+    from server.settings import settings
+    from server.settings.catalog import OP_BUDGETS_P99_MS
+
+    admin, base = _setup_documents(url, mint_test_token)
+    org, ns = base["org"], base["namespace"]
+    second = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="second-runner")
+    sha = _sha("Refunds are accepted for thirty days.")
+    passing = {**base, **_run(ALL_PASS, sha, source_uri=POLICY)}
+    failing_table = {**ALL_PASS, "card-number": ("pass", "fail")}
+    failing = {**base, **_run(failing_table, sha, source_uri=POLICY)}
+
+    def submit(n: int) -> tuple[float, httpx.Response]:
+        token, body = ((admin, passing), (second, failing))[n % 2]
+        took = 0.0
+
+        def send() -> httpx.Response:
+            nonlocal took
+            started = time.perf_counter()
+            r = _post(url, token, "knowledge.suites.submit_results", body)
+            took = (time.perf_counter() - started) * 1000
+            return r
+
+        # Sixteen calls are past the submit bucket's burst of ten: a refused one waits
+        # the time the refusal names. The time held to the budget is the stored call's.
+        return took, past_rate_limit_sync(send)
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        answers = list(pool.map(submit, range(16)))
+
+    assert [r.status_code for _, r in answers] == [200] * 16, [r.text[:200] for _, r in answers]
+    states = [r.json()["state"] for _, r in answers]
+    assert (states.count("satisfied"), states.count("failed")) == (8, 8)
+
+    # every set is kept, each under its runner and as a document's
+    stored = ch_client.query(
+        "SELECT runner, has(candidate, 'fail') AS failed, target_kind, memory_key "
+        "FROM loom.knowledge_suite_results WHERE org = {org:String} AND namespace = {ns:String} "
+        "ORDER BY recorded_at DESC, failed DESC",
+        parameters={"org": org, "ns": ns},
+    ).result_rows
+    assert sorted(stored) == sorted(
+        [("process:runner", 0, "document", POLICY)] * 8
+        + [("process:second-runner", 1, "document", POLICY)] * 8
+    )
+    # the newest decides, and of two stored in one millisecond the failing one
+    runner, failed = stored[0][0], bool(stored[0][1])
+    read = _document_results(url, admin, base, sha)
+    assert (read["state"], read["runner"]) == ("failed" if failed else "satisfied", runner)
+    assert (read["passed"], read["failed"]) == ((2, 1) if failed else (3, 0))
+    assert (read["earlier"], read["earlier_failed"]) == (15, 8 - failed)
+
+    # the read of many documents takes the sixteen sets as one group, far under its cap,
+    # and answers the state the op answers
+    client = get_client()
+    await client.connect()
+    try:
+        asked = [(POLICY, sha), (HANDBOOK + "leave", sha), ("https://other.example.com/x", sha)]
+        checks = await suite_checks.for_documents(org, ns, asked)
+        # the text of the address as a memory key holds none of these sets
+        assert await suite_checks.for_keys(org, ns, asked) == {}
+    finally:
+        await client.disconnect()
+    assert checks == {
+        (POLICY, sha): suite_checks.Checks(
+            "finance", 1, read["state"], read["passed"], read["failed"], 0, False
+        ),
+        (HANDBOOK + "leave", sha): suite_checks.Checks("finance", 1, "missing", 0, 0, 0, False),
+    }
+
+    budget = (
+        OP_BUDGETS_P99_MS["knowledge.suites.submit_results"] * settings.latency_budget_multiplier
+    )
+    took = sorted(ms for ms, _ in answers)
+    assert statistics.median(took) <= budget, (took, budget)

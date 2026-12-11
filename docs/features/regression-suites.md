@@ -383,6 +383,30 @@ $ loom call knowledge.suites.submit_results --data @results.json | jq -e '.state
 | `outcomes`       | One entry per case of the revision, each case once: `candidate` is `pass`, `fail` or `unavailable`; `baseline` is the same case on the published state in the same run, and may be left out.                                      |
 | `config`         | What produced the outcomes, at most 16 pairs: a key of 1 to 32 lower-case letters, digits and `_`, a value of at most 128 characters. `model` is required; `grader`, `trials` and `candidate_read` are the other documented keys. |
 
+For a document the suite covers, send `source_uri` in place of `memory_key`: the
+document's address exactly as it is stored, at most 1,024 characters. Read the hash of
+the revision to check with `knowledge.get`, which serves it as `content_sha256`, and
+send it as read. Name exactly one of `memory_key` and `source_uri`:
+
+```json
+{
+  "suite": "finance",
+  "revision": 5,
+  "source_uri": "https://docs.example.com/policies/refunds",
+  "content_sha256": "<content_sha256 from knowledge.get>",
+  "outcomes": [
+    { "case_id": "refund-window", "candidate": "pass", "baseline": "fail" },
+    { "case_id": "old-refund-window", "candidate": "pass", "baseline": "pass" }
+  ],
+  "config": { "model": "<model id>", "grader": "rubric", "trials": "3 of 3" }
+}
+```
+
+The server reads no document for a result: a set is stored for an address the suite
+covers whether or not a document is stored there, and for any hash. A memory key and a
+document address are separate: a set recorded for the address is never read for a
+memory key of the same text.
+
 The answer is the state and the counts of the set as sent: `state` (`satisfied`,
 `failed` or `missing`), `passed`, `failed` and `unavailable`. An answered call exits 0
 whatever the state, so a job checks `.state`. Loom computes no pass rate and takes no
@@ -393,12 +417,12 @@ The runner is recorded from its token, never from the body. Every call stores a 
 set and none is replaced; a retry sent with the same `Idempotency-Key` stores one. A
 submit that is refused stores nothing:
 
-| Status | When                                                                                                                                                                                                                          |
-| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 404    | The suite has no revision.                                                                                                                                                                                                    |
-| 409    | `revision` is not the suite's current revision. The message names both; fetch the suite and run again.                                                                                                                        |
-| 422    | The suite does not cover the key; `outcomes` leaves out a case of the revision, names one it does not hold, or names one twice; `config` has no `model` or a pair out of shape; the hash is not 64 lower-case hex characters. |
-| 503    | A rolling upgrade is not finished ([rule 91](../architecture/rolling-upgrades.md#the-rules)). Retry after `retry_after_s`.                                                                                                    |
+| Status | When                                                                                                                                                                                                                                                                                                        |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 404    | The suite has no revision.                                                                                                                                                                                                                                                                                  |
+| 409    | `revision` is not the suite's current revision. The message names both; fetch the suite and run again.                                                                                                                                                                                                      |
+| 422    | The body names both `memory_key` and `source_uri`, or neither; the suite does not cover the key or the address; `outcomes` leaves out a case of the revision, names one it does not hold, or names one twice; `config` has no `model` or a pair out of shape; the hash is not 64 lower-case hex characters. |
+| 503    | A rolling upgrade is not finished ([rule 91](../architecture/rolling-upgrades.md#the-rules), and [rule 192](../architecture/rolling-upgrades.md#the-rules) for a document). Retry after `retry_after_s`.                                                                                                    |
 
 ## Read the results of a proposal
 
@@ -535,6 +559,21 @@ values (an object with a null member, an empty nested object, a number with no
 fraction) that hash differs from the stored one: such a set is not shown, and the
 answer's `suites_note` says so. The comparison shows counts only.
 `knowledge.suites.results` names the cases that changed.
+
+## Read the results of a document
+
+`knowledge.suites.results` takes `source_uri` in place of `memory_key`, with the
+`content_sha256` `knowledge.get` serves for the revision to read:
+
+```console
+$ loom call knowledge.suites.results source_uri=https://docs.example.com/policies/refunds content_sha256=<hash>
+```
+
+The answer has the fields and the states of a proposal's. For an address no suite of
+the namespace covers it answers `covered: false` and nothing else. A document's hash
+covers its title and text, so a rewritten document reads `outdated` until the runner
+records a set for the new hash, and the state of each earlier revision stays readable
+under its own hash. A covered address with no set at all reads `missing`.
 
 ## Require passing results
 
@@ -681,3 +720,8 @@ namespace erasure deletes the namespace's suites, every result set recorded for 
 and every draft filed for them, dismissed ones included. A user's erasure does not reach
 a suite, a result set or a draft, because a case belongs to the namespace and names no
 user. Do not put a person's data in a case, a draft or a `config` value.
+
+A result set about a document holds the document's address and the hash of one
+revision's title and text, and no title or text. Deleting the document, or erasing a
+person, leaves the set: the address and the hash stay stored until the namespace is
+erased.
