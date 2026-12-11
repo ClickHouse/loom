@@ -904,3 +904,59 @@ async def test_record_stores_the_call_fields_when_no_blacklist_pattern_matches_t
     for key, expected in _CALL_FIELDS.items():
         assert value[key] == expected
     assert hits == []
+
+
+_SELF_REFERENTIAL_TOOLS = ["mcp__loom__loom_memory_set", "ToolSearch"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", _SELF_REFERENTIAL_TOOLS)
+@pytest.mark.parametrize("key", ["tool_use_id", "agent_id", "agent_type"])
+async def test_record_stores_no_call_field_of_a_self_referential_tool_when_a_blacklist_pattern_matches_only_it(
+    install_ch, monkeypatch, tool_name, key
+):
+    ch = install_ch(StubCH())
+    hits = _blacklist_on(monkeypatch, "blocked-label")
+    out = await observe_handlers.handle_observe_record(
+        ObserveRecordInput(
+            org="o",
+            namespace="ns",
+            agent="a",
+            session_id="s1",
+            tool_name=tool_name,
+            tool_input={"query": "clean"},
+            metadata={**_CALL_FIELDS, key: "blocked-label"},
+        )
+    )
+    # The same answer as an ordinary tool's: the step stays, the call fields do not.
+    assert out.skipped_reason == "blacklisted" and hits == ["p-1"]
+    ((table, rows, _),) = ch.insert_calls
+    row = rows[0]
+    assert "blocked-label" not in row["value"]
+    assert not set(_CALL_FIELDS) & set(json.loads(row["value"]))
+    assert "skipped:blacklisted" in row["tags"] and CRYSTALLIZE_DONE_TAG in row["tags"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", _SELF_REFERENTIAL_TOOLS)
+async def test_record_stores_the_call_fields_of_a_self_referential_tool_when_no_blacklist_pattern_matches_them(
+    install_ch, monkeypatch, tool_name
+):
+    ch = install_ch(StubCH())
+    hits = _blacklist_on(monkeypatch, "blocked-label")
+    out = await observe_handlers.handle_observe_record(
+        ObserveRecordInput(
+            org="o",
+            namespace="ns",
+            agent="a",
+            session_id="s1",
+            tool_name=tool_name,
+            tool_input={"query": "clean"},
+            metadata=_CALL_FIELDS,
+        )
+    )
+    assert out.skipped_reason == "self_referential" and hits == []
+    ((table, rows, _),) = ch.insert_calls
+    value = json.loads(rows[0]["value"])
+    for key, expected in _CALL_FIELDS.items():
+        assert value[key] == expected

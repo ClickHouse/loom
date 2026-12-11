@@ -261,14 +261,32 @@ def _observation_memory_key(session_id: str, content_sha: str) -> str:
     return f"obs:{session_id}:{content_sha[:8]}"
 
 
+async def _blacklisted(input: ObserveRecordInput, texts: tuple[str, ...]) -> bool:
+    """True when a blacklist pattern of the namespace matches one of `texts`; the hit is
+    counted. A text is the narrative (at most _NARRATIVE_LIMIT characters) or an id
+    (at most _CALL_ID_MAX), well inside one request's regex budget."""
+    from server.memory.app import blacklist_guard
+
+    for text in texts:
+        hit = await blacklist_guard.find_match(org=input.org, namespace=input.namespace, value=text)
+        if hit is not None:
+            await blacklist_guard.note_hit(hit.pattern_id)
+            return True
+    return False
+
+
 async def _step_content(input: ObserveRecordInput, kind: str) -> tuple[str, list[str], str]:
     """(narrative, file paths, skipped reason) the row stores for one tool call.
     A self-referential tool (loom itself, a harness meta tool: the input of a
     memory tool IS a memory) and content a blacklist pattern matches keep the
     step, not the content. The content is the narrative and the ids the client sent
-    in `metadata`, which the row stores too."""
+    in `metadata`, which the row stores too: a self-referential tool stores the ids
+    but no narrative, so the ids alone are checked for it."""
     step_only = f"[{kind}] tool={input.tool_name}"
+    call_ids = tuple(v for v in _call_fields(input.metadata).values() if isinstance(v, str))
     if is_self_referential(input.tool_name):
+        if await _blacklisted(input, call_ids):
+            return step_only, [], BLACKLISTED_REASON
         return step_only, [], SELF_REFERENTIAL_REASON
     narrative = _build_narrative(
         tool_name=input.tool_name,
@@ -277,16 +295,8 @@ async def _step_content(input: ObserveRecordInput, kind: str) -> tuple[str, list
         tool_output=input.tool_output,
         error=input.error,
     )
-    from server.memory.app import blacklist_guard
-
-    call_ids = [v for v in _call_fields(input.metadata).values() if isinstance(v, str)]
-    for text in (narrative, *call_ids):
-        hit = await blacklist_guard.find_match(org=input.org, namespace=input.namespace, value=text)
-        if hit is not None:
-            # A match: the narrative is at most _NARRATIVE_LIMIT characters and an id at
-            # most _CALL_ID_MAX, well inside one request's regex budget.
-            await blacklist_guard.note_hit(hit.pattern_id)
-            return step_only, [], BLACKLISTED_REASON
+    if await _blacklisted(input, (narrative, *call_ids)):
+        return step_only, [], BLACKLISTED_REASON
     return narrative, _extract_paths(input.tool_input, input.file_paths, narrative), ""
 
 
