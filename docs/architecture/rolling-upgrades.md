@@ -3556,7 +3556,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `loom.code_index_state` keyed `knowledge_source_exclusions:<source name>`): N-1
      does not read the row. An excluded document a worker uploads through an N-1
      replica is stored, and the next `knowledge.source.worker.claim` an N replica
-     answers retires that copy before the turn starts. An N-1 replica that removes a
+     answers retires that copy before the turn starts. A claim an N-1 replica answers
+     carries no `excluded`, so the worker skips nothing in that turn and each upload is
+     answered by the replica it reaches; a worker one release behind ignores the field
+     and uploads. An N-1 sync worker stores a listed document of a source it reads
+     itself, and N's turns leave that copy: `knowledge.source.exclude` with the address
+     in `add` retires it. An N-1 replica that removes a
      source leaves its row, which names the removed source's id and is read by no later
      source of the name. `knowledge.source.exclude` is not found on an N-1 replica: call
      it on an N replica. A `remove` made while a turn that a request started runs is

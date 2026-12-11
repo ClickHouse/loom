@@ -74,6 +74,13 @@
               "default": "",
               "type": "string"
             },
+            "excluded": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 1000,
+              "type": "array"
+            },
             "full": {
               "type": "boolean"
             },
