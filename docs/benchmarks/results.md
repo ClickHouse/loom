@@ -179,6 +179,7 @@ reproduction command.
 | [Document search reranking](#document-search-with-and-without-a-model-reranker)       | Find the passages that answer a question about a small document corpus, from the fused order of the search and from that order with its first hits reordered by a model.                                                   | Committed synthetic fixture: 21 documents in 97 chunks; 81 queries, 76 scored in 5 kinds and 36 clusters and 5 with no answer in the corpus; two baseline passes and three rerank passes on one ingest.                                                                                                                                                                                                                                                                        | `knowledge.search`, hybrid, the fixture's namespace alone, top 10; `rerank` `none` against `builtin:openai`, which reorders the first 30 fused hits with `gpt-6-luna`; `text-embedding-3-large`.                                                                                                                                                                        | Hit@1, hit@5 and hit@10 (a hit from the gold document that holds the gold text), all-gold@10, MRR and passage-level nDCG@10; mean of the rerank passes minus the baseline per query, with a 95% paired bootstrap interval over clusters; no reader or judge model; retrieval, not answer quality.                                                                                                                            |
 | [Memory at scale](#memory-at-scale)                                                   | Load synthetic memories straight into the stores, then run the memory ops through one server under each authority.                                                                                                         | Synthetic, offline: one namespace of 250,000 and 500,000 keys, and 200,000 keys Zipf-sized over 10,000 namespaces in 1,000 orgs; 2.4 versions per key.                                                                                                                                                                                                                                                                                                                         | `memory.get`, `memory.set` and `memory.search` (top 10), 400 calls each, and 40 `memory.bulk_set` calls of 20 entries, at concurrency 5; `erasure.request` by user and by an org's namespaces; `memory.set` at fixed rates over several processes; flush-sized inserts straight into the memory tables from 2, 5 and 17 loops, no server; fake 3072-dimension embedder. | p50 and p99 latency and refusals, ClickHouse bytes, CPU and memory per call from `system.query_log`, parts and merges from `system.part_log` and `system.parts`, store bytes and list-price cost per million memories; not a capacity promise (one shared host).                                                                                                                                                             |
 | [Documents at scale](#documents-at-scale)                                             | Load a synthetic document corpus straight into ClickHouse, then send each `knowledge.search` mode through one server at one and at ten searches a second.                                                                  | Synthetic, offline, `--size fifth`: one searched namespace of 60,000 documents in 300,000 live chunks of about 1.6 KB over 12 sources; beside it 240,000 chunk rows and 224,000 supersession rows of other namespaces.                                                                                                                                                                                                                                                         | `knowledge.search` (top 10) in semantic, lexical and hybrid mode over the namespace, and semantic inside its largest source; 300 searches at one a second and 3,000 at ten a second a leg, open loop; fake 3072-dimension embedder, stored vectors whose elements are equal within a row.                                                                               | p95 latency and failed searches against bars fixed before the run, and the rows, bytes, CPU and memory each leg's statements read, from `system.query_log`; cost, not ranking quality; not a capacity promise (one shared host).                                                                                                                                                                                             |
+| [Graph read cost](#graph-read-cost)                                                   | Send each graph read through one server over namespaces written straight into ClickHouse, and report what its statements read and how long the request takes.                                                              | Synthetic, offline: a namespace of 100,000 memory rows with 100,000 co-occurrence pairs, 10,000 of them with one hub entity, and one of 100,000 rows with 1,000,000 relations; a tenth of the rows tombstoned, a tenth revised, every fact linked to the row that states it. The harness also builds both at ten times the size.                                                                                                                                               | `facts.list` unfiltered and by subject, `facts.related`, `facts.traverse` over pairs and over relations from the hub and from another entity, `facts.path`, and `memory.search` in graph mode; 50 calls a read, one at a time; fake providers.                                                                                                                          | `read_rows` and `read_bytes` a call from `system.query_log` and the p50 and p95 of the request; cost, not answer quality. The run is the baseline a changed read is held to on the same machine.                                                                                                                                                                                                                             |
 | [Source worker copies](#source-worker-copies)                                         | Copy owner-only worker sources' selected resources through the bundled source worker and keep each stored copy confirmed within the stale window, with six resources faulted on purpose.                                   | Synthetic fixture upstreams on one hosted runner: 24 sources of 10 resources at copy concurrency 1 and 2 (8 passes each), one pair on each of two builds; 100 sources of 20 resources at document bounds of 400 (4 passes) and 2,000 (5 passes); and 1,000 sources of 1 resource among 10,000 registered over 64 collections, at copy concurrency 2 (4 passes), at turn concurrency 1 and 4 on one build, and at turn concurrency 4 over 4 orgs on two builds (3 passes each). | `knowledge_source_sync` passes run by the driver against one Loom process, setup through the worker setup operations; fake embedder and LLM.                                                                                                                                                                                                                            | Sources served within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, lapses, copy and check latency, turn time, sources not reached, pass-bound marks, `overloaded` and worker 429s; setup, seeding and source-scan time; per-org served counts; concurrency 2 against 1, and turn concurrency 4 against 1, within each same-build pair; no reader or judge model; efficiency, not a capacity promise (one process, one worker). |
 | [Local entity and relation extraction](#local-entity-and-relation-extraction)         | Read a service note and return the entities and relations of declared types that a writer passes on `memory.set`; check that revising, deleting and erasing the note retires its relations.                                | Synthetic corpus of 240 notes in 6 categories, generated from templates; Loom's own extraction on the first 10 notes of each category (60); 30 notes for the retirement check.                                                                                                                                                                                                                                                                                                 | Span models and a chat model run outside Loom; GLiNER2 large's candidates written with `memory.set`; Loom's extractor through `memory.set_from_messages`; both read back with `facts.list`; `memory.update_by_id`, `memory.delete` and `erasure.request` read with `facts.list` and `facts.traverse`.                                                                   | Entity and relation precision and recall against the labels, wrong-direction and denied relations, corrections per note; throughput, CPU, cold start and peak memory on 8 CPUs; three runs per model arm. No held-out split.                                                                                                                                                                                                 |
 | [Stale recall of code-linked notes](#stale-recall-of-code-linked-notes)               | After code changes, show the notes taken about that repository and count which stale and fresh excerpts appear verbatim.                                                                                                   | stale-recall-bench exposure tier, default selection, seed 0: 12 stale and 12 fresh notes on each of 5 sphinx cases, 120 notes. The bench's agent tier is a separate measurement and was not run.                                                                                                                                                                                                                                                                               | `memory.set` of each excerpt with its file and the repository tag; `loom code backfill` at the note revision and at the task base; recall lists `code/note/` and drops a note only when every code link is `missing`.                                                                                                                                                   | Verbatim excerpt in the recall text. Same dose run for flat, truthiness, kage and the bench's local similarity adapter. Link state, not rank and not an agent outcome.                                                                                                                                                                                                                                                       |
@@ -1773,10 +1774,12 @@ namespace over several serving processes. Eight closed-loop clients send a mix w
 five orgs whose first namespace, seeded with 2,000 memories, takes most of the writes. Each
 delete forgets a key the run set. One profile spreads the writes over 20 user ids; the other
 leaves every write's user id at `'-'`, so the writes of an org share one user scope, which a
-Postgres forget locks whole. A materialized view sleeps 100 ms on each insert into
-`loom.memory_embeddings`, so each search-document send holds its KeeperMap fence, and under
-Postgres its heads, 100 ms longer. The ClickHouse authority on the same build is the
-control.
+Postgres forget locks whole. In both, each `memory.get` reads a seeded key as the user id
+that seeded it, so the gets do the same work and the profiles differ only in their writes;
+the load starts each seed's value with its key and reads every seed back. A materialized
+view sleeps 100 ms on each insert into `loom.memory_embeddings`, so each search-document
+send holds its KeeperMap fence, and under Postgres its heads, 100 ms longer. The ClickHouse
+authority on the same build is the control.
 
 - **Holds**: probes in each process time a commit from its refusal locks to the end of its
   transaction (a `memory.bulk_set` commit apart) and name the error each rolled-back commit
@@ -1791,6 +1794,15 @@ control.
   the lines it read. It names a wait on a user scope's refusal lock, the advisory lock
   `refusals.lock_postgres` takes shared for a commit and exclusive for a forget, by its org
   and user id, from the keys the run records.
+- **Answers**: each run counts the gets that found their row; the gate fails a run with a
+  missed get, or with any 4xx but the 409 `PINNED_CONFLICT` that a `memory.set` or
+  `memory.pin` draws when it lands close to one of the run's pinned rows, a correct answer
+  the report counts apart as `pinned_conflicts`.
+- **Code**: each run and each server start records its git head and a hash of its
+  uncommitted diff and new files under `server/`, `schemas/` and the harness, and each
+  run its servers' ports; `run` stops if its own stamp changes while its clients run. The
+  report refuses probe files that are not one per port of the run, and a run whose servers
+  ran other code or restarted inside its window.
 - **Bulk returns**: the passes a `memory.bulk_set` call made through its verdicts after its
   first, under Postgres; a ClickHouse-only batch writes once.
 - **Saturation**: each run counts the statements ClickHouse refused for memory in its window
@@ -1798,7 +1810,9 @@ control.
   share of 10 seconds in which every runnable task waited for memory, from Linux's pressure
   stall information); the gate gives no pass to a run with a refusal or an uncounted one,
   or whose load reached the cores or memory stall 5% (a saturated host is no verdict), and
-  fails one with any 5xx but a 503 or a dropped connection.
+  fails one with any 5xx but a 503 or a dropped connection. A run on a host without
+  pressure stall information says why before its clients start, records it, and gives no
+  verdict.
 
 The report reads only the probe and Postgres log lines of the run's window. The runs used
 one host with 32 cores shared with other workloads, ClickHouse 26.11 in Docker with 3 GiB of
@@ -1819,6 +1833,15 @@ was taken again. No run had a statement refused for memory. Times in ms, every f
 | ClickHouse | 2         | `'-'`    | 29.3              | 11.3      | 0.0                 | 0                          | 137 of 138 | none           | 449.8 / 1365.1         | none                                       | –                       | –                       | –                     | –                          | 182.8 / 440.0             | 7445.4 / 554.1                              | –                        | –                                   | –                               | –                        | passes |
 | ClickHouse | 4         | spread   | 33.6              | 17.2      | 0.0                 | 0                          | 143 of 143 | none           | 419.7 / 1373.7         | none                                       | –                       | –                       | –                     | –                          | 171.6 / 450.2             | 5238.3 / 657.2                              | –                        | –                                   | –                               | –                        | passes |
 | ClickHouse | 4         | `'-'`    | 35.2              | 24.3      | 0.0                 | 0                          | 138 of 141 | none           | 411.6 / 1217.5         | none                                       | –                       | –                       | –                     | –                          | 177.9 / 402.2             | 3778.3 / 502.0                              | –                        | –                                   | –                               | –                        | passes |
+
+The runs in the table read every `memory.get` as user id u0, or `'-'` with every user id at
+`'-'`, and counted no get outcome. A replay of each run's request choices from its recorded
+seed, cut at its recorded request count (its `memory.get` count lands within 16 of the
+recorded one), estimates that 24.5 to 28.1% of the gets with the writes spread and 67.0 to
+72.9% with every user id at `'-'` answered `found: false`. That is an estimate, not a
+measurement: the clients share one random generator whose delete draws depend on which sets
+had answered, so the draw sequence drifts with timing. Their seed values did not start with
+their key, and they record no commit. The table stays as measured.
 
 **The gate fails under the Postgres authority** in three of the four runs, at both process
 counts: each answered three to six writes `ADMISSION_CONTENDED` and passed 1% 503s on
@@ -1875,11 +1898,14 @@ $B slow-send --ms 100
 $B load --ports 7961 7962
 $B run --ports 7961 7962 --mode users --seconds 90 --out users.json   # or --mode dash
 $B slow-send --ms 0
-$B report --run users.json --probe probe_*.jsonl --pg-log pg.log
+$B report --run users.json --probe probe_7961.jsonl probe_7962.jsonl --pg-log pg.log
 ```
 
 The control's processes and `run` take `LOOM_STORAGE_AUTHORITY=clickhouse` and no
-`LOOM_PG_DSN`, and its `report` no `--pg-log`.
+`LOOM_PG_DSN`, and its `report` no `--pg-log`. An edit or a new file under `server/`,
+`schemas/` or the harness, or any commit, between `serve` and the end of `run` voids the
+run: `run` stops on one made while its clients run, and the report refuses one made before.
+Commit write-ups after the run's report.
 
 ### Documents at scale
 
@@ -1988,6 +2014,106 @@ first call loads and merges the corpus; `--size full` needs about 60 GB of free 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size fifth \
     --leg semantic --leg semantic-source --leg lexical --leg hybrid
+```
+
+### Graph read cost
+
+`bench/graph_read_cost.py` writes four namespaces straight into ClickHouse with the row
+builders the write path uses, then sends each graph read 50 times, one at a time, through
+one server built from source on the fake providers. For each read and fixture it reports
+the rows and bytes the request's statements read (`system.query_log`, by the request's
+tag, as the mean of the 50 calls) and the p50 and p95 of the request at the client
+(nearest rank). A read that answers nothing fails the run.
+
+Every memory row of a fixture names two entities, which is one co-occurrence pair, and
+states relations from the first of them; each fact is linked to the value that states it
+(`loom.entity_edge_rows`, `loom.entity_triple_rows`). The first tenth of the rows pair
+the entity `hub` with an entity of their own, which no other row names. The rest pair an
+entity with one of the nine after it, so an entity other than the hub holds the same
+number of facts at both sizes and none of them with the hub. A tenth of the rows are tombstoned and keep their facts and links. A tenth are
+revised once, and the revision states the same facts, so those are observed twice and
+linked to both values. A search document is written for at most 5,000 live rows spread
+over the fixture, so `memory.search` answers and its vector scan is the same size in
+every fixture.
+
+| Fixture           | Memory rows | Co-occurrence pairs                   |  Relations |
+| ----------------- | ----------: | ------------------------------------- | ---------: |
+| `hub-large`       |   1,000,000 | 1,000,000, 100,000 of them with `hub` |  1,000,000 |
+| `relations-large` |   1,000,000 | 1,000,000, 100,000 of them with `hub` | 10,000,000 |
+| `hub-small`       |     100,000 | 100,000, 10,000 of them with `hub`    |    100,000 |
+| `relations-small` |     100,000 | 100,000, 10,000 of them with `hub`    |  1,000,000 |
+
+**The bar.** A change to a graph read is held to the baseline of the same machine, read
+by read and fixture by fixture: its p50 is at most 1.25 times the baseline's and its p95
+at most 1.5 times. A read filtered by the name of an entity other than the hub
+(`facts.list` by subject, `facts.related`, `facts.traverse` and `facts.path` from such an
+entity) is also held on the rows it reads beyond the baseline's on the same fixture: on a
+large fixture it adds at most twice what it adds on the small fixture of the same shape
+(`hub-small` for `hub-large`, `relations-small` for `relations-large`), where the small
+figure counts as at least one index granule (8,192 rows), because a read cannot read less
+than a granule and a smaller difference is noise. A read that reads what the baseline
+reads is inside at any size, a join that reads the namespace's links adds rows in
+proportion to the table and is over, and a leg that reads by key is inside when the rows it
+adds do not grow with the namespace. `--run --baseline` prints `inside` or `over` for each
+read and exits 1 when one is over. A read with no baseline row is over, and so is one whose
+rows rule lacks a baseline row on the small fixture of the pair: the run prints
+`no baseline for <fixture>: rows rule not applied`. A read not run on the small fixture of
+the pair is over too: the run prints `not run on <fixture>: rows rule not applied`.
+
+**The baseline.** One machine of 8 cores and 31 GB with other workloads beside the run,
+ClickHouse and one server process built from source, with background workers off, auth
+off and the fake providers. The times compare runs of one machine and are not a promise
+of latency. The committed file,
+[`bench/results/graph_read_cost.json`](../../bench/results/graph_read_cost.json), holds
+the two small fixtures; a run of the large ones adds their rows to it.
+
+| Read                                  | Fixture           | `read_rows` | `read_bytes` |       p50 |       p95 |
+| ------------------------------------- | ----------------- | ----------: | -----------: | --------: | --------: |
+| `facts.list`                          | `hub-small`       |     114,688 |    2,730,163 |  218.4 ms |  913.8 ms |
+| `facts.list`                          | `relations-small` |   1,103,504 |   25,135,348 |  990.8 ms | 2223.1 ms |
+| `facts.list by subject`               | `hub-small`       |       8,192 |      123,372 |  100.4 ms |  404.1 ms |
+| `facts.list by subject`               | `relations-small` |      42,245 |      948,456 |  123.6 ms | 1159.1 ms |
+| `facts.related`                       | `hub-small`       |     122,880 |    1,160,131 |  103.0 ms |  706.2 ms |
+| `facts.related`                       | `relations-small` |   1,113,029 |    9,679,699 |  241.9 ms |  772.8 ms |
+| `facts.traverse from the hub`         | `hub-small`       |     292,548 |    2,772,616 |  558.8 ms | 1654.1 ms |
+| `facts.traverse from the hub`         | `relations-small` |     298,821 |    4,066,147 |  375.1 ms | 1789.3 ms |
+| `facts.traverse`                      | `hub-small`       |     285,537 |    2,474,958 |  286.4 ms | 1042.2 ms |
+| `facts.traverse`                      | `relations-small` |     395,180 |   11,051,292 |  433.5 ms | 1621.0 ms |
+| `facts.traverse labeled from the hub` | `hub-small`       |     303,105 |    4,366,535 |  454.4 ms | 1462.3 ms |
+| `facts.traverse labeled from the hub` | `relations-small` |   2,164,184 |   24,270,018 | 1304.2 ms | 2891.9 ms |
+| `facts.traverse labeled`              | `hub-small`       |     294,913 |    4,014,525 |  492.5 ms | 1314.2 ms |
+| `facts.traverse labeled`              | `relations-small` |   2,275,589 |   26,120,556 | 1062.5 ms | 2699.9 ms |
+| `facts.path`                          | `hub-small`       |     236,385 |    3,641,559 |  249.7 ms |  801.9 ms |
+| `facts.path`                          | `relations-small` |     347,777 |   12,461,365 |  263.8 ms |  719.0 ms |
+| `memory.search in graph mode`         | `hub-small`       |     245,967 |   44,956,465 | 1741.0 ms | 3706.6 ms |
+| `memory.search in graph mode`         | `relations-small` |     295,743 |   41,402,902 | 1548.6 ms | 4117.3 ms |
+
+What the baseline says: of the reads that name an entity other than the hub, only
+`facts.list` by subject reads that entity's rows alone (8,192 and 42,245 rows).
+`facts.related` reads 122,880 rows on `hub-small` and 1,113,029 on `relations-small`,
+whose relation tables hold 110,000 and 1,100,000 rows, and a walk over relations reads
+about twice that (294,913 and 2,275,589). `memory.search` reads 41 to 45 MB a call, most
+of it from the search documents (`loom.memory_embeddings`), which are as many in both
+fixtures.
+
+Reproduce, on a ClickHouse started for the run, with a server from source with background
+workers off and the fake providers. The fixtures are registered as bench namespaces: a
+server that runs the `namespace_gc` worker erases one left without a write for
+`LOOM_NAMESPACE_GC_IDLE_HOURS` (24 by default), and it is then built again. `--build` refuses a
+ClickHouse that holds another organization's memory; the large fixtures take `--fixture
+hub-large --fixture relations-large`, and a run adds its fixtures to the file `--out`
+names. The committed file is one machine's run: to hold a change to the bar, run on `main`
+first and pass that run as `--baseline`:
+
+```bash
+B="env PYTHONPATH=$PWD .venv/bin/python -m bench.graph_read_cost --base-url http://localhost:7790 --org graph-cost"
+$B --build --fixture hub-small --fixture relations-small
+# with the server on main
+$B --run --fixture hub-small --fixture relations-small --out bench/out/graph_read_cost_main.json
+# with the server on the change
+$B --run --fixture hub-small --fixture relations-small --out bench/out/graph_read_cost.json \
+    --baseline bench/out/graph_read_cost_main.json
+$B --erase
 ```
 
 ### Source worker copies

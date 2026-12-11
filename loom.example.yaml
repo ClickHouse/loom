@@ -155,14 +155,14 @@ settings:
 
   # --- caller-shaped read ceilings ---
   # Ceilings for the reads a caller shapes (code.grep, code.search with a pattern or
-  # globs, memory.aggregate, memory.record.query, run.reliance, run.revision_runs). A
-  # ceiling only lowers the statement's own value, so no request can widen it; 0 = none.
-  # The shipped loom_reader profile (nlp_user_settings.xml) caps these three at their
-  # defaults, with a floor no statement can go under (time: 0.05 s, code.grep's
-  # statement floor), so none can be set to 0 even in the SQL. Raising a setting above
-  # its cap needs the profile raised too; a 0 sends no ceiling, so the profile's cap
-  # applies (code.grep's deadline is then clamped to ch_timeout_read_s, which the
-  # profile's cap matches).
+  # globs, memory.aggregate, memory.record.query, run.reliance, run.revision_runs,
+  # run.compare_revisions). A ceiling only lowers the statement's own value, so no
+  # request can widen it; 0 = none. The shipped loom_reader profile
+  # (nlp_user_settings.xml) caps these three at their defaults, with a floor no
+  # statement can go under (time: 0.05 s, code.grep's statement floor), so none can be
+  # set to 0 even in the SQL. Raising a setting above its cap needs the profile raised
+  # too; a 0 sends no ceiling, so the profile's cap applies (code.grep's deadline is
+  # then clamped to ch_timeout_read_s, which the profile's cap matches).
 
   # Seconds one caller-shaped read may run (the read class default); 0 = no ceiling, so
   # the loom_reader profile's cap applies. [restart]
@@ -825,9 +825,13 @@ settings:
   # [live]
   # org_registry_required: false
 
-  # Comma-separated org names, beside the built-in list (www, api, admin, ...) and the
-  # cells' own host labels, that only a platform admin's org.create may take; read by
-  # the router. "" = the built-in list alone. [live]
+  # Comma-separated org names reserved beside the built-in list (www, api, admin, ...),
+  # with a router or without one. Sign-up and a cell's newly configured orgs refuse one;
+  # a platform admin's org.create may take one, and an org that comes any other way,
+  # such as a first sign-in, `loom cell place` or a token's claim, keeps its name. A
+  # reserved name has no org host under LOOM_ORG_HOST_SUFFIX, so adding one takes that
+  # org's host away (docs/architecture/cells.md, "The name rule"). "" = the built-in
+  # list alone. [live]
   # org_reserved_names: ""
 
   # The parent host of org hosts (`orgs.example.com`): a request to
@@ -3668,6 +3672,10 @@ settings:
   # Characters each injected working-memory block renders before it is cut with
   # "(truncated)". [restart]
   # memory_scratchpad_max_chars: 2000
+
+  # Seconds a working_memory.set, append, replace or delete waits for another write to
+  # the same block to finish; past it the write answers 503 and writes nothing. [live]
+  # working_memory_lease_wait_s: 1.0
 
   # --- pre-edit block ---
 

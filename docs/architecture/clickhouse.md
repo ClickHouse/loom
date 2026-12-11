@@ -1284,7 +1284,8 @@ cannot read is no index.
 
 **Which request reads one.** A request with a filter does not: `tags`,
 `since_seconds`, the document's date, `uri_prefix`, `session_ids`, `source_classes`,
-`formats`, `block_types` and the read of shared documents only. ClickHouse applies such
+`formats`, `block_types`, `match: "all"`, `contains` and the read of shared documents
+only. ClickHouse applies such
 a filter to the rows the graph returned, which gives a short page of the wrong rows,
 and a source prefix is a sort-key range, for which it scans the surviving ranges and
 does not open the graph. The set is closed by construction: a request is filtered when
@@ -1809,8 +1810,9 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   grant, finished IdP round trip and session's current refresh token. A value changes
   only by a strict-mode compare-and-set: an `INSERT` for a new key, otherwise an
   `ALTER … UPDATE` conditioned on the value the writer read. Keys carry their
-  credential's expiry, and a sweep every five minutes drops the expired ones with one
-  `ALTER … DELETE`; all are Keeper key operations, not MergeTree mutations.
+  credential's expiry, and a sweep every five minutes deletes the expired ones 500 keys
+  to a strict `ALTER … DELETE`, so a key changed meanwhile delays only its own batch; all
+  are Keeper key operations, not MergeTree mutations.
 - **Grant change and account claims** are leases (`server.core.leases`): keys of
   `loom._migration_lock`. A grant change holds the grant's claim from its read to its
   write, so a concurrent change of the same grant waits for it. Its reads are sequentially
@@ -2016,7 +2018,10 @@ ClickHouse Cloud replicas may lag and the HTTP pool spreads requests over replic
 adds `select_sequential_consistency = 1` where it matters:
 
 - **Point reads after the caller's own write** (working memory, a document, a memory by
-  key, a profile section) run inside `own_write_reads()`.
+  key, a profile section) run inside `own_write_reads()`. A document read that takes
+  `own_write` (`knowledge.citations.check`) does so only under the ClickHouse authority:
+  under the Postgres authority the head answers for the write
+  ([storage authority](storage-authority.md#knowledge-documents)).
 - **Searches of a namespace written recently** (within
   `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`. An empty pool,
   or a hit ingested within the window, re-runs the search that way while the wall budget

@@ -708,6 +708,26 @@ counts its one source's key range. The number is of the copies the worker wrote:
 member's document under the source's address prefix is withheld with them and is not in
 it.
 
+The same block says whether the source's own rhythm is slower than a bound:
+
+| Field                  | Value                                                                                                                                                                                                             |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verified_gap_seconds` | Seconds between the source's last two turns that ended without an error. Until the first turn of its second pass, the seconds between turns its schedule gives ([when a source is due](#a-worker-subjects-turn)). |
+| `outside_bound`        | `withhold` when the gap is above the smaller bound: the copies are withheld between turns. `delete` when it is above the copy age bound: they are deleted and imported again between turns. Empty when neither.   |
+
+The gap is one number in the source's sync state (`verified_gap_s`), written by the commit
+that ends a turn without an error, as the whole seconds since the verified time it
+replaces. A first verified turn has no earlier time and writes none, so the source is
+judged by its schedule until its second. A turn that goes on with a partial listing is
+due at once and belongs to the same pass over the source, so it keeps the gap that pass
+began with when that is the longer, and writes none when that pass is the source's first;
+the first turn of the next pass replaces it. A
+turn that ends with an error moves neither the verified time nor the gap. One long outage therefore flags the source until its next
+verified turn, which is what its copies went through. `delete` outranks `withhold`, a gap
+equal to a bound is not flagged, and both bounds are read on every call, so a changed
+bound moves the flag on the next request. The flag reports a schedule and decides nothing
+about serving.
+
 Both times are derived on each request from the registry row, the sync state and the two
 live settings, so a changed bound moves them on the next call and nothing is kept on a
 replica. The list reads the states itself, and a served read compares the stamps its
@@ -795,12 +815,31 @@ bound from the moment its next turn is due until its worker claims it, and a swe
 that window expires it. Under that interval it expires between every two turns, and an
 expiry does not move the time the next turn is due, so the source holds no copy until
 that turn imports everything again. So the setting stays above the full interval plus a
-turn's bound (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`) and one sweep. Both
-settings are live and neither is checked against the other: a full interval raised to
-the bound or past it needs the bound raised first.
+turn's bound (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`) and one sweep.
 
-Lowering the setting expires, on the next sweep, every source not verified within the
-new value.
+The two bounds and the full interval are live settings, and a change of one answers what
+it means for the sources already there. The change is stored and audited first, whatever
+the warning: a warning never refuses a value, and the answer carries the value before
+and where it came from, so the change can be taken back
+([override a live setting](../operations/runtime-settings.md#override-a-live-setting)).
+
+| Changed setting   | Warning                    | When                                                                                                                                                             |
+| ----------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Either bound      | `bound_shorter_than_turns` | An active assigned source of any org has a stored gap above the new value. It names 20 such sources (org, namespace, name, gap) and counts the others in `more`. |
+| The full interval | `interval_reaches_bound`   | The new value is at or above the smaller bound: a container listed whole has one turn per full interval. No source is read.                                      |
+| Any of the three  | `advice_unavailable`       | The sources could not be read. The change is stored.                                                                                                             |
+
+One statement finds the sources: the registry's active assignments select their state
+rows by the state table's sorting key, and the statement returns those whose stored gap
+is above the value, with their count, in the order of org, namespace and name. A source
+with fewer than two verified turns has no stored gap and is not named: the list's
+`outside_bound` judges it by its schedule. Source names of every org are answered only to
+a platform administrator, by the settings route and by `loom settings`, which holds the
+deployment's stores. A cell action's answer leaves the cell, so `cell.settings_set`
+answers the warning with no source named and all of them counted in `more`.
+
+Lowering the copy age bound expires, on the next sweep, every source not verified within
+the new value.
 
 Each pass counts three things, which name no org, namespace or source:
 
@@ -1596,7 +1635,15 @@ the public fallback. No reranking provider receives the provisional pools.
   - The dashboard declares on every request. A browser profile that has shown a flagged
     answer sends no `ui.vitals`, in any tab and for anyone who signs in, until its site
     data is cleared.
-  - The SDKs and the plugins' hooks send no declaration.
+  - The `loom` commands of the SDK (`loom call` and the others that call the server)
+    follow the same rule as the server package's, and a command that declares holds a
+    capsule in a private temporary directory until it ends.
+  - The Python and TypeScript SDKs declare when the app passes the option
+    (`declare_session_protection`, `declareSessionProtection`) with the capsule that
+    stops automatic capture once an answer is flagged; the option without a capsule is
+    refused when the client is built, and a capsule alone sends no declaration. The Go,
+    Ruby, Rust, Java and .NET clients send no declaration.
+  - The plugins' hooks send no declaration.
   - The assistant's answer token declares the flag only when its caller's request did: a
     caller that does not declare gets no mirrored text through the assistant, and the
     assistant writes nothing from that turn into anything it shares.

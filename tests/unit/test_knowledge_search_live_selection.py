@@ -40,6 +40,8 @@ _FILTER_VALUES = {
     "source_classes": ["asserted"],
     "formats": ["sql"],
     "block_types": ["code"],
+    "match": "all",
+    "contains": "error-42",
 }
 
 

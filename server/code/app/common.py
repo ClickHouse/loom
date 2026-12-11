@@ -357,14 +357,17 @@ def failing_tiers(
     """The entry's failing tiers from their health records: tier, kind, failing_since, the
     failed passes in a row, the fix, and for a tier with a watermark how many commits
     that watermark trails the fetched tip by: `ingest_lag` (the block's own count) for the
-    parser tier, the published count for a compiler tier; -1 unknown."""
+    parser tier, the published count for a compiler tier; -1 unknown. A tier switched off
+    on Lite is left out (`switched_off_tiers`)."""
+    from server.code.app.index.tier_health import switched_off_tiers
     from server.code.app.index_status import published_clone_head, published_lags
     from server.code.domain.index import tier_health
 
     tip = published_clone_head(state, cfg.git_branch) if cfg else ""
+    off = switched_off_tiers()
     out: list[dict[str, Any]] = []
     for tier, health in tier_health.from_state(state).items():
-        if not health.failing:
+        if not health.failing or tier in off:
             continue
         row: dict[str, Any] = {
             "tier": tier,

@@ -356,6 +356,108 @@ async def test_under_postgres_a_published_head_an_older_build_purged_is_dropped(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["get_many_by_uris", "revision_heads"])
+async def test_under_postgres_an_own_write_read_rereads_only_live_sources_with_no_head(
+    monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """Read without sequential consistency, a live source with no head may be a row
+    since erased or taken back: with `own_write` it is read again with sequential
+    consistency, in the statement that confirms a published head ClickHouse lacks. A
+    head-backed source and a deleted one with no head are not read again."""
+    from server.core import ch as ch_module
+    from server.core import pg
+    from server.knowledge.store import documents, pg_documents
+
+    deleted = datetime(2026, 5, 2, tzinfo=UTC)
+    rows = {
+        "a": {**_doc_row(), "source_uri": "a", "version": 2},
+        "b": {**_doc_row(), "source_uri": "b", "version": 2},
+        "c": {**_doc_row(), "source_uri": "c", "version": 2, "superseded_at": deleted},
+    }
+
+    async def _heads(
+        org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...]
+    ) -> dict[str, Any]:
+        return {
+            "a": pg_documents.Head(rows["a"], owed=False),
+            "d": pg_documents.Head({**_doc_row(), "source_uri": "d", "version": 3}, owed=False),
+        }
+
+    async def _head_revisions(
+        org: str, namespace: str, held: dict[str, int]
+    ) -> dict[str, pg_documents.HeadRevision]:
+        return {"a": pg_documents.HeadRevision(2, 1, False, 0)}
+
+    class _CH(StubCH):
+        async def query_all(self, sql, params=None):
+            sequential = ch_module.sequential_reads_active()
+            self.query_all_calls.append((sql, {**(params or {}), "sequential": sequential}))
+            return [
+                {
+                    **row,
+                    "revision": 1,
+                    "text_bytes": 3,
+                    "deleted": row["superseded_at"] is not None,
+                }
+                for uri, row in rows.items()
+                if uri in params["uris"]
+            ]
+
+    async def _drop(org: str, namespace: str, uri: str, version: int) -> None:
+        pass
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "heads", _heads)
+    monkeypatch.setattr(pg_documents, "head_revisions", _head_revisions)
+    monkeypatch.setattr(pg_documents, "drop_unbacked", _drop)
+    reader = getattr(documents, read)
+    uris = ["a", "b", "c", "d"]
+
+    ch = _CH()
+    await reader("o", "n", uris, own_write=True, ch=ch)
+    assert [(p["uris"], p["sequential"]) for _, p in ch.query_all_calls] == [
+        (uris, False),
+        (["d", "b"] if read == "get_many_by_uris" else ["b"], True),
+    ]
+
+    # Without the flag, or inside a sequential scope, b is not read again.
+    for flag, scope in ((False, False), (True, True)):
+        ch = _CH()
+        if scope:
+            with ch_module.sequential_reads():
+                await reader("o", "n", uris, own_write=flag, ch=ch)
+        else:
+            await reader("o", "n", uris, own_write=flag, ch=ch)
+        reread = [p["uris"] for _, p in ch.query_all_calls[1:]]
+        assert reread == ([["d"]] if read == "get_many_by_uris" else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["get_many_by_uris", "revision_heads"])
+@pytest.mark.parametrize("own_write", [False, True])
+async def test_under_clickhouse_own_write_makes_the_one_statement_sequential(
+    monkeypatch: pytest.MonkeyPatch, read: str, own_write: bool
+) -> None:
+    """Under the ClickHouse authority `own_write` runs the read's one statement with
+    sequential consistency, and the scope ends with the read."""
+    from server.core import ch as ch_module
+    from server.core import pg
+    from server.knowledge.store import documents
+
+    class _CH(StubCH):
+        async def query_all(self, sql, params=None):
+            sequential = ch_module.sequential_reads_active()
+            self.query_all_calls.append((sql, {**(params or {}), "sequential": sequential}))
+            return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = _CH()
+    await getattr(documents, read)("o", "n", ["a", "b"], own_write=own_write, ch=ch)
+    assert [p["sequential"] for _, p in ch.query_all_calls] == [own_write]
+    assert not ch_module.sequential_reads_active()
+
+
+@pytest.mark.asyncio
 async def test_under_postgres_a_publish_whose_delivery_could_not_be_cleared_is_pending(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

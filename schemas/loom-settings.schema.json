@@ -6449,7 +6449,7 @@
         "org_reserved_names": {
           "default": "",
           "type": "string",
-          "description": "Comma-separated org names, beside the built-in list (www, api, admin, ...) and the cells' own host labels, that only a platform admin's org.create may take; read by the router. \"\" = the built-in list alone."
+          "description": "Comma-separated org names reserved beside the built-in list (www, api, admin, ...), with a router or without one. Sign-up and a cell's newly configured orgs refuse one; a platform admin's org.create may take one, and an org that comes any other way, such as a first sign-in, `loom cell place` or a token's claim, keeps its name. A reserved name has no org host under LOOM_ORG_HOST_SUFFIX, so adding one takes that org's host away (docs/architecture/cells.md, \"The name rule\"). \"\" = the built-in list alone."
         },
         "org_usage_measure_interval_s": {
           "default": 300,
@@ -8257,6 +8257,12 @@
           ],
           "type": "string",
           "description": "auto mode: where the lease holder runs the workers. child = a separate process it starts and stops with the lease, so the passes do not share the event loop that serves requests; inline = in the serving process."
+        },
+        "working_memory_lease_wait_s": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a working_memory.set, append, replace or delete waits for another write to the same block to finish; past it the write answers 503 and writes nothing."
         },
         "workload_exchanges_per_agent": {
           "default": 300,

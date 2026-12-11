@@ -1699,9 +1699,23 @@ cited source's revision, version and text size, without the text, from the newer
 head and the latest `loom.documents` row; its second is `get_many_by_uris` for the
 documents it compares. A quote is therefore checked against a commit ClickHouse does not
 have yet, and a document whose delete is committed answers `missing` before the delete
-is published. That is four statements for each namespace a call reads, two in each
-place, and the second read deletes a head ClickHouse no longer backs, as it does for
-every caller.
+is published.
+
+Neither ClickHouse read uses sequential consistency: every write that made a document
+live committed its head, and the head answers for the caller's own write. A source with
+no head (a commit taken back, an erasure, a head the read deleted, a document written
+before the namespace had heads, a key Postgres cannot store) can only have moved toward
+deleted, absent or an earlier row. So when a read finds such a source live, it reads
+that source again with sequential consistency; the text read does so in the statement
+that already confirms a head ClickHouse does not show.
+
+A namespace costs at most four ClickHouse statements and two Postgres reads, plus one
+head delete for each head that confirmation does not find. A request costs at most 16
+ClickHouse statements, 8 of them sequential.
+
+A source with no head that a lagging replica shows deleted or absent is not read again
+and answers `missing`, even when it has an earlier live row: `missing` grants nothing,
+and the window is that replica's lag.
 
 `knowledge.inspect`'s document sections (the totals by format and scheme, the chunks,
 the listed documents) read ClickHouse, so they can miss a commit it does not have yet.

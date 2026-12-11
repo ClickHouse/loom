@@ -489,6 +489,55 @@ class RunClient:
             payload["run_namespaces"] = list(run_namespaces)
         return await self._agent.transport.post("/v1/run.revision_runs", payload)
 
+    async def compare_revisions(
+        self,
+        key: str,
+        baseline: str | int,
+        compared: str | int,
+        kind: str = "memory",
+        *,
+        task_set: Mapping[str, Sequence[str]] | None = None,
+        run_namespaces: Sequence[str] | None = None,
+        since: datetime | str | None = None,
+        until: datetime | str | None = None,
+    ) -> dict[str, Any]:
+        """Two revisions of one memory, document or skill of the agent's
+        namespace compared by the runs each was served in [`since`, `until`)
+        (30 days up to now by default, at most 190). `baseline` and `compared`
+        each name a revision by one of its versions: copy it from the
+        `versions` of a `revision_runs` answer (text or an integer; it is sent
+        as decimal text).
+
+        The answer holds `found`, `baseline` and `compared` (each with `runs`,
+        `grades`, `pass_share` and its 95% Wilson interval
+        `pass_share_interval`, the reliance counts of a memory, the duration
+        quantiles and `values`: the agents, environments, models and consumers
+        of its runs), `served_both`, `outside_task_set`, `differs`, a
+        `statement` and a `note`. A side holds the runs that were served its
+        revision and not the other, with one row in the namespace or in
+        `run_namespaces` (each needs `viewer`), inside `task_set`: up to 20
+        exact values for each of `agent`, `environment`, `model` and
+        `consumer`, an empty string taking the runs that recorded none.
+
+        A version the record does not hold answers `found` false with the side
+        in `missing`. The answer states an association, not a cause."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "kind": kind,
+            "key": key,
+            "baseline": str(baseline),
+            "compared": str(compared),
+        }
+        if task_set:
+            payload["task_set"] = {field: list(values) for field, values in task_set.items()}
+        if run_namespaces:
+            payload["run_namespaces"] = list(run_namespaces)
+        for name, at in (("since", since), ("until", until)):
+            if at is not None:
+                payload[name] = at.isoformat() if isinstance(at, datetime) else at
+        return await self._agent.transport.post("/v1/run.compare_revisions", payload)
+
     async def list(
         self,
         *,

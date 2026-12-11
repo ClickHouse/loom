@@ -117,7 +117,7 @@ Authentication, tokens and identity providers.
 | `LOOM_CELL_ROUTER_TIMEOUT_S` | `float` | `5.0` |  | Seconds a whole call to the router may take: a placement call, after which the request answers 503, and a cell's state read, which is also the margin past its read period before that read's answer counts as late. |
 | `LOOM_TENANCY_MODE_CACHE_S` | `float` | `5.0` |  | Seconds (at least 1) between reads of the cell state rows once the first read landed (every second until then), in every process that reads them under the Postgres authority, and before an org read as not held is read again; also the most a first cell's server process waits between reads of the router's state route (with LOOM_INSTANCE_HEARTBEAT_SECONDS) and the window of a process that reads it on demand. LOOM_JWT_REVOCATION_MAX_STALE_SECONDS must be at least three times this. |
 | `LOOM_ORG_REGISTRY_REQUIRED` | `bool` | `False` | live | Make this cell's org registry required: once every live process runs its gate and the router's org directory holds every org placed here, an org with no registry row answers 404 ORG_NOT_FOUND. Needs LOOM_CELL; never undone once set on the cell. |
-| `LOOM_ORG_RESERVED_NAMES` | `str` | `''` | live | Comma-separated org names, beside the built-in list (www, api, admin, ...) and the cells' own host labels, that only a platform admin's org.create may take; read by the router. "" = the built-in list alone. |
+| `LOOM_ORG_RESERVED_NAMES` | `str` | `''` | live | Comma-separated org names reserved beside the built-in list (www, api, admin, ...), with a router or without one. Sign-up and a cell's newly configured orgs refuse one; a platform admin's org.create may take one, and an org that comes any other way, such as a first sign-in, `loom cell place` or a token's claim, keeps its name. A reserved name has no org host under LOOM_ORG_HOST_SUFFIX, so adding one takes that org's host away (docs/architecture/cells.md, "The name rule"). "" = the built-in list alone. |
 | `LOOM_ORG_HOST_SUFFIX` | `str` | `''` |  | The parent host of org hosts (`orgs.example.com`): a request to `<org>.orgs.example.com` acts in that org alone. The router sends it to the cell the org is placed on, once that cell's fingerprint carries the same suffix; a server with no router takes the org from the host. Needs auth on every transport and LOOM_PUBLIC_BASE_URL outside the suffix. "" = no org hosts. |
 | `LOOM_ROUTER_PG_DSN` | `str` | *(unset)* |  | The router's directory, its own Postgres database (`loom router serve` and `loom router migrate`); "" = none. Never a cell's memory authority database. |
 | `LOOM_ROUTER_PLACEMENTS_PER_MINUTE` | `int` | `60` |  | Placement calls one cell may make in a minute, and apart from them its placement reads, counted by each router replica. |
@@ -222,7 +222,7 @@ ClickHouse connection, query shaping and vector storage.
 
 ### Caller-shaped read ceilings
 
-Ceilings for the reads a caller shapes (code.grep, code.search with a pattern or globs, memory.aggregate, memory.record.query, run.reliance, run.revision_runs). A ceiling only lowers the statement's own value, so no request can widen it; 0 = none. The shipped loom_reader profile (nlp_user_settings.xml) caps these three at their defaults, with a floor no statement can go under (time: 0.05 s, code.grep's statement floor), so none can be set to 0 even in the SQL. Raising a setting above its cap needs the profile raised too; a 0 sends no ceiling, so the profile's cap applies (code.grep's deadline is then clamped to ch_timeout_read_s, which the profile's cap matches).
+Ceilings for the reads a caller shapes (code.grep, code.search with a pattern or globs, memory.aggregate, memory.record.query, run.reliance, run.revision_runs, run.compare_revisions). A ceiling only lowers the statement's own value, so no request can widen it; 0 = none. The shipped loom_reader profile (nlp_user_settings.xml) caps these three at their defaults, with a floor no statement can go under (time: 0.05 s, code.grep's statement floor), so none can be set to 0 even in the SQL. Raising a setting above its cap needs the profile raised too; a 0 sends no ceiling, so the profile's cap applies (code.grep's deadline is then clamped to ch_timeout_read_s, which the profile's cap matches).
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
@@ -1183,6 +1183,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_MEMORY_SCRATCHPAD_MAX_CHARS` | `int` | `2000` |  | Characters each injected working-memory block renders before it is cut with "(truncated)". |
+| `LOOM_WORKING_MEMORY_LEASE_WAIT_S` | `float` | `1.0` | live | Seconds a working_memory.set, append, replace or delete waits for another write to the same block to finish; past it the write answers 503 and writes nothing. |
 
 ### Pre-edit block
 

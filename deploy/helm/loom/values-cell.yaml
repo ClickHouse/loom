@@ -1,6 +1,6 @@
 # A deployment that holds many orgs: a cell behind `loom router serve`
 # (docs/architecture/cells.md), on the EKS and ClickHouse Cloud overlays
-# (docs/operations/clickhouse-cloud.md#a-cell-of-a-multi-org-deployment):
+# (docs/operations/clickhouse-cloud.md#a-multi-org-deployment):
 #   helm install loom deploy/helm/loom -f deploy/helm/loom/values-eks.yaml \
 #     -f deploy/helm/loom/values-clickhouse-cloud.yaml \
 #     -f deploy/helm/loom/values-cell.yaml \
@@ -42,7 +42,7 @@ settingsFile:
   # One row per op in agent_events and agent_events_private, kept 90 days rather than
   # forever. This is the table default, not a cap: a namespace's own retention_days, or
   # under the Postgres authority its org's default, replaces it on both ledgers, longer
-  # or shorter, and the cell keeps more rows for each tenant above 90 days.
+  # or shorter, and the deployment keeps more rows for each tenant above 90 days.
   # namespace.audit, namespace.tune, the mentor and memory.inspect read at most 90 days
   # back, and the cost roll-up refolds two months; the SQL surface and erasure.export,
   # which read with no time bound, see only the rows kept. Cost history stays in

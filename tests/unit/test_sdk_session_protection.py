@@ -11,7 +11,8 @@ from pathlib import Path
 import httpx
 import pytest
 from loom.agent import Agent
-from loom.errors import BackendUnavailable
+from loom.datapack import Datapack
+from loom.errors import BackendUnavailable, LoomError, PreconditionFailed
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
     SessionProtection,
@@ -612,5 +613,204 @@ async def test_empty_bound_json_requires_a_bodyless_status(
         else:
             assert result == {}
         assert not family.protected
+    finally:
+        await transport.close()
+
+
+HEADER = "X-Loom-Session-Protection"
+SSE = {"content-type": "text/event-stream"}
+
+
+@pytest.mark.asyncio
+async def test_the_header_is_sent_only_with_the_explicit_option(family: SessionProtection) -> None:
+    """Fails when a declared transport leaves the declaration off an operation post, a
+    raw request, an upload or a stream, or when binding a capsule alone sends it."""
+    seen: list[str | None] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get(HEADER))
+        if request.url.path == "/assistant/chat":
+            return httpx.Response(200, content=b"data: {}\n\n", headers=SSE)
+        return httpx.Response(200, json={})
+
+    async def every_route(transport: Transport) -> list[str | None]:
+        seen.clear()
+        transport._client._transport = httpx.MockTransport(respond)
+        try:
+            await transport.post("/v1/memory.get", {})
+            await transport.request("GET", "/v1/example")
+            await transport.request("POST", "/v1/example", content=b"bytes")
+            async with transport.stream("/assistant/chat", json={}) as response:
+                await response.aread()
+        finally:
+            await transport.close()
+        return list(seen)
+
+    url = "http://inert.invalid"
+    declared = Transport(
+        url, api_key="k", session_protection=family, declare_session_protection=True
+    )
+    assert await every_route(declared) == ["v1"] * 4
+    assert await every_route(Transport(url, api_key="k", session_protection=family)) == [None] * 4
+    assert await every_route(Transport(url, api_key="k")) == [None] * 4
+
+
+def test_the_option_without_a_capsule_is_refused() -> None:
+    """Fails when a client that enforces nothing can be built to declare, or when the
+    refusal waits for the first call."""
+    url = "http://inert.invalid"
+    builds = (
+        lambda: Transport(url, declare_session_protection=True),
+        lambda: Agent(base_url=url, api_key="k", declare_session_protection=True),
+        lambda: Datapack(
+            "acme", "docs", base_url=url, api_key="k", declare_session_protection=True
+        ).agent("bot"),
+    )
+    for build in builds:
+        with pytest.raises(LoomError) as caught:
+            build()
+        assert str(caught.value) == (
+            "Transport: declare_session_protection needs a session_protection capsule"
+        )
+        assert (caught.value.category, caught.value.retryable) == ("input", False)
+
+
+@pytest.mark.asyncio
+async def test_a_declared_transport_still_suppresses_capture_after_a_marked_answer(
+    family: SessionProtection,
+) -> None:
+    """Fails when declaring changes what the capsule enforces: the marked answer is
+    released only after the durable mark, the next automatic capture is not sent, and an
+    explicit call still is."""
+    agent = Agent(
+        base_url="http://inert.invalid",
+        api_key="k",
+        session_protection=family,
+        declare_session_protection=True,
+    )
+    transport = agent.transport
+    seen: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"mirrored": True, "answer": "example"})
+
+    transport._client._transport = httpx.MockTransport(respond)
+    try:
+        with family.automatic():
+            assert (await transport.post("/v1/knowledge.get", {}))["answer"] == "example"
+            assert family.protected
+            with pytest.raises(AutomaticCaptureSuppressed):
+                await transport.post("/v1/memory.set", {})
+        with pytest.raises(AutomaticCaptureSuppressed), family.automatic():
+            pytest.fail("a protected family ran its callback")
+        assert (await transport.post("/v1/memory.set", {}))["answer"] == "example"
+        assert [request.url.path for request in seen] == ["/v1/knowledge.get", "/v1/memory.set"]
+        assert all(request.headers[HEADER] == "v1" for request in seen)
+    finally:
+        await agent.close()
+
+
+def _deployment_with_mirrored_sources(request: httpx.Request) -> httpx.Response:
+    """What a deployment with mirrored sources on answers, by the declaration alone."""
+    declared = request.headers.get(HEADER) == "v1"
+    if request.url.path == "/v1/memory.set":
+        if declared:
+            return httpx.Response(200, json={"status": "stored"})
+        detail = {"code": "SESSION_PROTECTION_REQUIRED", "message": "declare session protection"}
+        return httpx.Response(409, json={"detail": detail})
+    return httpx.Response(200, json={"status": "ok" if declared else "denied"})
+
+
+@pytest.mark.asyncio
+async def test_a_transport_without_the_option_raises_the_typed_error_on_denied(
+    family: SessionProtection,
+) -> None:
+    """Fails when the refusal of a session-content operation loses its class or code, or
+    when a worker operation's `denied` answer is turned into an error."""
+    url = "http://inert.invalid"
+    undeclared = Transport(url, api_key="k", session_protection=family, pacing=False)
+    declared = Transport(
+        url, api_key="k", session_protection=family, declare_session_protection=True
+    )
+    for transport in (undeclared, declared):
+        transport._client._transport = httpx.MockTransport(_deployment_with_mirrored_sources)
+    try:
+        with pytest.raises(PreconditionFailed) as caught:
+            await undeclared.post("/v1/memory.set", {})
+        assert (caught.value.code, caught.value.status) == ("SESSION_PROTECTION_REQUIRED", 409)
+        worker = "/v1/knowledge.source.worker_accounts"
+        assert await undeclared.post(worker, {}) == {"status": "denied"}
+        assert await declared.post("/v1/memory.set", {}) == {"status": "stored"}
+        assert await declared.post(worker, {}) == {"status": "ok"}
+    finally:
+        await undeclared.close()
+        await declared.close()
+
+
+@pytest.mark.asyncio
+async def test_a_hundred_concurrent_calls_one_marked_stop_every_later_capture(
+    family: SessionProtection,
+) -> None:
+    """Fails when one marked answer among a hundred concurrent ones leaves a capture
+    free: a callback that was running when the answer came, or one that starts after it,
+    reaches the server."""
+    calls = 100
+    transport = Transport(
+        "http://inert.invalid",
+        api_key="k",
+        session_protection=family,
+        declare_session_protection=True,
+        pacing=False,
+    )
+    arrived = running = 0
+    every_read_arrived, every_callback_running, released = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+    )
+    captures: list[httpx.Request] = []
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal arrived
+        if request.url.path != "/v1/knowledge.get":
+            captures.append(request)
+            return httpx.Response(200, json={})
+        arrived += 1
+        if arrived == calls:
+            every_read_arrived.set()
+        # No read is answered before all of them are in flight.
+        await every_read_arrived.wait()
+        marked = json.loads(request.content)["n"] == 37
+        return httpx.Response(200, json={"mirrored": marked})
+
+    async def running_callback(n: int) -> None:
+        nonlocal running
+        with family.automatic():
+            running += 1
+            if running == calls:
+                every_callback_running.set()
+            await released.wait()
+            await transport.post("/v1/memory.set", {"n": n})
+
+    async def later_callback(n: int) -> None:
+        with family.automatic():
+            await transport.post("/v1/memory.set", {"n": n})
+
+    transport._client._transport = httpx.MockTransport(respond)
+    try:
+        in_flight = [asyncio.create_task(running_callback(n)) for n in range(calls)]
+        await every_callback_running.wait()
+        answers = await asyncio.gather(
+            *(transport.post("/v1/knowledge.get", {"n": n}) for n in range(calls))
+        )
+        assert sum(answer["mirrored"] for answer in answers) == 1
+        assert family.protected
+        released.set()
+        later = [later_callback(n) for n in range(calls)]
+        outcomes = await asyncio.gather(*in_flight, *later, return_exceptions=True)
+        assert len(outcomes) == 2 * calls
+        assert all(isinstance(outcome, AutomaticCaptureSuppressed) for outcome in outcomes)
+        assert captures == []
     finally:
         await transport.close()

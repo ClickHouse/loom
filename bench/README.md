@@ -415,6 +415,19 @@ Latency, throughput and storage at scale.
   runs the fake 3,072-dimension embedder, and the run refuses a ClickHouse that holds
   another organization's rows
   ([results](../docs/benchmarks/results.md#documents-at-scale)).
+- **`graph_read_cost.py`** — what the graph reads cost: writes four namespaces
+  straight into ClickHouse with the row builders the write path uses (a hub entity in
+  100,000 of 1,000,000 co-occurrence pairs; 10,000,000 relations; both at a tenth of
+  the size; a tenth of the rows tombstoned and a tenth revised, every fact linked to
+  the row that states it), then sends `facts.list`, `facts.related`, `facts.traverse`,
+  `facts.path` and a graph-mode `memory.search` 50 times each through a server and
+  reports `read_rows` and `read_bytes` a call (`system.query_log`) and the request's
+  p50 and p95. `python -m bench.graph_read_cost --base-url <url> --org <org>` with
+  `--build`, `--run` or `--erase`; `--fixture` keeps a command to the named fixtures,
+  and with `--baseline` a read over its bar exits 1. Free: the server runs the fake
+  providers, and `--build` refuses a ClickHouse that holds another organization's
+  memory
+  ([results](../docs/benchmarks/results.md#graph-read-cost)).
 - **`source_worker_copies.py`** — how many owner-only source worker copies one Loom
   process keeps served: sources set up through the worker setup operations, then fixed
   sync passes, recording per-copy and per-check latency, copies confirmed per pass,

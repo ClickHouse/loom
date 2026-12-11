@@ -720,10 +720,17 @@ describe("DefinitionsPanel: what a differing definition applies to", () => {
     await showDiffering([SCOPED, OPEN, { names: ["mrr"], claims: [BARE, OTHER], state: "suspected" }]);
     const panels = within(section()).getAllByRole("region");
     expect(panels.map((p) => p.getAttribute("aria-label"))).toEqual(["churn", "mrr", "active user"]);
-    expect(within(panels[0]).getByText("Needs review")).toBeInTheDocument();
+    expect(within(panels[0]).getByText("Disputed")).toBeInTheDocument();
     expect(within(panels[0]).queryByText("Alternatives")).toBeNull();
     expect(within(panels[2]).getByText("Alternatives")).toBeInTheDocument();
-    expect(within(panels[2]).queryByText("Needs review")).toBeNull();
+    expect(within(panels[2]).queryByText("Disputed")).toBeNull();
+  });
+
+  it("the suspected badge reads Disputed", async () => {
+    await showDiffering([{ ...OPEN, state: "suspected" }]);
+    const panel = within(section()).getByRole("region", { name: "churn" });
+    expect(within(panel).getByText("Disputed")).toBeInTheDocument();
+    expect(within(panel).queryByText("Needs review")).toBeNull();
   });
 
   it("reads an answer with no state and no scope as names that need review", async () => {
@@ -731,12 +738,12 @@ describe("DefinitionsPanel: what a differing definition applies to", () => {
     const { state: _, ...stateless } = OPEN;
     await showDiffering([{ ...stateless, claims: [BARE, claim("definition/churn-sales", "churn", "Did not renew.")] }]);
     const panel = within(section()).getByRole("region", { name: "churn" });
-    expect(within(panel).getByText("Needs review")).toBeInTheDocument();
+    expect(within(panel).getByText("Disputed")).toBeInTheDocument();
     expect(within(panel).getAllByText("Applies to: not declared")).toHaveLength(2);
     // A state this build does not hold needs review too.
     cleanup();
     await showDiffering([{ ...OPEN, state: "undecided" }]);
-    expect(within(section()).getByText("Needs review")).toBeInTheDocument();
+    expect(within(section()).getByText("Disputed")).toBeInTheDocument();
   });
 
   it("saves the team and product under the claim it opened on, and reads both lists again", async () => {
@@ -1010,7 +1017,7 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
     const panels = within(section()).getAllByRole("region");
     expect(panels.map((p) => p.getAttribute("aria-label"))).toEqual(["churn", "arr"]);
     expect(within(panels[1]).getByText("Allowed")).toBeInTheDocument();
-    expect(within(panels[1]).queryByText("Needs review")).toBeNull();
+    expect(within(panels[1]).queryByText("Disputed")).toBeNull();
     expect(panels[1]).toHaveTextContent(/Both apply\. Allowed by human:ana .*: Sales counts renewals/);
     expect(within(panels[1]).queryByRole("button", { name: /^Allow both…/ })).toBeNull();
   });
@@ -1018,7 +1025,7 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
   it("says a name changed since it was allowed, and offers the decision again", async () => {
     await showDiffering([{ ...OPEN, exceptions: [decision(false)] }]);
     const panel = within(section()).getByRole("region", { name: "churn" });
-    expect(within(panel).getByText("Needs review")).toBeInTheDocument();
+    expect(within(panel).getByText("Disputed")).toBeInTheDocument();
     expect(panel).toHaveTextContent(/Changed since it was allowed\. Allowed by human:ana .*: Sales counts renewals/);
     expect(panel).not.toHaveTextContent("Both apply");
     expect(within(panel).getByRole("button", { name: "Allow both… churn" })).toBeEnabled();
@@ -1030,7 +1037,7 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
     await showDiffering([{ names: ["active user"], claims: [first, second, third], exceptions: [pair] }]);
     const panel = within(section()).getByRole("region", { name: "active user" });
     expect(panel).toHaveTextContent("Both apply (definition/active-user, definition/active-user-finance). Allowed by");
-    expect(within(panel).getByText("Needs review")).toBeInTheDocument();
+    expect(within(panel).getByText("Disputed")).toBeInTheDocument();
   });
 
   it("keeps the control in view for a writer, unavailable with the reason", async () => {

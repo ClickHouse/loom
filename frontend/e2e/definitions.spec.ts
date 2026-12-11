@@ -149,7 +149,7 @@ for (const width of [1400, 375]) {
     await expect(dispute.getByRole("button", { name: /^Open definition\// })).toHaveCount(3);
     await expect(dispute.getByText("It has no text field, so it is compared by its whole value.")).toBeVisible();
     // One side says which team it is for: the name still needs review.
-    await expect(dispute.getByText("Needs review", { exact: true })).toBeVisible();
+    await expect(dispute.getByText("Disputed", { exact: true })).toBeVisible();
     await expect(dispute.getByText("Applies to: team Growth", { exact: true })).toBeVisible();
     await expect(dispute.getByText("Applies to: not declared", { exact: true })).toHaveCount(2);
     // The long text is cut until asked for.

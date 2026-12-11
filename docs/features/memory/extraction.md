@@ -761,22 +761,22 @@ last `--days` are left alone. It never deletes.
 | Deferred             | `defer=true`                                 | `deferred=true`, `queue_id`, empty `written` | The agent's hot path. Stored in `loom.memory_extraction_queue`.                                                                               |
 | Deferred by operator | `LOOM_EXTRACTION_DEFER_AGENTS`               | as deferred, `deferred_by="allowlist"`       | Force named agents (or `*` = every service account) that do not send `defer` onto the queue; an explicit `defer=false` still extracts inline. |
 
-The `extraction_queue` worker replays a deferred request through the same handler. A
-failed replay waits 15 seconds, then 1, 5 and 30 minutes between attempts, and after
+The `extraction_queue` worker replays a deferred request through the same handler. A failed
+replay waits 15 seconds, then 1, 5 and 30 minutes between attempts, and after
 `LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS` (8) becomes `failed` with `last_error`. A model
 provider or gateway that cannot be reached (no connection, a timeout, 502, 503 or 504)
 spends no attempt, except a read timeout from a `local` model server, which answered too
 slowly for that request; on a `local` provider a replay cut short, at the pass deadline
-(`LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS`) or by a shutdown, spends one too. A replay
-whose model call is held (the org's model calls switched off, or the enqueuer's identity
-refused or asked to wait by the gateway) becomes `held` with the reason until the hold
-ends, also with no attempt spent; meanwhile the worker claims other work, none of that
-enqueuer's requests in the namespace. A replay that extracts a fact its writer deleted
-skips that fact, writes the others and ends `done`. A request still waiting a day
-before the queue's 30-day TTL is dropped with a `loom.memory_drops` record.
-`memory.extraction_status` reports batches by `queue_id` or `status` (`pending`,
-`running`, `held`, `done`, `failed`); a token bounded to one user sees only that user's
-batches. Until a batch runs, `memory.search` and `memory.ask` report
+(`LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS`) or by a shutdown, spends one too. A replay whose
+model call is held (the org's model calls switched off, or the enqueuer's identity refused
+or asked to wait by the gateway), or whose org is found with no room for a memory before the
+model call, becomes `held` with the reason until the hold ends, also with no attempt spent;
+meanwhile the worker claims other work, none of that enqueuer's requests in the namespace. A
+replay that extracts a fact its writer deleted skips that fact, writes the others and ends
+`done`. A request still waiting a day before the queue's 30-day TTL is dropped with a
+`loom.memory_drops` record. `memory.extraction_status` reports batches by `queue_id` or
+`status` (`pending`, `running`, `held`, `done`, `failed`); a token bounded to one user sees
+only that user's batches. Until a batch runs, `memory.search` and `memory.ask` report
 `pending_extraction`. With the worker off, deferred saves stay `pending`.
 
 Model spend is recorded as one `worker.extraction_queue` ledger row for each replay that
