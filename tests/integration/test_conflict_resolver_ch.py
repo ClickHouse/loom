@@ -90,11 +90,13 @@ async def _set(
     user: str = USER,
     *,
     stored_user: str | None = None,
+    stored_session: str | None = None,
     **kw: Any,
 ) -> str:
-    """One `memory.set`. With `stored_user` the handler is given the input under that
-    user as it stands, for a row under the empty user: the wire model reads an empty
-    user as `-`, so no request writes such a row, and rows stored under it remain."""
+    """One `memory.set`. With `stored_user` or `stored_session` the handler is given the
+    input under that user or session as it stands, for a row under the empty one: the
+    wire model reads an empty user or session as `-`, so no request writes such a row,
+    and rows stored under it remain."""
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app.write import handle_memory_set
 
@@ -110,6 +112,8 @@ async def _set(
     )
     if stored_user is not None:
         sent.user_id = stored_user
+    if stored_session is not None:
+        sent.session_id = stored_session
     out = await handle_memory_set(sent)
     return str(out.memory_id)
 
@@ -765,23 +769,24 @@ async def test_an_empty_user_is_the_anonymous_user_and_owes_no_other_session(
 async def test_a_named_users_rewrite_in_its_own_session_is_owed_nothing(
     ch, wired, monkeypatch, first, second
 ) -> None:
-    """A named user rewriting a key with no session (sent empty or '-', either spelling
+    """A named user rewriting a key with no session (stored empty or '-', either spelling
     each time) holds the key in no other session, so the rewrite owes no judgement."""
     from server.memory.app import after_write
 
     org, _ = wired
     _policy(monkeypatch, "auto_reinforce")
-    await _set(org, first, "office", "office: Paris", user="u1")
+    await _set(org, "-", "office", "office: Paris", user="u1", stored_session=first)
     await after_write.drain()
-    await _set(org, second, "office", "office: Rome", user="u1")
+    await _set(org, "-", "office", "office: Rome", user="u1", stored_session=second)
     await after_write.drain()
     rows = await ch.query_all(
-        "SELECT toUnixTimestamp(conflict_checked_at) AS mark"
+        "SELECT session_id, toUnixTimestamp(conflict_checked_at) AS mark"
         " FROM loom.memory_embeddings FINAL WHERE org = {org:String} AND memory_key = 'office'"
         " AND tombstoned_at IS NULL SETTINGS select_sequential_consistency = 1",
         params={"org": org},
     )
-    assert rows and all(r["mark"] is None for r in rows), rows
+    assert {r["session_id"] for r in rows} == {first, second}, rows
+    assert all(r["mark"] is None for r in rows), rows
 
 
 async def test_the_anonymous_users_two_spellings_are_one_subject(ch, wired, monkeypatch) -> None:

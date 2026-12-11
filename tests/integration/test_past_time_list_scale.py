@@ -311,10 +311,12 @@ async def test_the_heads_the_history_lacks_measured(me, ch_client) -> None:
     first page of 100, after the cursor of the last page of 100, and the whole scope, as
     a search and a list that ends on its first page send it. Fails when it names a key
     of a namespace whose every head has its history, when it is refused under the
-    ceilings of a caller-shaped read, when a page of 100 reads a tenth of the rows the
-    whole scope does, or when the statement is slower than it is with the set of the
-    history's keys built as a key condition. Prints the rows and bytes read, the memory
-    and the time of each."""
+    ceilings of a caller-shaped read, when a page of 100 reads more than a tenth of the
+    rows the whole scope does, when the whole scope answers under a row limit that
+    holds its version rows and not its rows with them or is refused under one that
+    holds both, or when the statement is slower than it is with the set of the history's
+    keys built as a key condition. Prints the rows and bytes read, the memory and the
+    time of each."""
     from server.core.ch import caller_shaped_ceilings
 
     assert KEYS >= 2_000
@@ -370,6 +372,20 @@ async def test_the_heads_the_history_lacks_measured(me, ch_client) -> None:
     for page in ("first page of 100", "last page of 100"):
         assert figures[page]["rows"] * 10 <= figures["whole scope"]["rows"], figures
     whole, off = statements["whole scope"], "use_index_for_in_with_subqueries = 0"
+    # The rows and the version rows count together against a caller-shaped read's limit:
+    # a limit that holds either alone refuses the statement. `FINAL` reads some granules
+    # of the rows twice, so the limit that answers is what the statement read, and more.
+    throw = {"read_overflow_mode": "throw"}
+    with pytest.raises(Exception, match="TOO_MANY_ROWS"):
+        ch_client.query(
+            whole.sql,
+            parameters=whole.params,
+            settings={**throw, "max_rows_to_read": KEYS * VERSIONS + 1},
+        )
+    read = figures["whole scope"]["rows"]
+    assert read >= KEYS * (VERSIONS + 1), figures
+    inside = {**throw, "max_rows_to_read": read + 1024}
+    assert ch_client.query(whole.sql, parameters=whole.params, settings=inside).result_rows == []
     assert whole.sql.count(off) == 1
     _pair(
         ch_client,

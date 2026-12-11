@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.memory.api.models_common import IdentityName, _Identity
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import (
     MemoryGetInput,
@@ -19,6 +20,7 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryPromoteInput
 from server.memory.api.models_temporal import MemoryHistoryInput
 from server.memory.app import update as update_mod
+from server.operations.registry import ALL_OPERATIONS
 
 _SCOPE = {"org": "o", "namespace": "ns", "agent": "a"}
 
@@ -53,6 +55,20 @@ def test_an_empty_user_or_session_is_the_absent_one(
     assert (getattr(sent, user), getattr(sent, session)) == ("-", "-")
     named = model(**scope, **{user: "u1", session: " "})
     assert (getattr(named, user), getattr(named, session)) == ("u1", " ")
+
+
+def test_every_op_on_the_shared_identity_model_reads_an_empty_one_as_absent() -> None:
+    """The rule is the field's type, which a model that declares `user_id` or
+    `session_id` again replaces: one declared as a plain `str` drops it."""
+    (rule,) = IdentityName.__metadata__
+    plain = [
+        f"{op.name}: {op.input_model.__name__}.{field}"
+        for op in ALL_OPERATIONS
+        if issubclass(op.input_model, _Identity)
+        for field in ("user_id", "session_id")
+        if rule not in op.input_model.model_fields[field].metadata
+    ]
+    assert not plain, plain
 
 
 async def _resolution_params(**identity: str) -> dict[str, Any]:
