@@ -1,200 +1,37 @@
 {{- if .Values.alerts.prometheusRule.enabled }}
+{{- /* Every group of rules/*.rules.yaml, for a deployment that exports Loom's metrics over
+OTLP into Prometheus (the Prometheus Operator's PrometheusRule). The files are plain
+Prometheus rule files read with .Files.Get, so Prometheus's own {{ $labels }} templates
+pass through. __JOB__ becomes the Prometheus job the release's pods export under, and
+each other __KEY__ the alerts.prometheusRule value of that key in upper snake case. The
+postgres and delivery groups read metrics only the Postgres authority exports.
+rules/tests/ holds their promtool tests (`make check-alerts`). */}}
 {{- $r := .Values.alerts.prometheusRule }}
-{{- $min := $r.codeTierMinEntries }}
-{{- $orgs := printf "clamp_max(max by (tier) (loom_code_tier_orgs), %v)" $r.codeTierFailingMinOrgs }}
-{{- $failing := "max by (tier) (sum without (severity, kind, owner) (loom_code_tiers_failing{owner=~\"operator|shared\"}))" }}
-{{- $failingAgo := "max by (tier) (sum without (severity, kind, owner) (loom_code_tiers_failing{owner=~\"operator|shared\"} offset 1h))" }}
-# Alerts on the code-index fleet, on an audit verifier that falls behind, on retention
-# changes that do not reach their rows and on an org usage measure that is not taken, for
-# a deployment that exports Loom's metrics over OTLP into Prometheus (the Prometheus
-# Operator's PrometheusRule).
-# The code rules group by tier only: a tenant's own failure (owner tenant) never pages,
-# and each rule fires only above a fleet-relative floor of entries and, for failures,
-# orgs, so one tenant's entries stay on the dashboard and in its code.repos tier_health.
-# Every replica exports the same counts, so the rules take the max across instances.
+{{- $pg := include "loom.postgres" . | fromYaml }}
+{{- $job := printf "loom/%s" (include "loom.otelServiceName" .) }}
+{{- $groups := list }}
+{{- range $path, $_ := .Files.Glob "rules/*.rules.yaml" }}
+{{- $group := base $path | trimSuffix ".rules.yaml" }}
+{{- if or $pg.host (not (has $group (list "postgres" "delivery"))) }}
+{{- $text := $.Files.Get $path | replace "__JOB__" $job }}
+{{- range $k, $v := $r }}
+{{- if not (has $k (list "enabled" "labels")) }}
+{{- $text = replace (printf "__%s__" (snakecase $k | upper)) (toString $v) $text }}
+{{- end }}
+{{- end }}
+{{- $groups = concat $groups (fromYaml $text).groups }}
+{{- end }}
+{{- end }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
-  name: {{ include "loom.fullname" . }}-code-tiers
+  name: {{ include "loom.fullname" . }}-alerts
   labels:
     {{- include "loom.labels" . | nindent 4 }}
-    {{- with .Values.alerts.prometheusRule.labels }}
+    {{- with $r.labels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
   groups:
-    - name: loom-code-tiers
-      rules:
-        - alert: LoomCodeTiersFailing
-          expr: >-
-            {{ $failing }} >= {{ $min }}
-            and {{ $failing }} / max by (tier) (loom_code_tier_entries) > {{ $r.codeTierFailingRatio }}
-            and max by (tier) (loom_code_tiers_failing_orgs) >= {{ $orgs }}
-          for: 15m
-          labels:
-            severity: warning
-          annotations:
-            summary: {{ "{{ $value }} entries are failing the {{ $labels.tier }} code-index tier for operator-side or shared causes" | quote }}
-            description: {{ "Failing entries across several orgs point at a host, the egress path, a git proxy credential or an indexer image. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix." | quote }}
-        - alert: LoomCodeTiersFailingRose
-          expr: >-
-            {{ $failing }} - {{ $failingAgo }}
-            >= clamp_min(max by (tier) (loom_code_tier_entries) * {{ $r.codeTierFailingRiseRatio }}, {{ $min }})
-            and max by (tier) (loom_code_tiers_failing_orgs) >= {{ $orgs }}
-          for: 15m
-          labels:
-            severity: warning
-          annotations:
-            summary: {{ "{{ $value }} more entries are failing the {{ $labels.tier }} code-index tier than an hour ago" | quote }}
-            description: {{ "A correlated new failure across orgs. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix." | quote }}
-        - alert: LoomCodeTiersFailingFarBehind
-          expr: >-
-            max by (tier) (sum without (severity, kind, owner) (loom_code_tiers_failing{owner=~"operator|shared",severity="error"}))
-            >= clamp_min(max by (tier) (loom_code_tier_entries) * {{ $r.codeTierFailingErrorRatio }}, {{ $min }})
-            and max by (tier) (loom_code_tiers_failing_orgs) >= {{ $orgs }}
-          for: 15m
-          labels:
-            severity: critical
-          annotations:
-            summary: {{ "{{ $value }} entries failing the {{ $labels.tier }} code-index tier are far behind their branch" | quote }}
-            description: {{ "Each is failing and at least LOOM_CODE_TIER_FAILING_ERROR_LAG_COMMITS behind the fetched tip, so what the tier answers is far from the branch. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix." | quote }}
-        - alert: LoomCodeTiersBehind
-          expr: >-
-            max by (tier) (loom_code_tiers_behind) >= {{ $min }}
-            and max by (tier) (loom_code_tiers_behind) / max by (tier) (loom_code_tiers_measured) > {{ $r.codeTierBehindRatio }}
-            and max by (tier) (loom_code_tiers_behind_orgs) >= {{ $orgs }}
-          for: 30m
-          labels:
-            severity: warning
-          annotations:
-            summary: {{ "{{ $value }} entries are more than LOOM_CODE_STALE_AFTER_COMMITS behind on the {{ $labels.tier }} code-index tier" | quote }}
-            description: {{ "The tier is not keeping up with the branches it follows, with no failure recorded: a worker that stopped or falls behind its entries. code.status gives one entry's lag." | quote }}
-        - alert: LoomCodeTierLagsUnmeasured
-          expr: >-
-            max by (tier) (loom_code_tiers_unmeasured) >= {{ $min }}
-            and max by (tier) (loom_code_tiers_unmeasured) / max by (tier) (loom_code_tier_entries) > {{ $r.codeTierUnmeasuredRatio }}
-            and max by (tier) (loom_code_tiers_unmeasured_orgs) >= {{ $orgs }}
-          for: 30m
-          labels:
-            severity: warning
-          annotations:
-            summary: {{ "{{ $value }} entries running the {{ $labels.tier }} code-index tier have no known lag" | quote }}
-            description: {{ "The ingest pass has not fetched them within two of its passes: it falls behind its entries, their fetches fail, or nothing runs it. Check the code_ingest worker in /v1/admin/workers.status." | quote }}
-        - alert: LoomMemoryCodeLinksBehindRose
-          expr: >-
-            max(loom_memory_code_link_repos_behind) - max(loom_memory_code_link_repos_behind offset 1h)
-            >= clamp_min(max(loom_memory_code_link_repos) * {{ $r.codeLinksBehindRiseRatio }}, {{ $min }})
-          for: 15m
-          labels:
-            severity: warning
-          annotations:
-            summary: {{ "{{ $value }} more repositories' memory links trail their indexed head than an hour ago" | quote }}
-            description: {{ "The memory link pass is failing, cut or skipped, so memories keep the link states of older commits. /v1/health (memory_links_behind) names the cause." | quote }}
-    # Every process reports the lag from the verifier's durable progress row, so the
-    # series grows when the process running the verifier wedges or none runs it.
-    - name: loom-audit
-      rules:
-        - alert: LoomAuditVerifyBehind
-          expr: max(loom_audit_verify_lag_seconds) > 14400
-          for: 30m
-          labels:
-            severity: warning
-          annotations:
-            summary: {{ "Audit rows older than four hours are not verified yet" | quote }}
-            description: {{ "The audit verifier has not verified the audit windows of the last {{ $value | humanizeDuration }}. The runbook is in docs/operations/monitoring.md (Audit verifier behind)." | quote }}
-    # The lease holder's retention workers report these per table. A restamp writes a
-    # retention change onto the rows written before it, once a day by default; a hold
-    # keeps a lengthened namespace's rows until then. A TTL the reconcile pass cannot
-    # install is reported in both modes.
-    - name: loom-retention
-      rules:
-        - alert: LoomRetentionRestampBehind
-          expr: time() - min by (table) (loom_retention_restamp_oldest_change_time_seconds > 0) > 172800
-          for: 30m
-          labels:
-            severity: warning
-          annotations:
-            summary: {{ "{{ $labels.table }}: a retention change is not on the rows written before it after two days" | quote }}
-            description: {{ "The oldest retention change {{ $labels.table }} has not restamped is {{ $value | humanizeDuration }} old, so rows written before it still expire by the old value. The runbook is in docs/operations/monitoring.md (Retention restamp behind)." | quote }}
-        - alert: LoomRetentionHoldUnapplied
-          expr: max by (table) (loom_retention_hold_unapplied_namespaces) > 0
-          for: 10m
-          labels:
-            severity: critical
-          annotations:
-            summary: {{ "{{ $labels.table }}: a lengthened retention is not in the table's TTL" | quote }}
-            description: {{ "{{ $value }} lengthened namespaces or org defaults are missing from the installed TTL of {{ $labels.table }}, so their rows can expire by the shorter value they carry. The runbook is in docs/operations/monitoring.md (Retention restamp behind)." | quote }}
-        - alert: LoomRetentionTtlUnapplied
-          expr: max by (table) (loom_retention_ttl_unapplied) > 0
-          for: 30m
-          labels:
-            severity: critical
-          annotations:
-            summary: {{ "{{ $labels.table }}: the table's retention TTL cannot be installed" | quote }}
-            description: {{ "The reconcile pass has not installed the planned TTL of {{ $labels.table }} for 30 minutes, so no retention change reaches that table. The runbook is in docs/operations/monitoring.md (Retention restamp behind)." | quote }}
-    # Every process that holds an org limit reports how old the last count of the orgs'
-    # live memories and sources it read is; it grows when the measure worker fails or
-    # none runs it, and the limits then count from an old measure.
-    - name: loom-org-usage
-      rules:
-        - alert: LoomOrgUsageStale
-          expr: max(loom_org_usage_measure_age_s) > 1800
-          for: 15m
-          labels:
-            severity: warning
-          annotations:
-            summary: {{ "The org limits count from a measure older than 30 minutes" | quote }}
-            description: {{ "The org_usage_measure worker has not counted the orgs' live memories and sources for {{ $value | humanizeDuration }}. The runbook is in docs/operations/monitoring.md (Org usage measure behind)." | quote }}
----
-# The usage meter's alerts (docs/operations/billing.md): totals a process could not land,
-# increments lost, model spend made for no org, and requests answered with no admission.
-# They group by `instance` and `reason` only, never an org. Each rule has a runbook section
-# in docs/operations/alerts.md; deploy/helm/loom/rules/tests/meter.test.yaml holds a firing
-# and a quiet promtool case for each.
-apiVersion: monitoring.coreos.com/v1
-kind: PrometheusRule
-metadata:
-  name: {{ include "loom.fullname" . }}-meter
-  labels:
-    {{- include "loom.labels" . | nindent 4 }}
-    {{- with .Values.alerts.prometheusRule.labels }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
-spec:
-  groups:
-    - name: meter
-      rules:
-        - alert: LoomMeterUnlanded
-          expr: max by (instance) (loom_meter_unlanded_s) > 600
-          for: 5m
-          labels:
-            severity: high
-          annotations:
-            summary: {{ "{{ $labels.instance }}: usage-meter totals have not landed for {{ $value }} s" | quote }}
-            description: {{ "The process's meter flushes to loom.usage_meter keep failing, so billing reads its totals late; it keeps them in memory, and loses them if it stops before a flush lands." | quote }}
-            runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loommeterunlanded
-        - alert: LoomMeterLost
-          expr: sum by (instance, reason) (increase(loom_meter_lost_total[15m])) > 0
-          labels:
-            severity: critical
-          annotations:
-            summary: {{ "{{ $labels.instance }}: usage-meter increments lost ({{ $labels.reason }})" | quote }}
-            description: {{ "Metered requests or model spend never reached loom.usage_meter, so an invoice built from it is short." | quote }}
-            runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loommeterlost
-        - alert: LoomMeterNoOrgSpend
-          expr: sum by (instance) (increase(loom_meter_unattributed_cost_nano_usd_total{reason="no_org"}[30m])) > 0
-          labels:
-            severity: warning
-          annotations:
-            summary: {{ "{{ $labels.instance }}: model spend made for no org" | quote }}
-            description: {{ "A model call named no org and was not the deployment's own, so its spend is billed to nobody." | quote }}
-            runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loommeternoorgspend
-        - alert: LoomMeterUnadmittedRequests
-          expr: sum by (instance) (increase(loom_meter_unmetered_requests_total{reason="no_admission"}[15m])) > 0
-          labels:
-            severity: high
-          annotations:
-            summary: {{ "{{ $labels.instance }}: requests answered ok without an admission" | quote }}
-            description: {{ "A route wrote ok request rows without going through the op gate's admission, so the usage meter bills none of them." | quote }}
-            runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loommeterunadmittedrequests
+    {{- toYaml $groups | nindent 4 }}
 {{- end }}

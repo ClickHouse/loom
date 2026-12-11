@@ -28,7 +28,7 @@ only ([a multi-org deployment](./clickhouse-cloud.md#a-multi-org-deployment)).
 | Optional `<release>-analytics-export` | A daily CronJob and its own ServiceAccount (`analyticsExport.enabled`, [below](#analytics-export)).                                                                                                                                |
 | Optional `<release>-extractor`        | The document extractor's Deployment, Service and NetworkPolicy (`extractor.enabled`, [below](#document-extractor)).                                                                                                                |
 | NetworkPolicy `<release>`             | Full policy with `networkPolicy.enabled`; else all egress but [`egressExcept`](#instance-metadata-service), unless it is `[]` or `guardMetadata: false`.                                                                           |
-| Optional `<release>-code-tiers`       | A PrometheusRule on the code-index tiers' fleet counts (`alerts.prometheusRule.enabled`, [below](#alert-rules)).                                                                                                                   |
+| Optional `<release>-alerts`           | The PrometheusRule holding every alert group (`alerts.prometheusRule.enabled`, [below](#alert-rules)); the Postgres and delivery groups only with `postgres.host`.                                                                 |
 | Optional dev ClickHouse               | `devClickhouse.enabled`: one ClickHouse pod with embedded Keeper. For test clusters only.                                                                                                                                          |
 
 ## Before you install
@@ -726,25 +726,36 @@ own ([exporting usage to a data warehouse](./analytics-export.md)).
 
 ## Alert rules
 
-`alerts.prometheusRule.enabled: true` adds a PrometheusRule (the Prometheus Operator's
-CRD, which the chart does not install) for a deployment that exports Loom's metrics over
-OTLP into Prometheus. The code-index rules fire on fleet counts, never on one entry:
-`LoomCodeTiersFailing`, `LoomCodeTiersFailingRose` and `LoomCodeTiersFailingFarBehind`
-when many entries across orgs fail a tier for a cause the operator owns or may own,
-`LoomCodeTiersBehind` when many trail their branch, `LoomCodeTierLagsUnmeasured` when
-many have no known lag, and `LoomMemoryCodeLinksBehindRose` when memory links stop
-following the index ([what to alert on](./monitoring.md#what-to-alert-on)). Their ratios
-and floors are the `alerts.prometheusRule.codeTier*` and `codeLinksBehindRiseRatio`
-values; when an entry counts as failing is the `LOOM_CODE_TIER_FAILING_*` settings
+`alerts.prometheusRule.enabled: true` adds the PrometheusRule `<release>-alerts` (the
+Prometheus Operator's CRD, which the chart does not install) for a deployment that exports
+Loom's metrics over OTLP into Prometheus. It holds one group per file of the chart's
+`rules/` directory: request faults and one pod's own ClickHouse path (`requests`), the
+ClickHouse pool (`clickhouse`), missing telemetry and file descriptors (`process`), failing
+workers and the audit verifier (`workers`), the code-index fleet (`code-tiers`), retention
+TTLs (`retention`), the org usage measure (`org-usage`) and the usage meter (`meter`).
+With `postgres.host` it adds the Postgres pools, retention sweeps, bloat, wraparound and
+the vacuum horizon (`postgres`), and the delivery pipeline (`delivery`). Each alert's
+runbook is a section of [alerts](./alerts.md), which its `runbook_url` annotation links
+under `alerts.prometheusRule.runbookUrl`.
+
+Every pod of the release exports under the OTel `service.name` `otelServiceName`, by
+default `<fullname>.<namespace>`, which the chart sets as `LOOM_OTEL_SERVICE_NAME` and
+refuses in `env`, `extraEnv`, `secrets.extra` and `settingsFile`. Prometheus's OTLP
+receiver turns it into the job `loom/<name>`; every rule selects that job and carries it as
+a label, so two releases that feed one Prometheus keep their series and their alerts
+apart. Spans, logs and metric rows carry the same `ServiceName`.
+
+The thresholds are starting values. The ones taken from `alerts.prometheusRule` state their
+formula beside them in `values.yaml`: `deliveryOldestPendingSeconds` (twice
+`LOOM_PG_REQUEST_LEASE_SECONDS` plus `LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS`),
+`backlogNotReadSeconds` (three `LOOM_OTEL_METRICS_EXPORT_INTERVAL_S` periods),
+`sweepRescanAlertSeconds` (twice `LOOM_PG_SWEEP_RESCAN_SECONDS`) and `sweepBehindSeconds`;
+change them with those settings. The code-index rules' ratios and floors are the
+`codeTier*` and `codeLinksBehindRiseRatio` values; when an entry counts as failing is the
+`LOOM_CODE_TIER_FAILING_*` settings
 ([when a tier fails](./code-index-operations.md#when-a-tier-fails)).
-`LoomAuditVerifyBehind` fires when audit rows older than four hours are not verified yet
-([audit verifier behind](./monitoring.md#audit-verifier-behind)).
-Under the Postgres memory authority, `LoomRetentionRestampBehind` fires when a
-retention change is not on a table's existing rows after two days, and
-`LoomRetentionHoldUnapplied` when a lengthened retention is missing from a table's TTL.
-In both modes `LoomRetentionTtlUnapplied` fires when a table's planned retention TTL
-cannot be installed ([retention restamp behind](./monitoring.md#retention-restamp-behind)).
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
+`make check-alerts` renders the rules and runs their promtool tests.
 
 ## Checks
 
