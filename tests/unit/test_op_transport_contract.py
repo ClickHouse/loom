@@ -22,7 +22,9 @@ is covered without anyone listing it:
 
 The real role gate (`server.auth.authz.check_authorized`) runs. Only its
 storage reads are stubbed: no namespace is restricted, org-readable or
-granted, and the member-write rule admits nobody. The limiter is off (one
+granted, and the member-write rule admits nobody. The publication gate
+(`gates.refuse_unpublished`) runs before every `code.*` handler and reads the
+seed cursor; the unit conftest answers that no namespace is seeding. The limiter is off (one
 namespace takes a call per op per test, and a bucket is not under test here).
 The handlers are stubs.
 """

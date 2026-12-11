@@ -414,6 +414,7 @@ def test_base_namespaces_are_read_only_when_the_caller_may_read_them() -> None:
             assert asyncio.run(h._readable_namespaces("o", "n", "")) == ["n"]
 
 
+@pytest.mark.seeding_read
 def test_a_base_namespace_mid_seed_is_refused_with_the_gates_error() -> None:
     """The gate saw `namespace` only: a `base_namespace` that holds a base's copied rows is
     refused where the handler reaches it, before any read of it."""

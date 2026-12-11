@@ -195,7 +195,7 @@ def test_mcp_sets_span_identity_before_running_the_handler() -> None:
 
     src = (Path(__file__).resolve().parents[2] / "server" / "transport" / "mcp_call.py").read_text()
     body = src.split("async def _call_tool(", 1)[1]
-    handler_at = body.index("result = await op.handler(input_obj)")
+    handler_at = body.index("result = await _handle(op, input_obj)")
     before = body[:handler_at]
     assert "set_loom_attributes(" in before, (
         "_call_tool must set span identity BEFORE awaiting the handler, or the "

@@ -238,6 +238,7 @@ def _base_only_definition(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.seeding_read
 async def test_a_target_mid_seed_grounds_no_base_only_definition(legs, monkeypatch) -> None:
     """The target holds the base's copied rows until it publishes: the grounding reads
     none of them, whatever the principal may read, and the ask answers without it."""

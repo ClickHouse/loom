@@ -13,7 +13,7 @@ from server.code.app import common
 from server.core.errors import BackendUnavailableError
 from server.transport import gates
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.seeding_read]
 
 
 class _Repo:
