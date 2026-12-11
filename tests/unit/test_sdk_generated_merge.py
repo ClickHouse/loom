@@ -4,6 +4,7 @@ the file the generator writes for both additions."""
 
 from __future__ import annotations
 
+import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import replace
@@ -38,10 +39,12 @@ def _merge(tmp_path: Path, base: str, ours: str, theirs: str) -> str:
         ["git", "merge-file", "-p", "ours", "base", "theirs"],
         cwd=tmp_path,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
     )
-    assert merged.returncode == 0, merged.stderr
+    # A conflict leaves stderr empty; its hunks are in the merged text.
+    conflicts = re.findall(r"^<{7} ours$.*?^>{7} theirs$", merged.stdout, re.M | re.S)
+    assert merged.returncode == 0, merged.stderr or "\n".join(conflicts)
     return merged.stdout
 
 
