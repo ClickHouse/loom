@@ -138,6 +138,34 @@ async def _child(parent: AuthInfo, requested: dict[str, str | None], **kw: Any) 
     return verify_token(d.mint(kw.pop("subject", "sa:bot")))
 
 
+@pytest.mark.asyncio
+async def test_a_child_token_does_not_inherit_capture_origin(world) -> None:
+    admin = _login()
+    approved = await delegate(
+        admin,
+        org=ORG,
+        requested={"a": "writer"},
+        scoped=True,
+        ttl_seconds=3600,
+        is_service_account=True,
+    )
+    parent = verify_token(approved.mint("sa:capture", capture_origin="claude-code"))
+    assert parent.capture_origin == "claude-code"
+    child_claims = await delegate(
+        parent,
+        org=ORG,
+        requested={"a": "writer"},
+        scoped=False,
+        ttl_seconds=None,
+        is_service_account=True,
+    )
+    child = verify_token(child_claims.mint("sa:child"))
+    assert child.capture_origin == ""
+    assert child.roles == (Role.WRITER,)
+    assert child.parents == (*parent.parents, parent.token_id)
+    assert await _reaches(child, "a", Role.WRITER)
+
+
 async def _reaches(token: AuthInfo, ns: str, role: Role = Role.VIEWER, org: str = ORG) -> bool:
     try:
         await authz.check_authorized(token, role, org, ns)

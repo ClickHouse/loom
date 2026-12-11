@@ -3487,7 +3487,35 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_sdk_knowledge_date_filters.py` check N's side; the mixed-version
      gate does not check this rule.
 
-187. **A walk over pairs reads row links** (`loom.entity_edge_rows`, `loom.memory`; no
+187. **Captured provenance and the captured conflict policy** (migration 186:
+     `capture_origin` and `capture_sha256` on `loom.memory` and `loom.memory_versions`,
+     `captured_conflict_policy` and `captured_conflict_confidence` on `loom.namespaces`;
+     `capture_origin` on `me.service_accounts.create`; the op `conflicts.bulk_accept`).
+     N stamps a version with the integration a service-account token's signed
+     `capture_origin` claim names and with the content hash that origin holds for, and a
+     read takes the origin only while `capture_sha256` equals the row's `content_sha256`
+     (`rows.CAPTURE_ORIGIN_SQL`). N-1 ignores the claim and writes as the token's roles
+     allow. Its touch, status change or tombstone keeps both columns (rule 2) and the
+     value they hold for; its revision carries them onto a new `content_sha256`, so N
+     reads that version as caller-written. The captured policy only adds retirements:
+     under `resolver_update`, N's resolver also retires the older of two captured rows of
+     one agent and user that it judged an update at the configured confidence, where the
+     general policy would flag it or leave it. N-1 settles every pair by the general
+     policy alone, so while both serve the general policy's action is the same on each,
+     and only that extra retirement depends on the replica that judged the pair. N-1's
+     `namespace.register` writes the row without the two settings, which then read back
+     as `manual_review` and 0.98: re-set them once the rollout ends, and after a rollback.
+     N keeps a deferred `memory.set_from_messages` request's origin in its queue payload;
+     an N-1 worker that replays the request ignores the key, so its rows are
+     caller-written. A snapshot, a restore, an instance import and a copy into another
+     namespace carry no provenance. N-1 does not serve `conflicts.bulk_accept`; a Review
+     queue request that reaches it fails as an unknown op and changes nothing. No gate
+     holds the rollout. `tests/unit/test_provenance.py`,
+     `tests/unit/test_conflict_resolver.py` and
+     `tests/integration/test_conflict_resolver_ch.py` check N's side, and the
+     mixed-version gate does not check this rule.
+
+188. **A walk over pairs reads row links** (`loom.entity_edge_rows`, `loom.memory`; no
      migration): N's `facts.traverse` without `labeled` or `relations`, and its
      `facts.path` over pairs, follow a pair only while a live row links it at the value
      the row holds now, in a namespace the `graph_relink` worker's first sweep has gone

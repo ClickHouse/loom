@@ -421,7 +421,12 @@ async def _refines(monkeypatch, new_class: str, **kw: Any) -> list[str]:
 
     async def new_row(*a: Any, **k: Any) -> Any:
         return SimpleNamespace(
-            memory_id="n1", status="active", agent="a", source_class=new_class, content_sha256=""
+            memory_id="n1",
+            status="active",
+            agent="a",
+            source_class=new_class,
+            content_sha256="",
+            capture_origin="",
         )
 
     monkeypatch.setattr(store, "get_by_id", new_row)

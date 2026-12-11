@@ -1172,6 +1172,11 @@ async def _write_revision(
         tombstoned_at=None,
         char_limit=input.char_limit,
         content_sha256=new_sha,
+        **(
+            memory_repo.capture_columns(app_provenance.capture_origin(), new_sha)
+            if existing.content_sha256 != new_sha
+            else {}
+        ),
         tags=new_tags,
         concepts=new_concepts,
         sensitivity=sensitivity,
