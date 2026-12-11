@@ -254,7 +254,8 @@ async def sweep() -> None:
 async def sweep_keys(ch: Any, *, stop_at: float) -> Swept:
     """Delete expired keys in rounds of up to `_KEYS_PER_ROUND`, `_KEYS_PER_STATEMENT` to a
     strict statement, until a round comes back short or has no batch that landed, the
-    pass has sent `_READS_PER_PASS` reads, or `stop_at` (monotonic) passes."""
+    pass has sent `_READS_PER_PASS` reads, or `stop_at` (monotonic) passes. A transient
+    failure with no time or reads left to send it again ends a pass that deleted keys."""
     from server.core.ch import statement_timeout
     from server.settings import settings
 
@@ -279,8 +280,8 @@ async def sweep_keys(ch: Any, *, stop_at: float) -> Swept:
             if done.reads < _READS_PER_PASS and _may_retry(e, stop_at):
                 await _wait()
                 continue
-            if done.batches_deleted and _transient(e):
-                done.stopped_short = 1  # no time or reads left to send it again: what landed stands
+            if _ends_short(done, e):
+                done.stopped_short = 1
                 return done
             raise
         keys = [str(r["claim_key"]) for r in rows]
@@ -290,7 +291,14 @@ async def sweep_keys(ch: Any, *, stop_at: float) -> Swept:
             if not _going(stop_at):
                 done.stopped_short = 1
                 return done
-            if await _delete_expired(ch, keys[i : i + _KEYS_PER_STATEMENT], stop_at):
+            try:
+                landed = await _delete_expired(ch, keys[i : i + _KEYS_PER_STATEMENT], stop_at)
+            except Exception as e:  # as for a read: what landed stands
+                if _ends_short(done, e):
+                    done.stopped_short = 1
+                    return done
+                raise
+            if landed:
                 done.batches_deleted += 1
             else:
                 done.batches_voided += 1
@@ -340,6 +348,12 @@ def _transient(e: BaseException) -> bool:
 def _may_retry(e: BaseException, stop_at: float) -> bool:
     """A transient failure with time for a wait before the stop."""
     return _transient(e) and _clock() + _RETRY_WAIT_S < stop_at
+
+
+def _ends_short(done: Swept, e: BaseException) -> bool:
+    """A transient failure the stop or the read budget leaves no time to send again ends a
+    pass that deleted keys: what landed stands, and the next pass reads what is left."""
+    return bool(done.batches_deleted) and _transient(e)
 
 
 async def _wait() -> None:
