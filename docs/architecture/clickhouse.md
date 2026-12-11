@@ -342,7 +342,9 @@ A read of several memory keys (`memory.bulk_get` and every caller of
 `(memory_id, version)` without it, which is two statements and not one snapshot. A key
 rewritten while the read runs is returned at the version the read last located: a
 located version the fetch does not return is located again, at most three times
-(`server/memory/store/relocate.py`). A key deleted meanwhile is left out, and a key
+(`server/memory/store/relocate.py`). That locate reads with sequential consistency
+([read-your-writes](#read-your-writes)), so a replica that trails does not name an
+older head, or none, for a live key. A key deleted meanwhile is left out, and a key
 rewritten before every fetch answers 503 `BACKEND_UNAVAILABLE`.
 
 ## Content hashes

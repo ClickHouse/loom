@@ -216,9 +216,13 @@ async def test_a_bulk_read_returns_a_key_rewritten_after_its_locate_at_the_new_v
 
 @pytest.mark.asyncio
 async def test_a_bulk_read_leaves_out_a_key_deleted_after_its_locate() -> None:
+    """Fails when a key deleted after the locate raises or stays in the answer, or when
+    the read does not locate it again."""
     table = _Table({"a": 1, "b": 2, "c": 3}, after_locate=_once(lambda t: t.delete("b")))
     rows = await memory_repo.get_many_by_keys(_IDENT, _KEYS, ch=table, scope=WHOLE_NAMESPACE)  # type: ignore[arg-type]
     assert [(r.memory_key, r.version) for r in rows] == [("a", 1), ("c", 3)]
+    # The locate, the short fetch, then the deleted key located again: no fetch of no pair.
+    assert len(table.sqls) == 3 and table.params[2]["keys"] == ["b"]
 
 
 @pytest.mark.asyncio
@@ -232,8 +236,8 @@ async def test_a_bulk_read_of_a_key_rewritten_on_every_round_raises() -> None:
 @pytest.mark.parametrize("strong", [False, True])
 async def test_the_relocate_is_the_first_locate_with_the_missing_keys_alone(strong: bool) -> None:
     """Fails when the re-locate is another statement than the first locate, so that an
-    open axis, `one_per_key`, the scope, the sensitivity rule or a strong read's
-    sequential consistency would read differently the second time."""
+    open axis, `one_per_key`, the scope or the sensitivity rule would read differently
+    the second time, or when it is not sequentially consistent."""
     table = _Table({"a": 1, "b": 2, "c": 3}, after_locate=_once(lambda t: t.rewrite("c")))
     wide = Identity(org="o", namespace="n", agent="*")
     rows = await memory_repo.get_many_by_keys(
@@ -246,28 +250,36 @@ async def test_the_relocate_is_the_first_locate_with_the_missing_keys_alone(stro
     )
     assert [(r.memory_key, r.version) for r in rows] == [("a", 1), ("b", 2), ("c", 4)]
     locate, fetch, relocate, refetch = table.sqls
-    assert relocate == locate and refetch == fetch
+    sequential = "SETTINGS select_sequential_consistency = 1"
+    assert relocate.replace(sequential, "").rstrip() == locate.replace(sequential, "").rstrip()
+    assert sequential in relocate and refetch == fetch
     assert "LIMIT 1 BY memory_key" in locate and "sensitivity != 'high'" in locate
-    assert ("select_sequential_consistency" in locate) is strong
+    assert (sequential in locate) is strong
     assert table.params[2] == table.params[0] | {"keys": ["c"]}
     assert table.params[3]["pairs"] == [(_mid("c"), 4)]
 
 
 class _Trailing(_Table):
     """A replica that trails the table: a locate without sequential consistency answers
-    the heads as they were (`behind`), a sequentially consistent one the table's own."""
+    the heads as they were (`behind`), a sequentially consistent one the table's own.
+    The first `current` plain locates land on a replica that holds every write."""
 
     def __init__(
         self,
         heads: dict[str, int],
         behind: dict[str, int],
         after_locate: Callable[[_Table], None] | None = None,
+        current: int = 0,
     ) -> None:
         super().__init__(heads, after_locate)
         self.behind = behind
+        self.current = current
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list:
-        if "FROM loom.memory FINAL" in sql and "select_sequential_consistency" not in sql:
+        plain = "FROM loom.memory FINAL" in sql and "select_sequential_consistency" not in sql
+        if plain and self.current:
+            self.current -= 1
+        elif plain:
             assert params is not None
             self.sqls.append(sql)
             self.params.append(params)
@@ -291,3 +303,37 @@ async def test_the_relocate_reads_as_the_sequential_locate_that_named_the_rows()
     plain, sequential, _, relocate, _ = table.sqls
     assert "select_sequential_consistency" not in plain
     assert relocate == sequential and table.params[3]["keys"] == ["c"]
+
+
+@pytest.mark.asyncio
+async def test_the_relocate_of_a_read_whose_plain_locate_named_every_key_is_sequential() -> None:
+    """Fails when the plain locate ran on a replica that holds a write, the fetch came
+    back short, and the re-locate goes back to a replica that trails: it names no head
+    for the live key, which reads as deleted, and the read answers two of three keys."""
+    table = _Trailing(
+        {"a": 1, "b": 2, "c": 3},
+        behind={"a": 1, "b": 2},
+        after_locate=_once(lambda t: t.rewrite("c")),
+        current=1,
+    )
+    rows = await memory_repo.get_many_by_keys(_IDENT, _KEYS, ch=table, scope=WHOLE_NAMESPACE)  # type: ignore[arg-type]
+    assert [(r.memory_key, r.version) for r in rows] == [("a", 1), ("b", 2), ("c", 4)]
+    plain, _, relocate, _ = table.sqls
+    assert "select_sequential_consistency" not in plain
+    assert "select_sequential_consistency" in relocate and table.params[2]["keys"] == ["c"]
+
+
+@pytest.mark.asyncio
+async def test_the_relocate_is_the_plain_locate_with_read_your_writes_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a deployment that turned read-your-writes off pays sequential
+    consistency on a re-locate."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_read_your_writes", False)
+    table = _Table({"a": 1, "b": 2, "c": 3}, after_locate=_once(lambda t: t.rewrite("c")))
+    rows = await memory_repo.get_many_by_keys(_IDENT, _KEYS, ch=table, scope=WHOLE_NAMESPACE)  # type: ignore[arg-type]
+    assert [(r.memory_key, r.version) for r in rows] == [("a", 1), ("b", 2), ("c", 4)]
+    locate, _, relocate, _ = table.sqls
+    assert relocate == locate and "select_sequential_consistency" not in relocate

@@ -1178,10 +1178,9 @@ async def get_many_by_keys(
     wanted = {k for k in memory_keys if k}
     if len({r["memory_key"] for r in rows}) < len(wanted) and read_your_writes_enabled():
         again = await ch.query_all(sequential_sql, params=params)
-        # A consistent read can only add rows; never let it shrink the answer. A
-        # re-locate of these rows reads as the statement that named them.
+        # A consistent read can only add rows; never let it shrink the answer.
         if len(again) >= len(rows):
-            rows, locate_sql = again, sequential_sql
+            rows = again
     if not rows or all(_is_full_row(r) for r in rows):
         return _hydrate_bulk(rows, max_value_chars)
     # `strong`: the heads feed a write — memory.touch writes
@@ -1197,9 +1196,10 @@ async def get_many_by_keys(
         )
 
     async def relocate(keys: list[str]) -> list[dict[str, Any]]:
-        # The locate itself, for the keys the fetch left out: every axis, the scope and
-        # the sensitivity rule read as they did the first time.
-        return await ch.query_all(locate_sql, params=params | {"keys": keys})
+        # The locate itself, for the keys the fetch left out, sequentially consistent as
+        # for any miss of this read: a replica that trails names no head for a live key.
+        sql = sequential_sql if read_your_writes_enabled() else body
+        return await ch.query_all(sql, params=params | {"keys": keys})
 
     # A key written again between the two statements is fetched at its newer head.
     fetched = await fetch_located(rows, fetch=fetch, relocate=relocate)
