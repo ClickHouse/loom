@@ -67,8 +67,10 @@ def entity_types_block(types: list[tuple[str, str]], verbs: list[str]) -> str:
     """The block that offers the namespace's accepted entity types, `(name,
     description)` in name order (`load_ontology` cuts a description to 160 characters),
     and its accepted verbs as preferred relation words for a relation the text states, read
-    subject first; a relation it denies or ends keeps its own words, as the extraction
-    prompt's `relations` rule has every verb. Empty without a type: a
+    subject first. A relation the text denies, or says has ended without a date, keeps its
+    own words, as the extraction prompt's `relations` rule has every verb; one that ended
+    on a date keeps the listed word, and the date is the fact's `valid_to`, as that
+    prompt's state-change rule has it. Empty without a type: a
     namespace with no ontology, or with verbs alone, gets the extraction prompt with no
     entity-types block."""
     if not types:
@@ -92,7 +94,9 @@ def entity_types_block(types: list[tuple[str, str]], verbs: list[str]) -> str:
             + offered
             + '\nEach reads subject first, as written ("a written_by b": b wrote a), so a '
             "wording that runs the other way swaps subject and object. A relation the text "
-            'denies or says has ended keeps words of its own ("no_longer_uses", not "uses").\n'
+            'denies keeps words of its own ("does_not_use", not "uses"), and so does one it '
+            "says has ended without saying when; one that ended on a date keeps the listed "
+            "word, with that date as the fact's `valid_to`.\n"
         )
     return block
 

@@ -127,11 +127,16 @@ def test_the_types_block_follows_the_categories_and_precedes_the_caller() -> Non
     block = prompt[types:]
     assert "  - service: A deployed service\n  - team\n" in block
     assert '"entity_types": {"<an entity of the fact>": "service"}' in block
-    assert "Prefer these relation words when one names the relation the text states: owns\n" in (
-        block
-    )
-    # A denied, ended or reversed relation is not stored under a listed verb.
-    assert "swaps subject and object" in block and "denies or says has ended" in block
+    # A denied relation, an undated end and a reversed wording keep the text's own words;
+    # a dated end keeps the listed word and its `valid_to`.
+    assert (
+        "\nPrefer these relation words when one names the relation the text states: owns\n"
+        'Each reads subject first, as written ("a written_by b": b wrote a), so a wording '
+        "that runs the other way swaps subject and object. A relation the text denies keeps "
+        'words of its own ("does_not_use", not "uses"), and so does one it says has ended '
+        "without saying when; one that ended on a date keeps the listed word, with that "
+        "date as the fact's `valid_to`.\n"
+    ) in block
 
 
 def test_the_block_offers_the_first_twenty_types_and_verbs() -> None:
