@@ -13,11 +13,13 @@ from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 # Rows one statement of the type read may scan (a page whose names pass one 64 KiB
 # parameter is read in several, each with this cap); past it the read fails, and the page
 # answers without types (`entity_types_unread`). Not a setting: a type only labels the page.
+# ponytail: one cap for the whole page; a per-(entity, type) count kept at write time if
+# pages past it need their types.
 MAX_ROWS_READ = 2_000_000
 # Type rows of one entity whose `loom.memory` row the read checks: an entity typed in more
-# is voted on this many, chosen by a hash of the row id. Each costs a `loom.memory`
-# granule in every part that holds the namespace's rows, so one heavily typed entity
-# cannot carry its page past `MAX_ROWS_READ`.
+# is voted on this many, chosen by a hash of the row id, so it costs at most this many
+# `loom.memory` granules in each part that holds the namespace's rows, however many rows
+# type it.
 VOTE_SAMPLE = 256
 
 
