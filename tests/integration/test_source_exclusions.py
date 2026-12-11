@@ -206,13 +206,13 @@ def test_an_excluded_document_is_retired_and_not_stored_again(
     assert _live(ch_client, org) == set()
 
 
-def test_a_caller_without_the_role_is_answered_as_for_a_missing_source(
+def test_a_caller_without_the_role_is_refused_whether_or_not_the_source_exists(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a caller without the writer role on the source's namespace is answered
-    differently for a source that exists and one that does not, when a namespace
-    administrator who did not assign the source changes its list, or when either call
-    writes a row."""
+    """Fails when a caller without the writer role on the source's namespace is not
+    refused by the namespace gate (403), or is answered differently for a source that
+    exists and one that does not, when a namespace administrator who did not assign the
+    source changes its list, or when either call writes a row."""
     base = control_plane_url
     org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "exclude-role")
     turn = _claimed(base, worker, org)
@@ -231,7 +231,7 @@ def test_a_caller_without_the_role_is_answered_as_for_a_missing_source(
             detail = answer.json().get("detail")
             code = detail.get("code") if isinstance(detail, dict) else detail
             answers.append((answer.status_code, code))
-        assert answers[0] == answers[1] and answers[0][0] in (403, 404), answers
+        assert answers[0] == answers[1] and answers[0][0] == 403, answers
     # The gate a removal has: only the subject that assigned the source, or an operator.
     admin = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject="ada")
     managed = _post(base, admin, op, {"org": org, "namespace": HOME, "name": "notes", "add": [uri]})

@@ -286,6 +286,50 @@ def test_removing_the_entry_requests_a_full_turn(
     assert (len(exclusion_rows.writes), world.state_writes) == (lists, states)
 
 
+def test_a_remove_during_the_turn_a_request_started_keeps_that_turn_full(
+    world: ops._World, library: ops._Library, copies: None, exclusion_rows: ExclusionRows
+) -> None:
+    """Fails when a `remove` made while a turn runs replaces the request that turn
+    started with: the turn would no longer read as full, its commit that reports a
+    document missing from the listing would be refused and no full listing would be
+    recorded. Fails too when that `remove` starts no full turn of its own, or when a
+    `remove` over a request no turn has started with keeps the older stamp."""
+    src = world.assign(**ops.LISTED)
+    first, second, third = (library.seed(src.source_id, f"doc-{n}") for n in (1, 2, 3))
+    library.seed(src.source_id, "doc-a")
+    # A full listing completed on this registration: only a request makes a turn full.
+    ops._done(ops._claim().claim, counts={"listed": 4})
+    _exclude(add=[first, second, third])
+    world.tick(5)
+    _exclude(remove=[first])
+    world.tick(5)
+    # No turn started with the waiting request: a second one is stamped now.
+    _exclude(remove=[third])
+    asked = world.detail()["requested_at"]
+    assert asked == world.now.isoformat(timespec="microseconds")
+    world.tick(5)
+    turn = ops._claim()
+    assert turn.status == "claimed" and turn.source.full is True
+    world.tick(5)
+    assert _exclude(remove=[second]).excluded == 0
+    # The running turn started with the waiting request, which keeps its stamp.
+    assert world.detail()["requested_at"] == asked
+    world.tick(5)
+    answer = ops._done(turn.claim, counts={"listed": 3}, observations=ops.ABSENT)
+    assert (answer.status, answer.retired) == ("ok", 1)
+    ended = world.detail()
+    assert ended["last_full_at"] == world.now.replace(microsecond=0).isoformat()
+    # The `remove` made during the turn is a full request of its own, set at its end.
+    assert ended["full"] is True and "full_again" not in ended
+    assert ended["requested_at"] == world.now.isoformat(timespec="microseconds")
+    world.tick(1)
+    following = ops._claim()
+    assert following.status == "claimed" and following.source.full is True
+    ops._done(following.claim, counts={"listed": 3})
+    assert not {"requested_at", "full", "full_again"} & set(world.detail())
+    assert ops._claim().status == "none"
+
+
 @pytest.mark.parametrize("failing", ["request", "list"])
 def test_a_remove_sent_again_after_a_failed_write_still_requests_the_full_turn(
     world: ops._World,
@@ -367,29 +411,16 @@ def test_the_list_is_bounded_at_1000_entries_and_256_kib(
         exclusions.encode(Exclusion(*e.values()) for e in over)
 
 
-def test_a_caller_without_the_role_gets_not_found(
+def test_only_who_may_remove_the_source_changes_its_list(
     world: ops._World, library: ops._Library, copies: None, exclusion_rows: ExclusionRows
 ) -> None:
-    """Fails when a caller without the writer role on the source's namespace is told
-    anything but that no such source exists (a 403, or an answer that differs between a
-    source that exists and one that does not), or when a writer of the namespace who did
-    not assign the source changes its list."""
+    """Fails when a source that is not there is answered anything but not found, or when
+    a caller who may not remove the source changes its list: a namespace administrator
+    who did not assign an assigned source, a writer on a shared one. The namespace gate
+    of the transports refuses a caller without the writer role before the handler runs
+    (`tests/integration/test_source_exclusions.py`)."""
     src = world.assign()
     uri = library.seed(src.source_id, "page-1")
-    outsiders = (
-        principal("viewer", subject="vera", namespaces=(HOME,)),
-        principal("admin", subject="omar", namespaces=("team-ops",)),
-        principal("admin", subject="eve", org="other-org", namespaces=(HOME,)),
-    )
-    for auth in outsiders:
-        answers = {
-            _refused(lambda auth=auth, name=name: _exclude(auth, name=name, add=[uri]))
-            for name in ("notes", "no-such-source")
-        }
-        assert {(status, code) for status, code, _ in answers} == {(404, "SOURCE_NOT_FOUND")}
-        # The message names the source asked for and nothing of the one that exists.
-        assert all(src.source_id not in message for _, _, message in answers)
-    # A source that is not there answers a caller with the role the same way.
     assert _refused(lambda: _exclude(name="no-such-source", add=[uri]))[:2] == (
         404,
         "SOURCE_NOT_FOUND",
@@ -655,6 +686,29 @@ def test_removing_the_source_removes_its_list(
     writes = len(exclusion_rows.writes)
     assigned._remove()
     assert len(exclusion_rows.writes) == writes
+
+
+def test_a_source_retired_with_its_namespace_leaves_no_list(
+    registry: assigned._Registry, exclusion_rows: ExclusionRows
+) -> None:
+    """Fails when a source retired because its namespace goes away keeps the titles of
+    its excluded documents, or when its list is written empty before its row is
+    inactive."""
+    assigned._assign()
+    src = registry.rows["notes"]
+    entry = Exclusion(assigned_uri(src.source_id, "page-1"), "page-1", "Tide tables")
+    exclusion_rows.rows[(ORG, HOME, "notes")] = (src.source_id, exclusions.encode([entry]))
+    write = exclusion_rows.write
+    active: list[bool] = []
+
+    async def after_the_row(*args: Any, **kwargs: Any) -> None:
+        active.append(registry.rows["notes"].active)
+        await write(*args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(exclusion_store, "write", after_the_row)
+        assert asyncio.run(source_ops.deactivate_namespace_sources(ORG, HOME)) == ["notes"]
+    assert exclusion_rows.rows[(ORG, HOME, "notes")] == ("", "") and active == [False]
 
 
 # -- the statements -----------------------------------------------------------------------

@@ -1749,10 +1749,10 @@ async def _removed_copies(src: KnowledgeSource, *, queued: bool) -> str:
 
 
 async def _drop_exclusions(src: KnowledgeSource) -> None:
-    """A removed source's exclusion list goes with it: the row that holds one is written
-    empty. After the row went inactive, so a write that fails leaves a list that names
-    the removed source's id and is nobody's (`exclusions.of_source`). The caller holds
-    the sources lease."""
+    """The exclusion list of a source that was removed, or retired with its namespace,
+    goes with it: the row that holds one is written empty. After the row went inactive,
+    so a write that fails leaves a list that names the retired source's id and is
+    nobody's (`exclusions.of_source`). The caller holds the sources lease."""
     with sequential_reads():
         stored = (await exclusion_store.read(src.org, src.namespace, [src.name])).get(src.name)
     if stored is not None and stored.detail:
@@ -1998,14 +1998,34 @@ async def request_full_sync(src: KnowledgeSource) -> None:
 
 async def request_full_turn(src: KnowledgeSource) -> None:
     """Record a full sync request for `src`, read under the sources lease the caller
-    holds. An assigned source's is always a new request: a turn already running listed
-    under the state it claimed with, so only a turn claimed after this stamp answers it.
+    holds. An assigned source's is a new request, stamped now: a turn already running
+    listed under the state it claimed with, so only a turn claimed after this stamp
+    answers it. A waiting request the running turn started with keeps its stamp, by
+    which that turn's commits know the request, and with it whether the turn is full,
+    as their own (`schedule.own_request`); the new request is kept beside it as
+    `full_again`, and the turn's end makes it the waiting one (`schedule.ended`).
     Any other source keeps a full request that already waits."""
     state = await _read_state(src)
-    if domain.is_assigned(src):
-        await _update_state(src, state, {"requested_at": _request_stamp(), "full": True})
-    elif not _full_request_waiting(state):
-        await _update_state(src, state, _asked(full=True))
+    if not domain.is_assigned(src):
+        if not _full_request_waiting(state):
+            await _update_state(src, state, _asked(full=True))
+        return
+    detail = domain.json_object(state.get("detail", ""))
+    # A lease row that cannot be read fails the call before anything is written.
+    turn = await store.turn_holder(domain.turn_lease_name(src.org, src.namespace, src.name))
+    if (
+        turn is not None
+        and not turn.stale
+        and schedule.own_request(schedule.turn_state(detail), turn.acquired_at)
+    ):
+        detail["full_again"] = True
+    else:
+        # A turn claimed after this stamp lists after every request made so far.
+        detail.pop("full_again", None)
+        detail.update(requested_at=_request_stamp(), full=True)
+    await store.write_state(
+        src.org, src.namespace, src.name, state_value=state.get("state_value", ""), detail=detail
+    )
 
 
 def _full_request_waiting(state: dict[str, str]) -> bool:
@@ -2043,8 +2063,8 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     cleared, so nothing reads or opens it again. A worker source goes inactive with its
     config and items unchanged and its credentials cleared (and a crawl row's selected
     addresses, approval and registrant); a mirrored one, worker sources included, and one
-    assigned to a worker subject have their copies queued for retirement. The caller
-    holds `sources_lease`. The names retired."""
+    assigned to a worker subject have their copies queued for retirement, and a source's
+    exclusion list goes with it. The caller holds `sources_lease`. The names retired."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
     from server.knowledge.app.source_push import retire
@@ -2054,6 +2074,7 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
         pending = await _queue_retirement(src) if owns_copies else False
         await retire(src)
         await store.insert_source(_retired(src, pending or src.pending_delete))
+        await _drop_exclusions(src)
     return sorted(src.name for src in found)
 
 

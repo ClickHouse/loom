@@ -1044,7 +1044,7 @@ written.
   assigned it or a token that wields `platform_admin`, anyone else being answered
   `SOURCE_MANAGED_BY_REGISTRANT` (403); for a source added with a shared credential a
   namespace administrator. A caller without the writer role on the namespace is
-  answered as for a source that does not exist.
+  refused by the namespace gate (403), whether or not the source exists.
 - **What the list holds.** For each document its address, the upstream's id and its
   title, at most 1,000 documents and 256 KiB. A call that would pass either bound is
   refused with 422 and changes nothing: remove entries first. `knowledge.source.list`
@@ -1068,7 +1068,8 @@ A list Loom cannot decode is never read as empty. An assigned source with such a
 claimed by no turn, an upload in a running turn answers `CLAIM_LOST`, and `sync.status`
 reads `blocked` with the reason `exclusions_unreadable`. Any call of
 `knowledge.source.exclude` writes the list again from what the call names, which clears
-the state. Removing the source removes its list.
+the state. Removing the source removes its list, and so does deleting its namespace
+or removing the namespace's repository, which retire the source.
 
 ### Live reads
 

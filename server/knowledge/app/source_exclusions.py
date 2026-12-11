@@ -25,9 +25,8 @@ from __future__ import annotations
 import itertools
 from typing import Any
 
-from server.auth import authz
 from server.core.ch import sequential_reads
-from server.core.errors import NotFoundError, ValidationError
+from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceExcludeInput,
     KnowledgeSourceExcludeOutput,
@@ -42,7 +41,6 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import source_exclusions as store
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as source_store
-from server.operations.base import Role
 
 # Why the audit row of a retirement this op, or a claim, made for the list says it
 # happened.
@@ -148,13 +146,6 @@ async def handle_knowledge_source_exclude(
     input: KnowledgeSourceExcludeInput,
 ) -> KnowledgeSourceExcludeOutput:
     name = domain.normalize_name(input.name)
-    # A caller without the op's role on the namespace is answered as for a source that
-    # does not exist, whether or not one of the name does.
-    if not await authz.row_in_scope(input.org, input.namespace, Role.WRITER):
-        raise NotFoundError(
-            f"no document source {domain.shown(name)} in {input.namespace!r}",
-            code="SOURCE_NOT_FOUND",
-        )
     add, remove = _addresses(input)
     async with source_ops.sources_lease(input.org, input.namespace):
         with sequential_reads():

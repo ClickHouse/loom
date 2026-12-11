@@ -628,8 +628,10 @@ address where the copy names none) and the copy's title. It holds at most 1,000 
 and 256 KiB; a call that would pass either bound is refused with 422 and writes
 nothing. A read is one statement on the table's sort key. A list stored under another
 source's id is read as no list, so a source assigned again under a removed one's name
-starts with none, and removing a source writes its row empty. The namespace's erasure
-deletes the row with the namespace's other state (`code_index.purge`).
+starts with none, and removing a source, or retiring it with its namespace, writes its
+row empty. The namespace's erasure deletes the row with the namespace's other state
+(`code_index.purge`); the residue census counts no row of that table, so the step's
+own delete is what removes the titles.
 
 **The op.** The caller names documents by the address of the copy, never an upstream
 id. Under the namespace's sources lease the op reads the source, applies the gate of
@@ -643,9 +645,15 @@ the list and retires the copies it found through the retirement path, one
 the list from then on stores nothing. An entry taken off the list with `remove` records
 a full sync request, which stores the document again. The request is recorded before
 the list is written: a call that fails between the two writes still finds the entry
-when it is sent again, and so asks for the turn. The op's own audit row carries
-the source and the counts, never an address, an upstream id or a title. A caller
-without the op's role on the namespace is answered as for a source that does not exist.
+when it is sent again, and so asks for the turn. An assigned source's request is
+stamped when it is made, so a turn already running does not take it as its own. When
+that turn started with a request that still waits, the stamp it claimed with is kept,
+since its commits read from it whether the turn is full, and the state records
+`full_again` beside it: the turn's last commit clears its own request and writes the
+other as a full request stamped then, which the next turn answers. The op's own audit
+row carries the source and the counts, never an address, an upstream id or a title. A
+caller without the writer role on the namespace is refused by the namespace gate
+(403), whether or not the source exists.
 
 **The turn ops.** `knowledge.source.worker.put` reads the list after it has proved the
 turn and checked the upload: for a listed address it writes nothing and answers
@@ -3098,8 +3106,10 @@ Each implementing pull request lists its own; these pin the model:
   a listed document; an exclude before, after and during an upload leaves no copy; a
   removed entry requests a full turn; an address that is no copy of the source, and a
   list past either bound, are refused and write nothing; a row that does not decode
-  blocks the source and never reads as empty; removing the source removes its list; a
-  caller without the role is answered as for a missing source.
+  blocks the source and never reads as empty; removing the source, or retiring it with
+  its namespace, removes its list; a `remove` made while a turn that a request started
+  runs leaves that turn full and starts a full turn of its own; a caller without the
+  writer role is refused by the namespace gate whether or not the source exists.
 
 ## Related
 
