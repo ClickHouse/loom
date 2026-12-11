@@ -197,6 +197,14 @@ async def test_a_name_with_a_comment_mark_names_no_other_skill(store: Skills) ->
     assert [n.code for n in answer.refusals] == ["name_invalid"]
 
 
+async def test_a_draft_named_as_a_builtin_skill_carries_that_finding(store: Skills) -> None:
+    """Fails when a built text skips a finding the check makes on a folder's text."""
+    store.remember("team", "rule/one", "Tag the build.")
+    answer = await _check("team/rule/one", name="loom-memory")
+    assert answer.ok and answer.draft.startswith("---\nname: loom-memory\n")
+    assert [n.code for n in answer.findings if n.code.startswith("builtin_")] == ["builtin_name"]
+
+
 def test_the_save_input_keeps_its_evidence_type_in_the_rust_sdk() -> None:
     """The Rust generator writes one struct for a model a request sends and another for
     the same model in an answer, and qualifies the second name. Fails if the answer of
