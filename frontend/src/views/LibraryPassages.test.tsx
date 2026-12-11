@@ -376,6 +376,52 @@ describe("LibraryPassages", () => {
     await waitFor(() => expect(lands).toHaveLength(2));
   });
 
+  // Fails when the search a filter change waits for runs with the places of the render it
+  // was asked in: the old places' hits then show under the new places' name.
+  it("a filter change searches the places on screen when they change before it runs", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT] });
+    const props = {
+      navEnabled: true,
+      onHitsShown: vi.fn(),
+      onOpen: vi.fn(),
+      everywhere: true,
+      placeLabel: (n: string) => n,
+    };
+    const { rerender } = render(
+      <LibraryPassages {...props} identity={{ org: "o", namespace: "a" }} namespaces={["c"]} />,
+    );
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Passage to find"), "events");
+    await user.click(screen.getByRole("button", { name: "Find" }));
+    await screen.findByRole("list", { name: "Passages found" });
+    setDay("From", "2026-03-01");
+    rerender(<LibraryPassages {...props} identity={{ org: "o", namespace: "a" }} namespaces={["b", "c"]} />);
+    // The places' own search, then the filter change's.
+    await waitFor(() => expect(searchKnowledge).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(searchKnowledge).mock.calls.at(-1)?.[3]?.namespaces).toEqual(["b", "c"]);
+    expect(sentFields()).toEqual({ since: dayBound("2026-03-01") });
+    await waitFor(() => expect(screen.getByRole("list", { name: "Passages found" })).not.toHaveAttribute("aria-busy"));
+  });
+
+  // Fails when that search runs with a render in which the places were still being read: it
+  // then waits for places that have arrived, and the panel stays busy.
+  it("a filter change searches once the places it waited for have arrived", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT] });
+    const props = { identity, navEnabled: true, onHitsShown: vi.fn(), onOpen: vi.fn() };
+    const { rerender } = render(<LibraryPassages {...props} />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Passage to find"), "events");
+    await user.click(screen.getByRole("button", { name: "Find" }));
+    await screen.findByRole("list", { name: "Passages found" });
+    rerender(<LibraryPassages {...props} waiting />);
+    setDay("From", "2026-03-01");
+    rerender(<LibraryPassages {...props} />);
+    await waitFor(() => expect(sentFields()).toEqual({ since: dayBound("2026-03-01") }));
+    // Past the wait the filter change's own search starts in.
+    await act(() => new Promise((done) => setTimeout(done, 300)));
+    expect(await screen.findByRole("list", { name: "Passages found" })).not.toHaveAttribute("aria-busy");
+  });
+
   it("drops the hits of other places as soon as it searches new places, and keeps none on a failure", async () => {
     vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [{ ...HIT, namespace: "a" }] });
     const props = {

@@ -431,7 +431,26 @@ export function Documents() {
   };
   const rangeKey = `${from}/${to}`;
   const ranged = rangeKey !== "/";
-  const rangeSent = { ...(from ? { since: dayBound(from) } : {}), ...(to ? { until: dayBound(to, true) } : {}) };
+  // The range the list reads: the one in the fields once it has held still, so a year typed a
+  // digit at a time is one read, and no read sends a year half typed.
+  const [readRange, setReadRange] = useState(rangeKey);
+  useEffect(() => {
+    const t = setTimeout(() => setReadRange(rangeKey), 250);
+    return () => clearTimeout(t);
+  }, [rangeKey]);
+  const [readFrom, readTo] = readRange.split("/");
+  const rangeRead = readRange !== "/";
+  const rangeSent = {
+    ...(readFrom ? { since: dayBound(readFrom) } : {}),
+    ...(readTo ? { until: dayBound(readTo, true) } : {}),
+  };
+  // A server a release behind read a page without the range: the range is dropped, the list
+  // is read without it at once, and the page says why.
+  const dropIgnoredRange = () => {
+    setRange({ from: "", to: "" });
+    setReadRange("/");
+    toast(RANGE_IGNORED, "info");
+  };
   const [passageHitsShown, setPassageHitsShown] = useState(false);
   const [passagesOpen, setPassagesOpen] = useState(false);
   // The arrows move through the list focus was last in: the passages or the documents.
@@ -551,7 +570,7 @@ export function Documents() {
   }, [tagKey]);
   const shownScope = useRef("");
   // The tags and the date range the rows on screen were read for, and why the last read failed.
-  const readStamp = `${serverTags}\n${rangeKey}`;
+  const readStamp = `${serverTags}\n${readRange}`;
   const [rowsFor, setRowsFor] = useState("");
   const [loadError, setLoadError] = useState<unknown>(null);
   // The namespace the failed read was for: an error belongs to the place it came from.
@@ -616,11 +635,8 @@ export function Documents() {
             toast(SOURCE_ORDER_IGNORED, "info");
           }
           // One that names a bound of the range lists documents of any date: the range is
-          // dropped, which these rows match, and the page says why.
-          if (ranged && r.rangeIgnored) {
-            setRange({ from: "", to: "" });
-            toast(RANGE_IGNORED, "info");
-          }
+          // dropped, which these rows match.
+          if (rangeRead && r.rangeIgnored) dropIgnoredRange();
           setLoadError(null);
           setRows(r.rows);
           setRowsScope(scope);
@@ -628,9 +644,11 @@ export function Documents() {
           // A read of one place says nothing of the others' refusals.
           if (across) refusals.record(under, r);
           // A read that returned a document: the library holds one, whatever filter
-          // narrows a later read. An unfiltered read that returned none: it holds none.
-          if (r.rows?.length) setListedScope(at);
-          else if (!tags.length && !ranged) setListedScope("");
+          // narrows a later read. An unfiltered read that returned none: it holds none. A
+          // range comes with the address, so the first read of a place can be inside one:
+          // one that returned none says nothing of the library, and its passages are offered.
+          if (r.rows?.length || rangeRead) setListedScope(at);
+          else if (!tags.length) setListedScope("");
           // A collection that answers again earns a fresh re-read if it is refused later.
           reReadFor.current = "";
           setRowsFor(stamp);
@@ -653,7 +671,7 @@ export function Documents() {
   useAbortableEffect(load, [
     readKey,
     serverTags,
-    rangeKey,
+    readRange,
     serverOrder,
     reloads,
     resolving,
@@ -686,7 +704,13 @@ export function Documents() {
 
   // The library is empty only when nothing narrowed the read and the read worked.
   const emptyLibrary =
-    rows !== null && rows.length === 0 && !loadError && serverTags === "[]" && tagKey === serverTags && !ranged;
+    rows !== null &&
+    rows.length === 0 &&
+    !loadError &&
+    serverTags === "[]" &&
+    tagKey === serverTags &&
+    !ranged &&
+    readRange === rangeKey;
   // Where the page is, as the URL names it: a collection, All documents, else the namespace.
   const urlPlace = all ? ALL_DOCUMENTS : (collection ?? picked.namespace);
   const share = useCollectionSharing({
@@ -734,6 +758,12 @@ export function Documents() {
         ac.signal,
       );
       if (scopeRef.current !== scope) return;
+      // A server a release behind read this page without the range: its documents are of
+      // any date, so none is added and the list starts again without the range.
+      if (rangeRead && r.rangeIgnored) {
+        dropIgnoredRange();
+        return;
+      }
       setRows((prev) => [...(prev || []), ...r.rows]);
       setNextCursor(r.next_cursor ?? null);
     } catch (e) {
@@ -1264,6 +1294,8 @@ export function Documents() {
   }, [rows]);
 
   const failed = !!loadError;
+  // The server refused the range itself (it ends before it starts).
+  const rangeRefused = refusedSearchControl(loadError) === "range";
   const docCount = aggregateStats && rows ? `${rows.length.toLocaleString()}${nextCursor ? "+" : ""}` : "";
   // The tags and the two orders by time are the server's (they cover the library); the
   // words and the other sorts run here, over the rows loaded so far. While the cursor
@@ -1847,7 +1879,7 @@ export function Documents() {
               label="Document dates"
               value={{ from, to }}
               onChange={setRange}
-              error={refusedSearchControl(loadError) === "range" ? errorLine(loadError, { read: true }) : null}
+              error={rangeRefused ? errorLine(loadError, { read: true }) : null}
             />
           )}
         </div>
@@ -1932,7 +1964,8 @@ export function Documents() {
         </LoadingSkeleton>
       )}
 
-      {failed && <ListState kind="error" things="documents" error={loadError} onRetry={reload} />}
+      {/* A refused range is said under its fields, where it is changed: a Retry would send it again. */}
+      {failed && !rangeRefused && <ListState kind="error" things="documents" error={loadError} onRetry={reload} />}
 
       {/* All documents with no place to read: the collections' failure, or none at all. */}
       {noneToRead &&
@@ -2008,6 +2041,7 @@ export function Documents() {
         !failed &&
         rowsFor === readStamp &&
         tagKey === serverTags &&
+        readRange === rangeKey &&
         visibleRows?.length === 0 && (
           <ListState
             kind="filtered"

@@ -403,10 +403,13 @@ The states of a filtered search:
 
 The documents list has its own **From** and **To** under the toolbar, sent to
 `knowledge.list` as `since` and `until` and kept in the address as `from` and `to`, so
-the range covers the documents not loaded yet. A range that holds no document reads as a
-filter that matches nothing, and a server a release behind, which lists documents of any
-date, has the range dropped with a line that says so. See
-[filtering by date](knowledge.md#filtering-by-date).
+the range covers the documents not loaded yet. The list is read again once the two fields
+have held still, so a year typed a digit at a time is one read. A range that holds no
+document reads as a filter that matches nothing, and **Find a passage** stays offered. A
+range the server refuses (`DATE_RANGE_EMPTY`) says why under its two fields. A server a
+release behind lists documents of any date: when it answers the first page or a later
+one, the range is dropped with a line that says so and the list is read again without
+it. See [filtering by date](knowledge.md#filtering-by-date).
 
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its

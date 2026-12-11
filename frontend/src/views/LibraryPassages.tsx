@@ -389,6 +389,11 @@ export function LibraryPassages({
     }
   };
 
+  // The search of the latest render: one that starts after a wait reads the places, the
+  // picks and the filters on screen then, not those of the render that asked for it.
+  const latestSearch = useRef(search);
+  latestSearch.current = search;
+
   // Runs when the places change or arrive (the search reads the latest render's).
   useEffect(() => {
     if (!want.current) return;
@@ -405,7 +410,7 @@ export function LibraryPassages({
     if (!want.current) return;
     searching.current?.abort();
     setBusy(true);
-    const timer = setTimeout(() => void search(want.current ?? "", TOP_K), FILTER_DEBOUNCE_MS);
+    const timer = setTimeout(() => void latestSearch.current(want.current ?? "", TOP_K), FILTER_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [sentKey]);
 
