@@ -472,6 +472,16 @@ def run_fenced_migrations(
     from server.core.leases import LeaseLost
     from server.insights.store.provider_lock import ConfigurationLockUnavailable
 
+    holders: list[str] = []
+
+    def _waiting(holder: str) -> None:
+        holders.append(holder)
+        print(
+            f"  · the provider configuration lock is held by {holder} (one whose process "
+            f"ended: `loom provider-lock clear --holder {holder}`)",
+            file=sys.stderr,
+        )
+
     async def _go() -> int:
         ch = get_client()
         try:
@@ -480,8 +490,16 @@ def run_fenced_migrations(
             print(f"  ✗ could not connect to ClickHouse: {e}", file=sys.stderr)
             return 1
         try:
+            if discard_failed:
+                # A discard commits settings and drops tables: refused, before the lock,
+                # on stores that are not this deployment's or this cell's. The files alone
+                # are not gated.
+                from server.core.pg_profile import check_configured
+
+                await check_configured(ch)
+                await check_org_free(writes("a failed model change's settings and copies"))
             async with boot.migrations_fence(
-                ch, wait_s=wait_s, discard_failed=discard_failed
+                ch, wait_s=wait_s, discard_failed=discard_failed, on_wait=_waiting
             ) as fenced:
                 run = asyncio.ensure_future(asyncio.to_thread(apply))
                 if fenced is None:
@@ -490,7 +508,7 @@ def run_fenced_migrations(
                     return await _to_the_end(run, lost=lambda: fenced.lock.lost)
                 return await _then_discard(run, fenced)
         finally:
-            await ch.disconnect()
+            await disconnect(ch)
 
     try:
         return run_interruptible(_go())
@@ -501,10 +519,11 @@ def run_fenced_migrations(
         if e.args[:1] == ("provider_configuration_lock_lost",):  # after the files
             print("  ✗ the provider configuration lock was lost", file=sys.stderr)
             return 1
+        holder = holders[-1] if holders else "<holder>"
         print(
             "  ✗ the provider configuration lock is held by a model change step or another "
             "migration; run again once it is free (a holder that died: "
-            "`loom provider-lock clear`)",
+            f"`loom provider-lock clear --holder {holder}`)",
             file=sys.stderr,
         )
     except LeaseLost:
@@ -548,25 +567,26 @@ async def _then_discard(run: asyncio.Future[int], fenced: Fenced) -> int:
 
 async def _to_the_end(run: asyncio.Future[int], *, lost: Callable[[], bool]) -> int:
     """`run`'s result, awaited through every cancellation, which is raised once it ends.
-    After a first Ctrl-C, Ctrl-C is ignored: a second would stop the loop, and with it
-    the lock's renewal, while a file still runs. A lost lock cancels too: then the
-    files run on unfenced, and the operator hears so at once."""
+    A cancellation is a lost lock or a Ctrl-C, maybe both at once. A lost lock is reported;
+    the key still names this command, which no takeover can prove stopped, until it
+    releases it after the files. From the first cancellation Ctrl-C is ignored, since a
+    second would stop the loop, and with it the lock's renewal, while a file runs."""
     cancelled = told_lost = False
     while not run.done():
         try:
             await asyncio.shield(run)
         except asyncio.CancelledError:
-            if lost():
-                if not told_lost:
-                    print(
-                        "  ! the provider configuration lock was lost; the running "
-                        "migration files continue without it",
-                        file=sys.stderr,
-                    )
-                told_lost = True
-            elif not cancelled:
+            if not cancelled:
                 with suppress(ValueError):  # not the main thread: no handler to replace
                     signal.signal(signal.SIGINT, signal.SIG_IGN)
+            if lost() and not told_lost:
+                print(
+                    "  ! the provider configuration lock was lost; waiting for the running "
+                    "migration files to end",
+                    file=sys.stderr,
+                )
+                told_lost = True
+            elif not cancelled:
                 print("  … waiting for the running migration files to end", file=sys.stderr)
             cancelled = True
     if cancelled:
