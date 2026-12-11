@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -279,5 +280,61 @@ func TestCredentialClaimRecoveryPreservesUnverifiedOwners(t *testing.T) {
 				t.Fatal("waiting removed claim")
 			}
 		})
+	}
+}
+
+func TestCredentialStructuredTransportErrorPreservesUploadUncertainty(t *testing.T) {
+	for _, stored := range []bool{false, true} {
+		for _, mode := range []string{"direct", "wrapped", "receipt"} {
+			t.Run(fmt.Sprintf("stored=%v/%s", stored, mode), func(t *testing.T) {
+				path := credentialHome(t)
+				saveTestSession(t, path, "http://example.invalid", 3600)
+				var operations, authCalls, consumed int
+				original := &Error{Status: 503, Code: "CUSTOM_UPSTREAM_FAILURE",
+					Category: CategoryDependency, Retryable: true, Message: "upload receipt lost"}
+				rt := retryRoundTripper(func(req *http.Request) (*http.Response, error) {
+					if strings.Contains(req.URL.Path, ".well-known") || req.URL.Path == "/token" {
+						authCalls++
+						return nil, errors.New("unexpected authentication")
+					}
+					operations++
+					if req.Body != nil {
+						raw, _ := io.ReadAll(req.Body)
+						consumed += len(raw)
+					}
+					if mode == "receipt" && req.URL.Path != "/receipt" {
+						header := make(http.Header)
+						header.Set("Location", "/receipt")
+						return &http.Response{StatusCode: 303, Header: header,
+							Body: io.NopCloser(strings.NewReader(""))}, nil
+					}
+					if mode == "wrapped" {
+						return nil, fmt.Errorf("custom transport: %w", original)
+					}
+					return nil, original
+				})
+				cfg := Config{APIKey: "static", BaseURL: "http://example.invalid", Org: "org", Namespace: "ns",
+					HTTPClient: &http.Client{Transport: rt, CheckRedirect: func(*http.Request, []*http.Request) error {
+						return nil
+					}}}
+				if stored {
+					cfg.APIKey, cfg.Profile = "", "work"
+				}
+				_, err := New(cfg).Knowledge.UploadBytes(
+					WithRequestID(WithIdempotencyKey(context.Background(), "caller-key"), "transport-error"),
+					[]byte("document"), "input.sql")
+				want := 1
+				if mode == "receipt" {
+					want = 2
+				}
+				var failure *Error
+				if !errors.As(err, &failure) || failure.Retryable || failure.authFailure ||
+					failure.Op != "knowledge.upload" || failure.RequestID != "transport-error" ||
+					operations != want || authCalls != 0 || consumed != 8 || !original.Retryable || original.Op != "" {
+					t.Fatalf("error=%v operations=%d auth=%d consumed=%d original=%+v",
+						err, operations, authCalls, consumed, original)
+				}
+			})
+		}
 	}
 }

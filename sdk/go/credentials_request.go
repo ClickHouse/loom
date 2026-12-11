@@ -39,17 +39,23 @@ func (t sessionOriginTransport) RoundTrip(req *http.Request) (*http.Response, er
 }
 
 func authenticationError(err error, op, requestID string) error {
+	err = requestError(err, op, requestID)
+	if failure, ok := err.(*Error); ok {
+		failure.authFailure = true
+	}
+	return err
+}
+
+func requestError(err error, op, requestID string) error {
 	var failure *Error
 	if errors.As(err, &failure) {
 		copy := *failure
 		copy.Op, copy.RequestID = op, requestID
-		copy.authFailure = true
+		copy.authFailure = false
 		return &copy
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		failure := networkError(op, requestID, err)
-		failure.authFailure = true
-		return failure
+		return networkError(op, requestID, err)
 	}
 	return err
 }
@@ -82,7 +88,7 @@ func (c *clientTransport) sendAuthenticated(
 		if err != nil {
 			var authentication *Error
 			if errors.As(err, &authentication) {
-				return nil, authenticationError(authentication, op, *requestID)
+				return nil, requestError(authentication, op, *requestID)
 			}
 			if redirects.followed || redirects.rejected {
 				err = &redirectError{cause: err, rejected: redirects.rejected}
