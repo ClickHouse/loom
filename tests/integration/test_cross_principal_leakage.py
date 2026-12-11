@@ -4946,7 +4946,10 @@ def _sign_in_enforced(base: str) -> bool:
 
 
 async def _registered_sources(*found: Any) -> None:
-    """Write each of `found` as a registry row, the way a registration leaves it."""
+    """Write each of `found` as a registry row, the way a registration leaves it. A
+    connected one carries a connection id minted as an account's is: the connected-account
+    cleanup of `loom reconcile`, which another test of the run may call, stops on any
+    other shape and on a key another owner holds."""
     from server.core.ch import get_client, set_query_tag
     from server.knowledge.store import sources
 
@@ -4976,6 +4979,7 @@ async def test_a_sources_owner_is_named_to_the_collections_administrators_only(
     """A source connected with one person's account names that person to the
     collection's administrators and to no other reader, and shows neither what it reads
     nor how its sync went. A server with sign-in off names the owner to nobody."""
+    from server.knowledge.app import connected_accounts as accounts
     from server.knowledge.domain.sources import KnowledgeSource
 
     org, ns = unique_org("source-owner"), f"team-{uuid.uuid4().hex[:6]}"
@@ -4992,7 +4996,7 @@ async def test_a_sources_owner_is_named_to_the_collections_administrators_only(
             access="mirrored",
             credential_mode="connected",
             owner_subject=owner,
-            connection_id="c" * 32,
+            connection_id=accounts._next_connection(),
             created_by=owner,
             active=True,
         )
@@ -5053,6 +5057,7 @@ async def test_another_organizations_administrator_gets_the_missing_collection_a
 ) -> None:
     """An administrator of another organization asking for a collection's sources is
     answered as for a collection that does not exist, before any source is read."""
+    from server.knowledge.app import connected_accounts as accounts
     from server.knowledge.domain.sources import KnowledgeSource
 
     org, ns = unique_org("source-foreign"), f"team-{uuid.uuid4().hex[:6]}"
@@ -5069,7 +5074,7 @@ async def test_another_organizations_administrator_gets_the_missing_collection_a
             access="mirrored",
             credential_mode="connected",
             owner_subject=owner,
-            connection_id="c" * 32,
+            connection_id=accounts._next_connection(),
             created_by=owner,
             active=True,
         )

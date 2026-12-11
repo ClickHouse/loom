@@ -71,6 +71,10 @@ drain their rows.
   rows when the test ends and fails the test if one is left. `loom reconcile`
   refuses a deployment that holds one, and the restore drills run before the
   purge.
+- **Connected source rows.** A connected source row a test writes by hand
+  carries a connection id of its own, minted as an account's is
+  (`connected_accounts._next_connection`). The connected-account cleanup of
+  `loom reconcile` stops on any other shape and on a key another owner holds.
 - **Waiting.** Never sleep for a fixed time and then assert. Poll with
   `_eventually.eventually` (async) or `_eventually.wait_until` (sync). Both
   use a bounded monotonic deadline and report the last value they saw.
