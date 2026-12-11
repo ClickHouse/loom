@@ -494,6 +494,8 @@ async def test_the_guides_compare_line_runs_as_printed(
 _RUNS = 2_000  # the run labels of each revision
 _READS = 50  # the receipts each label left
 _ITEM_ROWS = 2 * _RUNS * _READS
+# The receipts of an item, and the run rows of a namespace, that are over the ceiling.
+_OVER_CEILING = 400_000
 
 
 @pytest.fixture
@@ -632,12 +634,13 @@ async def test_a_comparison_over_the_ceiling_says_what_narrows_it(
 ) -> None:
     """Fails unless a record read over the ceiling is a 422 that says a shorter window,
     and a read of the run rows over it one that says fewer run namespaces as well."""
+    from server.core.ch import set_query_tag
     from server.core.errors import ValidationError
     from server.settings import settings
     from server.tasks.api.models_revision import RunCompareRevisionsInput
     from server.tasks.app import revision_compare
 
-    # One org whose item has 40,000 receipts, and one whose item has 200 beside 40,000
+    # One org whose item has 400,000 receipts, and one whose item has 200 beside 400,000
     # run rows: each org's rows are a range of their own in both tables.
     read_often, many_runs = unique_org("compare-ceiling"), unique_org("compare-run-ceiling")
     ns = "team-metrics"
@@ -647,22 +650,20 @@ async def test_a_comparison_over_the_ceiling_says_what_narrows_it(
         INSERT INTO loom.read_receipts
             (ts, org, namespace, kind, item_key, version, operation, run_id)
         SELECT {at:DateTime}, {org:String}, {ns:String}, 'memory', {key:String},
-               1 + number % 2, 'memory.get', concat('run-', toString(number * 200))
+               1 + number % 2, 'memory.get', concat('run-', toString(number * 2000))
         FROM numbers({rows:UInt32})
         """
-    await ch.execute(receipts, {**params, "org": read_often, "rows": 40_000})
+    await ch.execute(receipts, {**params, "org": read_often, "rows": _OVER_CEILING})
     await ch.execute(receipts, {**params, "org": many_runs, "rows": 200})
     await ch.execute(
         """
         INSERT INTO loom.agent_runs (org, namespace, agent, run_id, goal, status)
         SELECT {org:String}, {ns:String}, 'w', concat('run-', toString(number)), 'g', 'completed'
-        FROM numbers(40000)
+        FROM numbers({rows:UInt32})
         """,
-        {**params, "org": many_runs},
+        {**params, "org": many_runs, "rows": _OVER_CEILING},
     )
     monkeypatch.setattr(revision_compare, "get_client", lambda: ch)
-    # Above the 200 receipts of the second item, read twice, and under its org's run rows.
-    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", 1000)
 
     def asked(org: str) -> RunCompareRevisionsInput:
         return RunCompareRevisionsInput(
@@ -673,6 +674,21 @@ async def test_a_comparison_over_the_ceiling_says_what_narrows_it(
             compared="2",
             since=now - timedelta(hours=2),
         )
+
+    # A read of one item also takes the granules that hold the ends of its range in each
+    # part, with the rows of other organizations in them. The ceiling is therefore set
+    # from the rows the second item's reads take in this table: above its two reads of
+    # the record, and under its read of the run rows and the first item's receipts.
+    tag = f"it.compare_ceiling.{uuid.uuid4().hex[:8]}"
+    set_query_tag(tag)
+    try:
+        await revision_compare.handle_run_compare_revisions(asked(many_runs))
+    finally:
+        set_query_tag("")
+    pairs, counts, runs = await _logged(ch, tag)
+    ceiling = max(int(pairs["read_rows"]), int(counts["read_rows"])) + _OVER_CEILING // 4
+    assert ceiling < min(_OVER_CEILING, int(runs["read_rows"])), (pairs, counts, runs)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", ceiling)
 
     with pytest.raises(ValidationError) as record_refused:
         await revision_compare.handle_run_compare_revisions(asked(read_often))

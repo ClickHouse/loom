@@ -68,7 +68,7 @@ _UNBUILDABLE = {
 # its host ids, a copy rule's conditions, a review's content hash, a worker upload's
 # text hash and type, a report's evidence references, a change list's earlier bound,
 # a schema check's declared columns, an amended period's two ends, a consolidation's
-# previewed clusters, a tune's selected drafts).
+# previewed clusters, a tune's selected drafts, a comparison's two versions).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "fields": {list: [{"name": "canary"}]},
     "actions": {list: ["memory.set"]},
@@ -136,6 +136,10 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # namespace.tune_apply: one draft named as namespace.tune answers it, so its model
     # accepts the body and the answer is the gate's.
     "proposals": {list: [{"target": "namespace.guide", "id": "0123456789abcdef"}]},
+    # run.compare_revisions: two versions as decimal text, so its model accepts the body
+    # and the answer is the gate's.
+    "baseline": {str: "1"},
+    "compared": {str: "2"},
 }
 
 
