@@ -1067,11 +1067,14 @@ table. The panel reads `run.compare_revisions` for the window and the run namesp
 the listing and prints the server's figures and sentences, which
 [comparing two revisions](runs.md#comparing-two-revisions) defines; it computes none.
 
-- **The baseline is the older revision**: the one with the lower version, whichever was
-  ticked first. The other is **Compared**. With two ticked, the other checkboxes are
-  unavailable until one is cleared, and a revision with no recorded version cannot be
-  ticked. A listing with fewer than two revisions that can be ticked has no checkbox and
-  no button, and says what a comparison needs.
+- **The baseline is the older revision**: the one named by the lower version, whichever
+  was ticked first. The other is **Compared**. A revision is named by its lowest version
+  that no other listed revision holds: the record can hold one version under two
+  contents, and the operation refuses a version that two revisions hold. With two ticked,
+  the other checkboxes are unavailable until one is cleared. A revision with no recorded
+  version cannot be ticked, and neither can one whose every version another listed
+  revision also holds. A listing with fewer than two revisions that have a recorded
+  version has no checkbox and no button, and says what a comparison needs.
 - **The table** has a column for each side and a row for each figure: the runs, those
   that passed, failed and are ungraded, the pass share with its interval, for a memory
   the runs by reliance, the median and the 90th percentile duration, the runs with no
@@ -1090,22 +1093,25 @@ the listing and prints the server's figures and sentences, which
 - **Regression suites** shows to an administrator of the namespace, for a memory: each
   suite revision that holds a
   [result set for either content](runs.md#suite-result-sets-of-the-two-contents), the
-  suite's name as a link to its page. A side the suite holds no set for reads "no set
-  under this revision's stored hash".
+  suite's name as a link to its page. At most 50 suite revisions are listed, and a line
+  says when more hold a set. A side the suite holds no set for reads "no set under this
+  revision's stored hash".
 - **The panel states an association, not a cause**: the server's note says so above the
   figures. It names no winner, draws no difference between the columns and ranks neither
   side.
 
 Another window closes the panel, since its answer was read for the earlier one, and
-keeps a ticked revision the new listing still holds. A comparison the server refuses as
-too wide shows the refusal in the panel, where the window and the filters stay to narrow
-it.
+keeps a ticked revision the new listing still names by the same version. A comparison
+the server refuses as too wide shows the refusal in the panel. The window stays, so a
+shorter one can be chosen; the filters stay when a comparison of the pair had already
+answered, and a first comparison that is refused has none.
 
 A read that has no record in the table may still have happened, and the section says so
 under it. A server that does not serve `run.revision_runs`, as a replica of the earlier
 build during a [rolling upgrade](../architecture/rolling-upgrades.md), shows no section;
-one that does not serve `run.compare_revisions` says that it cannot compare revisions and
-draws no checkbox and no button.
+one that does not serve `run.compare_revisions` answers the first press of **Compare**
+with a line saying that it cannot compare revisions, and the section then draws no
+checkbox and no button.
 
 ### Ask AI
 

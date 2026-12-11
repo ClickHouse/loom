@@ -54,6 +54,7 @@ const FEWER_RUN_NAMESPACES = "fewer run namespaces";
 const SELECT_TWO = "Select two revisions to compare.";
 const TWO_SELECTED = "Two revisions are selected. Clear one to pick another.";
 const NOT_COMPARABLE = "This revision has no recorded version, so it cannot be compared.";
+const SHARED_VERSIONS = "Another revision in this window holds each version of this one, so it cannot be compared.";
 /** The run-row fields a comparison filters on, in the server's order, under their chips' labels. */
 const TASK_SET_FIELDS = [
   ["agent", "Agent"],
@@ -79,11 +80,18 @@ type Load =
       read: readonly string[];
     };
 
-/** The two revisions Compare was pressed on. `press` makes every press a read of its own. */
-type Pair = { baseline: RevisionRunsRevision; compared: RevisionRunsRevision; press: number };
+/** The version a comparison names each revision of a listing by; a revision none names is absent. */
+type Names = ReadonlyMap<RevisionRunsRevision, string>;
 
-/** The rows' checkboxes: the versions ticked, and what a press of one does. */
-type Selection = { picked: readonly string[]; onPick: (version: string) => void };
+/** One side of a comparison: the revision, and the version that names it. */
+type Side = { revision: RevisionRunsRevision; version: string };
+
+/** The two revisions Compare was pressed on. `press` makes every press a read of its own. */
+type Pair = { baseline: Side; compared: Side; press: number };
+
+/** The rows' checkboxes: the versions ticked, the version that names each row's revision,
+ *  and what a press of one does. */
+type Selection = { picked: readonly string[]; names: Names; onPick: (version: string) => void };
 
 /** The server refused a read because of the run namespaces it named: it may not read one of
  *  them, or their run rows are more than one request reads. */
@@ -98,9 +106,24 @@ const namespaces = (n: number) => (n === 1 ? "namespace" : "namespaces");
 const comparable = (revision: RevisionRunsRevision) =>
   revision.revision_recorded && revision.comparable && revision.versions.length > 0;
 
-/** What a comparison names a revision by: its lowest version, the first of the ascending
- *  list, as the text the listing gave. */
-const lowest = (revision: RevisionRunsRevision) => revision.versions[0];
+/** What a comparison names each revision of a listing by: its lowest version that no other
+ *  revision of the listing holds, as the text the listing gave. The record can hold one
+ *  version under two contents, and the server refuses a version that two revisions hold.
+ *  A revision with no version, or whose every version another holds, has no name. */
+function comparisonNames(revisions: readonly RevisionRunsRevision[]): Names {
+  const holders = new Map<string, number>();
+  for (const revision of revisions) {
+    for (const version of revision.versions) holders.set(version, (holders.get(version) ?? 0) + 1);
+  }
+  const names = new Map<RevisionRunsRevision, string>();
+  for (const revision of revisions) {
+    if (!comparable(revision)) continue;
+    // The versions are ascending: the first one held once is the lowest.
+    const name = revision.versions.find((version) => holders.get(version) === 1);
+    if (name !== undefined) names.set(revision, name);
+  }
+  return names;
+}
 
 /**
  * The revisions of one memory, document or skill that reads were served, with the runs
@@ -135,7 +158,7 @@ export function ServedRevisions({
   // The first answer or refusal has landed: the window control stays from then on.
   const [answered, setAnswered] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  // The lowest version of each revision ticked for a comparison: two at most.
+  // The version that names each revision ticked for a comparison: two at most.
   const [picked, setPicked] = useState<readonly string[]>(NONE);
   // The comparison under the table; null while none is open.
   const [pair, setPair] = useState<Pair | null>(null);
@@ -168,8 +191,8 @@ export function ServedRevisions({
       .then((answer) => {
         if (!live) return;
         setLoad({ at: "ready", answer, dropped, read: dropped ? NONE : named });
-        // A ticked revision stays ticked while this listing still holds a row it names.
-        const held = new Set(answer.revisions.filter(comparable).map(lowest));
+        // A ticked revision stays ticked while its version still names a row of this listing.
+        const held = new Set(comparisonNames(answer.revisions).values());
         setPicked((was) => (was.every((v) => held.has(v)) ? was : was.filter((v) => held.has(v))));
         setAnswered(true);
       })
@@ -193,19 +216,22 @@ export function ServedRevisions({
   if (reason) return <p className="m-0 text-xs text-text-muted">{reason}</p>;
   // A server a release behind: no line stands where the section would be.
   if (load.at === "absent") return null;
-  const listed = load.at === "ready" ? load.answer.revisions.filter(comparable) : [];
-  // The checkboxes and the button are drawn for a listing a comparison can be made in.
-  const comparing = !cannotCompare && listed.length >= 2;
+  const revisions = load.at === "ready" ? load.answer.revisions : [];
+  const namedBy = comparisonNames(revisions);
+  // The checkboxes and the button are drawn for a listing of two revisions with a version.
+  const comparing = !cannotCompare && revisions.filter(comparable).length >= 2;
   const pick = (version: string) =>
     setPicked((was) =>
       was.includes(version) ? was.filter((v) => v !== version) : was.length < 2 ? [...was, version] : was,
     );
   const compare = () => {
-    const [first, second] = picked.map((version) => listed.find((revision) => lowest(revision) === version));
+    const sides: Side[] = [...namedBy].map(([revision, version]) => ({ revision, version }));
+    const [first, second] = picked.map((version) => sides.find((side) => side.version === version));
     if (!first || !second) return;
-    // The older revision is the baseline. A memory version is above 2^53, where a number
-    // rounds two versions to one: they are compared as integers of any size.
-    const older = BigInt(lowest(first)) < BigInt(lowest(second));
+    // The older revision is the baseline: the one the lower version names. A memory version
+    // is above 2^53, where a number rounds two versions to one: they are compared as
+    // integers of any size.
+    const older = BigInt(first.version) < BigInt(second.version);
     setPair((was) => ({
       baseline: older ? first : second,
       compared: older ? second : first,
@@ -253,7 +279,7 @@ export function ServedRevisions({
           dropped={load.dropped}
           leftOut={leftOut}
           note={note}
-          selection={comparing ? { picked, onPick: pick } : null}
+          selection={comparing ? { picked, names: namedBy, onPick: pick } : null}
         />
       )}
       {load.at === "ready" && !comparing && !cannotCompare && (
@@ -470,7 +496,8 @@ function RevisionRows({
   const elsewhere = revision.runs > 0 && revision.runs_readable === 0;
   const unfolds = revision.runs_listed.length > 0 || elsewhere || !!revision.reports;
   const label = <span className={name.mono ? "font-mono break-all" : ""}>{name.text}</span>;
-  const ticked = !!selection && comparable(revision) && selection.picked.includes(lowest(revision));
+  const version = selection?.names.get(revision);
+  const ticked = !!selection && version !== undefined && selection.picked.includes(version);
   return (
     <>
       <tr>
@@ -478,13 +505,19 @@ function RevisionRows({
           <td>
             <Unavailable
               reason={
-                !comparable(revision) ? NOT_COMPARABLE : !ticked && selection.picked.length >= 2 ? TWO_SELECTED : null
+                !comparable(revision)
+                  ? NOT_COMPARABLE
+                  : version === undefined
+                    ? SHARED_VERSIONS
+                    : !ticked && selection.picked.length >= 2
+                      ? TWO_SELECTED
+                      : null
               }
             >
               <CompareBox
                 name={compareName(revision)}
                 checked={ticked}
-                onPick={() => selection.onPick(lowest(revision))}
+                onPick={() => version !== undefined && selection.onPick(version)}
               />
             </Unavailable>
           </td>
@@ -714,8 +747,8 @@ function Comparison({
   namespace: string;
   kind: RevisionRunsKind;
   itemKey: string;
-  baseline: RevisionRunsRevision;
-  compared: RevisionRunsRevision;
+  baseline: Side;
+  compared: Side;
   runNamespaces: readonly string[];
   since: string;
   until: string;
@@ -729,8 +762,8 @@ function Comparison({
   const heading = useId();
   const absent = useRef(onAbsent);
   absent.current = onAbsent;
-  const from = lowest(baseline);
-  const to = lowest(compared);
+  const from = baseline.version;
+  const to = compared.version;
   // `attempt` is a dependency so that Try again reads once more.
   useEffect(() => {
     let live = true;
@@ -773,8 +806,8 @@ function Comparison({
     <section aria-labelledby={heading} className="space-y-2 border-t border-border pt-2">
       <SectionHeading id={heading} level={4} label="Comparison" focusable />
       <div className="flex flex-wrap gap-x-4 gap-y-1">
-        <SideName label="Baseline:" revision={baseline} />
-        <SideName label="Compared:" revision={compared} />
+        <SideName label="Baseline:" revision={baseline.revision} />
+        <SideName label="Compared:" revision={compared.revision} />
       </div>
       {answer?.found && <p className="m-0 text-xs text-text-muted wrap-anywhere">{answer.note}</p>}
       {unfiltered && (
@@ -821,7 +854,14 @@ function Comparison({
             <p className="m-0 wrap-anywhere">{`Not in the cost: ${answer.cost_not_included.join(", ")}`}</p>
             <p className="m-0 wrap-anywhere">{`Shared preparation: ${answer.shared_preparation}`}</p>
           </div>
-          {answer.suites && <Suites suites={answer.suites} note={answer.suites_note} namespace={namespace} />}
+          {answer.suites && (
+            <Suites
+              suites={answer.suites}
+              note={answer.suites_note}
+              truncated={answer.suites_truncated}
+              namespace={namespace}
+            />
+          )}
         </>
       )}
     </section>
@@ -999,14 +1039,17 @@ function Figures({
 }
 
 /** The result sets the regression suites hold for the two contents, as the server sent
- *  them to this caller: each suite's name links to its page. */
+ *  them to this caller: each suite's name links to its page. `truncated`: more suite
+ *  revisions hold a set than the server listed. */
 function Suites({
   suites,
   note,
+  truncated,
   namespace,
 }: {
   suites: readonly CompareRevisionsSuite[];
   note: string;
+  truncated: boolean;
   namespace: string;
 }) {
   const sets = (side: CompareRevisionsSuiteCounts | null) =>
@@ -1056,6 +1099,9 @@ function Suites({
             </tbody>
           </table>
         </div>
+      )}
+      {truncated && (
+        <p className="m-0 text-xs text-text-muted">More suite revisions hold a result set than are listed here.</p>
       )}
     </div>
   );

@@ -501,6 +501,8 @@ const NOTE =
   "The counts describe the runs listed. A difference between the two sides is an association, not a cause: the runs differ in more than the revision they were served.";
 const STATEMENT = "Baseline: 10 runs, 6 passed and 2 failed. Compared: 5 runs, 4 passed and 1 failed.";
 const NOT_COMPARABLE = "This revision has no recorded version, so it cannot be compared.";
+const SHARED_VERSIONS = "Another revision in this window holds each version of this one, so it cannot be compared.";
+const MORE_SUITES = "More suite revisions hold a result set than are listed here.";
 const TWO_SELECTED = "Two revisions are selected. Clear one to pick another.";
 const SELECT_TWO = "Select two revisions to compare.";
 const NEEDS_TWO = "A comparison needs two revisions with a recorded version.";
@@ -651,8 +653,9 @@ describe("ServedRevisions comparison", () => {
     useStore.setState({ identity: null, myNamespaces: null, whoami: null });
   });
 
-  // Fails when `baseline` is not the lower version, when a version is sent as a number, or
-  // when `since`, `until` or the run namespaces differ from the listing's.
+  // Fails when `baseline` is not the lower version, when a version is sent as a number,
+  // when `since`, `until` or the run namespaces differ from the listing's, or when a
+  // revision is named by a version another listed revision holds.
   it("compares two selected revisions with the older as baseline", async () => {
     signIn(others(2));
     compareRevisions.mockResolvedValue(comparison());
@@ -703,6 +706,42 @@ describe("ServedRevisions comparison", () => {
     fireEvent.click(compareButton());
     await panel();
     expect(asked(0)).toMatchObject({ baseline: EARLIER, compared: OLDER, runNamespaces: [] });
+    cleanup();
+
+    // Two revisions that share their lowest version: each is named by the lowest version
+    // it alone holds, since the server refuses a version that two revisions hold.
+    compareRevisions.mockClear();
+    getRevisionRuns.mockReset();
+    getRevisionRuns.mockResolvedValue(
+      answer([revision({ versions: [EARLIER, NEWER] }), revision({ versions: [EARLIER, OLDER] })]),
+    );
+    show();
+    await table();
+    fireEvent.click(box(`${EARLIER}, ${NEWER}`));
+    expect(box(`${EARLIER}, ${NEWER}`)).toBeChecked();
+    expect(box(`${EARLIER}, ${OLDER}`)).not.toBeChecked();
+    fireEvent.click(box(`${EARLIER}, ${OLDER}`));
+    fireEvent.click(compareButton());
+    await panel();
+    expect(asked(0)).toMatchObject({ baseline: OLDER, compared: NEWER });
+    expect(screen.getByText("Baseline:").parentElement?.textContent).toBe(`Baseline: ${EARLIER}, ${OLDER}`);
+    cleanup();
+
+    // Two revisions that hold one version and no other: no version names either.
+    compareRevisions.mockClear();
+    getRevisionRuns.mockResolvedValue(answer([revision({ versions: [OLDER] }), revision({ versions: [OLDER] })]));
+    show();
+    await table();
+    const twins = screen.getAllByRole("checkbox", { name: `Compare the revision at ${OLDER}` });
+    expect(twins).toHaveLength(2);
+    for (const twin of twins) {
+      expectUnavailable(twin, SHARED_VERSIONS);
+      fireEvent.click(twin);
+    }
+    for (const twin of twins) expect(twin).not.toBeChecked();
+    expectUnavailable(compareButton(), SELECT_TWO);
+    fireEvent.click(compareButton());
+    expect(compareRevisions).not.toHaveBeenCalled();
   });
 
   // Fails when the checkbox of a revision with no version can be pressed, is natively
@@ -904,23 +943,30 @@ describe("ServedRevisions comparison", () => {
     expect(screen.getByRole("heading", { name: "Comparison" })).toHaveFocus();
   });
 
-  // Fails when a side with no result set reads as a row of zeros or as nothing recorded.
+  // Fails when a side with no result set reads as a row of zeros or as nothing recorded,
+  // or when a list the server cut reads as every suite revision that holds a set.
   it("says no set under the stored hash, not none recorded", async () => {
     const SUITES_NOTE =
       "Result sets are matched by the content hash the read record stored, so a set recorded under another hash of the same value is not shown.";
-    compareRevisions.mockResolvedValue(
-      comparison({
-        suites: [
-          {
-            suite: "finance",
-            revision: 2,
-            baseline: { sets: 3, passed: 5, failed: 1, unavailable: 0 },
-            compared: null,
-          },
-        ],
-        suites_note: SUITES_NOTE,
-      }),
-    );
+    const held = comparison({
+      suites: [
+        {
+          suite: "finance",
+          revision: 2,
+          baseline: { sets: 3, passed: 5, failed: 1, unavailable: 0 },
+          compared: null,
+        },
+      ],
+      suites_note: SUITES_NOTE,
+    });
+    // More suite revisions hold a set than the answer lists: a line under the table says so.
+    compareRevisions.mockResolvedValue({ ...held, suites_truncated: true });
+    await openComparison();
+    await screen.findByRole("table", { name: "Regression suites" });
+    expect(screen.getByText(MORE_SUITES)).toBeVisible();
+    cleanup();
+
+    compareRevisions.mockResolvedValue(held);
     await openComparison();
     const suites = await screen.findByRole("table", { name: "Regression suites" });
     expect(screen.getByRole("heading", { name: "Regression suites" })).toBeVisible();
@@ -935,6 +981,8 @@ describe("ServedRevisions comparison", () => {
         .getAllByRole("cell")
         .map((cell) => cell.textContent),
     ).toEqual(["2", "Sets 3Passed 5Failed 1Unavailable 0", NO_SET]);
+    // The whole list: no line says more exist.
+    expect(screen.queryByText(MORE_SUITES)).toBeNull();
     cleanup();
 
     // No suite holds a set for either content: the block says so, with no table.
