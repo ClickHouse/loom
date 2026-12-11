@@ -3545,7 +3545,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      through them. No gate holds the rollout. `tests/unit/test_signup_name_in_use.py`
      and `tests/integration/test_name_in_use_scale.py` check N's side.
 
-190. **A walk over pairs reads row links** (`loom.entity_edge_rows`,
+190. **A document source's exclusion list** (no migration; a row of
+     `loom.code_index_state` keyed `knowledge_source_exclusions:<source name>`): N-1
+     does not read the row. An excluded document a worker uploads through an N-1
+     replica is stored, and the next `knowledge.source.worker.claim` an N replica
+     answers retires that copy before the turn starts. An N-1 replica that removes a
+     source leaves its row, which names the removed source's id and is read by no later
+     source of the name. `knowledge.source.exclude` is not found on an N-1 replica: call
+     it on an N replica. A `remove` made while a turn that a request started runs is
+     kept in the source's sync state as `full_again`, which the turn's last commit on an
+     N replica writes as a full sync request. An N-1 replica that answers that commit
+     leaves the key and writes no request, so the document returns with the source's
+     next full turn, and the key becomes a full request at the end of the next turn a
+     request starts. `tests/unit/test_source_exclusions.py` checks N's side, and the
+     mixed-version gate does not check this rule
+     ([a source's exclusion list](document-sources.md#a-sources-exclusion-list)).
+
+191. **A walk over pairs reads row links** (`loom.entity_edge_rows`,
      `loom.entity_edge_memories`, `loom.memory_versions`, `loom.memory`; no migration):
      N's `facts.traverse` without `labeled` or `relations`, and its `facts.path` over
      pairs, follow a pair only while a live row links it at the value the row holds

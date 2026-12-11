@@ -73,6 +73,11 @@ Two revisions of one memory, document or skill compared by the runs each was ser
 | `served_both` | `int` | Run labels that were served both revisions; they are in neither side, whatever their rows hold. |
 | `outside_task_set` | `int` | Runs with exactly one row in the namespaces read that were served one revision alone and that the task set left out. |
 | `differs` | `list[str]` | The fields among `agent`, `environment`, `model` and `consumer`, in that order, whose sets of values differ between the two sides; empty unless both hold a run. |
+| `cost_not_included` | `list[str]` | The work a side's `cost` leaves out: the figure is agent execution only. |
+| `shared_preparation` | `str` | How work done once for both revisions is charged: `not attributed`, to neither. |
+| `suites` | `list[RunCompareRevisionsSuite] \| None` | For a memory, to an administrator of its namespace, each regression suite revision that holds a result set recorded for either content, by suite name then newest revision first, at most 50; empty when none holds one, and null for any other… |
+| `suites_note` | `str` | How result sets are matched to the two contents; empty when `suites` is null. |
+| `suites_truncated` | `bool` | True when more than 50 suite revisions hold a result set for either content. |
 | `statement` | `str` | The same facts in sentences. |
 | `note` | `str` | What the counts can and cannot show: an association, not a cause. |
 

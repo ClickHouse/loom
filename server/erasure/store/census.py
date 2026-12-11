@@ -649,6 +649,11 @@ _CENSUS: tuple[Substrate, ...] = (
 # so a new code table is classified the day it lands. Not counted
 # by the census: they hold names, ids, counters and cursors derived from the
 # two content tables above, and every one of them is a plain mutation.
+# One kind of row is not derived from them: a document source's exclusion list
+# (`knowledge_source_exclusions:<source name>` in `loom.code_index_state`) holds
+# each excluded document's address, upstream id and title. The step deletes it
+# with the table's other rows, and it stays uncounted: a table this step owns
+# has one home, and the census rows are the lightweight-delete tables.
 CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
     "loom.code_call_sites_unresolved",
     "loom.code_caller_guards",
