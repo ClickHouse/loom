@@ -266,7 +266,7 @@ async def test_past_its_row_cap_the_type_read_fails_and_the_page_has_no_types(
 
 
 @pytest.mark.asyncio
-async def test_a_type_no_longer_accepted_is_not_read(
+async def test_a_type_no_longer_accepted_counts_toward_no_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`entity_type` follows `entity` in the sort key, so the accepted types' subquery skips
