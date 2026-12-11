@@ -17777,6 +17777,7 @@ type WorklistItem struct {
 	HarmCount      int64                      `json:"harm_count"`
 	VerifiedBy     *string                    `json:"verified_by,omitempty"`
 	VerifiedAt     Optional[string]           `json:"verified_at,omitempty"`
+	State          *string                    `json:"state,omitempty"`
 	Steward        Optional[string]           `json:"steward,omitempty"`
 	Responsible    Optional[string]           `json:"responsible,omitempty"`
 	StewardProblem Optional[string]           `json:"steward_problem,omitempty"`
