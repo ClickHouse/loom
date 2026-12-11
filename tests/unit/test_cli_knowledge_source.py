@@ -283,6 +283,25 @@ def test_remove_without_confirm_sends_nothing(
     assert calls[-1][1] == {"name": "notes", "confirm": "other", "delete_documents": True}
 
 
+def test_exclude_sends_each_address_and_remove_lets_them_back(
+    calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `exclude` sends its addresses under the wrong list, drops a repeated
+    `--id`, sends both lists, or calls the op with no address."""
+    named = ["exclude", "--namespace", "fleet-scout", "--name", "notes"]
+    first, second = "source-doc:1:" + "a" * 64, "source-doc:1:" + "b" * 64
+    assert _run([*named, "--id", first, "--id", second]) == 0
+    assert _run([*named, "--id", first, "--remove"]) == 0
+    assert calls == [
+        ("knowledge.source.exclude", {"name": "notes", "add": [first, second]}),
+        ("knowledge.source.exclude", {"name": "notes", "remove": [first]}),
+    ]
+    with pytest.raises(SystemExit) as refused:
+        _run(named)
+    assert refused.value.code == 2 and len(calls) == 2
+    assert "--id" in capsys.readouterr().err
+
+
 def _answers(
     monkeypatch: pytest.MonkeyPatch, status: int, answer: dict[str, Any]
 ) -> list[dict[str, Any]]:

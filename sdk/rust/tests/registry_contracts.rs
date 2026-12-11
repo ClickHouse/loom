@@ -4655,6 +4655,11 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:assignment"
     );
+    assert_eq!(
+        encoded["exclusions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.inspect:exclusions"
+    );
 }
 #[test]
 fn knowledge_source_add() {
@@ -4917,6 +4922,28 @@ fn knowledge_source_sync_now() {
         encoded["copies"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.sync_now:copies"
+    );
+}
+#[test]
+fn knowledge_source_exclude() {
+    let value: clickhouse_loom::KnowledgeSourceExcludeInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceExcludeOutput =
+        serde_json::from_str("{\"name\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["excluded"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.exclude:excluded"
+    );
+    assert_eq!(
+        encoded["retired"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.exclude:retired"
     );
 }
 #[test]

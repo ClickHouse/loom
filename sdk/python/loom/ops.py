@@ -234,6 +234,7 @@ OpName = Literal[
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
+    "knowledge.source.exclude",
     "knowledge.source.inspect",
     "knowledge.source.list",
     "knowledge.source.live",
@@ -708,6 +709,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
+    "knowledge.source.exclude",
     "knowledge.source.inspect",
     "knowledge.source.list",
     "knowledge.source.live",
@@ -3287,6 +3289,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         30000,
         False,
+        False,
+    ),
+    "knowledge.source.exclude": OpSpec(
+        "knowledge.source.exclude",
+        "KnowledgeSourceExcludeInput",
+        "KnowledgeSourceExcludeBody",
+        "KnowledgeSourceExcludeOutput",
+        False,
+        "writer",
+        "experimental",
+        5000,
+        True,
         False,
     ),
     "knowledge.source.inspect": OpSpec(
@@ -15612,6 +15626,32 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     checked_at: NotRequired[str]
 
 
+class KnowledgeSourceExcludeInput(TypedDict, total=False):
+    "Keep documents of one source out of it, or let them back in. `add` and `remove`"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    add: NotRequired[list[str]]
+    remove: NotRequired[list[str]]
+
+
+class KnowledgeSourceExcludeBody(TypedDict, total=False):
+    "Keep documents of one source out of it, or let them back in. `add` and `remove`"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    add: NotRequired[list[str]]
+    remove: NotRequired[list[str]]
+
+
+class KnowledgeSourceExcludeOutput(TypedDict, total=False):
+    name: Required[str]
+    excluded: NotRequired[int]
+    retired: NotRequired[list[str]]
+
+
 class KnowledgeSourceInspectInput(TypedDict, total=False):
     "One document source: its items, sync state, documents and who reads its copies."
 
@@ -15654,6 +15694,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     mine_decisions: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     assignment: NotRequired[Optional["KnowledgeSourceAssignment"]]
+    exclusions: NotRequired[list["KnowledgeSourceExclusion"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -15693,6 +15734,7 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     title: NotRequired[str]
     source_revision: NotRequired[str]
     ingested_at: NotRequired[str]
+    document_id: NotRequired[str]
 
 
 class KnowledgeSourceWorker(TypedDict, total=False):
@@ -15724,6 +15766,12 @@ class KnowledgeSourceAssignment(TypedDict, total=False):
     profile_digest: Required[str]
     selection: Required[str]
     changed_since: Required[bool]
+
+
+class KnowledgeSourceExclusion(TypedDict, total=False):
+    source_uri: Required[str]
+    document_id: NotRequired[str]
+    title: NotRequired[str]
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
@@ -15771,6 +15819,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
+    excluded: NotRequired[int]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
