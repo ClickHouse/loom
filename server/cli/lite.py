@@ -322,8 +322,8 @@ def restore_cleanup(args: argparse.Namespace) -> int:
     if settings is None:
         return 2
     data = Path(settings.chdb_path).expanduser().resolve()
-    # Every Lite start writes metadata/ (server.core.chdb.prepare); a directory without
-    # it would get a new, empty store that the cleanup finds nothing in.
+    # Every Lite start leaves metadata/; a directory without it would get a new, empty
+    # store that the cleanup finds nothing in.
     if not (data / "metadata").is_dir():
         print(f"✗ {data} is not a Loom Lite data directory", file=sys.stderr)
         return 2
