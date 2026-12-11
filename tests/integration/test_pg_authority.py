@@ -2402,6 +2402,11 @@ async def test_a_flush_an_erasure_holds_back_publishes_the_other_organizations_c
     other = unique_org("pgauth-other")
     erased_row, other_row = _copy(head, org, ns), _copy(head, other, ns)
     held_back, landing = await _commit(erased_row), await _commit(other_row)
+    delivery = (
+        "SELECT lease_until, lease_until <= now() AS ended, held, settled "
+        "FROM loom.memory_deliveries WHERE (org, namespace, seq) = ($1, $2, $3)"
+    )
+    committed = await holding.watcher.fetchrow(delivery, *held_back.seqs[0])
     await refusals.lock_postgres(pg_conn, [], erasure=("user_id", org, "u"))
     client = get_client()
     done = await asyncio.gather(
@@ -2410,22 +2415,20 @@ async def test_a_flush_an_erasure_holds_back_publishes_the_other_organizations_c
         return_exceptions=True,
     )
     assert isinstance(done[0], pg_lease.PublicationPending) and done[1] is None, done
-    # A flush answers its writers before it hands over the commits it left. Its end is
-    # awaited within the erased commit's lease, so an ended lease is the hand-over's.
+    # A flush answers its writers before it hands over the commits it left. The drain
+    # also returns at its timeout, the erased commit's deadline.
     await pg_batch.drain(timeout_s=held_back.deadline - time.monotonic())
+    assert time.monotonic() < held_back.deadline, "the flush outlasted the erased commit's lease"
     sent = ch_client.query(
         "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} AND memory_id = {id:UUID}",
         parameters={"o": other, "id": other_row["memory_id"]},
         settings=_SEQUENTIAL,
     ).result_rows[0][0]
     assert sent == 1
-    handed_over = await holding.watcher.fetchrow(
-        "SELECT bool_and(lease_until <= now()) AS ended, bool_or(held) AS held "
-        "FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 AND NOT settled",
-        org,
-        ns,
-    )
-    assert (handed_over["ended"], handed_over["held"]) == (True, False)
+    handed = await holding.watcher.fetchrow(delivery, *held_back.seqs[0])
+    # The hand-over moves the lease's end earlier; a lease that ran out keeps its own.
+    assert handed["lease_until"] < committed["lease_until"]
+    assert (handed["ended"], handed["held"], handed["settled"]) == (True, False, False)
 
 
 @pytest.mark.parametrize("scope", ["namespace", "user"])
