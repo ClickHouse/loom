@@ -194,9 +194,9 @@ async def test_a_time_older_than_the_purge_window_lists_retention_window(
     """A version an import replaced after the time asked was live then, and the purge
     deletes it once `knowledge_retired_version_purge_seconds` have passed. Fails when a
     time older than that window is answered with no `retention_window` gap in a
-    namespace that has held an imported document, or when the gap is listed for a time
-    inside the window, for any time while every version is kept, or in a namespace the
-    purge cannot have touched: one that never held a document of class `imported`."""
+    namespace that holds an imported document, or when the gap is listed for a time
+    inside the window, for any time while every version is kept, or in a namespace
+    that holds no document of class `imported`."""
     monkeypatch.setattr(past_time.settings, "knowledge_retired_version_purge_seconds", window_s)
     held = AsyncMock(return_value=imported)
     monkeypatch.setattr(past_store, "holds_imported", held)
@@ -209,9 +209,10 @@ async def test_a_time_older_than_the_purge_window_lists_retention_window(
 
 
 @needs_clickhouse
-async def test_a_namespace_holds_imported_once_any_row_of_it_has_the_class() -> None:
-    """The statement on the real `loom.documents`: a row of class `imported` is found
-    whatever was written over it, and another namespace's row is not."""
+async def test_a_namespace_holds_imported_while_a_row_of_it_has_the_class() -> None:
+    """The statement on the real `loom.documents`: a row of class `imported` is found,
+    one a later write replaced too until a merge drops it, and another namespace's row
+    is not."""
     insert = (
         "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version,"
         " source_class) VALUES "
@@ -220,7 +221,7 @@ async def test_a_namespace_holds_imported_once_any_row_of_it_has_the_class() -> 
         ddl("documents"),
         insert + f"('{ORG}', '{NS}', 'a.md', 'text', [], 1, 'asserted')",
         insert + f"('{ORG}', 'synced', 'b.md', 'text', [], 1, 'imported')",
-        # an import's row a caller's write replaced: the purge may have run between them
+        # an import's row a caller's write replaced, not merged yet
         insert + f"('{ORG}', 'both', 'c.md', 'text', [], 1, 'imported')",
         insert + f"('{ORG}', 'both', 'c.md', 'text', [], 2, 'asserted')",
     )

@@ -2878,10 +2878,12 @@ searches near rewritten documents then fall back to the scan.
   lands during a pass keeps the version it made live. A document rewritten more often
   than that keeps its replaced versions until a pass begins ten minutes after a write.
 - A purged version is gone from `knowledge.get` with `revision`, from the `revisions`
-  of `knowledge.inspect`, and from a read with `known_as_of`: in a namespace that has
-  held a document of class `imported`, a time older than the setting lists the
+  of `knowledge.inspect`, and from a read with `known_as_of`: in a namespace that
+  holds a document of class `imported`, a time older than the setting lists the
   `retention_window` gap
-  ([reading a document at a past time](#reading-a-document-at-a-past-time)).
+  ([reading a document at a past time](#reading-a-document-at-a-past-time)). A
+  namespace whose imported documents were all written again under another class lists
+  no gap once ClickHouse has merged their rows.
 - The worker runs hourly and in bounded passes
   ([Deletes and mutations](../architecture/clickhouse.md#deletes-and-mutations)): a
   pass sends at most 16 delete statements to each table, each for one namespace. After

@@ -390,7 +390,7 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import past_time as documents_then
 
     await documents_then.passages_named(ORG, NS, [("doc://a", 3, 0)], [("doc://b", 4)], ch=ch)
-    # whether the namespace has held a document the retired-version purge reaches
+    # whether the namespace holds a document the retired-version purge reaches
     await documents_then.holds_imported(ORG, NS, ch=ch)
     await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, ch=ch)
     # with no key asked, the directory leg alone

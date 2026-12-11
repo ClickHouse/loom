@@ -486,17 +486,34 @@ def test_the_pass_resumes_from_its_cursor(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 @pytest.mark.parametrize(
-    ("max_deletes", "seconds", "stopped", "wait"),
-    [(1, 3600.0, "deletes", 300.0), (16, 0.0, "budget", 300.0), (16, 3600.0, "", 3600.0)],
-    ids=["out of delete statements", "out of time", "the walk is done"],
+    ("max_deletes", "seconds", "mutations", "stopped", "wait"),
+    [
+        (1, 3600.0, 0, "deletes", 300.0),
+        (16, 0.0, 0, "budget", 300.0),
+        (16, 3600.0, 0, "", 3600.0),
+        (16, 3600.0, 1, "mutation", 3600.0),
+    ],
+    ids=[
+        "out of delete statements",
+        "out of time",
+        "the walk is done",
+        "another writer's mutation",
+    ],
 )
 def test_a_pass_that_left_versions_is_followed_by_the_next_one_soon(
-    monkeypatch: pytest.MonkeyPatch, max_deletes: int, seconds: float, stopped: str, wait: float
+    monkeypatch: pytest.MonkeyPatch,
+    max_deletes: int,
+    seconds: float,
+    mutations: int,
+    stopped: str,
+    wait: float,
 ) -> None:
     """Fails when a pass that stopped at a bound of its own waits the hourly interval,
     so a backlog leaves at 16 statement pairs an hour, or when a pass that reached the
-    end of the walk asks for the next one early."""
+    end of the walk, or one another writer's unfinished mutation ended, asks for the
+    next one early."""
     table = _Table(_keys(5))
+    table.mutations = mutations
     monkeypatch.setattr(settings, SETTING, 3600)
     monkeypatch.setattr(worker, "_BATCH", 2)
     monkeypatch.setattr(worker, "MAX_DELETES", max_deletes)

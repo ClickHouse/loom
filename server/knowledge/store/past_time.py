@@ -313,9 +313,9 @@ async def retained_from(org: str, namespace: str, *, ch: _CHClient | None = None
 
 
 async def holds_imported(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether the namespace has held a document of class `imported`, the class whose
+    """Whether the namespace holds a document row of class `imported`, the class whose
     replaced versions the retired-version purge deletes. No `FINAL`: a row of that class
-    a later write replaced counts, since the purge may have run between the two."""
+    a later write replaced counts until a merge drops it, which only adds a gap."""
     row = await (ch or _default_client()).query_one(
         f"SELECT 1 AS held FROM loom.documents WHERE {_NS} AND source_class = 'imported' LIMIT 1",
         params={"org": org, "ns": namespace},
