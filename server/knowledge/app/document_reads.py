@@ -234,6 +234,7 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
                 list(request.namespaces),
                 include_superseded=input.include_superseded,
                 tag_filter=list_tag_filter(input.tags, every=input.tags_every),
+                tags_none=input.tags_none,
                 dated=date_range(input.since, input.until),
                 uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
                 order=input.order,

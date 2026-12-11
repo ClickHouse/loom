@@ -240,6 +240,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `knowledge.source.worker.put`'s `tags` are not stored by an N-1 replica: a copy a
     turn uploads through it carries its source's three tags alone until the document's
     next revision is uploaded, so the server is upgraded before the worker.
+    `knowledge.list`'s `tags_none` does not hold on an N-1 replica, which lists the
+    documents carrying those tags too and names the field in `ignored_args`: a
+    repository's list of attached documents answered there also shows the documents
+    made from the repository's Markdown files. Nothing is stored, so a rollback leaves
+    nothing behind.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do
