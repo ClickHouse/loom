@@ -1757,10 +1757,10 @@ named, leaves every row the opinion it showed, and the line says that the opinio
 not be loaded, with the reason, and offers **Retry**. Retry, and the next 15-second read
 under a request that is queued or running, read the opinions of every row listed again,
 and the failure leaves the line once all of those reads answered. While the list itself
-could not be read, the tab shows the list's failure and its **Retry** alone. A request
-that ended is shown for an hour after it was filed. A namespace with no request shows no
-line unless a read failed, and then the line is that failure and **Retry**; an empty list
-and a role below admin show none.
+could not be read, the opinions' failure and its **Retry** are left off the line; the
+list's own are shown. A request that ended is shown for an hour after it was filed. A
+namespace with no request shows no line unless a read failed, and then the line is that
+failure and **Retry**; an empty list and a role below admin show none.
 
 The **Learnings** tab (`?tab=learnings`) shows a namespace admin each
 [answer the curator drafted](memory/writing.md#a-drafted-answer-to-a-repeated-question)

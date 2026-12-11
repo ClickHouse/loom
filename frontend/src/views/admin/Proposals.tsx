@@ -222,8 +222,9 @@ export function ProposalsPanel() {
   const readsOpinions = callReason("curator.status", roleRead, whoami, identity.namespace) === null;
   const [opinions, setOpinions] = useState<Map<string, OpinionOnProposal>>(new Map());
   // The namespace's newest request for opinions, which the same read answers, and what a
-  // read of the opinions last failed with: null when none failed, or once every row listed
-  // was read again after it. Counting up `opinionsRead` makes the reads again.
+  // read of the opinions first failed with since the line was clear: null when none
+  // failed, or once every row listed was read again after it. Counting up `opinionsRead`
+  // makes the reads again.
   const [request, setRequest] = useState<{ row: CuratorRequest | null; failure: unknown }>(NO_REQUEST);
   const [opinionsRead, setOpinionsRead] = useState(0);
   // Reads the opinions on `page`'s rows. The read that `leads` is the one whose request the
@@ -257,7 +258,9 @@ export function ProposalsPanel() {
         return row?.state === "queued" || row?.state === "running" ? "open" : "ended";
       })
       .catch((failure: unknown) => {
-        if (!signal.aborted) setRequest((held) => ({ ...held, failure }));
+        // The first failure since the line was clear stays: each answer has its own
+        // request id, and a line that changed at every tick would be announced at each.
+        if (!signal.aborted) setRequest((held) => ({ ...held, failure: held.failure ?? failure }));
         return null;
       });
   };
@@ -509,6 +512,12 @@ export function ProposalsPanel() {
     if (lost && ((wasSelecting.current && !selecting) || taken)) panel.current?.focus({ preventScroll: true });
     wasSelecting.current = selecting;
   }, [selecting, barShown]);
+  // Retry leaves when the reads answer, after a click or a tick.
+  const retryShown = !error && request.failure != null;
+  useLayoutEffect(() => {
+    const lost = !document.activeElement || document.activeElement === document.body;
+    if (!retryShown && lost && focused.current?.isConnected === false) panel.current?.focus({ preventScroll: true });
+  }, [retryShown]);
   const openBatch = (decision: Batch["decision"]) => {
     setBatch({ decision, proposals: (rows ?? []).filter((p) => selected.has(p.memory_id)) });
     setBatchNo((n) => n + 1);
