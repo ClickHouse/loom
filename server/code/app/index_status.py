@@ -550,8 +550,8 @@ async def _index_quality(
 
 def _switched_off_notes() -> dict[str, str]:
     """A note per compiler tier none of whose workers runs anywhere (`switched_off_tiers`).
-    None while code_scip_apply runs: it moves every tier's watermark from uploaded SCIP,
-    so a tier with no local job is still fed."""
+    None while code_scip_apply runs: each upload moves the watermark of the tier it names,
+    so a tier with no local job may still be fed."""
     from server.code.app.index.tier_health import RECORDED_BY, switched_off_tiers
     from server.code.domain.index.compiler_tiers import TIERS
     from server.workers.registry import enabled_worker_names

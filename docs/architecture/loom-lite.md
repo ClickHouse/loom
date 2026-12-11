@@ -177,8 +177,8 @@ about 15 GB). An install upgraded from a release that ran a tier stops running i
 its compiler rows go stale as files change: set the tier's switch (for C++ both
 `LOOM_CODE_SCIP_DELTA_ENABLED` and `LOOM_CODE_SCIP_FULL_ENABLED`) to `true` where its
 indexer is installed and the host has the memory. `code.index_status` names the switch
-of each tier the tree calls for that is off, unless `LOOM_CODE_SCIP_APPLY_ENABLED` feeds
-the tiers from SCIP uploaded through `code.scip_ingest`.
+of each tier the tree calls for that is off, unless `LOOM_CODE_SCIP_APPLY_ENABLED` is on:
+it can feed a tier from SCIP uploaded through `code.scip_ingest`.
 
 The code plane's other working directories (`LOOM_CODE_SCIP_CHECKOUT_DIR`,
 `LOOM_CODE_SCIP_LOCK_DIR`, `LOOM_CODE_SCIP_GO_MODCACHE`) move under `<data>/var/` too
