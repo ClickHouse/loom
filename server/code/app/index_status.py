@@ -529,21 +529,22 @@ async def _index_quality(
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
-    # Each upload code_scip_apply applies moves the watermark of the tier it names.
-    uploads = "code_scip_apply" in enabled_worker_names()
-    switched_off = _switched_off_notes(uploads=uploads)
+    # code_scip_apply moves a tier's watermark when it applies an upload for it
+    applies_uploads = "code_scip_apply" in enabled_worker_names()
+    switched_off = _switched_off_notes(applies_uploads=applies_uploads)
     for producer in candidates:
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
         if spec is None:
             continue
         if value(spec.watermark_key):
-            # its rows stop advancing and go stale as files change, unless uploads feed it
-            if producer in switched_off and not uploads:
+            # while uploads are applied, a watermark counts as fed
+            if producer in switched_off and not applies_uploads:
                 warnings.append(switched_off[producer])
             continue
         if cfg.scip_producer and not await worker_owns(repo, cfg, producer):
             warnings.append(_unselected_tier_note(spec.tool, producer, cfg))
         elif producer in switched_off:
+            # with uploads applied, no watermark means no upload has been applied yet
             warnings.append(switched_off[producer])
         else:
             names = ", ".join(spec.workers)
@@ -551,10 +552,10 @@ async def _index_quality(
     return candidates, warnings
 
 
-def _switched_off_notes(*, uploads: bool) -> dict[str, str]:
+def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
     """A note per compiler tier none of whose workers runs anywhere (`switched_off_tiers`).
-    With `uploads` (code_scip_apply runs) the note names the upload path that can feed the
-    tier: the missing watermark says only that no upload has been applied yet."""
+    With `applies_uploads` (code_scip_apply runs), the text is for a tier with no watermark:
+    it names code.scip_ingest and code.scip_status beside the switch."""
     from server.code.app.index.tier_health import RECORDED_BY, switched_off_tiers
     from server.code.domain.index.compiler_tiers import TIERS
 
@@ -567,12 +568,13 @@ def _switched_off_notes(*, uploads: bool) -> dict[str, str]:
         if off.issuperset(tiers):
             names = " and ".join(f"LOOM_{RECORDED_BY[tier].upper()}_ENABLED" for tier in tiers)
             them = "them" if len(tiers) > 1 else "it"
-            if uploads:
+            if applies_uploads:
+                switch = "the switches" if len(tiers) > 1 else "the switch"
                 notes[spec.producer] = (
-                    f"{spec.tool} does not run here ({names}) and no {spec.tool} index "
-                    "uploaded through code.scip_ingest has been applied yet; upload one, "
-                    "check a batch already sent with code.scip_status, "
-                    f"or set {them} to true where {spec.tool} is installed."
+                    f"{spec.tool} is switched off here ({names}) and no {spec.tool} index "
+                    "uploaded through code.scip_ingest has been applied yet; upload one "
+                    "(code.scip_status shows a batch already sent) "
+                    f"or set {switch} to true where {spec.tool} is installed."
                 )
             else:
                 notes[spec.producer] = (

@@ -177,11 +177,11 @@ found on a host short of memory would re-run its whole job every pass (scip-pyth
 about 15 GB). An install upgraded from a release that ran a tier stops running it, and
 its compiler rows go stale as files change: set the tier's switch (for C++ both
 `LOOM_CODE_SCIP_DELTA_ENABLED` and `LOOM_CODE_SCIP_FULL_ENABLED`) to `true` where its
-indexer is installed and the host has the memory. `code.index_status` names the switch
-of each tier the tree calls for that is off. With `LOOM_CODE_SCIP_APPLY_ENABLED` on, SCIP
-uploaded through `code.scip_ingest` feeds a tier: one with a watermark gets no note, and
-one without is noted as having no applied upload, with `code.scip_status` named for a
-batch already sent.
+indexer is installed and the host has the memory. With `LOOM_CODE_SCIP_APPLY_ENABLED` off,
+`code.index_status` names the switch of each tier the tree calls for that is off. With it
+on, SCIP uploaded through `code.scip_ingest` can feed a tier: one with a watermark gets no
+note, and one without is noted as having no applied upload, with `code.scip_status` named
+for a batch already sent.
 
 The code plane's other working directories (`LOOM_CODE_SCIP_CHECKOUT_DIR`,
 `LOOM_CODE_SCIP_LOCK_DIR`, `LOOM_CODE_SCIP_GO_MODCACHE`) move under `<data>/var/` too
