@@ -84,10 +84,9 @@ async def _refused_credential(embedder: Any, org: str, ns: str) -> str:
     from server.clients._http_errors import refused_credentials
     from server.embedding.embedder import provider_for
 
+    if provider_for(embedder.model_name) == "local":
+        return ""
     try:
-        # inside the try: a name no provider is known to serve raises here
-        if provider_for(embedder.model_name) == "local":
-            return ""
         with customer.for_org(org, namespace=ns):
             await embedder.embed("loom code backfill: credential check")
     except Exception as e:  # noqa: BLE001 — only a refused credential stops the run here
