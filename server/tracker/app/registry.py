@@ -29,12 +29,15 @@ async def ensure_tracker_registered(
     classification: str = "standard",
     ch: Any | None = None,
     join_policy: str = "",
+    claimed: bool = False,
 ) -> bool:
-    """The caller holds the namespace's account claim."""
+    """The caller holds the namespace's account claim. `claimed`: the caller claimed the
+    name (`registration.namespace_claimable`), so a soft-deleted row is registered again as
+    a first row."""
     from server.auth.authz import identity_write
 
     key = (org, namespace)
-    if key in _DONE:
+    if key in _DONE and not claimed:
         return False
     from server.core.ch import get_client
 
@@ -44,7 +47,7 @@ async def ensure_tracker_registered(
 
     row = await namespace_row(org, namespace, ch=client)
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    if row is not None:
+    if row is not None and not (claimed and row.get("active") is False):
         if restricted and str(row.get("classification") or "standard") != "restricted":
             narrowed = dict(row)
             narrowed.update(classification="restricted", visibility="private", updated_at=now)
@@ -78,7 +81,8 @@ async def ensure_tracker_registered(
                     # (a registrant may choose `approval` for a public one)
                     "join_policy": "approval" if restricted else (join_policy or "open"),
                     "created_at": now,
-                    "updated_at": now,
+                    # Never behind the row it replaces: on a tie the row inserted last wins.
+                    "updated_at": max(now, row["updated_at"]) if row is not None else now,
                 }
             ],
         )

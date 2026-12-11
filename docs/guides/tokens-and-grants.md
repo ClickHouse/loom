@@ -299,6 +299,8 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   only for a caller the gate admits there at admin, as `namespace.register` does. On a
   restricted name that is a token that names it, its own role at admin and a direct admin
   grant; a sign-in names only active restricted namespaces, so it never takes one back.
+  The name comes back live, registered as this add asks, except that a restricted name
+  stays restricted: widening it is `code.repo.set_access` with its `confirm`.
 - **Service accounts inherit.** An `sa:` subject with no grant of its own on a namespace
   uses its creator's grant there, so a token minted from the dashboard follows the person
   who made it, including into namespaces they join later. Restricted namespaces are the

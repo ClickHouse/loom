@@ -26,6 +26,18 @@ async def namespace_row(
     return await namespaces_repo.fetch_row(org, namespace, ch=ch)
 
 
+async def kept_restriction(org: str, namespace: str) -> bool:
+    """Whether a name claimed back keeps a restriction: its soft-deleted row is restricted.
+    The data and grants under the name stay with it, so a take-back never widens it;
+    widening is `code.repo.set_access`'s confirmed step."""
+    row = await namespace_row(org, namespace)
+    return (
+        row is not None
+        and row.get("active") is False
+        and str(row.get("classification")) == "restricted"
+    )
+
+
 async def classifications(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
@@ -146,6 +158,7 @@ __all__ = [
     "admin_grantee",
     "classifications",
     "grant_self_admin",
+    "kept_restriction",
     "namespace_claimable",
     "namespace_retention_days",
     "namespace_row",

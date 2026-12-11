@@ -492,9 +492,15 @@ def _namespace_specs(input: Any) -> list[dict[str, Any]]:
     return specs
 
 
-async def _refuse_taken(org: str, namespace: str) -> None:
-    if await _namespace_taken(org, namespace):
-        raise ValidationError(f"{namespace} is already in use", code="NAMESPACE_TAKEN")
+async def _claim_spec(org: str, spec: dict[str, Any]) -> None:
+    """Refuse a namespace in use; a soft-deleted one claimed back keeps its restriction
+    (`registration.kept_restriction`)."""
+    from server.identity.app.registration import kept_restriction
+
+    if await _namespace_taken(org, spec["namespace"]):
+        raise ValidationError(f"{spec['namespace']} is already in use", code="NAMESPACE_TAKEN")
+    if await kept_restriction(org, spec["namespace"]):
+        spec["restricted"] = True
 
 
 async def _namespace_taken(org: str, namespace: str) -> bool:
@@ -624,7 +630,11 @@ async def _register_namespaces(org: str, specs: list[dict[str, Any]]) -> list[di
         classification = "restricted" if spec["restricted"] else "standard"
         join_policy = "approval" if spec["restricted"] else (spec["join_policy"] or "open")
         await ensure_tracker_registered(
-            org, spec["namespace"], classification=classification, join_policy=join_policy
+            org,
+            spec["namespace"],
+            classification=classification,
+            join_policy=join_policy,
+            claimed=True,
         )
         out.append(
             {
@@ -669,7 +679,7 @@ async def _admissible(input: Any) -> tuple[str, list[dict[str, Any]]]:
             f"a tracker source named {name!r} already exists", code="SOURCE_EXISTS"
         )
     for spec in specs:
-        await _refuse_taken(input.org, spec["namespace"])
+        await _claim_spec(input.org, spec)
     cap = int(settings.tracker_self_service_max_sources)
     if await registry_sources.active_count(input.org) >= cap:
         raise ValidationError(
@@ -754,7 +764,7 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
     # Checked again under the account claims sign-up and register hold: the probe took time.
     async with accounts_change(input.org, [spec["namespace"] for spec in specs]):
         for spec in specs:
-            await _refuse_taken(input.org, spec["namespace"])
+            await _claim_spec(input.org, spec)
         # The grants first: a replica that has not loaded the source yet sees them in use.
         if subject:
             for spec in specs:
