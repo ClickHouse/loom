@@ -1504,7 +1504,7 @@ class _TypedLoom:
             entries = [{"memory_key": k, "entities": v} for k, v in held.items()]
             return {"entries": entries, "truncated": False}
         if op == "facts.related":
-            first = {v[0] for v in held.values()}
+            first = {v[0] for v in held.values() if v}
             typed = self._typed and body["entity"] in first
             return {"entity_type": "service" if typed else "", "degraded": degraded}
         if op == "facts.list":
@@ -1987,8 +1987,8 @@ def _draft(name: str, kind: str, members: list[str]) -> dict[str, object]:
 
 DRAFTED = {
     "notes": ["t"],
-    "untyped_skipped": [],
-    "typed_skipped": [],
+    "untyped_written": ["t"],
+    "typed_written": ["t"],
     "health": [],
     "untyped": {
         "entities": dict.fromkeys(
@@ -2066,8 +2066,8 @@ def test_a_drafted_type_covers_a_label_held_by_more_names_than_a_draft_lists() -
     half = _draft("unit", "entity_type", services[: lre.TUNE_MAX_MEMBERS // 2 - 1])
     report = {
         "notes": ["t"],
-        "untyped_skipped": [],
-        "typed_skipped": [],
+        "untyped_written": ["t"],
+        "typed_written": ["t"],
         "untyped": {"entities": dict.fromkeys(services, "")},
         "tunes": [{"latency_s": 1.0, "model_used": True, "skipped": [], "drafts": [full, half]}],
         "typed": {"entities": {}, "triples": []},
@@ -2089,12 +2089,17 @@ def test_the_draft_check_accepts_the_first_call_s_drafts_and_keeps_each_namespac
     guide = {"target": "memory.guide", "proposed": "g", "rationale": "", "apply": {}}
     server.tune = {"proposals": [{"target": "namespace.ontology", **draft}, guide]}
     server.tune |= {"model_used": True, "skipped": []}
+    # The first namespace fails the second note's write; the second namespace writes it.
+    refused = {notes[1].text}
 
     def post(arm: object, op: str, body: dict[str, object], attempts: int = 1) -> object:
         if op == "namespace.register_ontology":
-            # The second namespace's first write fails, and its others drop their types.
-            server.refuse["memory.set_from_messages"] = 1
+            # The second namespace fails its first note's write and drops the others' types.
+            refused.clear()
+            refused.add(notes[0].text)
             server.degraded["memory.set_from_messages"] = ["memory.bulk_set: entity_types_dropped"]
+        if op == "memory.set_from_messages" and body["messages"][0]["content"] in refused:  # type: ignore[index]
+            server.refuse["memory.set_from_messages"] = 1
         return server(op, body, attempts)
 
     monkeypatch.setattr(lre.LoomExtractArm, "_post", post)
@@ -2116,12 +2121,61 @@ def test_the_draft_check_accepts_the_first_call_s_drafts_and_keeps_each_namespac
         if op.endswith("erasure.request")
     ]
     assert {ns for chunk in erased for ns in chunk} == {*tuned, body["namespace"]}
-    health = [(h["arm"], h["notes"], h["skipped"], h["types_degraded"]) for h in report["health"]]
-    assert health == [("loom-extract", 4, 0, 0), ("loom-drafted", 4, 1, 3)]
-    assert report["scores"]["excluded"] == 1
+    health = [(h["notes"], h["skipped"], h["types_degraded"]) for h in report["health"]]
+    assert health == [(4, 1, 0), (4, 1, 3)]
+    # The second namespace is scored on the three notes it holds, the second note included.
+    assert report["typed_written"] == sorted(n.id for n in notes if n is not notes[0])
+    typed = report["scores"]["typed"]
+    assert (report["scores"]["excluded"], typed["span_precision"], typed["span_recall"]) == (
+        1,
+        1,
+        1,
+    )
     shown = lre.render_drafts(report)
-    assert "loom-drafted repeat 0: 1 of 4 notes skipped, 3 with entity types degraded" in shown
-    assert "Notes left out, skipped by either namespace: 1" in shown
+    assert "  second namespace (drafts accepted): 1 of 4 notes skipped, 3 with" in shown
+    assert "Notes the second namespace holds no write of, left out: 1" in shown
+
+
+def _one_namespace_runs(
+    monkeypatch: pytest.MonkeyPatch, notes: list[lre.Note], refused: str
+) -> list[dict[str, object]]:
+    """loom-extract and loom-typed on one namespace each, loom-extract failing the write
+    of the note whose text is `refused`."""
+    monkeypatch.setattr(lre._bench_namespaces(), "_MINTED", [])
+    runs = []
+    for name, cls in (("loom-extract", lre.LoomExtractArm), ("loom-typed", lre.LoomTypedArm)):
+        arm = cls(notes, "http://loom.test", "run", shared=True)
+        server = _TypedLoom(notes, cls.typed)
+        fails = refused if not cls.typed else ""
+
+        def post(op: str, body: dict[str, object], attempts: int = 1, s=server, f=fails) -> object:
+            if op == "memory.set_from_messages" and body["messages"][0]["content"] == f:  # type: ignore[index]
+                s.refuse[op] = 1
+            return s(op, body, attempts)
+
+        arm._post = post  # type: ignore[method-assign]
+        skipped = lre._ingest(arm, notes)
+        runs.append({"arm": name, "available": True, "notes": len(notes), "skipped": skipped})
+        runs[-1] |= arm.extra
+    return runs
+
+
+def test_one_namespace_scores_each_run_on_the_notes_its_namespace_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    notes = lre.load_notes(lre.TYPED_FIXTURE)[200:260]
+    plan = {"arms": ["loom-extract", "loom-typed"], "repeats": 1}
+    whole = lre.typed_summary(notes, _one_namespace_runs(monkeypatch, notes, ""), 50, plan)
+    # The first note names `growth-team` and `atlas-team`, which no other note names.
+    runs = _one_namespace_runs(monkeypatch, notes, notes[0].text)
+    cut = lre.typed_summary(notes, runs, 50, plan)
+    assert whole is not None and cut is not None
+    assert cut["excluded"]["notes"] == whole["excluded"]["notes"] + 1
+    # loom-typed wrote the note loom-extract skipped: its names are its own spans, not misses.
+    spans = ("span_precision", "span_recall", "all_f1")
+    assert [cut["arms"]["loom-typed"][k] for k in spans] == [
+        whole["arms"]["loom-typed"][k] for k in spans
+    ]
 
 
 def test_run_arms_names_each_repeat_s_run_and_writes_each_arm_as_it_ends(

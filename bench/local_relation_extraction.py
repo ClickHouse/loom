@@ -181,7 +181,9 @@ and each tune call send a 5xx again, up to 3 requests, so one refusal does not l
 the ingest before it; the write is sent once. A drafted verb is a declared
 relation's when it is `own_by` or `depend_on`. The second namespace is scored as
 loom-typed on one namespace, each drafted type read as the label it recovered and
-any other drafted type as a type.
+any other drafted type as a type. Each namespace is labelled by the notes it holds a
+write of (a note whose read failed after its write included), and each namespace's
+skipped notes and degraded entity types are printed as its run health.
 
 `--check-retire` writes each note with two or more relations through
 `memory.set` on `--loom-url`, revises it to a value without its first relation
@@ -2115,10 +2117,8 @@ def _units(arm: dict[str, Any]) -> dict[str, tuple[dict[str, str], list[list[str
 
 
 def _bootstrap() -> Any:
-    try:
-        from bench import bootstrap
-    except ImportError:  # run from bench/ without the repository root on the path
-        import bootstrap
+    from bench import bootstrap
+
     return bootstrap
 
 
@@ -2360,7 +2360,7 @@ def typed_summary(
     ran = {i for a in runs for i in [*a.get("loom_calls", {}), *_skipped_ids(a)]}
     skipped = {i for a in runs for i in _skipped_ids(a)}
     cue_free = {n.id for n in notes if n.category == CUE_FREE}
-    notes = [n for n in notes if n.id in ran - skipped]
+    every, notes = notes, [n for n in notes if n.id in ran - skipped]
     shared = runs[0]["layout"] == "namespace"
     labels = {"*": labels_of(notes)} if shared else {n.id: labels_of([n]) for n in notes}
     untyped = {
@@ -2370,6 +2370,10 @@ def typed_summary(
     tokens: dict[str, Counter[str]] = {}
     treatment = []
     for arm in runs:
+        if shared:
+            # One namespace holds every note its run wrote, whichever run skipped it.
+            held = arm.get("loom_calls", {})
+            labels = {"*": labels_of([n for n in every if n.id in held])}
         units = {u: got for u, got in _units(arm).items() if u in labels}
         scorers = [(arm["arm"], None)]
         scorers += [
@@ -2482,12 +2486,13 @@ def _passed(value: bool | None) -> str:
     return {True: "pass", False: "FAIL", None: "unresolved"}[value]
 
 
-def _health_lines(health: list[dict[str, Any]]) -> list[str]:
+def _health_lines(health: list[dict[str, Any]], repeats: bool = True) -> list[str]:
     lines = [f"Run health (a decision is withheld above {BROKEN_SHARE_CEILING:.0%} in a run):"]
     for h in health:
         reads = f", {h['type_reads_degraded']} type reads" if h["type_reads_degraded"] else ""
+        run = f"{h['arm']} repeat {h['repeat']}" if repeats else h["arm"]
         lines.append(
-            f"  {h['arm']} repeat {h['repeat']}: {h['skipped']} of {h['notes']} notes skipped, "
+            f"  {run}: {h['skipped']} of {h['notes']} notes skipped, "
             f"{h['types_degraded']} with entity types degraded{reads}"
             + (f" {h['degradations']}" if h["degradations"] else "")
         )
@@ -2611,9 +2616,15 @@ def check_drafts(notes: list[Note], args: argparse.Namespace) -> dict[str, Any]:
         report["typed_skipped"] = _ingest(drafted, notes)
     report["untyped"] = untyped.extra["loom_namespace"]
     report["typed"] = drafted.extra["loom_namespace"]
+    # The notes each namespace holds a write of: a note whose read failed after it, too.
+    report["untyped_written"] = sorted(untyped.extra["loom_calls"])
+    report["typed_written"] = sorted(drafted.extra["loom_calls"])
     report["health"] = [
-        run_health({"arm": arm.name, "skipped": report[f"{side}_skipped"], **arm.extra})
-        for side, arm in (("untyped", untyped), ("typed", drafted))
+        run_health({**arm.extra, "arm": label, "skipped": report[f"{side}_skipped"]})
+        for side, arm, label in (
+            ("untyped", untyped, "first namespace (loom-extract)"),
+            ("typed", drafted, "second namespace (drafts accepted)"),
+        )
     ]
     report["scores"] = score_drafts(notes, report)
     return report
@@ -2629,11 +2640,12 @@ def score_drafts(notes: list[Note], report: dict[str, Any]) -> dict[str, Any]:
     """Per tune call: the labels its drafted types recover, the verbs it drafted and those
     that are a declared relation's stored form, and the drafts named like an identifier.
     Then the second namespace scored as a typed arm, each drafted type read as the label
-    the accepted call's draft recovered; and the tune call's latency p95. A note either
-    namespace skipped is left out of the labels, and counted (`excluded`)."""
-    skips = [*report["untyped_skipped"], *report["typed_skipped"]]
-    excluded = set(report["notes"]) & {line.split(": ", 1)[0] for line in skips}
-    labels = labels_of([n for n in notes if n.id in set(report["notes"]) - excluded])
+    the accepted call's draft recovered; and the tune call's latency p95. Each namespace
+    is scored against the labels of the notes it holds a write of; the notes the second
+    namespace holds none of are counted (`excluded`)."""
+    labels = labels_of([n for n in notes if n.id in set(report["untyped_written"])])
+    typed_labels = labels_of([n for n in notes if n.id in set(report["typed_written"])])
+    excluded = set(report["notes"]) - set(report["typed_written"])
     keys = {name_key(e) for e in report["untyped"]["entities"]}
     held = Counter(labels.types[k] for k in keys if k in labels.types)
 
@@ -2664,7 +2676,9 @@ def score_drafts(notes: list[Note], report: dict[str, Any]) -> dict[str, Any]:
     latencies = sorted(t["latency_s"] for t in report["tunes"])
     return {
         "calls": calls,
-        "typed": typed_metrics(typed_counts(labels, got, report["typed"].get("triples") or [])),
+        "typed": typed_metrics(
+            typed_counts(typed_labels, got, report["typed"].get("triples") or [])
+        ),
         "typed_entities": typed,
         "typed_share": _ratio(typed, len(entities)),
         "latency_p95_s": latencies[math.ceil(0.95 * len(latencies)) - 1] if latencies else None,
@@ -2689,8 +2703,9 @@ def render_drafts(report: dict[str, Any]) -> str:
         f"(share {_cell(scores['typed_share'])})"
         + ("  VOID" if not scores["typed_entities"] else "")
     )
-    lines.append(f"Notes left out, skipped by either namespace: {scores['excluded']}")
-    return "\n".join([*lines, "", "Run health:", *_health_lines(report["health"])[1:]])
+    lines.append(f"Notes the second namespace holds no write of, left out: {scores['excluded']}")
+    health = _health_lines(report["health"], repeats=False)[1:]
+    return "\n".join([*lines, "", "Run health, by namespace:", *health])
 
 
 # --------------------------------------------------------------------------- rescoring
