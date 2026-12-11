@@ -5890,6 +5890,8 @@ export interface KnowledgeSearchInput {
   search_mode?: "hybrid" | "semantic" | "lexical";
   order?: "relevance" | "recent";
   cursor?: string | null;
+  match?: "any" | "all";
+  contains?: string | null;
   lexical_weight?: number;
   narrow_spans?: boolean;
   collapse_sections?: boolean;

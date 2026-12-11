@@ -715,7 +715,7 @@ module ClickHouse
       CODE = "OP_NOT_ON_MCP"
     end
 
-    # `ORDER_RECENT_NEEDS_A_WORD`: HTTP 422. 422 — a `knowledge.search` asks for `order: "recent"` with a query that holds no word to match: add one, or read documents by date with `knowledge.list`.
+    # `ORDER_RECENT_NEEDS_A_WORD`: HTTP 422. 422 — a `knowledge.search` asks for `order: "recent"` with a query that holds no word to match and no `contains`: add one, or read documents by date with `knowledge.list`.
     class OrderRecentNeedsAWord < Error
       CODE = "ORDER_RECENT_NEEDS_A_WORD"
     end
@@ -1150,6 +1150,11 @@ module ClickHouse
       CODE = "TOKEN_NAME_TAKEN"
     end
 
+    # `TOO_MANY_TOKENS`: HTTP 422. 422 — a `knowledge.search` asks for `match: "all"` with more words in its query than one statement takes a term for: shorten the query, or send `contains` for an exact string.
+    class TooManyTokens < Error
+      CODE = "TOO_MANY_TOKENS"
+    end
+
     # `UNKNOWN_ARGUMENT`: Server code
     class UnknownArgument < Error
       CODE = "UNKNOWN_ARGUMENT"
@@ -1200,7 +1205,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (239 codes); a code not
+    # The Error subclass for each server code (240 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1432,6 +1437,7 @@ module ClickHouse
       "TENANCY_REFUSED" => TenancyRefused,
       "TIMELINE_REQUIRES_FILTER" => TimelineRequiresFilter,
       "TOKEN_NAME_TAKEN" => TokenNameTaken,
+      "TOO_MANY_TOKENS" => TooManyTokens,
       "UNKNOWN_ARGUMENT" => UnknownArgument,
       "UNKNOWN_BRANCH" => UnknownBranch,
       "UNKNOWN_FIELD" => UnknownField,
