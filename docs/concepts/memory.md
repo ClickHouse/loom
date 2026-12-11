@@ -159,7 +159,9 @@ instead: the [SQL views](../reference/sql-surface.md#sql_v1_memories), and an op
 a row whose text is no object (an import that keeps an object beside a string value). The
 column of a row stored with ClickHouse's date inference on holds such a string as a date
 or a time, so those two reads render it in ClickHouse's spelling (`2024-01-01`,
-`2025-03-02`); Loom stores a row with the inference off
+`2025-03-02`), and a row whose string that spelling changes holds no embedding row:
+`memory.search` and `context.pack` return it once `memory.set` stores its key again. Loom
+stores a row with the inference off
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 The full column list is in the [schema reference](../reference/schema.md). A searchable

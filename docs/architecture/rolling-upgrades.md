@@ -3794,8 +3794,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      serve alike a row with no such string. The SQL views `sql_v1_memories` and
      `sql_v1_memory_history` read the column under either build, as does a read of a row
      whose text is no object (an import keeps an object beside a string value): both
-     render such a string of a row N-1 wrote in ClickHouse's spelling. A rollback changes
-     no data: N-1 serves the rows N wrote as written and renders its own as before.
+     render such a string of a row N-1 wrote in ClickHouse's spelling. Such a row holds no
+     embedding row under either build, since the embeddings insert admits a row only when
+     the hash it stored is the hash of the object in its column: `memory.search` and
+     `context.pack` return it once a `memory.set` of its key on N stores it again. A
+     rollback changes no data: N-1 serves the rows N wrote as written and renders its own
+     as before.
      `tests/integration/test_structured_value_strings.py` checks N's reading, and the
      mixed-version gate does not check this rule
      ([the `loom.memory` row](../concepts/memory.md#the-loommemory-row)).
