@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from server.core.background import register_deferred_task
@@ -17,6 +19,7 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.core.cell_probe import Listener
+    from server.core.leases import Lease
 
 # What a process that skipped the boot step is serving without — the pending migration files
 # named at boot, carried by /v1/health.
@@ -468,28 +471,99 @@ async def _fenced_boot_migrations(
         # In particular, never turn an advisory/fail-open ledger probe into
         # permission to invoke a migration runner that could apply changes.
         return 0
+    from server.insights.app.provider_barrier import enroll_before_migrations
+
+    # Refused before it enrolls, a boot leaves no participant behind to block the drain
+    # its refusal asks for (a failed boot cannot certify its retirement). Enrolled
+    # before the lock: a reconfiguration activated after the locked check waits for
+    # this process, and a boot killed while holding the lock leaves a holder a takeover
+    # can prove stopped. The migrations then run under the migrate lease alone. A boot
+    # waits for the lock as long as for that lease: one web worker failing to start
+    # stops the whole server (uvicorn).
+    # ponytail: a change saved between the two checks still refuses after enrolling.
+    if await _provider_configuration_exists(ch):
+        await _admitted(ch, discard_failed=False)
+    await enroll_before_migrations(ch)
+    async with migrations_fence(ch, wait_s=settings.boot_migrate_lease_wait_s):
+        pass
+    return run_boot_migrations_if_enabled(migrate, enabled=True, pending=pending)
+
+
+MIGRATIONS_REFUSED = (
+    "A model change is pending: finish or discard it in Admin > Models on the build "
+    "that started it, then apply the schema migrations"
+)
+DISCARDABLE = (
+    "; a failed one that stopped before publication is discarded after the files with "
+    "`loom migrate --discard-failed-model-change`"
+)
+# The steps before publication renames a live table: a change failed in one of them
+# left the live tables as they were, so the files may change them and its copies go.
+_BEFORE_PUBLICATION = ("drain", "snapshot", "rebuild", "verify")
+
+
+@dataclass(frozen=True)
+class Fenced:
+    """The held lock, and the failed change the caller discards once its files ran."""
+
+    lock: Lease
+    discard: dict[str, Any] | None = None
+
+
+def _before_publication(row: dict[str, Any]) -> bool:
+    from server.insights.domain.provider_setup import failed_phase
+
+    try:
+        return row["state"] == "failed" and failed_phase(row) in _BEFORE_PUBLICATION
+    except ValueError:
+        return False
+
+
+async def _provider_configuration_exists(ch: Any) -> bool:
     exists = await ch.query_one(
         "SELECT count() AS n FROM system.tables "
         "WHERE database=currentDatabase() AND name='provider_configuration'"
     )
     if exists is None or type(exists.get("n")) is not int or exists["n"] not in (0, 1):
-        raise RuntimeError("Cannot establish provider configuration schema before boot DDL")
-    if exists["n"] == 0:
-        return run_boot_migrations_if_enabled(migrate, enabled=True, pending=pending)
-    from server.insights.app.provider_barrier import enroll_before_migrations
+        raise RuntimeError("Cannot establish provider configuration schema before migrations")
+    return bool(exists["n"] == 1)
+
+
+async def _admitted(ch: Any, *, discard_failed: bool) -> dict[str, Any] | None:
+    """Refuse while a model change is pending; with `discard_failed`, a change that
+    failed before publication is returned for the caller to discard instead."""
+    from server.core.ch import sequential_reads
     from server.insights.domain.provider_setup import pending_configuration
     from server.insights.store.provider_configuration import configurations
+
+    # In order: a replica that has not seen the pending row would let the DDL through.
+    with sequential_reads():
+        pending = pending_configuration(await configurations(ch=ch))
+    if pending is None:
+        return None
+    if discard_failed and _before_publication(pending):
+        return pending
+    raise RuntimeError(MIGRATIONS_REFUSED + (DISCARDABLE if _before_publication(pending) else ""))
+
+
+@asynccontextmanager
+async def migrations_fence(
+    ch: Any, *, wait_s: float, discard_failed: bool = False
+) -> AsyncIterator[Fenced | None]:
+    """Hold the provider configuration lock with no model change pending, so none can
+    start or advance until the block ends; refuse while one is pending, failed included.
+    A migration under a rebuild would change tables it is copying or has replaced, and a
+    retry would publish a copy without the rows the migration wrote. `discard_failed`
+    lets a change that failed before publication through, for the caller to discard
+    under the same lock once the files ran: nothing can retry it in between. Yields
+    None, holding nothing, on a database that predates provider configuration."""
+    if not await _provider_configuration_exists(ch):
+        yield None
+        return
     from server.insights.store.provider_lock import configuration_lock
 
-    # Enrolled, a reconfiguration activated after the check waits for this
-    # process; the migrations then run under the migrate lease alone. A boot
-    # waits for the lock as long as for that lease: one web worker failing to
-    # start stops the whole server (uvicorn).
-    await enroll_before_migrations(ch)
-    async with configuration_lock(wait_s=settings.boot_migrate_lease_wait_s):
-        if pending_configuration(await configurations(ch=ch)) is not None:
-            raise RuntimeError("Finish the provider rebuild before applying schema migrations")
-    return run_boot_migrations_if_enabled(migrate, enabled=True, pending=pending)
+    async with configuration_lock(wait_s=wait_s) as lock:
+        yield Fenced(lock, await _admitted(ch, discard_failed=discard_failed))
 
 
 # Boot tasks and loops nobody awaits. The loop holds only a weak reference to
