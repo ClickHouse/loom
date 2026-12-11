@@ -393,7 +393,8 @@ def test_a_plain_run_reports_a_lost_lock_not_a_ctrl_c(fence, monkeypatch, capsys
     # The real lease turns this cancellation into LeaseLost; the fake lock leaves it.
     with pytest.raises(asyncio.CancelledError):
         _ch.run_fenced_migrations(apply, wait_s=7)
-    assert handlers == []
+    # asyncio's runner may install its own handler; Ctrl-C is never turned off.
+    assert (signal.SIGINT, signal.SIG_IGN) not in handlers
     assert "lock was lost" in capsys.readouterr().err
 
 

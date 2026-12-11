@@ -980,6 +980,10 @@ def _check_server(args: argparse.Namespace) -> None:
         print(f"  ! {warning}", file=sys.stderr)
 
 
+def _unfenced(apply: Callable[[], int]) -> int:
+    return apply()
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -1091,9 +1095,7 @@ def main(
     # The apply path is serialised across containers by the KeeperMap lock; the file lock in
     # server/main.py stays the intra-container fast path.
     try:
-        if fence is None:
-            return _apply_under_lease(ch, files, to_apply)
-        return fence(lambda: _apply_under_lease(ch, files, to_apply))
+        return (fence or _unfenced)(lambda: _apply_under_lease(ch, files, to_apply))
     except KeeperRequired as e:
         print(f"  ✗ {e}", file=sys.stderr)
         return 1
