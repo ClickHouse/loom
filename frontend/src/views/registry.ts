@@ -1,11 +1,11 @@
-// The view chunks by name, so boot can start the download for the view the URL names
-// before any network answer arrives. React.lazy in App.tsx fetches a chunk when the view
-// first renders, which is after whoami and list_mine; without this a deep link pays that
-// chain and then the chunk. The same import() here resolves to the same module, so the lazy
-// boundary finds it loading or loaded.
+// The view chunks by name. React.lazy in App.tsx loads a view through its loader here the
+// first time the view renders, which is after whoami and list_mine; boot calls the same
+// loader for the view the URL names before any network answer arrives, so a deep link does
+// not pay that chain and then the chunk. One import() per view: each carries the list of
+// chunks its view loads, which the entry chunk would hold a second time for a second import().
 import type { View } from "../lib/state";
 
-export const VIEW_LOADERS: Record<View, () => Promise<unknown>> = {
+export const VIEW_LOADERS = {
   memories: () => import("./Recent"),
   recall: () => import("./RecallLab"),
   "copy-rules": () => import("./CopyRules"),
@@ -32,7 +32,7 @@ export const VIEW_LOADERS: Record<View, () => Promise<unknown>> = {
   "admin:users": () => import("./admin/Users"),
   "admin:settings": () => import("./admin/DeploymentSettings"),
   "admin:transfers": () => import("./admin/Transfers"),
-};
+} satisfies Record<View, () => Promise<unknown>>;
 
 /** Start loading a view's chunk; failures are the lazy boundary's to report. */
 export function preloadView(view: View | null | undefined): void {
