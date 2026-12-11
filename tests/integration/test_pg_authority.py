@@ -2410,6 +2410,9 @@ async def test_a_flush_an_erasure_holds_back_publishes_the_other_organizations_c
         return_exceptions=True,
     )
     assert isinstance(done[0], pg_lease.PublicationPending) and done[1] is None, done
+    # A flush answers its writers before it hands over the commits it left. Its end is
+    # awaited within the erased commit's lease, so an ended lease is the hand-over's.
+    await pg_batch.drain(timeout_s=held_back.deadline - time.monotonic())
     sent = ch_client.query(
         "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} AND memory_id = {id:UUID}",
         parameters={"o": other, "id": other_row["memory_id"]},
