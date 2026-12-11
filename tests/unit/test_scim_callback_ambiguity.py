@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth import aliases, jit, login, oauth, revocation, self_signup, sso_links, tenancy
-from server.core import grant_cache, leases
+from server.core import grant_cache, leases, org_admins
 from server.observability import audit
 from server.settings import settings
 from tests.unit.test_scim_people import people as people
@@ -139,6 +139,9 @@ def callback(people, monkeypatch):
     monkeypatch.setattr(revocation, "subjects_revoked", AsyncMock(return_value=False))
     monkeypatch.setattr(tenancy, "ensure_held", AsyncMock())
     monkeypatch.setattr(audit, "emit", AsyncMock())
+    # A cell reads its org admin rows from Postgres, and this org has none: a new account's
+    # name is free only when no live org admin row names it (`jit.free_name`).
+    monkeypatch.setattr(org_admins, "is_admin", AsyncMock(return_value=False))
     return people, accounts
 
 
@@ -195,6 +198,8 @@ async def test_absent_provisioned_callback_creates_its_jit_account(callback):
     assert observed is not None and not isinstance(observed, oauth._Denied)
     owner, org, namespaces, roles = observed
     assert org == ORG and roles == ["writer"] and namespaces == [owner]
+    # The name was given only after the org admin rows were read for it.
+    assert {c.args for c in org_admins.is_admin.await_args_list} == {(ORG, owner)}
     assert accounts.rows == [
         {
             "org": ORG,
