@@ -1,8 +1,8 @@
 """Operations a collection sets up source workers with: an administrator's profile list
 and approval, a member's list of approved profiles, link of their own worker account and
 link of that account to a team worker source, the unlink of a reader, a member's
-disconnect of their own account, and a writer's preview and registration of a worker
-source on that account."""
+disconnect of their own account, and a writer's listing of that account's resources and
+preview and registration of a worker source on it."""
 
 from server.knowledge.api.models_worker_setup import (
     WorkerAccountsInput,
@@ -21,6 +21,8 @@ from server.knowledge.api.models_worker_setup import (
     WorkerProfilesOutput,
     WorkerRegisterInput,
     WorkerRegisterOutput,
+    WorkerResourcesInput,
+    WorkerResourcesOutput,
     WorkerUnlinkInput,
     WorkerUnlinkOutput,
 )
@@ -32,6 +34,7 @@ from server.knowledge.app.mcp_worker_setup_link import handle_worker_link, handl
 from server.knowledge.app.mcp_worker_setup_preview import handle_worker_preview
 from server.knowledge.app.mcp_worker_setup_profiles import handle_worker_profiles
 from server.knowledge.app.mcp_worker_setup_register import handle_worker_register
+from server.knowledge.app.mcp_worker_setup_resources import handle_worker_resources
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
 knowledge_source_worker_profiles = Operation(
@@ -128,6 +131,23 @@ knowledge_source_worker_disconnect = Operation(
     maturity="experimental",
 )
 
+# A writer, as the registration the listing serves: it reads the caller's own account
+# through the worker and stores nothing. Not idempotent on purpose: an idempotent
+# operation above the viewer floor has its answer kept by the replay store when the
+# caller sends an idempotency key, and this answer, ids and titles of a private source,
+# is kept nowhere. A caller that lost an answer asks again.
+knowledge_source_worker_resources = Operation(
+    name="knowledge.source.worker_resources",
+    input_model=WorkerResourcesInput,
+    output_model=WorkerResourcesOutput,
+    handler=handle_worker_resources,
+    idempotent=False,
+    required_role=Role.WRITER,
+    audit=False,
+    maturity="experimental",
+    retains_no_payload=True,
+)
+
 # A writer, as `knowledge.source.add` needs for a source on the caller's own account:
 # the preview is the registration's first half and spends the worker's checks, so the
 # caller who cannot register gets nothing from it. Not idempotent, so no answer is
@@ -168,6 +188,7 @@ OPERATIONS = [
     knowledge_source_worker_link,
     knowledge_source_worker_unlink,
     knowledge_source_worker_disconnect,
+    knowledge_source_worker_resources,
     knowledge_source_worker_preview,
     knowledge_source_worker_register,
 ]

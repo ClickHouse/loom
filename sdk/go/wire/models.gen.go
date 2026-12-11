@@ -7861,6 +7861,12 @@ type KnowledgeSourceWorkerRegisterInput = WorkerRegisterInput
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = WorkerRegisterOutput
 
+// KnowledgeSourceWorkerResourcesInput is the request to knowledge.source.worker_resources.
+type KnowledgeSourceWorkerResourcesInput = WorkerResourcesInput
+
+// KnowledgeSourceWorkerResourcesOutput is the response from knowledge.source.worker_resources.
+type KnowledgeSourceWorkerResourcesOutput = WorkerResourcesOutput
+
 // KnowledgeSourceWorkerStoredInput is the request to knowledge.source.worker.stored.
 type KnowledgeSourceWorkerStoredInput struct {
 	Org         string    `json:"org"`
@@ -17444,6 +17450,35 @@ type WorkerRegisterOutput struct {
 	Name        Optional[string]   `json:"name,omitempty"`
 	Copies      Optional[string]   `json:"copies,omitempty"`
 	Retiring    Optional[int64]    `json:"retiring,omitempty"`
+}
+
+// WorkerResourceChoice is a model used by Loom operations.
+type WorkerResourceChoice struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// WorkerResourcesInput is a model used by Loom operations.
+type WorkerResourcesInput struct {
+	Org           string           `json:"org"`
+	Namespace     string           `json:"namespace"`
+	WorkerID      string           `json:"worker_id"`
+	ProfileDigest string           `json:"profile_digest"`
+	ConnectionID  string           `json:"connection_id"`
+	Query         *string          `json:"query,omitempty"`
+	Cursor        Optional[string] `json:"cursor,omitempty"`
+}
+
+// WorkerResourcesOutput is a model used by Loom operations.
+type WorkerResourcesOutput struct {
+	IgnoredArgs *[]string               `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string      `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                   `json:"mirrored,omitempty"`
+	Degraded    *[]string               `json:"degraded,omitempty"`
+	Status      string                  `json:"status"`
+	Items       *[]WorkerResourceChoice `json:"items,omitempty"`
+	NextCursor  Optional[string]        `json:"next_cursor,omitempty"`
+	Complete    *bool                   `json:"complete,omitempty"`
 }
 
 // WorkerUnlinkInput is a model used by Loom operations.

@@ -258,6 +258,7 @@ OpName = Literal[
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
+    "knowledge.source.worker_resources",
     "knowledge.source.worker_unlink",
     "knowledge.suites.add_draft",
     "knowledge.suites.dismiss_drafts",
@@ -732,6 +733,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
+    "knowledge.source.worker_resources",
     "knowledge.source.worker_unlink",
     "knowledge.suites.add_draft",
     "knowledge.suites.dismiss_drafts",
@@ -3576,6 +3578,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         1000,
         True,
+        False,
+    ),
+    "knowledge.source.worker_resources": OpSpec(
+        "knowledge.source.worker_resources",
+        "KnowledgeSourceWorkerResourcesInput",
+        "KnowledgeSourceWorkerResourcesBody",
+        "KnowledgeSourceWorkerResourcesOutput",
+        False,
+        "writer",
+        "experimental",
+        8000,
+        False,
         False,
     ),
     "knowledge.source.worker_unlink": OpSpec(
@@ -16569,6 +16583,44 @@ class KnowledgeSourceWorkerRegisterOutput(TypedDict, total=False):
     name: NotRequired[Optional[str]]
     copies: NotRequired[Optional[str]]
     retiring: NotRequired[Optional[int]]
+
+
+class KnowledgeSourceWorkerResourcesInput(TypedDict, total=False):
+    "List or search the resources of the caller's own worker account; nothing is stored."
+
+    org: Required[str]
+    namespace: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    query: NotRequired[str]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerResourcesBody(TypedDict, total=False):
+    "List or search the resources of the caller's own worker account; nothing is stored."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    query: NotRequired[str]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerResourcesOutput(TypedDict, total=False):
+    status: Required[
+        Literal["ok", "denied", "reconnect", "unsupported", "overloaded", "timeout", "unavailable"]
+    ]
+    items: NotRequired[list["WorkerResourceChoice"]]
+    next_cursor: NotRequired[Optional[str]]
+    complete: NotRequired[bool]
+
+
+class WorkerResourceChoice(TypedDict, total=False):
+    id: Required[str]
+    title: Required[str]
 
 
 class KnowledgeSourceWorkerUnlinkInput(TypedDict, total=False):

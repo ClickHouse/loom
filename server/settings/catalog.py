@@ -7308,6 +7308,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.worker_preview": 60000,
     "knowledge.source.worker_profiles": 400,
     "knowledge.source.worker_register": 1000,
+    # One worker call under the live read's deadline.
+    "knowledge.source.worker_resources": 8000,
     "knowledge.source.worker_unlink": 400,
     "knowledge.source.parse_links": 50,
     "knowledge.source.remove": 400,

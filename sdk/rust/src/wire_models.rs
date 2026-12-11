@@ -853,6 +853,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.source.worker_resources",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.source.worker_preview",
         false,
         false,
@@ -37207,6 +37214,122 @@ impl WorkerRegisterInput {
     ) -> Result<crate::CallResult<WorkerRegisterOutput>, crate::CallFailure> {
         client
             .call("knowledge.source.worker_register", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerResourcesOutputStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "reconnect")]
+    Reconnect,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "overloaded")]
+    Overloaded,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerResourceChoice {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerResourcesOutput {
+    pub status: WorkerResourcesOutputStatus,
+    #[serde(default = "default_worker_resources_output_items")]
+    pub items: Vec<WorkerResourceChoice>,
+    #[serde(default = "default_worker_resources_output_next_cursor")]
+    pub next_cursor: Option<String>,
+    #[serde(default = "default_worker_resources_output_complete")]
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerResourcesInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub worker_id: String,
+    pub profile_digest: String,
+    pub connection_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub query: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+impl WorkerResourcesInput {
+    pub fn new(
+        worker_id: impl Into<String>,
+        profile_digest: impl Into<String>,
+        connection_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            worker_id: worker_id.into(),
+            profile_digest: profile_digest.into(),
+            connection_id: connection_id.into(),
+            query: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn query(mut self, query: impl Into<String>) -> Self {
+        self.query = Some(query.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<WorkerResourcesOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker_resources", &self, options)
             .await
     }
 }
@@ -83147,6 +83270,15 @@ fn default_worker_register_output_copies() -> Option<String> {
 }
 fn default_worker_register_output_retiring() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_resources_output_items() -> Vec<WorkerResourceChoice> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_worker_resources_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_resources_output_complete() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_suites_get_output_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")

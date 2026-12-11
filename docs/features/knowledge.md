@@ -608,6 +608,38 @@ creates a new connection
 
 A probe's error names the HTTP status (`http_403`), never the store's response text.
 
+### Listing a worker account's resources
+
+Before a worker source is registered, its owner can see what their own account on an
+approved profile holds, or search it, and pick the ids the source will read. The listing
+imports nothing: Loom asks the source worker for one page of ids and titles and keeps
+none of it.
+
+```bash
+loom knowledge source worker-resources --namespace handbook \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account>
+loom knowledge source worker-resources --namespace handbook \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --query "tide tables"
+```
+
+Each line is a resource: its id, a tab and its title.
+
+```text
+doc:4f2a	Tide tables
+doc:91c0	Lamp room rota
+```
+
+Standard error says `more: --cursor <cursor>` when another page follows; give that
+cursor with the same `--query` to read it. "This list may not be everything." means the
+server offers no further page and may have left rows out. An id is what
+`worker-preview --resource <id>` takes. The worker, profile and account ids come from
+`loom knowledge source worker-accounts`. A server that does not list its resources
+answers `unsupported` without a query, and a profile with no search tool answers it with
+one. A caller in a declared session sends the same fields to
+`knowledge.source.worker_resources`; who may call it and what it keeps are in
+[listing and search](../architecture/mcp-source-worker-boundary.md#listing-and-search).
+
 ### Changing a source worker's selection
 
 The owner of a source worker's registration changes which resources it holds and keeps

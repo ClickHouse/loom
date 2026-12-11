@@ -1647,6 +1647,29 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `copies` | `str \| None` | With `replaces`, what the change does to the stored copies: `retiring` (the next turn removes `retiring` of them), `kept` or `none` (nothing is stored). |
 | `retiring` | `int \| None` | With `replaces`: stored copies the new selection does not hold. |
 
+## `knowledge.source.worker_resources`
+
+List or search the resources of the caller's own worker account; nothing is stored.
+
+`POST /v1/knowledge.source.worker_resources` · MCP `loom_knowledge_source_worker_resources` · role `writer` · write · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the account is linked in. |
+| `worker_id` | `UUID` | required | Worker of the approved profile. |
+| `profile_digest` | `str` | required | Digest of the approved profile. |
+| `connection_id` | `UUID` | required | Opaque ID of the caller's own worker account, as the accounts list names it. |
+| `query` | `str` | `''` | What to search the account for, at most 1000 characters with no control character; empty, the default, lists the account's resources instead. |
+| `cursor` | `str \| None` | `None` | The previous answer's `next_cursor`, sent with the same query; omit for the first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'reconnect', 'unsupported', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the page; `denied`: the caller cannot register a source here, or the connection is not the caller's own active account on that profile; `reconnect`: the account must be connected again; `unsupported`: the server does not list… |
+| `items` | `list[WorkerResourceChoice]` | The page's resources; empty unless `status` is `ok`. |
+| `next_cursor` | `str \| None` | Send it as `cursor` for the next page; none on the last page the server offers. |
+| `complete` | `bool` | Whether this page is the last the server offers and holds every row of it. |
+
 ## `knowledge.source.worker_unlink`
 
 Unlink a reader's worker account from a worker source.

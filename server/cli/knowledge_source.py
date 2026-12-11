@@ -8,8 +8,10 @@ takes no credential. `remove` retires a source of any kind and sends nothing unl
 name is typed again. A pause, a resume, a refresh and a removal of a worker source say
 what becomes of its stored copies (`_copies_sentence`). The `worker-*` commands call the
 source worker setup ops: a selection is given as `--resource` flags or a JSON file, and
-`worker-preview --save` writes the answer `worker-register --preview-file` reads. `live`
-reads one resource of a worker source and stores nothing. Those ops answer only a call
+`worker-preview --save` writes the answer `worker-register --preview-file` reads.
+`worker-resources` prints one page of the ids and titles of the caller's own worker
+account, which `--resource` takes. `live` reads one resource of a worker source and
+stores nothing. Those ops answer only a call
 that declares session protection (`server.cli._client.declares`). `search` names up to
 three connected sources in one `knowledge.search` and prints each source's hits and
 outcome, never the stored passages."""
@@ -20,6 +22,7 @@ import argparse
 import json
 import shlex
 import sys
+import unicodedata
 from collections.abc import Callable
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -151,6 +154,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     )
     p_remove.set_defaults(func=_cmd_remove)
     _register_worker_setup(ssub)
+    _register_worker_resources(ssub)
     _register_worker_links(ssub)
     _register_live(ssub)
     _register_search(ssub)
@@ -272,6 +276,25 @@ def _register_worker_setup(ssub: Any) -> None:
         help="The file worker-preview --save wrote; - reads the answer from stdin",
     )
     p_register.set_defaults(func=_cmd_worker_register)
+
+
+def _register_worker_resources(ssub: Any) -> None:
+    p_resources = _worker_parser(
+        ssub,
+        "worker-resources",
+        "List or search the resources of your own worker account; nothing is imported",
+    )
+    _common(p_resources, _COLLECTION)
+    _profile(p_resources)
+    p_resources.add_argument("--connection-id", required=True, help="Your worker account's ID")
+    p_resources.add_argument(
+        "--query", default=None, help="Search the account for this text; default: list it"
+    )
+    p_resources.add_argument(
+        "--cursor", default=None, help="The previous page's cursor, with the same --query"
+    )
+    p_resources.add_argument("--json", action="store_true", help="Print the answer as JSON")
+    p_resources.set_defaults(func=_cmd_worker_resources)
 
 
 def _register_worker_links(ssub: Any) -> None:
@@ -799,6 +822,38 @@ def _cmd_worker_enroll(args: argparse.Namespace) -> int:
         "connection_generation": args.connection_generation,
     }
     return _call(args, "knowledge.source.worker_enroll", body, has_status=True)
+
+
+def _show_resources(out: dict[str, Any]) -> None:
+    """One page of an account's resources in words: on standard output a line a resource,
+    its id, a tab and its title, each control character of the title a space, so a title
+    cannot break the line or move the cursor; then, on standard error, how to read on."""
+    if out.get("status") != "ok":
+        return
+    items = [item for item in out.get("items") or [] if isinstance(item, dict)]
+    for item in items:
+        title = "".join(
+            " " if unicodedata.category(char) == "Cc" else char for char in str(item.get("title"))
+        )
+        print(f"{item.get('id')}\t{title}")
+    if not items:
+        print("No resource matches.", file=sys.stderr)
+    if out.get("next_cursor"):
+        print(f"more: --cursor {shlex.quote(str(out['next_cursor']))}", file=sys.stderr)
+    elif not out.get("complete"):
+        print("This list may not be everything.", file=sys.stderr)
+
+
+def _cmd_worker_resources(args: argparse.Namespace) -> int:
+    body = {
+        "worker_id": args.worker_id,
+        "profile_digest": args.profile_digest,
+        "connection_id": args.connection_id,
+        **({} if args.query is None else {"query": args.query}),
+        **({} if args.cursor is None else {"cursor": args.cursor}),
+    }
+    show = None if args.json else _show_resources
+    return _call(args, "knowledge.source.worker_resources", body, has_status=True, show=show)
 
 
 def _cmd_worker_link(args: argparse.Namespace) -> int:

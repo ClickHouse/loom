@@ -104,9 +104,12 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # which the write-shaped knowledge.add bucket (burst 10) would refuse, and a read burst
 # would then refuse the namespace's next write. knowledge.inspect and
 # knowledge.schema_checks.list stay in knowledge.add: each reads the whole namespace, so
-# the tight bucket bounds it. Every op named here is `read_only` except five that change
-# nothing and read above the viewer floor: the three knowledge.suites reads (admin) and
-# knowledge.corrections.get and knowledge.corrections.list (writer).
+# the tight bucket bounds it. Every op named here is `read_only` except six that change
+# nothing and read above the viewer floor: the three knowledge.suites reads (admin),
+# knowledge.corrections.get and knowledge.corrections.list (writer), and
+# knowledge.source.worker_resources, which reads at the writer floor and is not
+# idempotent so that no answer of it is cached; a person pages and searches an account
+# several times in a row, and the worker channel's four slots bound each call.
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
         "knowledge.corrections.get",
@@ -125,6 +128,7 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
         "knowledge.source.live",
         "knowledge.source.parse_links",
         "knowledge.source.worker_accounts",
+        "knowledge.source.worker_resources",
         "knowledge.suites.get",
         "knowledge.suites.list",
         "knowledge.suites.results",
