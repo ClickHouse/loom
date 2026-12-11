@@ -2403,8 +2403,8 @@ async def test_a_flush_an_erasure_holds_back_publishes_the_other_organizations_c
     erased_row, other_row = _copy(head, org, ns), _copy(head, other, ns)
     held_back, landing = await _commit(erased_row), await _commit(other_row)
     delivery = (
-        "SELECT lease_until, lease_until <= now() AS ended, held, settled "
-        "FROM loom.memory_deliveries WHERE (org, namespace, seq) = ($1, $2, $3)"
+        "SELECT lease_until, lease_until <= now() AS ended, held FROM loom.memory_deliveries "
+        "WHERE (org, namespace, seq) = ($1, $2, $3)"
     )
     committed = await holding.watcher.fetchrow(delivery, *held_back.seqs[0])
     await refusals.lock_postgres(pg_conn, [], erasure=("user_id", org, "u"))
@@ -2424,9 +2424,11 @@ async def test_a_flush_an_erasure_holds_back_publishes_the_other_organizations_c
     ).result_rows[0][0]
     assert sent == 1
     handed = await holding.watcher.fetchrow(delivery, *held_back.seqs[0])
+    # A delivery that published every target is deleted.
+    assert handed is not None, "the erased commit was published"
     # The hand-over moves the lease's end earlier; a lease that ran out keeps its own.
     assert handed["lease_until"] < committed["lease_until"], "the lease was not handed over"
-    assert (handed["ended"], handed["held"], handed["settled"]) == (True, False, False)
+    assert (handed["ended"], handed["held"]) == (True, False)
 
 
 @pytest.mark.parametrize("scope", ["namespace", "user"])
