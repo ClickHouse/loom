@@ -47,7 +47,7 @@ def _code_repo() -> CodeIndexReads:
 async def _code_namespace_authorized(org: str, code_namespace: str) -> tuple[str, str, str]:
     """(org, namespace, refusal): the ledger namespace churn is read from —
     the caller's or the deployment's — as the current principal (the
-    transport authorized the tracker namespace, not this one)."""
+    transport authorized the tracker namespace, not this one), once it is published."""
     from server.code.domain.index.repos import RegistryUnread, default_code_namespace
     from server.core.errors import ValidationError, caller_text
 
@@ -79,7 +79,20 @@ async def _code_namespace_authorized(org: str, code_namespace: str) -> tuple[str
     except Exception as e:  # noqa: BLE001 — closed
         degradations.partial("identity", "churn_gate_unchecked", e)
         return code_org, ns, f"authorization failed: {type(e).__name__}"
-    return code_org, ns, ""
+    return code_org, ns, await _unpublished_refusal(code_org, ns)
+
+
+async def _unpublished_refusal(code_org: str, ns: str) -> str:
+    """Why the legs read nothing of `ns`: it holds rows a build from a base has copied
+    and not published (`require_published`), or that could not be told; '' when published."""
+    from server.code.app.common import require_published
+    from server.core.errors import caller_text
+
+    try:
+        await require_published(code_org, [ns])
+    except Exception as e:  # noqa: BLE001 — closed: rows not known to be published are not read
+        return caller_text(e)
+    return ""
 
 
 async def churn_leg(org: str, code_namespace: str, test_name: str, *, days: int) -> dict[str, Any]:

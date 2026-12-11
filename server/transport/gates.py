@@ -478,14 +478,17 @@ async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
     the branch's readers: no code read serves them until the build publishes (`seeding`).
     The refusal is the one gate both transports pass before the handler, so every read
     op is covered and a new read op is covered by default, for the namespaces the input
-    names (`namespace`, `namespaces`). A namespace a handler reads that the input does not
+    names (`namespace`, `namespaces`). A read that does not pass this gate calls
+    `common.require_published` itself: a namespace a handler reads that the input does not
     name (a configured release branch, a trunk, a `base_namespace`) is checked where the
-    handler reaches it: `search_fanout.authorize` refuses it and
-    `search_fanout.readable_subset` leaves it out. Raises BackendUnavailableError, which
-    names the retry."""
+    handler reaches it (`search_fanout.authorize` refuses it, `search_fanout.readable_subset`
+    leaves it out), and so is each caller in process outside `server/code/` and
+    `server/transport/` (memory.ask's grounding, the decision extractor, the tracker's
+    duplicate check and test signal); `tests/unit/test_code_read_guard.py` lists them.
+    Raises BackendUnavailableError, which names the retry."""
     if not op.name.startswith("code.") or op.name in SEED_VISIBLE_OPS or not op.read_only:
         return
-    from server.code.app.common import resolve_code_identity, seeding_among, seeding_refusal
+    from server.code.app.common import require_published, resolve_code_identity
     from server.core.errors import LoomServerError
 
     listed = list(getattr(input_obj, "namespaces", None) or [])
@@ -499,8 +502,8 @@ async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
         )
     except LoomServerError:
         return  # the handler refuses a call that names no usable namespace
-    if (held := await seeding_among(pairs)) is not None:
-        raise seeding_refusal(held[1])
+    if pairs:
+        await require_published(pairs[0][0], [ns for _, ns in pairs])
 
 
 async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str] | None:

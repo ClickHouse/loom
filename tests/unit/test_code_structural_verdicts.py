@@ -559,8 +559,12 @@ async def test_grounding_hop_tags_code_search_and_code_symbol_as_memory_ask(
         seen.append(("search", inp.consumer))
         return SimpleNamespace(abstain=True, results=[])
 
+    async def published(pairs: Any) -> None:
+        return None
+
     monkeypatch.setattr(hy, "handle_code_symbol", fake_symbol)
     monkeypatch.setattr(hs, "handle_code_search", fake_search)
+    monkeypatch.setattr("server.code.app.common.seeding_among", published)
     inp = SimpleNamespace(code_namespace="code-x", code_org="o", org="o")
     st = SimpleNamespace(
         memory_ask_code_namespace="",
