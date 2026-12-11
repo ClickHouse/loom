@@ -364,7 +364,7 @@ async def _set_record_from_messages(
                     "record_schema_fields": sorted(str(k) for k in (record_schema or {}).keys())
                 },
             )
-    _account_build(input.namespace, llm.tokens_in, llm.tokens_out, len(written), len(msgs))
+    _account_build(llm.tokens_in, llm.tokens_out, len(written), len(msgs))
     return MemorySetFromMessagesOutput(
         written=[r.model_copy() for r in written],
         refused=[*forgotten, *refused_facts(results)],
@@ -719,13 +719,7 @@ async def _set_from_messages(
     _ing_clock.mark("ontology")
     _ing_clock.finish()
 
-    _account_build(
-        input.namespace,
-        state.tokens_in,
-        state.tokens_out,
-        len(state.written),
-        len(msgs),
-    )
+    _account_build(state.tokens_in, state.tokens_out, len(state.written), len(msgs))
     return MemorySetFromMessagesOutput(
         written=[_BulkSetResult.model_validate(w) for w in state.written],
         refused=[_RefusedFact.model_validate(r) for r in state.refused],
@@ -838,15 +832,12 @@ def _extract_cache_fields(state: Any) -> dict[str, Any]:
     }
 
 
-def _account_build(
-    namespace: str, tokens_in: int, tokens_out: int, written: int, messages: int
-) -> None:
+def _account_build(tokens_in: int, tokens_out: int, written: int, messages: int) -> None:
     """Build-side cost accounting; telemetry never fails a write."""
     try:
         from server.observability.metrics import record_extraction_build
 
         record_extraction_build(
-            namespace=namespace,
             tokens_in=int(tokens_in or 0),
             tokens_out=int(tokens_out or 0),
             written=int(written),

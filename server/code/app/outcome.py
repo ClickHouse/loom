@@ -41,7 +41,7 @@ async def handle_code_outcome(input: CodeOutcomeInput) -> CodeOutcomeOutput:
     if not is_shunt:
         # The table row is the durable counter; the OTel counter puts the
         # same series next to latency, a negative outcome split by its reason.
-        record_code_outcome(action=input.action, reason=input.outcome_reason, namespace=ns)
+        record_code_outcome(action=input.action, reason=input.outcome_reason)
     if is_shunt:
         # The plugin batches decisions: one target per decision. The table
         # row is the durable counter; the OTel counters mirror it, a pass
@@ -50,7 +50,6 @@ async def handle_code_outcome(input: CodeOutcomeInput) -> CodeOutcomeOutput:
             decision="hit" if input.action == "shunt_hit" else "pass",
             count=max(1, len(input.targets)),
             tokens_saved=input.tokens_saved,
-            namespace=ns,
             reason=input.pass_reason,
         )
     if not settings.code_trace_log_enabled:

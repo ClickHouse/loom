@@ -20,6 +20,7 @@ SOURCES_SCOPE_PARAMS = {"col_prefix": "col-", "col_readable": ["col-board"]}
 
 
 async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from bench.code_grep_replay import RECOUNT_SQL
     from server.identity.app.traffic_class_registry import REGISTRY_CLASS_SQL
     from server.identity.store import namespace_census as nc
     from server.insights.store.admin import budget_violations_sql
@@ -32,7 +33,6 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.sweeps import entity_vectors_live_sql
     from server.memory.workers.orphan_vector_reconcile import orphan_identities_sql
     from server.memory.workers.usage_fold import ACTED_STATEMENT, IDENTITY_STATEMENT
-    from server.observability import grep_replay_probe as gp
 
     scoped = c["scoped"]
     # a bound on no column, on one key, and past (or up to the end of) one agent
@@ -76,8 +76,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         orphan_identities_sql(),
         ACTED_STATEMENT,
         IDENTITY_STATEMENT,
-        gp.LEDGER_SQL,
-        gp.RECOUNT_SQL,
+        RECOUNT_SQL,
     ):
         await ch.query_all(sql, {})
 
