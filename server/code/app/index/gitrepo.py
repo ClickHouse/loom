@@ -1209,6 +1209,24 @@ async def commit_time(git_dir: str, sha: str) -> int:
     return int((await _git(git_dir, "log", "-1", "--format=%ct", _rev(sha))).strip())
 
 
+async def last_commit_time(git_dir: str, sha: str, path: str) -> int | None:
+    """Committer time, as unix seconds, of the newest commit reachable from `sha` that
+    changed `path`, named literally; None when none did."""
+    out = await _git(
+        git_dir,
+        "--literal-pathspecs",
+        "log",
+        "-1",
+        "--format=%ct",
+        "--end-of-options",
+        _rev(sha),
+        "--",
+        path,
+    )
+    text = out.strip()
+    return int(text) if text.isdigit() else None
+
+
 async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[str, int]]:
     """(sha, committer unix seconds) of `sha` and its first-parent ancestors, newest
     first, at most `limit`."""

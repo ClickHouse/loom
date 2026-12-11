@@ -826,7 +826,7 @@ With `dry_run` false and nothing to ask the call answers `state: "nothing_to_ask
 
 A filed request leaves one row of the audit log, `curator.opinions_request`, with the caller as actor and a subject of the request's id, `asked`, `passed_over`, `estimate_calls`, `estimate_usd` and `priced`: counts, and no id of a proposal. A plan leaves none.
 
-On the dashboard, the Proposals tab's selection bar offers "Get opinions…" ([dashboard](../features/dashboard.md#the-review-queue)).
+On the dashboard, the Proposals tab's selection bar offers "Get opinions…", a proposal's review offers "Get an opinion", and the tab shows the state of the namespace's newest request ([dashboard](../features/dashboard.md#the-review-queue)). From a terminal, `loom curator opinions` names the proposals by key and files the request with `--apply` ([what a namespace needs from a person](../guides/without-the-dashboard.md#what-a-namespace-needs-from-a-person)).
 
 ### Bounds of the pass
 

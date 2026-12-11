@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 
 from server.core.ch import sequential_reads_var
+from server.core.past_time import record_bound_ns
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import search, vector_index_read
@@ -372,6 +373,9 @@ _FILTERS: dict[str, Any] = {
     "formats": ["sql"],
     "block_types": ["paragraph"],
     "shared_only": True,
+    "every_token": ["policy"],
+    "contains": "policy excerpt",
+    "record_ns": record_bound_ns(datetime(2020, 1, 1, tzinfo=UTC)),
 }
 
 

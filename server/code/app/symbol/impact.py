@@ -25,7 +25,7 @@ from server.code.app.index.pr_overlay import parse_symbols, reads_post_image
 from server.code.app.index.symbol_forms import resolved_by_of
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.coverage import (
-    _coverage_and_marks,
+    _coverage_marks_and_stale,
     _declined_safe,
     _env_fields,
     _graph_paths,
@@ -652,7 +652,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         (
             (impacted, capped),
             (unresolved_n, ambiguous_n),
-            (scip_paths, marked),
+            (scip_paths, marked, stale),
             unindexed,
             dispatch_missing,
             (linked_rows, links),
@@ -668,7 +668,9 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
                 overlay=overlay,
             ),
             _declined_safe(repo, org, ns, seeds),
-            _coverage_and_marks(repo, org, ns, known_paths, symbol_rows if diff_shaped else seeds),
+            _coverage_marks_and_stale(
+                repo, org, ns, known_paths, symbol_rows if diff_shaped else seeds
+            ),
             _unindexed_paths(repo, org, ns, bare_paths),
             _dispatch_missing(repo, org, ns, seeds, dispatch_rows, attempted=True)
             if not diff_shaped
@@ -707,7 +709,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         scip_paths=scip_paths,
         unindexed_paths=unindexed,
         dispatch_missing=dispatch_missing,
-        scip_stale=bool(marked),
+        scip_stale=bool(marked or stale),
         truncated=truncated,
     )
     if unplaced:

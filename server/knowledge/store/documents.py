@@ -481,6 +481,54 @@ async def page_documents(
     ]
 
 
+class StoredCopy(NamedTuple):
+    """What a comparison reads of one live document under an address prefix: its
+    address, who wrote it, and the revision, link and commit its `metadata` names
+    (`source_revision`, `source_link`, `repo_commit`; '' for none)."""
+
+    source_uri: str
+    actor: str
+    revision: str
+    link: str
+    commit: str
+
+
+async def copies_under(
+    org: str,
+    namespace: str,
+    prefix: str,
+    after: str,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[StoredCopy]:
+    """One page of the live documents of `namespace` whose address starts with
+    `prefix`, whoever wrote them, in address order past `after`, at most `limit`: one
+    range of the sort key, and no document text is read."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, actor, "
+        "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        "source_link AS link, "
+        "JSONExtractString(metadata, 'repo_commit') AS commit "
+        "FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String} "
+        "AND superseded_at IS NULL "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={"org": org, "ns": namespace, "prefix": prefix, "after": after, "limit": limit},
+    )
+    return [
+        StoredCopy(
+            source_uri=str(r["source_uri"]),
+            actor=str(r.get("actor") or ""),
+            revision=str(r.get("source_revision") or ""),
+            link=str(r.get("link") or ""),
+            commit=str(r.get("commit") or ""),
+        )
+        for r in rows
+    ]
+
+
 class RevisionHead(NamedTuple):
     """A live document's identifiers: its revision, its row version and the UTF-8 bytes
     of its stored text."""

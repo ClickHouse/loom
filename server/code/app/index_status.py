@@ -34,6 +34,7 @@ from server.code.api.models_status import (
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
+from server.code.domain.index import repo_documents
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import IndexState, shown_detail
 from server.code.store.index import CodeRepo
@@ -130,10 +131,13 @@ _SNAPSHOT_EXCLUDE = frozenset(
     {"ops", "request_fields", "op_maturity", "op_reach", "op_toolsets", "files", "lang", "workers"}
 )
 _SNAPSHOT_STATE_VALUE_MAX = 1024
-# The state keys a listing row reads (`indexed_at` from git_head, the bootstrap stage); the
-# rest of the map is code.index_status's, which never reads a published row. Slim rows that
-# kept the whole map were still ~10 KiB each.
-_SNAPSHOT_STATE_KEYS = frozenset({"git_head", "bootstrap_stage", "clone_head"})
+# The state keys a listing row reads (`indexed_at` from git_head, the bootstrap stage, the
+# repository's file documents option and what its last pass left); the rest of the map is
+# code.index_status's, which never reads a published row. Slim rows that kept the whole
+# map were still ~10 KiB each.
+_SNAPSHOT_STATE_KEYS = frozenset(
+    {"git_head", "bootstrap_stage", "clone_head", repo_documents.STATE_KEY, repo_documents.HEAD_KEY}
+)
 
 
 def slim_status_snapshot_json(st: CodeIndexStatusOutput) -> str:

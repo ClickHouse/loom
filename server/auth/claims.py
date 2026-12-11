@@ -30,7 +30,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from server.core import shielded
-from server.core.ch_errors import error_code, is_connection_failure, is_passing_state
+from server.core.ch_errors import error_code, error_line, is_connection_failure, is_passing_state
 from server.core.errors import BackendTimeoutError
 from server.workers import pass_context
 
@@ -254,7 +254,8 @@ async def sweep() -> None:
 async def sweep_keys(ch: Any, *, stop_at: float) -> Swept:
     """Delete expired keys in rounds of up to `_KEYS_PER_ROUND`, `_KEYS_PER_STATEMENT` to a
     strict statement, until a round comes back short or has no batch that landed, the
-    pass has sent `_READS_PER_PASS` reads, or `stop_at` (monotonic) passes."""
+    pass has sent `_READS_PER_PASS` reads, or `stop_at` (monotonic) passes. A transient
+    failure with no time or reads left to send it again ends a pass that deleted keys."""
     from server.core.ch import statement_timeout
     from server.settings import settings
 
@@ -279,8 +280,7 @@ async def sweep_keys(ch: Any, *, stop_at: float) -> Swept:
             if done.reads < _READS_PER_PASS and _may_retry(e, stop_at):
                 await _wait()
                 continue
-            if done.batches_deleted and _transient(e):
-                done.stopped_short = 1  # no time or reads left to send it again: what landed stands
+            if _ends_short(done, e):
                 return done
             raise
         keys = [str(r["claim_key"]) for r in rows]
@@ -290,7 +290,13 @@ async def sweep_keys(ch: Any, *, stop_at: float) -> Swept:
             if not _going(stop_at):
                 done.stopped_short = 1
                 return done
-            if await _delete_expired(ch, keys[i : i + _KEYS_PER_STATEMENT], stop_at):
+            try:
+                landed = await _delete_expired(ch, keys[i : i + _KEYS_PER_STATEMENT], stop_at)
+            except Exception as e:  # re-raised unless it ends the pass short
+                if _ends_short(done, e):
+                    return done
+                raise
+            if landed:
                 done.batches_deleted += 1
             else:
                 done.batches_voided += 1
@@ -340,6 +346,18 @@ def _transient(e: BaseException) -> bool:
 def _may_retry(e: BaseException, stop_at: float) -> bool:
     """A transient failure with time for a wait before the stop."""
     return _transient(e) and _clock() + _RETRY_WAIT_S < stop_at
+
+
+def _ends_short(done: Swept, e: BaseException) -> bool:
+    """Called once a failure can no longer be sent again: ends the pass short, with the
+    failure logged, when the failure is transient and an earlier batch of the pass landed.
+    What landed stands, and the next pass reads what is left."""
+    if not (done.batches_deleted and _transient(e)):
+        return False
+    done.stopped_short = 1
+    # The pass is recorded as a success, so this line is where an outage shows.
+    log.warning("oauth claims: sweep pass ended short on %s", error_line(e))
+    return True
 
 
 async def _wait() -> None:
