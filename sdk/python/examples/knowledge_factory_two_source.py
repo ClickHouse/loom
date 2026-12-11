@@ -197,6 +197,15 @@ async def create(run: Any, name: str) -> str:
     return str(namespace)
 
 
+async def granted(run: Any, role: str, op: str, /, **fields: Any) -> Any:
+    """A call that a grant this run just wrote admits, sent again within the visibility
+    wait while Loom refuses it for the caller's role: a grant written through one
+    server process reaches the others at their next watermark poll. A refusal wrote
+    nothing, so no write that may have happened is sent twice."""
+    answer = await run.shown(lambda: run.send(role, op, **fields), lambda got: not got.denied)
+    return run.accepted(answer, f"{op} as {role}")
+
+
 async def setup(run: Any) -> None:
     """Register both namespaces with the run's marker, then build the three sources:
     for each collection of the case the reviewer creates a collection, loads its
@@ -206,17 +215,20 @@ async def setup(run: Any) -> None:
     await run.register_namespaces()
     reader = run.subjects[READER]
     sources: list[dict[str, Any]] = []
+    # What the reader's read of each source names, in the order of `sources`.
+    reads: list[dict[str, Any]] = []
     for collection in run.fixture[FIXTURE_FILES[0]]["collections"]:
         name, document = collection["name"], collection["documents"][0]
         label = name.replace("-", "_")
-        held = {"namespace": await create(run, name), "source_uri": document["source_uri"]}
+        at = {"namespace": await create(run, name), "source_uri": document["source_uri"]}
         text = {"title": document["title"], "content": document["text"]}
-        loaded = await run.call(REVIEWER, "knowledge.upsert", **held, **text)
+        loaded = await granted(run, REVIEWER, "knowledge.upsert", **at, **text)
         run.check(f"{label}_document_loaded", bool(loaded.get("doc_id")))
-        grant = {"namespace": held["namespace"], "subject": reader, "role": "viewer"}
-        granted = await run.call(REVIEWER, "grants.create", **grant)
-        run.check(f"{label}_reader_granted_viewer", granted.get("role") == "viewer")
-        sources.append({"name": name, **held, "doc_id": loaded.get("doc_id")})
+        grant = {"namespace": at["namespace"], "subject": reader, "role": "viewer"}
+        kept = await granted(run, REVIEWER, "grants.create", **grant)
+        run.check(f"{label}_reader_granted_viewer", kept.get("role") == "viewer")
+        sources.append({"name": name, "namespace": at["namespace"], "doc_id": loaded.get("doc_id")})
+        reads.append(at)
 
     def viewer_of_each(listed: dict[str, Any]) -> bool:
         roles = [(listed.get(source["namespace"]) or {}).get("role") for source in sources]
@@ -226,16 +238,20 @@ async def setup(run: Any) -> None:
     if not run.check("reader_lists_the_three_collections", viewer_of_each(listed)):
         detail = "not_visible_in_time: the three collections as the reader lists them"
         raise run.Stop("failed", detail)
+
+    async def document_at(at: dict[str, Any]) -> dict[str, Any]:
+        """The reader's read of one document, empty while Loom refuses it for the
+        reader's role: the process that answers may not hold the grant yet."""
+        answer = await run.send(READER, "knowledge.get", **at)
+        return {} if answer.denied else run.accepted(answer, f"knowledge.get as {READER}")
+
     read = True
-    for source in sources:
-        named = {"namespace": source["namespace"], "source_uri": source.pop("source_uri")}
+    for source, at in zip(sources, reads, strict=True):
 
         def loaded_one(got: dict[str, Any], doc_id: Any = source["doc_id"]) -> bool:
             return bool(got.get("found")) and got.get("doc_id") == doc_id
 
-        got = await run.shown(
-            lambda named=named: run.call(READER, "knowledge.get", **named), loaded_one
-        )
+        got = await run.shown(lambda at=at: document_at(at), loaded_one)
         source["revision"] = got.get("revision")
         read = read and loaded_one(got) and source["revision"] is not None
     run.check("reader_reads_each_document", read)

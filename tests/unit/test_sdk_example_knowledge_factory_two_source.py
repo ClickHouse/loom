@@ -721,6 +721,13 @@ async def test_a_lost_delete_answer_is_settled_by_the_list_and_never_resent(
     kept = f"{second}: collection.list still shows it and no delete is sent again"
     assert (gone in said) == deleted and (kept in said) != deleted
     assert record["cleanup"] == "failed" and sent(server, DELETE) == [first, second, third]
+    # A collection that is gone has spent its name, with or without an erasure id; the
+    # ledger rows named are the ones the file holds an id for.
+    spent = [first, second, third] if deleted else [first, third]
+    line = f"the names of the deleted collections {', '.join(spent)}: never used again"
+    assert line in record["remains"]
+    ids = [e["erasure_id"] for e in record["erasures"] if e["erasure_id"]]
+    assert record["remains"][-1] == f"the erasure ledger rows {', '.join(ids)}"
 
     # A later pass sends no delete for it, and the pass still does not read as completed.
     assert await clean(kf, server, path) == 1
@@ -1064,13 +1071,43 @@ async def test_two_source_passes_when_the_first_read_after_each_write_lags(
 
     for number in (1, 2, 3):
         server.script[(SETUP, CREATE, number)] = reviewer_lags
-    server.script[(SETUP, GRANT, 3)] = reader_lags
+    # The first call a grant admits reaches a process that does not hold the grant yet
+    # and is refused for the caller's role: the load and the grant after the first
+    # create, and the reader's first read of a document.
+    for op in (LOAD, GRANT, GET):
+        server.script[(SETUP, op, 1)] = coded(403, "AUTH_INSUFFICIENT")
+    # The third grant is the fourth sent: the first one was refused once.
+    server.script[(SETUP, GRANT, 4)] = reader_lags
     code, result = await run_case(kf, tmp_path / "result.json")
     assert code == 0 and result["status"] == "passed"
     assert all(reads == 0 for _, reads in server.lagging.values())
     # One more read than a server without the lag takes, for each write that lagged.
     assert len(server.ops(LIST, REVIEWER)) == 6 and len(server.ops(LIST, REPORTER)) == 2
-    assert len(server.ops(GET)) == 4
+    # One more call for each refusal, and the reader's read that found no document.
+    assert len(server.ops(LOAD)) == 4 and len(server.ops(GRANT)) == 4
+    assert len(server.ops(GET)) == 5
+    assert len(server.state["documents"]) == 3
+
+
+@pytest.mark.parametrize("op", [LOAD, GRANT, GET])
+async def test_a_refusal_for_the_callers_role_that_stays_fails_setup_when_the_wait_is_spent(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, op: str
+) -> None:
+    path = tmp_path / "result.json"
+    for number in range(1, kf.VISIBILITY_READS + 1):
+        server.script[(SETUP, op, number)] = coded(403, "AUTH_INSUFFICIENT")
+    code, result = await run_case(kf, path)
+    setup = stage(result, SETUP)
+    assert code == 1 and setup["status"] == "failed"
+    if op == GET:
+        # The reader goes on to the other two documents, and the check names the miss.
+        assert len(server.ops(op)) == kf.VISIBILITY_READS + 2
+        assert checks(result)["reader_reads_each_document"] is False
+    else:
+        assert len(server.ops(op)) == kf.VISIBILITY_READS
+        assert setup["detail"] == f"{op} as reviewer: 403 AUTH_INSUFFICIENT"
+    assert await clean(kf, server, path) == 0
+    assert not server.state["collections"] and not server.state["documents"]
 
 
 @pytest.mark.parametrize("op", WRITES)

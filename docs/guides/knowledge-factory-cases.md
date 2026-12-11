@@ -63,6 +63,11 @@ it did not create. A create, a load or a grant that gets no usable answer fails 
 stage and is not sent again, and the name stays in `run.collections`: the collection
 may exist.
 
+A load, a grant or a read of a document that Loom refuses for the caller's role, 403
+`AUTH_INSUFFICIENT`, is sent again for up to 10 s. A grant written through one server
+process reaches the others at their next poll of the org's grant watermark, and a
+refusal wrote nothing. A refusal that lasts past the wait fails the stage.
+
 The result holds, beside the fields of the
 [result document](knowledge-factory-workflow.md#the-result-document):
 

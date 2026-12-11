@@ -1978,10 +1978,16 @@ async def delete_collection(agent: Agent, path: str, record: dict[str, Any], nam
 def remains(erasures: list[dict[str, Any]]) -> list[str]:
     """What an erasure keeps, so a reader does not take the cleanup for a full delete."""
     erased = [entry for entry in erasures if entry["erasure_id"]]
-    if not erased:
-        return []
     names = ", ".join(e["namespace"] for e in erased if not is_collection(e))
-    deleted = ", ".join(e["namespace"] for e in erased if is_collection(e))
+    # A collection whose delete got no answer and that the list no longer shows is
+    # deleted too: its name is spent, and the file holds no id of its erasure.
+    deleted = ", ".join(
+        e["namespace"]
+        for e in erasures
+        if is_collection(e) and (e["erasure_id"] or e["status"] == "not_read")
+    )
+    if not erased and not deleted:
+        return []
     ids = ", ".join(e["erasure_id"] for e in erased)
     kept = [
         f"the registry rows of {names}: namespace.get still answers found, the names are spent",
@@ -1992,7 +1998,7 @@ def remains(erasures: list[dict[str, Any]]) -> list[str]:
         *([f"the names of the deleted collections {deleted}: never used again"] if deleted else []),
         "the namespace the server provisioned for the reviewer's subject, with its grant",
         "the audit rows of the run and of this cleanup",
-        f"the erasure ledger rows {ids}",
+        *([f"the erasure ledger rows {ids}"] if ids else []),
     ]
 
 
@@ -2145,7 +2151,11 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     # `cleanup` acts with the two tokens that hold `admin` on the run's namespaces.
     for command, text, roles in (
         ("run", "run the stages and write the result", ROLES),
-        ("cleanup", "erase the namespaces a run registered", (REVIEWER, REPORTER)),
+        (
+            "cleanup",
+            "delete the collections a run created and erase the namespaces it registered",
+            (REVIEWER, REPORTER),
+        ),
     ):
         sub = commands.add_parser(command, help=text, **strict)
         sub.add_argument("--result", default="", help="the result file of the run; required")
