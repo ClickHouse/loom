@@ -17,9 +17,10 @@ case id and no `config` value reaches it.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any, get_args
 
-from server.auth import machines
+from server.auth import authz, machines
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
@@ -40,6 +41,7 @@ from server.knowledge.domain import suite_state, suites
 from server.knowledge.store import suite_results as repo
 from server.knowledge.store import suites as suites_repo
 from server.memory.app.provenance import writer_actor
+from server.operations.base import Role
 
 # 133_knowledge_suite_results.sql made the table: a build below it serves neither op
 # and its namespace erasure leaves the rows.
@@ -132,6 +134,23 @@ async def handle_knowledge_suites_results(
         kinds={kind: 0 for kind in get_args(CaseKind)} | suites.kind_counts(head["case_kinds"]),
         **(_deciding_fields(deciding, head) if deciding is not None else {}),
     )
+
+
+async def sets_for_contents(
+    org: str, namespace: str, key: str, hashes: Collection[str], *, ch: Any = None
+) -> list[dict[str, Any]] | None:
+    """The result-set groups of memory key `key` recorded for a content whose hash is
+    one of `hashes`, as `newest_counts` returns them; None unless the caller is an
+    administrator of the namespace, the role `knowledge.suites.results` requires. A
+    caller that reads the key under a lower role is told nothing of its result sets. A
+    role that could not be verified is answered as a lower one, and the request is
+    marked as the server's: the refusal decides this part of the answer."""
+    if not await authz.row_in_scope(org, namespace, Role.ADMIN):
+        return None
+    if not hashes:
+        return []
+    rows = await repo.newest_counts(org, namespace, [key], ch=ch)
+    return [row for row in rows if row["content_sha256"] in hashes]
 
 
 def _counts(deciding: dict[str, Any] | None) -> suite_state.Counts | None:

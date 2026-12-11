@@ -334,6 +334,7 @@ selected resources are read.
 | [`knowledge.source.rotate`](../reference/operations/knowledge.md#knowledgesourcerotate)           | admin  | Probe a new credential, then replace the stored one.                                                                                                          |
 | [`knowledge.source.remove`](../reference/operations/knowledge.md#knowledgesourceremove)           | writer | Retire a source (`confirm` equals the name); `delete_documents` records a request to retire its documents.                                                    |
 | [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync of this source (`full`: list every document); answers `starts_after`.                                                             |
+| [`knowledge.source.exclude`](../reference/operations/knowledge.md#knowledgesourceexclude)         | writer | Put documents on the source's exclusion list, or take them off it; a listed document's copy is retired ([below](#excluding-a-document-of-a-source)).          |
 
 A source reads its items, of mixed types, each an object with a `type`: at most 300
 (`MAX_ITEMS`) for `gdrive`, and 20 for `linear` and `notion`, whose turns read every
@@ -809,6 +810,7 @@ An assigned source's `sync.status` says who acts next:
 | `blocked`         | `server_off`                                                              | The connection was turned off for this agent: turn it on, then run `sync_now`.                                                                                                                                                                                         |
 | `blocked`         | `mapping_changed`                                                         | The connection's tools changed or are no longer allowed: check the connection's tool policy, approve the mapping again, then run `sync_now`.                                                                                                                           |
 | `blocked`         | `tool_not_allowed`                                                        | The connection is not allowed for this agent: allow it, then run `sync_now`.                                                                                                                                                                                           |
+| `blocked`         | `exclusions_unreadable`                                                   | The source's exclusion list cannot be decoded, so no turn starts: write it again with [`knowledge.source.exclude`](#excluding-a-document-of-a-source).                                                                                                                 |
 | `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Retried by itself, each wait twice the last up to six hours (`sync.next_due_at`); `sync_now` retries at once.                                                                                                                                                          |
 | `revoked`         |                                                                           | Access was withdrawn at the provider. `sync_now` starts no turn: assign the source again.                                                                                                                                                                              |
 
@@ -1003,6 +1005,71 @@ live. What is removed, and when:
 Each page of retired copies writes one `knowledge.delete` audit row with the source's
 id, the count and the reason. When the namespace's sources are retired with the
 namespace, an assigned source's copies are queued the same way.
+
+### Excluding a document of a source
+
+A source brings in whole folders, spaces or tables, so deleting one copy does not keep
+the document out: the next turn uploads it again. `knowledge.source.exclude`
+(experimental, `loom knowledge source exclude`) puts the document on the source's
+exclusion list instead. Its copy is retired before the call answers, and no turn of an
+assigned source stores it again.
+
+```bash
+loom knowledge source exclude --namespace fleet-scout --name notes \
+  --id source-doc:11111111-2222-4333-8444-555555555555:0eb236e50de35c59c03b63629624351af778cc33fbc55a92254e3c29e58e6255
+```
+
+```json
+{
+  "name": "notes",
+  "excluded": 1,
+  "retired": [
+    "source-doc:11111111-2222-4333-8444-555555555555:0eb236e50de35c59c03b63629624351af778cc33fbc55a92254e3c29e58e6255"
+  ]
+}
+```
+
+A document is named by the address of the source's copy, its `source_uri` as a search
+hit and `knowledge.get` show it, so nobody types an upstream id. `--id` repeats; the op
+takes the addresses in `add`, and `remove` for the ones to let back in, 1 to 100 over
+both. `excluded` is the size of the list after the call and `retired` the addresses of
+the copies this call retired. An address in `add` that is neither a live copy of this
+source nor on its list already is refused with 422, which names it, and nothing is
+written.
+
+- **Which sources.** A source whose copies live in the namespace itself: one assigned to
+  a worker subject, and one added with a shared credential. A mirrored source has no
+  list (422), and a source worker's registration answers `SOURCE_WORKER_OWNED`.
+- **Who.** Whoever may remove the source: for an assigned source the subject that
+  assigned it or a token that wields `platform_admin`, anyone else being answered
+  `SOURCE_MANAGED_BY_REGISTRANT` (403); for a source added with a shared credential a
+  namespace administrator. A caller without the writer role on the namespace is
+  refused by the namespace gate (403), whether or not the source exists.
+- **What the list holds.** For each document its address, the upstream's id and its
+  title, at most 1,000 documents and 256 KiB. A call that would pass either bound is
+  refused with 422 and changes nothing: remove entries first. `knowledge.source.list`
+  shows the size as `excluded`, and `knowledge.source.inspect` the entries as
+  `exclusions`; each of its document rows carries `document_id`, the upstream's id.
+- **An assigned source's turns.** `knowledge.source.worker.put` for a listed document
+  stores nothing and answers `unchanged`, so the worker needs no change.
+  `knowledge.source.worker.claim` retires any copy of a listed document before it
+  answers a turn, which removes one an upload in flight wrote while the document was
+  being listed.
+- **A source added with a shared credential.** The copy is retired and the list is
+  kept, but the sync worker that reads such a source does not consult the list: a later
+  pass that reads the document stores it again.
+- **Letting a document back in.** `--remove` (the op's `remove`) takes the document off
+  the list and requests a full turn, which stores it again.
+- **Audit.** The call writes one `knowledge.source.exclude` audit row with the source
+  and the counts, and each page of retired copies one `knowledge.delete` row with the
+  reason `excluded`. Neither holds an address, an upstream id or a title.
+
+A list Loom cannot decode is never read as empty. An assigned source with such a list is
+claimed by no turn, an upload in a running turn answers `CLAIM_LOST`, and `sync.status`
+reads `blocked` with the reason `exclusions_unreadable`. Any call of
+`knowledge.source.exclude` writes the list again from what the call names, which clears
+the state. Removing the source removes its list, and so does deleting its namespace
+or removing the namespace's repository, which retire the source.
 
 ### Live reads
 
