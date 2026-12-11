@@ -154,17 +154,29 @@ def test_a_typescript_path_no_member_owns_selects_no_member() -> None:
     assert select_projects_for_delta(projects, ["tools/build.ts", "README.md"]) == []
 
 
-def test_an_unowned_path_beside_a_selecting_one_keeps_the_full_set() -> None:
-    """The converter reads definition kinds from every member it is given: a narrower
-    set would write fewer `calls` edges for the window's owned files than the full set."""
+def test_an_unowned_path_beside_a_selecting_one_selects_only_its_owner() -> None:
+    """A mixed window selects the owner of the owned path and no other member:
+    an unowned path can contribute no document to any member index."""
     projects = ["packages/app", "packages/lib"]
-    assert select_projects_for_delta(projects, ["packages/app/src/a.ts", "outside.ts"]) == projects
-    # an unowned manifest beside it rebuilds every member, as before
-    assert select_projects_for_delta(projects, ["tools/build.ts", "tools/package.json"]) == projects
+    assert select_projects_for_delta(projects, ["packages/app/src/a.ts", "outside.ts"]) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["tools/build.ts", "tools/package.json"]) == []
     assert select_projects_for_delta(
         ["packages/app/tsconfig.build.json", "packages/lib"],
         ["packages/app/src/a.ts"],
     ) == ["packages/app/tsconfig.build.json"]
+
+
+def test_a_nested_change_selects_only_the_most_specific_owner() -> None:
+    projects = ["src", "src/infra"]
+    assert select_projects_for_delta(projects, ["src/infra/net.ts"]) == ["src/infra"]
+    assert select_projects_for_delta(projects, ["src/main.ts"]) == ["src"]
+    # Sibling tsconfigs share a scope, so scope alone cannot tell them apart.
+    assert select_projects_for_delta(
+        ["packages/app/tsconfig.build.json", "packages/app/tsconfig.spec.json", "packages/lib"],
+        ["packages/app/src/a.ts"],
+    ) == ["packages/app/tsconfig.build.json", "packages/app/tsconfig.spec.json"]
 
 
 def test_posix_path_keeps_a_hidden_member_directory() -> None:
@@ -220,11 +232,12 @@ def test_root_level_tsconfig_owns_documents_at_the_checkout_root() -> None:
 def test_delta_selects_a_root_tsconfig_for_a_root_source_change() -> None:
     projects = ["tsconfig.app.json", "packages/lib"]
     assert select_projects_for_delta(projects, ["src/main.ts"]) == ["tsconfig.app.json"]
-    # The root tsconfig also owns packages/lib; merge prefers the longer scope.
-    assert select_projects_for_delta(projects, ["packages/lib/src/b.ts"]) == [
-        "tsconfig.app.json",
-        "packages/lib",
-    ]
+    # The root tsconfig also owns packages/lib, but its scope is the less specific one.
+    assert select_projects_for_delta(projects, ["packages/lib/src/b.ts"]) == ["packages/lib"]
+    assert select_projects_for_delta(
+        ["tsconfig.repo-config-files.json", "packages/a", "packages/b"],
+        ["packages/a/src/x.ts"],
+    ) == ["packages/a"]
 
 
 def test_filter_drops_names_that_are_not_utf8_and_prints_members_verbatim(

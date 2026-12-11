@@ -504,7 +504,7 @@ def test_explicit_tsconfig_file_is_passed_to_the_indexer(tmp_path: Path) -> None
     assert not (repo / "packages/app/tsconfig.scip.json").exists()
 
 
-def test_delta_with_owned_and_unowned_typescript_indexes_every_member(tmp_path: Path) -> None:
+def test_delta_with_owned_and_unowned_typescript_indexes_only_the_owner(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     (repo / "outside.ts").write_text("export const o = 1;\n")
     _git(repo, "add", "-A")
@@ -516,7 +516,7 @@ def test_delta_with_owned_and_unowned_typescript_indexes_every_member(tmp_path: 
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "mixed")
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
-    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    assert _targets(_runs(log)) == ["packages/app"]
 
 
 def test_delta_with_only_an_unowned_typescript_path_runs_no_indexer(tmp_path: Path) -> None:
