@@ -495,8 +495,10 @@ ends `ok` and renews `verified_at`, and the answer carries the total as `absent_
 An engine that reads `absent_held` above zero sends no further `absent` observation in
 that turn. The state row keeps `absent_held` and `copies`, which `knowledge.source.list`
 shows in `sync` beside `last_full_at`. Each commit that carries an `absent` observation
-writes both again, and the last commit of a full, complete turn that carried none sets
-them to zero, so a listing that recovers clears the hold.
+writes both again. The last commit of a turn that carried none sets them to zero when
+its listing is the evidence an `absent` observation needs: full, complete, without an
+error and naming at least one document. So a listing that recovers clears the hold, and
+one that comes back empty leaves it.
 
 `knowledge.source.sync_now` with `accept_absent` accepts the loss. It is taken from the
 callers that may remove the source, the subject that assigned it and a platform admin

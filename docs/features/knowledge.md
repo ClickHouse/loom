@@ -849,9 +849,10 @@ the setting at 1 holds nothing.
 | `sync.copies`       | The number of copies the source held when that count was taken; 0 when nothing is held. |
 | `sync.last_full_at` | When the last full listing completed: `absent_held` is no older than this.              |
 
-Every full turn decides again, so a listing that recovers clears `sync.absent_held` by
-itself. When the documents did leave the source, the subject that assigned it, or a
-platform admin, accepts the loss:
+Every full turn whose listing completes and names at least one document decides again,
+so a listing that recovers clears `sync.absent_held` by itself, and one that comes back
+empty leaves it. When the documents did leave the source, the subject that assigned it,
+or a platform admin, accepts the loss:
 
 ```bash
 loom knowledge source sync-now --namespace team-docs --name handbook --accept-absent

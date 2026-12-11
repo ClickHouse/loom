@@ -337,6 +337,30 @@ def test_a_recovered_listing_clears_the_held_count(
     assert (world.detail()["absent_held"], sync.absent_held, sync.copies) == (0, 0, 0)
 
 
+def test_a_listing_that_names_nothing_keeps_the_held_count(
+    world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a full turn whose complete listing names no document clears the held
+    count of the turn before: a listing that can report no copy absent is no evidence
+    that the copies are listed again."""
+    _source(world, library, 40)
+    claim = ops._claim().claim
+    _report(claim, _ids(30), declared=30)
+    ops._done(claim, 2, counts={"listed": 10, "absent": 30})
+    world.tick(FULL_INTERVAL)
+    turn = ops._claim()
+    assert turn.source.full is True
+    ops._done(turn.claim, counts={"listed": 0})
+    sync = _shown(monkeypatch)
+    assert (world.detail()["absent_held"], sync.absent_held, sync.copies) == (30, 30, 40)
+    # The sentinel: the next full turn, whose listing names documents, clears it.
+    world.tick(FULL_INTERVAL)
+    turn = ops._claim()
+    assert turn.source.full is True
+    ops._done(turn.claim, counts={"listed": 40})
+    assert world.detail()["absent_held"] == 0
+
+
 def test_the_setting_at_one_turns_the_guard_off(
     world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:

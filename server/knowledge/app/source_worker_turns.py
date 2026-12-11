@@ -594,15 +594,7 @@ async def handle_knowledge_source_worker_commit(
         full = schedule.claimed_full(
             state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
         )
-        if refusal := observations.absent_refusal(
-            [seen.kind for seen in input.observations],
-            full=full,
-            selection=turn.config.selection,
-            listing=input.listing,
-            error=input.error,
-            listed=input.counts.listed,
-        ):
-            raise ValidationError(refusal)
+        whole = _whole_listing(turn, input, full=full)
         same_turn = state.turn == turn_id
         absent = await _absent_share(
             turn,
@@ -638,11 +630,7 @@ async def handle_knowledge_source_worker_commit(
             counts=input.counts.model_dump(),
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
-            **_absent_state(
-                absent,
-                turn_id,
-                listed_all=input.done and full and input.listing == "complete" and not input.error,
-            ),
+            **_absent_state(absent, turn_id, listed_all=input.done and whole),
         )
         await store.write_state(
             src.org,
@@ -670,6 +658,24 @@ def _retirement(src: KnowledgeSource, reason: str) -> retirement_queue.Retiremen
     return retirement_queue.Retirement(
         src.org, src.namespace, src.name, src.source_id, src.kind, src.namespace, reason=reason
     )
+
+
+def _whole_listing(turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, full: bool) -> bool:
+    """Whether the commit's listing is evidence about every copy of the source: a full,
+    complete listing of a `listed` source, without an error, that names at least one
+    document. A commit that carries an `absent` observation without it is refused
+    whole."""
+    refusal = observations.absent_refusal(
+        [observations.ABSENT],
+        full=full,
+        selection=turn.config.selection,
+        listing=input.listing,
+        error=input.error,
+        listed=input.counts.listed,
+    )
+    if refusal and any(seen.kind == observations.ABSENT for seen in input.observations):
+        raise ValidationError(refusal)
+    return not refusal
 
 
 class _Absent(NamedTuple):
@@ -721,15 +727,16 @@ async def _absent_share(
 
 def _absent_state(absent: _Absent, turn_id: str, *, listed_all: bool) -> dict[str, Any]:
     """The state keys a commit of turn `turn_id` writes for the share guard.
-    `listed_all` says the commit ends a full turn whose listing completed with no
-    error."""
+    `listed_all` says the commit ends a turn whose listing is evidence about every copy
+    (`_whole_listing`): a listing that could not report a copy absent, an empty one
+    included, clears no held count."""
     # The turn the count is of: a commit a build without the guard recorded leaves the
     # count of an earlier turn, which this turn does not read.
     keys: dict[str, Any] = {"absent_seen": absent.seen, "absent_turn": turn_id}
     if absent.copies is not None:
         keys.update(absent_held=absent.held, copies=absent.copies)
     elif listed_all and not absent.seen:
-        # A full listing that completed and named every copy: nothing is held.
+        # A whole listing that reported no copy absent: nothing is held.
         keys.update(absent_held=0, copies=0)
     return keys
 
