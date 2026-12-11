@@ -1709,10 +1709,49 @@ async def _facts_source_status(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _facts_pair_support(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A hop of `facts.traverse` and a frontier of `facts.path` over co-occurrence pairs
+    in a namespace the relink pass has gone past, under a retention window: each pair is
+    tested against the rows that name it, now and at a past time, under each ranking of
+    a hop."""
+    from server.memory.store.fact_graph import (
+        _edge_set_sql,
+        _path_frontier_sql,
+        _traverse_hop_sql,
+    )
+
+    now = "AND (valid_to IS NULL OR valid_to >= now())"
+    then = (
+        "AND (valid_from IS NULL OR valid_from <= {as_of:DateTime})"
+        " AND (valid_to IS NULL OR valid_to >= {as_of:DateTime})"
+    )
+    params = {"org": ORG, "ns": NS, "top_k_per_hop": 5, "min_co": 1, "frontier": ["alice"]}
+    params |= {"days": 30, "now_s": 1_767_225_600}
+    for validity, past in ((now, False), (then, True)):
+        at = {**params, "as_of": _dt.datetime(2026, 1, 1)} if past else params
+        for rank_by in ("co_occur", "specificity"):
+            hop = _traverse_hop_sql(
+                typed=False,
+                relation_predicate="",
+                validity_predicate=validity,
+                rank_by=rank_by,
+                supported=True,
+                past=past,
+                windowed=True,
+            )
+            await ch.query_all(hop, params={**at, "visited": ["alice"]})
+        edges = _edge_set_sql(
+            typed=False, relation_predicate="", validity_predicate=validity, open_ended=past
+        )
+        frontier = _path_frontier_sql(edges, supported=True, past=past, windowed=True)
+        await ch.query_all(frontier, params=at)
+
+
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of `server.memory.store.curator`. The status read of the harmed ids,
     the stale code links and the citation read are statements of other modules."""
     from server.memory.store import curator as store
+    from server.memory.store import worklist
 
     await store.proposal_queue(ORG, NS, ch=ch)
     await store.proposals_filed(ORG, NS, ch=ch)
@@ -1728,6 +1767,8 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.shown_chars(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
     await store.citing_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
     await store.cited_evidence(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
+    # The worklist's ranking with the facts whose cited document changed among its kinds.
+    await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, evidence_ids=[pin], ch=ch)
     await store.served_days(ORG, NS, window_days=7, min_days=3, limit=20, ch=ch)
     await store.served_days_of(ORG, NS, [pin], window_days=7, ch=ch)
     await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
@@ -1880,6 +1921,9 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gaps.gap_heads(ORG, NS, ["gap"])
     await learnings.pending_curator_drafts(ORG, NS, limit=20, ch=ch)
     await learnings.pending_curator_drafts(ORG, NS, limit=20, candidate_ids=[_UUID], ch=ch)
+    # The worklist's drafts that wait: their count, then the oldest of them without text.
+    await learnings.open_curator_drafts(ORG, NS, limit=20, ch=ch)
+    await learnings.open_curator_draft_rows(ORG, NS, limit=20, ch=ch)
     await query_history.find(ORG, NS, "metrics", ch=ch)
     await query_history.list_sources(ORG, NS, 10, ch=ch)
     await query_history.active_after(_UUID, 10, refused=["held"], ch=ch)
@@ -2318,6 +2362,9 @@ def cases() -> list[Case]:
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
+    out.append(
+        Case("facts_pair_support", "server.memory.store.fact_graph", _facts_pair_support, {})
+    )
     out.append(
         Case(
             "report_counts",

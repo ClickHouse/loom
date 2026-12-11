@@ -136,7 +136,8 @@ async def test_the_mcp_result_equals_the_expected_document(
     assert code == 0 and result["status"] == "passed"
     assert comparable(result) == overlaid(expected, over)
     assert json.loads(printed.out) == result
-    assert printed.err.splitlines()[-1] == "13 of 24 coverage entries exercised; qualified: false"
+    assert printed.err.splitlines()[-1] == "15 of 24 coverage entries exercised; qualified: true"
+    assert result["qualified"] is True and expected["qualified"] is True
     assert [entry["stage"] for entry in result["stages"]] == [*kf.STAGES, STAGE]
     # The overlay holds what the flag adds and nothing the default result holds as is.
     assert over["transport"] == "mcp" and expected["transport"] == "http"
