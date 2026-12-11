@@ -324,12 +324,25 @@ def test_the_callers_own_row_in_a_taken_up_namespace_appears_once(
 
     assert default_scope(value="all_mine").status_code == 200
     try:
+        # The lookup with the flag answers the same row from a process still on the
+        # shipped scope, as a team rule's line: every process reads by the new scope first.
+        overrides_adopted_sync()
         wanted = {(s.team, "rules/mine")}
         # Without the flag the row is the member's own from another namespace.
         plain = team.served(wanted, tags=["repo:this"], include_taken_up=False)
         assert f'- rules/mine (namespace "{s.team}")' in plain["rendered"]
+
+        def own_read() -> dict[str, Any] | None:
+            # A lookup whose read of the member's other namespaces was cut answers the
+            # row as the team's.
+            got = team.served(wanted, tags=["repo:this"])
+            cut = any("other_namespaces_dropped" in note for note in got.get("degraded", []))
+            return None if cut else got
+
         # With it the row is answered once, on the same line.
-        out = team.served(wanted, tags=["repo:this"])
+        out = wait_until(
+            own_read, max_wait=30.0, description="a lookup that read the member's own rows"
+        )
         assert out["total"] == 1 and out["rendered"] == plain["rendered"]
         assert out["rendered"].count("rules/mine") == 1 and "Team rule" not in out["rendered"]
     finally:
@@ -375,7 +388,6 @@ def test_a_taken_up_rule_is_receipted_and_served_under_its_namespace(
 # --- stress ---------------------------------------------------------------------------
 
 _SEEDED, _NAMING, _WARM_UP, _MEASURED = 20_000, 200, 10, 100
-_CEILING_MS = 1000.0
 
 
 def _seed(ch: Any, org: str, namespace: str) -> None:
@@ -395,15 +407,20 @@ def _seed(ch: Any, org: str, namespace: str) -> None:
 
 
 @pytest.mark.slow
-def test_three_more_reads_keep_p95_under_twice_the_read_without_the_flag(
+def test_three_taken_up_namespaces_add_at_most_their_two_bounded_reads_inside_the_budget(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Fails when, over a home namespace and three taken-up namespaces of 20,000 rows
-    each, 200 of each naming the file, the p95 of the lookup with the flag is more than
-    twice the p95 without it or above one second times the latency multiplier, or when
-    fewer than nine in ten of the lookups with the flag answer two rows of every
-    taken-up namespace. The read of the taken-up namespaces is cut at its bound by
-    design, so not every lookup answers all three: the floor shows the reads ran."""
+    each, 200 of each naming the file, the p95 of the lookup with the flag is above the
+    p95 without it plus what the flag may add, or above the operation's p99 budget times
+    the latency multiplier, or when fewer than nine in ten of the lookups with the flag
+    answer two rows of every taken-up namespace. The flag adds two reads, made beside the
+    request's own and each cut at `_TAKEN_UP_SECONDS`: what the caller took up, then one
+    statement over the three namespaces, where a read of each namespace in turn would add
+    a bound for each. Not every lookup answers all three, since a cut read answers none:
+    the floor shows the reads ran."""
+    from server.memory.api.ops_for_file import memory_for_file
+    from server.memory.app.for_file import _TAKEN_UP_SECONDS
     from server.settings import settings
 
     teams = _teams(control_plane_url, mint_test_token, count=3)
@@ -437,8 +454,9 @@ def test_three_more_reads_keep_p95_under_twice_the_read_without_the_flag(
         f"p95 without={plain:.0f} ms with={flagged:.0f} ms over {_MEASURED} lookups each;"
         f" {complete} answered two rows of all three namespaces"
     )
-    # The coding plugins give the whole lookup one second; end to end it is held to that
-    # times latency_budget_multiplier.
-    ceiling = _CEILING_MS * settings.latency_budget_multiplier
-    assert flagged <= 2 * plain and flagged <= ceiling, (plain, flagged)
+    # A ratio of the two is no bound: a fast read without the flag makes any added read
+    # look large. End to end the lookup is held to the server's own budget for it.
+    budget = memory_for_file.budget_p99_ms * settings.latency_budget_multiplier
+    assert flagged <= plain + 2 * _TAKEN_UP_SECONDS * 1000, (plain, flagged)
+    assert flagged <= budget, (flagged, budget)
     assert complete >= _MEASURED * 9 // 10, f"{complete} of {_MEASURED} read all three namespaces"

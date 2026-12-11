@@ -1735,7 +1735,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "code.context_pack": (
         "Briefing at the START of a task, instead of exploring file by file. "
-        "`task` (the change about to be made, e.g. 'add a new tracker op'): "
+        "`task` (a change to make, e.g. 'add a new tracker op', or a whole issue): "
         "where it lives, the files such a change also touches, merged PRs "
         "that made one, related tests. `pr_number`: a merged PR's precomputed "
         "pack (files, callers, tests). Neither: a repo orientation map."

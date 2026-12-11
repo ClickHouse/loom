@@ -18,7 +18,10 @@ Report whether a skill folder passes the package rules (not whether its text is 
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the folder is checked for. |
-| `files` | `list[SkillFile]` | required | Every file of the folder: `SKILL.md` at the root and the text files beside it. |
+| `files` | `list[SkillFile]` | required | Every file of the folder: `SKILL.md` at the root and the text files beside it; empty with `from_memories`. |
+| `from_memories` | `list[SkillMemoryRef]` | *(computed)* | The memories to build a draft from, each read as the caller reads it, at most 50; empty (the default) checks `files`. |
+| `name` | `str` | `''` | With `from_memories`: the `name` of the draft's frontmatter. |
+| `description` | `str` | `''` | With `from_memories`: the `description` of the draft's frontmatter. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -32,6 +35,8 @@ Report whether a skill folder passes the package rules (not whether its text is 
 | `bytes` | `int` | The package's size in UTF-8 bytes. |
 | `file_count` | `int` | How many files the package holds. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the text names in code spans, each at its first mention; empty for a package over its byte or file limit, whose text is not read. |
+| `draft` | `str` | With `from_memories`: the `SKILL.md` built from the named memories, which the other fields report on. |
+| `evidence` | `list[SkillDraftEvidence]` | With `from_memories`: one entry a memory of `draft`, in the order named, for the `evidence` of a `skill.save`. |
 
 ## `skill.decide`
 

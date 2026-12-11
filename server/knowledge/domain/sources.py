@@ -99,6 +99,20 @@ _PROJECT_SLUG_ID_RE = re.compile(r"[0-9a-f]{12}")
 # document is never a source's.
 SYNC_WORKER_ACTOR = "worker:knowledge-source-sync"
 
+# The actor the code ingest pass writes the documents of a repository's Markdown files
+# as (`server.code.app.index.repo_documents`). No token writes as it either: a document
+# under a repository's address prefix with another actor is some other writer's. The
+# `source_*` metadata of its documents (the blob id, the link, the commit time) belongs
+# to the pass as a synced document's belongs to the worker.
+REPO_DOCUMENTS_ACTOR = "worker:code-repo-documents"
+
+# The actors whose documents keep the `source_*` metadata their writer recorded, each
+# with what the refusal of a change calls it.
+SOURCE_METADATA_OWNERS = {
+    SYNC_WORKER_ACTOR: "a document source's sync",
+    REPO_DOCUMENTS_ACTOR: "the code index, from a repository's Markdown file",
+}
+
 # The sync state of a source lives in loom.code_index_state under this key.
 STATE_KEY_PREFIX = "knowledge_source:"
 

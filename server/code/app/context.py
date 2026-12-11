@@ -48,6 +48,7 @@ _MAP_CACHE: TtlCache[tuple[str, str, str, int, str], _MapArtifact] = TtlCache(
 
 async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPackOutput:
     from server.code.app.index.packs import estimate_tokens, fit_pack_budget
+    from server.code.app.index.task_pack import task_title
 
     require_code_intel()
     started = time.monotonic()
@@ -63,7 +64,7 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
             query=(
                 f"pr:{input.pr_number}"
                 if input.pr_number
-                else f"task:{input.task[:200]}"
+                else f"task:{task_title(input.task)}"
                 if input.task.strip()
                 else "orientation"
             ),

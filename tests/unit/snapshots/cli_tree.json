@@ -2254,6 +2254,107 @@
           }
          ]
         },
+        "forget-tier": {
+         "prog": "loom code forget-tier",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.code:_cmd_forget_tier"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "tier",
+            "org",
+            "namespace"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--tier"
+           ],
+           "dest": "tier",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "fetch",
+            "ingest",
+            "clang",
+            "typescript",
+            "go",
+            "python",
+            "clang_full"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the tier whose failing records to drop",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only this org's entries",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only entries of this namespace",
+           "metavar": null
+          }
+         ]
+        },
         "scip-delta": {
          "prog": "loom code scip-delta",
          "usage": null,
@@ -3280,6 +3381,7 @@
         "scip-full": "loom code scip-full",
         "scip-lock-path": "loom code scip-lock-path",
         "entry-lock": "loom code entry-lock",
+        "forget-tier": "loom code forget-tier",
         "scip-delta": "loom code scip-delta",
         "entries": "loom code entries",
         "warm": "loom code warm",
@@ -3371,6 +3473,11 @@
          "dest": "entry-lock",
          "help": "Run a command under the entry's compiler-tier lock (this host's file and the deployment's lease): exit 75 when another pass holds it, 3 when the lease is lost mid-run (the command is stopped).",
          "metavar": "entry-lock"
+        },
+        {
+         "dest": "forget-tier",
+         "help": "Drop the failing health records of a tier nothing runs any more (its worker off on every instance), on every configured entry or those --org and --namespace name. Stop the tier's cron jobs first (scip-delta, scip-full, entry-lock --tier); a code.refresh call records fetch and ingest again, as a live result. Skips an org this cell does not admit, a namespace being erased and an entry whose lock another pass holds (exit 1: rerun later); exit 2 when --org and --namespace name no configured entry. Exit 4 while the tier's worker passed within two of its intervals plus pass deadlines on any instance; only finished supervisor passes count, so roll the switch-off out to every instance first. Under Loom Lite, run it with the server stopped: it refuses at once while the worker is enabled.",
+         "metavar": "forget-tier"
         },
         {
          "dest": "scip-delta",

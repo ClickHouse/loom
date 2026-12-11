@@ -2552,6 +2552,17 @@ class ExtractionSettings(BaseModel):
 
 # ===== Knowledge ==============================================================
 
+# The shortest window a retired chunk version is kept for, when one is set.
+_RETIRED_PURGE_MIN_SECONDS = 3600  # not a setting: the purge worker's cadence
+
+
+def _retired_purge_window(seconds: int) -> int:
+    if 0 < seconds < _RETIRED_PURGE_MIN_SECONDS:
+        raise ValueError(
+            f"must be 0 (keep forever) or at least {_RETIRED_PURGE_MIN_SECONDS} seconds"
+        )
+    return seconds
+
 
 class KnowledgeSettings(BaseModel):
     """Knowledge documents and conversations: chunking, search floor, thread titles."""
@@ -2613,6 +2624,15 @@ class KnowledgeSettings(BaseModel):
     # Live chunks a namespace must hold before knowledge.vector_search_set accepts
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
+    # Seconds a replaced chunk version of a document of class `imported` is kept before
+    # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
+    # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version.
+    knowledge_retired_version_purge_seconds: Annotated[
+        int, LIVE, AfterValidator(_retired_purge_window)
+    ] = Field(default=604_800, ge=0)
+    # Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that
+    # stopped at its 16 delete statements a table or at its time budget (1 to 3600).
+    knowledge_retired_purge_behind_interval_seconds: int = Field(default=300, ge=1, le=3600)
     # Namespaces of one org whose memory search vectors get an HNSW index in
     # loom.memory_vectors, the largest first. 0 turns the memory index off: no write
     # copies a vector into it and the index worker drops every partition. Set 0 and
@@ -6964,6 +6984,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.remote_branches": 30000,
     "code.repo.remove": 30000,
     "code.repo.set_access": 5000,
+    "code.repo.set_documents": 3000,
     "code.repo.set_source": 3000,
     "code.repos": 800,
     # one FINAL point read on the brief's sort-key prefix; a miss builds

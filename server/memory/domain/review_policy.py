@@ -26,7 +26,7 @@ OFF = "off"
 INDEPENDENT = "independent"
 # The migration that adds `loom.namespaces.review_policy`: the rule is turned on only
 # once every live replica runs it, since an older build stores what the rule refuses.
-REVIEW_POLICY_MIGRATION = 187
+REVIEW_POLICY_MIGRATION = 188
 
 # (org, namespace) -> the stored rule of the namespace, '' for a namespace with no row.
 Rules = Mapping[tuple[str, str], str]
