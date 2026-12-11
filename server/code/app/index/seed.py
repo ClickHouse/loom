@@ -87,7 +87,7 @@ MID_COMMIT = "it is mid-commit"
 # (`gates.refuse_unpublished`); tests/unit/test_code_seed_gate_migration.py ties it to
 # the file. The copy lands in the live tables, so it runs only while every live replica
 # is at or past it (rolling-upgrades rule 4).
-SEED_GATE_MIGRATION = 189
+SEED_GATE_MIGRATION = 192
 
 
 def _value(state: Any, key: str) -> str:

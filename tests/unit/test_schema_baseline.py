@@ -235,7 +235,7 @@ def test_the_journal_files() -> None:
         "186_captured_conflict_provenance.sql",
         "187_name_lookup_projections.sql",
         "188_namespace_review_policy.sql",
-        "189_code_seed_publication_gate.sql",
+        "192_code_seed_publication_gate.sql",
     ]
 
 
