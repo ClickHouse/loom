@@ -825,8 +825,8 @@ async def _still_current(turn: Turn) -> None:
 
 @contextlib.asynccontextmanager
 async def _commit_guard(turn: Turn) -> AsyncIterator[None]:
-    """The upsert's guard: the turn proved again immediately before the storage writes
-    it wraps. A statement already sent can still land after the lease moves; the next
+    """A put's guard: the turn proved again immediately before the storage writes it
+    wraps. A statement already sent can still land after the lease moves; the next
     turn's `stored` lists that copy and a pending retirement retires it."""
     await _still_current(turn)
     yield
