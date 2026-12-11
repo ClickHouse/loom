@@ -1521,6 +1521,13 @@ current one, and an empty `content` clears the guide. An end user's personal col
 (`col-me-…`) takes no guide. Every revision is kept, so `namespace.guide_get` with a
 `revision` reads any of them.
 
+Where the namespace requires independent review
+([the review rule](memory/writing.md#the-review-rule)), a person saves the guide: every
+session of the namespace is given its text. A service account's or a pipeline's
+`namespace.guide_set` answers 403 `AUTH_INSUFFICIENT` with `reason: "review_required"`
+and the message "This namespace requires independent review: a person saves the
+guide.", and writes no revision.
+
 `namespace.guide_get` with `known_as_of`, a record time, reads the guide as it stood
 then: the newest revision written by that time, with `updated_at` as its record time. A
 revision that cleared the guide answers `found: false` with its number. The answer adds
