@@ -494,7 +494,7 @@ async def _fenced_boot_migrations(
 
 def _boot_waits_on(holder: str) -> None:
     logging.getLogger(__name__).warning(
-        "boot waits for the provider configuration lock held by %s (one whose process "
+        "the provider configuration lock is held by %s (one whose process "
         "ended: `loom provider-lock clear --holder %s`)",
         log_value(holder),
         log_value(holder),

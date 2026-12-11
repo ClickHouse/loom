@@ -431,7 +431,9 @@ def test_a_failed_run_with_the_discard_flag_discards_nothing(monkeypatch) -> Non
     "preview",
     [{"status": True}, {"dry_run": True}, {"target": 12}, {"migrations_dir": "/old/journal"}],
 )
-def test_the_discard_flag_refuses_a_preview_or_a_target(monkeypatch, preview, capsys) -> None:
+def test_the_discard_flag_refuses_a_preview_a_target_or_another_journal(
+    monkeypatch, preview, capsys
+) -> None:
     monkeypatch.setattr(migrate, "main", Mock(side_effect=AssertionError))
     monkeypatch.setattr(_ch, "run_fenced_migrations", Mock(side_effect=AssertionError))
     ns = argparse.Namespace(

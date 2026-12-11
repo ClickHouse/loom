@@ -477,9 +477,8 @@ def run_fenced_migrations(
     def _waiting(holder: str) -> None:
         holders.append(holder)
         print(
-            f"  · the provider configuration lock is held by {holder}; waiting up to "
-            f"{wait_s:.0f} s (one whose process ended: "
-            f"`loom provider-lock clear --holder {holder}`)",
+            f"  · the provider configuration lock is held by {holder} (one whose process "
+            f"ended: `loom provider-lock clear --holder {holder}`)",
             file=sys.stderr,
         )
 
