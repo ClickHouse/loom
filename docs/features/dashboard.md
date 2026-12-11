@@ -1564,7 +1564,8 @@ exist, or that is not the caller's to read, shows one notice and no dialog.
 
 A person files a report with **Report a problem…**, which sits in a memory's **More**
 menu beside **This misled** and **Mark as wrong…**, on each hit of the Library's **Find a
-passage**, and on each memory and document row of a run's **What this run read**. Its
+passage**, on each memory and document row of a run's **What this run read**, and on each
+definition of a name that differs on the Review queue's Definitions tab. Its
 dialog says that it asks the namespace's administrators to correct the item and that
 nothing changes now. It takes the kind (**Incorrect** or **Out of date**), what is wrong
 and, optionally, what the item should say, and files one report about the revision on

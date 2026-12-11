@@ -270,11 +270,7 @@ function Claim({
   onScope: (claim: DefinitionClaim) => void;
   onReported: () => void;
 }) {
-  const identity = useIdentity();
-  const place = useMemo(
-    () => ({ org: identity.org, namespace: identity.namespace }),
-    [identity.org, identity.namespace],
-  );
+  const { org, namespace } = useIdentity();
   return (
     <li className="flex min-w-0 flex-col rounded-sm border border-border p-3">
       <div className="break-all font-mono text-xs text-text-muted">{claim.memory_key}</div>
@@ -316,7 +312,7 @@ function Claim({
         {/* The definition saved for the whole namespace, at the text on screen: the dialog
             reads the row's exact version and files nothing when it holds another text. */}
         <ReportProblemButton
-          place={place}
+          place={{ org, namespace }}
           target={{ kind: "memory", key: claim.memory_key, agent: "-" }}
           read={{ write: { kind: "memory", sha256: claim.content_sha256 } }}
           onClosed={onReported}
@@ -598,7 +594,6 @@ function Decisions({
   if (exceptions.length + confirmations.length === 0) return null;
   const named = dispute.claims.length > 2;
   const withdraw = async (a: string, b: string) => {
-    if (withdrawReason) return;
     const sure = await confirmAction({
       title: "Withdraw this confirmation?",
       message: "The record that the two definitions disagree is removed, and the name needs review again.",

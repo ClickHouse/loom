@@ -277,7 +277,7 @@ def _listed_all(out: Any) -> dict[str, int]:
     return {c.memory_key: len(c.reports) for d in out.disputes for c in d.claims}
 
 
-@pytest.mark.parametrize("failure", ["statement", "person"])
+@pytest.mark.parametrize("failure", ["statement", "person", "role"])
 async def test_a_failed_request_read_sets_reports_unread_and_serves_the_disputes(
     reports: _Reports, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
@@ -285,6 +285,12 @@ async def test_a_failed_request_read_sets_reports_unread_and_serves_the_disputes
     reports.file("r-alice")
     if failure == "statement":
         reports.fails = True
+    elif failure == "role":
+
+        async def unverified(org: str, namespace: str, role: Role) -> None:
+            """The grant that decides the caller's role could not be read."""
+
+        monkeypatch.setattr("server.auth.authz.row_reach", unverified)
     else:
 
         async def unread(org: str, subject: str) -> str:
@@ -298,7 +304,8 @@ async def test_a_failed_request_read_sets_reports_unread_and_serves_the_disputes
     assert _without_requests(out) == _without_requests(served)
     noted = [n.split(" (")[0] for n in degradations.current()]
     assert noted == ["memory.definitions.disputes: reports_unread"]
-    # The person is resolved before any statement, so none ran for one who is unknown.
+    # The role and the person are decided before any statement, so none ran when either
+    # is unknown.
     assert len(reports.statements) == (2 if failure == "statement" else 1)
 
 

@@ -106,11 +106,11 @@ async def _check_cited(row: dict[str, Any], refs: list[str]) -> None:
 
 
 async def _administers(org: str, namespace: str) -> bool:
-    """Whether the caller administers the namespace now, for the queue, where the answer
-    decides whose reports are listed. A role that could not be verified fails the call:
-    read as admin it would list other people's reports, and read as less it would answer a
-    maintainer a short queue. `record_writes.maintainer` hides instead, for a read
-    addressed by an id."""
+    """Whether the caller administers the namespace now, where the answer decides whose
+    reports are listed: the queue and the requests on a dispute's claims. A role that
+    could not be verified fails the call: read as admin it would list other people's
+    reports, and read as less it would answer a maintainer a short list.
+    `record_writes.maintainer` hides instead, for a read addressed by an id."""
     from server.auth.authz import row_reach
     from server.operations.base import Role
 
@@ -618,11 +618,11 @@ async def open_requests_on_claims(
     `(memory_key, content_sha256)`, by key, as a report is read: every one for a
     maintainer, and for anyone else the ones they filed. A caller who is no maintainer
     and whose token names no person reads none. A key with none is in no answer. A
-    person that cannot be resolved raises."""
+    role that cannot be verified, or a person that cannot be resolved, raises."""
     if not claims:
         return {}
     reporter: str | None = None
-    if not await record_writes.maintainer(org, namespace):
+    if not await _administers(org, namespace):
         reporter = await record_writes.person(org)
         # An empty person is every report's reporter (`_is_reporter`).
         if not reporter:
