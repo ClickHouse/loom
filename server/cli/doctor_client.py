@@ -869,9 +869,7 @@ _HOOK_BOUND_DEFAULT_MS = 3000
 _HOOK_OVERRIDES = ("LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS", "LOOM_SHUNT_READ_CAP")
 
 
-def hook_override_check(
-    home: Path, env: dict[str, str], project: Path | None = None
-) -> list[Check]:
+def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -> list[Check]:
     """One WARN per hook override found in the environment or in a settings
     file's `env` (which Claude Code applies to its hooks), saying what each
     one does."""
@@ -931,12 +929,15 @@ def _claude_settings_files(home: Path, project: Path | None) -> list[tuple[Path,
     a later file winning for a key: the user's, then the project's
     `.claude/settings.json`, then its `.claude/settings.local.json`. The project
     is the directory Claude Code starts in, not its git root."""
-    files = [(home / ".claude" / "settings.json", "~/.claude/settings.json")]
-    # Run from the home directory, the project's .claude is the user's own.
-    if project is not None and (project / ".claude").resolve() != (home / ".claude").resolve():
+    user = home / ".claude" / "settings.json"
+    files = [(user, "~/.claude/settings.json")]
+    if project is not None:
         for name in ("settings.json", "settings.local.json"):
             path = project / ".claude" / name
-            files.append((path, str(path)))
+            # Run from the home directory, the project's settings.json is the
+            # user's own; its settings.local.json still applies.
+            if path.resolve() != user.resolve():
+                files.append((path, str(path)))
     return files
 
 
