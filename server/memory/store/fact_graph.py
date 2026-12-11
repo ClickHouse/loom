@@ -35,6 +35,7 @@ def _traverse_hop_sql(
     rank_by: str = "co_occur",
     supported: bool = False,
     past: bool = False,
+    windowed: bool = False,
 ) -> str:
     """One hop of facts.traverse: the aggregated bidirectional edge set out
     of `frontier`, minus `visited`, top-K pairs per parent. The forward
@@ -42,9 +43,10 @@ def _traverse_hop_sql(
     half scans the namespace's edges once.
 
     `supported`, for a walk over co-occurrence pairs: a pair is kept only while a row
-    stands behind it (`graph_support.followed_sql`; `past` for a walk with `as_of`),
-    tested on the pairs the hop reached and before the top-K, so a parent whose
-    strongest pairs lost their rows still yields its weaker supported ones.
+    stands behind it (`graph_support.followed_sql`; `past` for a walk with `as_of`,
+    `windowed` under a retention window), tested on the pairs the hop reached and before
+    the top-K, so a parent whose strongest pairs lost their rows still yields its weaker
+    supported ones.
 
     `rank_by` is what the per-parent top-K orders by:
     `co_occur` orders by the pair total alone; `specificity` and
@@ -126,7 +128,7 @@ def _traverse_hop_sql(
         pairs = f"""
         SELECT {", ".join(_HOP_COLUMNS)}
         FROM reached
-        WHERE {followed_sql("reached", past=past)}
+        WHERE {followed_sql("reached", past=past, windowed=windowed)}
     """
     if rank_by == "co_occur":
         return f"""{reached}
@@ -236,7 +238,9 @@ _INTERVAL_COUNTS = """,
                countIf(NOT open_ended) AS ended_rows"""
 
 
-def _path_frontier_sql(edge_union: str, *, supported: bool = False, past: bool = False) -> str:
+def _path_frontier_sql(
+    edge_union: str, *, supported: bool = False, past: bool = False, windowed: bool = False
+) -> str:
     """One frontier of facts.path: the neighbours of every entity in `frontier`, one row
     per (src, dst[, relation, direction]) pair with the pair's observation total and its
     validity envelope, trimmed to the top-K per src by that total. `degree` is the
@@ -245,7 +249,8 @@ def _path_frontier_sql(edge_union: str, *, supported: bool = False, past: bool =
     `supported`, for a path over co-occurrence pairs (`edge_union` is then
     `_edge_set_sql(typed=False, ...)`, with `open_ended` for a `past` path): a pair is
     crossed only while a row stands behind it, as a walk follows it
-    (`graph_support.followed_sql`), tested before the trim."""
+    (`graph_support.followed_sql`, `windowed` under a retention window), tested before
+    the trim."""
     counts = _INTERVAL_COUNTS if supported and past else ""
     pairs = f"""
             SELECT src, dst, relation, direction,
@@ -265,7 +270,7 @@ def _path_frontier_sql(edge_union: str, *, supported: bool = False, past: bool =
         )
         pairs = f"""
             SELECT {", ".join(_PATH_COLUMNS)} FROM reached
-            WHERE {followed_sql("reached", past=past)}"""
+            WHERE {followed_sql("reached", past=past, windowed=windowed)}"""
     return f"""{reached}
     SELECT src, dst, relation, direction, pair_co_occur, valid_from, valid_to, degree
     FROM (

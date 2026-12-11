@@ -890,18 +890,22 @@ One fragment (`server/memory/store/graph_support.py`) holds the test. A hop or a
 frontier reads its pairs from `loom.entity_edges`, then reads the links of exactly those
 pairs through the link table's `by_fact` projection and the current rows those links
 name, and drops the pairs with no such row before it ranks them. Every read of the test
-is by key, so what it reads follows the key names of the pairs and not the namespace.
+is by key, so what it reads follows the links of the pairs and not the namespace.
 `memory_id` is no key of `loom.memory`, so the rows are found through their keys: the
 keys that name the pairs (`loom.entity_edge_memories`, by pair), the identities that
 hold those keys (`loom.memory_versions`, through its `by_key` projection) and the rows
-of those identities by the sort key. A key link names a key and no identity, so the read
-visits every identity that holds a key name of a pair reached, and each stored version
-of it. A write links a pair to its row's key whenever it links it to the row, so these
-are the rows the links name. A link whose row is not found this way supports nothing, in
+of those identities by the sort key. Users of one namespace share key names and a key
+link names no identity, so the identities are narrowed to the users of the pairs' links.
+A write links a pair to its row's key whenever it links it to the row, so these are the
+rows the links name and the other rows of the same users under the same key names, which
+the test on the link drops. A link whose row is not found this way supports nothing, in
 two cases. A user's erasure removes key links by key name, so where another user's row
-under the same key name names the same pair, that row stops supporting it. A retention
-window removes a key's versions at its first write plus the window, so a row a later
-`expires_at` keeps past that stops supporting its pairs.
+under the same key name names a pair, that row stops supporting it. A retention window
+removes a key's versions at its first write plus the window, and a later `expires_at`
+keeps the row. The test drops a row past the window in force, by the test a history read
+applies to a version (`RETAINED_SQL` in `server/memory/store/history.py`), so the answer
+does not turn on what a merge has removed, and a later write of the key brings no pair
+back.
 
 So a delete, an expiry
 at the second it passes, a rejection, a supersession and an ended validity stop a row's

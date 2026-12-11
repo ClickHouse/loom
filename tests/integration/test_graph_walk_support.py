@@ -524,13 +524,15 @@ async def test_a_namespace_the_backfill_has_not_reached_walks_as_before(org, swe
 
 
 # One part of `loom.memory`: a version row of each (key, session, version, id, hash,
-# deleted) given, under the agent `bot`.
+# deleted) given, under the agent `bot`, first written `age` days ago. A row with an age
+# expires fifty days from now.
 _VERSIONS_SQL = """
     INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
                              memory_type, value, version, memory_id, content_sha256,
-                             tombstoned_at)
+                             tombstoned_at, created_at, expires_at)
     SELECT {org:String}, {ns:String}, 'bot', '-', r.2, r.1, 'semantic', '"x"', r.3, r.4, r.5,
-           if(r.6, now(), NULL)
+           if(r.6, now(), NULL), now() - toIntervalDay({age:UInt32}),
+           if({age:UInt32} > 0, now() + toIntervalDay(50), NULL)
     FROM (
         SELECT arrayJoin({rows:Array(Tuple(String, String, UInt64, UUID, String, UInt8))}) AS r
     )"""
@@ -560,9 +562,12 @@ async def _link(
     )
 
 
-async def _support_read(ch: Any, org: str, namespace: str) -> tuple[int, int]:
-    """One read of the pairs of `alice` and the hub's spokes that are supported: the
-    rows it read, from `system.query_log`, and the pairs it kept."""
+async def _support_read(
+    ch: Any, org: str, namespace: str, window: dict[str, int] | None = None
+) -> tuple[int, int]:
+    """One read of the pairs of `alice` and the hub's spokes that are supported, under
+    the retention `window` if one is given: the rows it read, from `system.query_log`,
+    and the pairs it kept."""
     from server.core.ch import query_tag
     from server.memory.store.graph_support import supported_pairs_sql
 
@@ -570,7 +575,8 @@ async def _support_read(ch: Any, org: str, namespace: str) -> tuple[int, int]:
     hub = "SELECT 'alice' AS a, arrayJoin({spokes:Array(String)}) AS b"
     with query_tag(tag):
         kept = await ch.query_all(
-            supported_pairs_sql(hub), params={"org": org, "ns": namespace, "spokes": _SPOKES}
+            supported_pairs_sql(hub, windowed=bool(window)),
+            params={"org": org, "ns": namespace, "spokes": _SPOKES} | (window or {}),
         )
     await ch.execute("SYSTEM FLUSH LOGS query_log")
     (row,) = await ch.query_all(
@@ -586,16 +592,22 @@ async def _support_read(ch: Any, org: str, namespace: str) -> tuple[int, int]:
 _SPOKES = [f"spoke{i:03d}" for i in range(20)]
 
 
-async def _hub(ch: Any, org: str, namespace: str, *, keys: bool = True) -> None:
-    """The rows of the hub's twenty pairs, each under a session of its own, linked to
-    their pairs by row and, with `keys`, by key."""
+def _hub_rows(version: int = 1) -> list[tuple[str, str, int, str, str, int]]:
+    """The rows of the hub's twenty pairs at `version`, each under a session of its own
+    and with the same id and hash at every version."""
     import uuid
 
-    rows = [
-        (f"spoke/{i:03d}", f"hub{i:03d}", 1, str(uuid.UUID(int=i + 1)), f"{i:064x}", 0)
+    return [
+        (f"spoke/{i:03d}", f"hub{i:03d}", version, str(uuid.UUID(int=i + 1)), f"{i:064x}", 0)
         for i in range(len(_SPOKES))
     ]
-    await ch.execute(_VERSIONS_SQL, params={"org": org, "ns": namespace, "rows": rows})
+
+
+async def _hub(ch: Any, org: str, namespace: str, *, keys: bool = True, age: int = 0) -> None:
+    """The rows of the hub's twenty pairs, each under a session of its own and first
+    written `age` days ago, linked to their pairs by row and, with `keys`, by key."""
+    rows = _hub_rows()
+    await ch.execute(_VERSIONS_SQL, params={"org": org, "ns": namespace, "rows": rows, "age": age})
     await _link(
         ch,
         org,
@@ -668,16 +680,13 @@ async def test_a_walk_reads_no_more_memory_rows_as_the_namespace_grows(org, ch) 
     assert large <= 2 * max(small, 8192), (small, large)
 
 
-async def test_a_walk_reads_every_identity_under_the_key_names_of_its_pairs(org, ch) -> None:
-    # The bound `docs/architecture/memory-architecture.md` states: a key link names a
-    # key and no identity, so the read visits each identity that holds a key name of a
-    # pair asked for, and each stored version of it. A read narrowed to the rows of the
-    # links fails this test: change the stated bound with it.
-    revisions = 3_000
-
+async def test_a_walk_reads_no_more_memory_rows_as_a_key_name_gains_holders(org, ch) -> None:
+    # Fails when the support test reads every identity under the key names of its pairs:
+    # users of one namespace share key names, and a key link names a key and no
+    # identity, so the read then grows with the users of the namespace.
     async def fill(namespace: str, holders: int) -> None:
         # `holders` users who each hold the hub's twenty key names over rows that name
-        # no pair, and one more whose `spoke/000` was written `revisions` times.
+        # no pair.
         await _hub(ch, org, namespace)
         await ch.execute(
             """
@@ -690,24 +699,31 @@ async def test_a_walk_reads_every_identity_under_the_key_names_of_its_pairs(org,
             FROM numbers({rows:UInt64})""",
             params={"org": org, "ns": namespace, "rows": holders * len(_SPOKES)},
         )
-        await ch.execute(
-            """
-            INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
-                                     memory_type, value, version, content_sha256)
-            SELECT {org:String}, {ns:String}, 'bot', 'reviser', '-', 'spoke/000', 'semantic',
-                   '"x"', number + 1, lower(hex(SHA256(toString(number))))
-            FROM numbers({revisions:UInt64})""",
-            params={"org": org, "ns": namespace, "revisions": revisions},
-        )
 
     await fill("few", 50)
-    await fill("many", 1_000)
+    await fill("many", 5_000)
     few, few_kept = await _support_read(ch, org, "few")
     many, many_kept = await _support_read(ch, org, "many")
     # The rows of the other holders name no pair, so the answer is the hub's own.
     assert (few_kept, many_kept) == (len(_SPOKES), len(_SPOKES))
-    assert few >= 50 * len(_SPOKES) + revisions, few
-    assert many >= 1_000 * len(_SPOKES) + revisions, many
+    # One index granule is the least a read can read; the bar is twice the small read.
+    assert many <= 2 * max(few, 8192), (few, many)
+
+
+async def test_an_erasure_takes_a_shared_key_names_links_from_another_users_row(org) -> None:
+    # The limit the entity graph page states: a user's erasure removes key links by key
+    # name, so another user's row under that key name stops supporting its pairs. It
+    # shows once nothing else names the pair.
+    from server.erasure.store.steps_graph import delete_graph_links_by_user
+
+    await _set(org, "desk", "erin sits at the desk with alice", DESK, user_id="u1")
+    await _set(org, "desk", "alice shares the desk rota with dev", ROTA, user_id="u2")
+    await _set(org, "rota", "alice is on the rota with dev", ROTA)
+    assert await _reached(org) == {"dev", "erin"}
+    await delete_graph_links_by_user(org, "u1")
+    assert await _reached(org) == {"dev"}
+    await _delete(org, "rota")
+    assert await _reached(org) == set()
 
 
 async def test_a_link_whose_key_link_is_gone_supports_nothing(org, ch) -> None:
@@ -719,13 +735,23 @@ async def test_a_link_whose_key_link_is_gone_supports_nothing(org, ch) -> None:
     assert (await _support_read(ch, org, "unlinked"))[1] == 0
 
 
-async def test_a_row_whose_versions_retention_removed_supports_nothing(org, ch) -> None:
-    # The limit the entity graph page states for a row that expires after the
-    # namespace's retention window: its versions leave at `created_at` plus the window,
-    # the row stays until its `expires_at`, and the identity of a key is read from the
-    # versions.
-    await _hub(ch, org, NS)
-    assert (await _support_read(ch, org, NS))[1] == len(_SPOKES)
+async def test_a_row_past_the_retention_window_supports_nothing_whatever_a_merge_removed(
+    org, ch
+) -> None:
+    # Fails when a walk under a retention window follows a row whose versions the window
+    # removes: the answer would then turn on what a TTL merge has removed. The rows were
+    # first written forty days ago under a thirty-day window and expire later, so the
+    # window removes their versions and keeps them.
+    import time
+
+    window = {"days": 30, "now_s": int(time.time())}
+
+    async def kept(namespace: str, *, windowed: bool) -> int:
+        return (await _support_read(ch, org, namespace, window if windowed else None))[1]
+
+    await _hub(ch, org, NS, age=40)
+    # The versions are due and no merge has removed them.
+    assert (await kept(NS, windowed=True), await kept(NS, windowed=False)) == (0, len(_SPOKES))
     await ch.execute(
         "ALTER TABLE loom.memory_versions DELETE WHERE org = {org:String}"
         " SETTINGS mutations_sync = 2",
@@ -737,7 +763,34 @@ async def test_a_row_whose_versions_retention_removed_supports_nothing(org, ch) 
         params={"org": org, "ns": NS},
     )
     assert held["n"] == len(_SPOKES)
-    assert (await _support_read(ch, org, NS))[1] == 0
+    assert (await kept(NS, windowed=True), await kept(NS, windowed=False)) == (0, 0)
+    # A later write of each key stores a version, which is found until a merge removes
+    # it: the window test is what keeps the pairs out.
+    await ch.execute(
+        _VERSIONS_SQL,
+        params={"org": org, "ns": NS, "rows": _hub_rows(version=2), "age": 40},
+    )
+    assert (await kept(NS, windowed=True), await kept(NS, windowed=False)) == (0, len(_SPOKES))
+    # A row inside the window keeps its pairs.
+    await _hub(ch, org, "recent", age=20)
+    assert await kept("recent", windowed=True) == len(_SPOKES)
+
+
+async def test_a_walk_tests_the_retention_window_in_force_on_the_namespace(
+    org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the walk does not read the namespace's retention window, or does not
+    # test the rows behind a pair against it.
+    from server.memory.app import facts
+    from server.settings import settings
+
+    await _set(org, "rota", "alice is on the rota with dev", ROTA)
+    assert await _reached(org) == {"dev"}
+    monkeypatch.setattr(settings, "retention_memory_days", 30)
+    assert await _reached(org) == {"dev"}
+    later = facts.utc_now() + timedelta(days=40)
+    monkeypatch.setattr(facts, "utc_now", lambda: later)
+    assert await _reached(org) == set()
 
 
 async def test_the_support_test_reads_the_newest_of_versions_no_merge_has_folded(
@@ -770,7 +823,7 @@ async def test_the_support_test_reads_the_newest_of_versions_no_merge_has_folded
         [("back", "-", 3, ids["back"], sha["back"], 0)],
     ]
     for rows in parts:
-        await ch.execute(_VERSIONS_SQL, params={"org": org, "ns": NS, "rows": rows})
+        await ch.execute(_VERSIONS_SQL, params={"org": org, "ns": NS, "rows": rows, "age": 0})
     await _link(
         ch,
         org,

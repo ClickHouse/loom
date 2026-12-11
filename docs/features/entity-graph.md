@@ -284,12 +284,11 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
   hold it as a hub.
 - **An erasure reads a pair's owner by key name.** A user's erasure removes the graph links of the keys that user
   holds and of the summaries built from that user's memories. Where another user's memory under the same key name
-  names the same pair, a walk no longer follows the pair on that memory's support, until a new value names the
-  pair.
-- **A memory that outlives its version history supports no pair.** A walk finds the memory behind a pair through
-  the stored versions of its key. Under a retention window those versions leave at the key's first write plus the
-  window, and a memory with a later `expires_at` stays until it expires. Once its versions are gone, a walk follows none
-  of the pairs that memory alone names.
+  names a pair, a walk no longer follows the pair on that memory's support, until a new value names the pair.
+- **A memory past its retention window supports no pair.** Under a retention window a key's stored versions leave at
+  the key's first write plus the window, and a memory with a later `expires_at` stays until it expires. From the end
+  of the window a walk follows none of the pairs that memory alone names, whether or not its versions were removed
+  yet, and a later write of the key does not bring them back. A key deleted and written again starts a new window.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
 - **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
   `as_of`, and which rows stand behind a pair is read now. An answer to a

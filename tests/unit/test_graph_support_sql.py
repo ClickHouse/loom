@@ -10,6 +10,7 @@ from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL
 from server.memory.store.fact_graph import _edge_set_sql, _path_frontier_sql, _traverse_hop_sql
 from server.memory.store.graph_support import (
     NOT_WITHDRAWN_SQL,
+    RETAINED_SQL,
     followed_sql,
     named_pairs_sql,
     read_once_sql,
@@ -27,7 +28,8 @@ def _flat(sql: str) -> str:
 
 def _heads(columns: str, test: str) -> str:
     """The current row of each key that names a pair asked for, where it passes `test`:
-    the keys by pair, the identities that hold them by key, the rows by identity."""
+    the keys by pair, the identities of the links' users that hold them by key, the rows
+    by identity."""
     return f"""
         SELECT {columns}
         FROM loom.memory FINAL
@@ -39,6 +41,10 @@ def _heads(columns: str, test: str) -> str:
                 AND memory_key IN (
                     SELECT memory_key
                     FROM loom.entity_edge_memories
+                    WHERE {SCOPE} AND (entity_a, entity_b) IN ({PAIRS}))
+                AND user_id IN (
+                    SELECT user_id
+                    FROM loom.entity_edge_rows
                     WHERE {SCOPE} AND (entity_a, entity_b) IN ({PAIRS})))
         WHERE {test}"""
 
@@ -74,25 +80,45 @@ def test_the_named_pairs_are_those_of_a_row_that_was_not_withdrawn_at_any_value(
     assert NOT_WITHDRAWN_SQL == ("tombstoned_at IS NULL AND status NOT IN ('rejected', 'proposed')")
 
 
-def test_the_rows_are_read_by_their_keys_and_each_table_once() -> None:
+def test_the_rows_are_read_by_their_keys_and_each_table_no_more_than_it_needs() -> None:
     # Fails when a test finds the rows by `memory_id`, which is no key of `loom.memory`
-    # (the read then goes through a skip index and reads the namespace), or reads one of
-    # its tables twice.
+    # (the read then goes through a skip index and reads the namespace), or reads a
+    # table more often: the links for the pairs and for their users, the rest once.
     for test in (supported_pairs_sql(PAIRS), named_pairs_sql(PAIRS)):
-        for table in (
-            "FROM loom.entity_edge_rows",
-            "FROM loom.entity_edge_memories",
-            "FROM loom.memory_versions",
-            "FROM loom.memory FINAL",
+        for table, reads in (
+            ("FROM loom.entity_edge_rows", 2),
+            ("FROM loom.entity_edge_memories", 1),
+            ("FROM loom.memory_versions", 1),
+            ("FROM loom.memory FINAL", 1),
         ):
-            assert test.count(table) == 1, table
+            assert test.count(table) == reads, table
         rows = _flat(test).split("FROM loom.memory FINAL", 1)[1]
         assert rows.startswith(
             f" PREWHERE {SCOPE} AND (agent, user_id, session_id, memory_key) IN ("
         )
         assert "memory_id IN" not in rows
-    assert followed_sql("reached", past=False).count("loom.entity_edge_rows") == 1
-    assert followed_sql("reached", past=True).count("loom.entity_edge_rows") == 2
+    assert followed_sql("reached", past=False).count("loom.entity_edge_rows") == 2
+    assert followed_sql("reached", past=True).count("loom.entity_edge_rows") == 4
+
+
+def test_a_windowed_test_drops_a_row_past_the_retention_window() -> None:
+    # Fails when a test under a retention window finds a row whose versions the window
+    # removes, by any spelling but the one the history reads test a version with, or
+    # when a test with no window names the window's parameters.
+    for build in (supported_pairs_sql, named_pairs_sql):
+        plain, windowed = _flat(build(PAIRS)), _flat(build(PAIRS, windowed=True))
+        assert "{days:UInt32}" not in plain and "{now_s:UInt32}" not in plain
+        head, tail = plain.rsplit(" GROUP BY ", 1)
+        assert head.endswith(")")
+        assert windowed == f"{head[:-1]}{RETAINED_SQL}) GROUP BY {tail}"
+    assert RETAINED_SQL == (
+        " AND created_at + INTERVAL {days:UInt32} DAY > toDateTime({now_s:UInt32}, 'UTC')"
+    )
+    for past in (False, True):
+        followed = followed_sql("reached", past=past, windowed=True)
+        assert followed.count(RETAINED_SQL) == (2 if past else 1)
+        assert RETAINED_SQL in _hop(supported=True, past=past, windowed=True)
+        assert RETAINED_SQL not in _hop(supported=True, past=past)
 
 
 def test_a_read_now_keeps_a_pair_only_while_it_is_supported() -> None:

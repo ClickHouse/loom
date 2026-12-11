@@ -2143,8 +2143,10 @@ identities hold a key name of a pair, the test reads each of them
 
 The time is the reads, not their rows. The test adds four keyed reads to a statement
 that reads one table on `main`: one path frontier takes 33 to 38 ms on `main` and 103 to
-126 ms with the test, and for the 18 pairs of one hop the reads of the links, of the key
-links, of the identities and of the rows take 15, 12, 17 and 20 ms alone. The reads the rule leaves alone send the
+126 ms with the test, and for the 18 pairs one hop from an entity of `hub-small` that is
+not the hub reaches, the reads of the links, of the key links, of the identities and of
+the rows take 15, 12, 17 and 20 ms alone. These are medians of 15 runs of the statement's
+text against the fixture, read from `system.query_log`. The reads the rule leaves alone send the
 statements `main` sends, and moved between 0.68 and 1.44 times on p50 in their one turn,
 three of their rows past the bar, so a ratio in that range is not a finding. The large fixtures were not run, so the rows rule
 of the bar is not applied here; two tests hold the link read and the row read level as
