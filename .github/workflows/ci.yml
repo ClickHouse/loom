@@ -1433,6 +1433,7 @@ jobs:
           tests/integration/test_mcp_worker_pg_member_page.py
           tests/integration/test_worker_authorize_routes.py
           tests/integration/test_worker_disconnect.py
+          tests/integration/test_worker_setup_ops.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_pg_retention_sweeps.py
