@@ -135,6 +135,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import access_list, convert, source_fields, transcripts
 from server.knowledge.domain.mcp_worker_source import worker_copied
+from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.sources import (
     CUT_DOCUMENTS,
     CUT_RATE_LIMITED,
@@ -1321,7 +1322,8 @@ async def sync_item(
     if prior is None and await _org_full(src.org, turn):
         turn.quota_held += 1  # the org holds its limit: nothing fetched
         return True
-    # Before any fetch: an address another writer holds costs nothing.
+    # Before any fetch: an address another writer holds, or the source's exclusion
+    # list names, costs nothing.
     if not await _may_write(src, uri):
         turn.waits.pop(file_id, None)
         turn.skipped += 1
@@ -1612,12 +1614,25 @@ def counted(turn: TurnResult, written: bool) -> str:
     return "written"
 
 
-async def _may_write(src: KnowledgeSource, uri: str) -> bool:
-    """Whether the live document at `uri`, if any, is this source's: a document
-    another writer or another source holds is never overwritten or retired."""
+async def _may_write(src: KnowledgeSource, uri: str, *, retiring: bool = False) -> bool:
+    """Whether the source may store a document at `uri`: the live document there, if
+    any, is this source's, and the source's exclusion list does not name the address. A
+    document another writer or another source holds is never overwritten or retired.
+    With `retiring` the question is whether the source may retire the document there,
+    which the list does not decide: a copy at a listed address is the source's to
+    retire. A list that cannot be decoded names every address."""
     namespace, _ = home(src)
     doc = await documents.get_one(src.org, namespace, uri, include_superseded=False)
-    return doc is None or ours(src, doc)
+    if doc is not None and not ours(src, doc):
+        return False
+    if retiring or not served(src):
+        return True  # only a source this build serves has a list (`source_exclusions`)
+    from server.knowledge.app import source_exclusions  # it imports this module
+
+    try:
+        return not await source_exclusions.refuses(src, uri)
+    except ExclusionsUnreadable:
+        return False
 
 
 def ours(src: KnowledgeSource, doc: documents.DocumentRow) -> bool:
@@ -1756,7 +1771,7 @@ async def retire(src: KnowledgeSource, uri: str) -> bool:
     erasure); False when it is no longer the source's."""
     namespace, _ = home(src)
     with sequential_reads():  # a replica behind a person's write would say still ours
-        still_ours = await _may_write(src, uri)
+        still_ours = await _may_write(src, uri, retiring=True)
     if not still_ours:
         return False
     pass_context.check_stop()

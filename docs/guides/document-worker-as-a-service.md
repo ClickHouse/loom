@@ -136,9 +136,13 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
   An upload with more than 32 tags, a tag over 64 characters or a tag that starts with
   `source:`, `source-id:` or `source-kind:` is refused: the document is counted
   `failed`, and the turn goes on.
-- A document on the source's exclusion list is not stored. The worker needs no change
-  and no restart: it still reads the document when a listing names it, Loom answers the
-  upload `unchanged` and writes nothing, and the turn counts it `unchanged` and goes on.
+- A document on the source's exclusion list is not stored and costs no fetch. Each
+  claimed turn names the listed documents, and the worker drops them from the listing:
+  one is not read, not uploaded, in none of the turn's counts and takes none of
+  `documents_per_turn`. The worker keeps no list, so a change holds from the source's
+  next turn with no restart. A worker one release behind the list still reads the
+  document when a listing names it: Loom answers the upload `unchanged` and writes
+  nothing, and the turn counts it `unchanged` and goes on.
   `loom knowledge source exclude` puts a document on the list and takes it off
   ([excluding a document of a source](../features/knowledge.md#excluding-a-document-of-a-source)).
 - Upgrade Loom before the worker. A Loom one release behind the worker ignores an

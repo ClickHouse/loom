@@ -6591,6 +6591,7 @@ export interface KnowledgeSourceWorkerTurn {
   full: boolean;
   checkpoint?: string;
   remaining_documents?: number;
+  excluded?: string[];
 }
 
 export interface KnowledgeSourceWorkerItem {

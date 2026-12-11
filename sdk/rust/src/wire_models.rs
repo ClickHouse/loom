@@ -35657,6 +35657,8 @@ pub struct KnowledgeSourceWorkerTurn {
     pub checkpoint: String,
     #[serde(default = "default_knowledge_source_worker_turn_remaining_documents")]
     pub remaining_documents: Integer,
+    #[serde(default = "default_knowledge_source_worker_turn_excluded")]
+    pub excluded: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83147,6 +83149,9 @@ fn default_knowledge_source_worker_turn_checkpoint() -> String {
 }
 fn default_knowledge_source_worker_turn_remaining_documents() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_turn_excluded() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_worker_claim_output_source() -> Option<KnowledgeSourceWorkerTurn> {
     serde_json::from_str("null").expect("schema default")

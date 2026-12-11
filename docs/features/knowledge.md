@@ -1011,8 +1011,8 @@ namespace, an assigned source's copies are queued the same way.
 A source brings in whole folders, spaces or tables, so deleting one copy does not keep
 the document out: the next turn uploads it again. `knowledge.source.exclude`
 (experimental, `loom knowledge source exclude`) puts the document on the source's
-exclusion list instead. Its copy is retired before the call answers, and no turn of an
-assigned source stores it again.
+exclusion list instead. Its copy is retired before the call answers, and no turn of
+the source stores it again.
 
 ```bash
 loom knowledge source exclude --namespace fleet-scout --name notes \
@@ -1054,10 +1054,11 @@ written.
   stores nothing and answers `unchanged`, so the worker needs no change.
   `knowledge.source.worker.claim` retires any copy of a listed document before it
   answers a turn, which removes one an upload in flight wrote while the document was
-  being listed.
-- **A source added with a shared credential.** The copy is retired and the list is
-  kept, but the sync worker that reads such a source does not consult the list: a later
-  pass that reads the document stores it again.
+  being listed. The claim names the listed documents to the worker, which reads none
+  of them: a listed document costs no fetch and takes none of the turn's uploads.
+- **A source added with a shared credential.** The copy is retired, and the sync
+  worker's turns store no document at a listed address: one is counted among the
+  turn's skipped documents and is not fetched.
 - **Letting a document back in.** `--remove` (the op's `remove`) takes the document off
   the list and requests a full turn, which stores it again.
 - **Audit.** The call writes one `knowledge.source.exclude` audit row with the source
