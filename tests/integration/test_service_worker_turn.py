@@ -2,7 +2,8 @@
 ClickHouse and a running server: the worker package's loop claims the source with a
 service account's token at `POST /v1/{op}`, reads the reader built from the profile
 the source was approved on, and uploads what it serves. One test reads a scripted
-reader; the other reads a static site on this machine through the sitemap reader.
+reader, one reads a static site on this machine through the sitemap reader, and one
+reads a table of this run's ClickHouse through the table reader.
 
 The tests import the worker package, which is installed beside the server:
 `uv pip install --python .venv/bin/python --no-deps -e ./source_worker`."""
@@ -10,8 +11,11 @@ The tests import the worker package, which is installed beside the server:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
+import secrets
+import socket
 import threading
 from collections.abc import AsyncIterator
 from functools import partial
@@ -20,6 +24,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
+import pytest
 from loom_source_worker._startup import read_token
 from loom_source_worker.loom_client import HttpLoom
 from loom_source_worker.readers.sitemap import SitemapSite
@@ -29,7 +34,7 @@ from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_main import serve
 from loom_source_worker.sync_types import Listed, Page, SourceReader, SyncDocument
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import ch_target, unique_org
 from tests.integration.test_source_worker_turn_ch import HOST, _post
 
 SERVICE = "sa:docs-sync"
@@ -409,3 +414,243 @@ async def test_a_static_site_is_imported_edited_and_retired(
         await loom.aclose()
         await carried.aclose()
         site.close()
+
+
+REPOSITORY = "acme/widgets"
+# The table's columns. The time a row was written is `at`, the name the listing gives
+# its own cursor column: a statement that read a column by its bare name would compare
+# its alias, and fail.
+_RECORDS = """CREATE TABLE {table} (
+    item_id String, repository String, title String, body String, link String,
+    tags Array(String), updated_at DateTime64(3, 'UTC'), at DateTime64(3, 'UTC'),
+    content_sha256 String, is_private UInt8, deleted UInt8, fresh_until DateTime64(3, 'UTC')
+) ENGINE = ReplacingMergeTree(at) ORDER BY (repository, item_id)"""
+_RECORD_COLUMNS = [
+    "item_id",
+    "repository",
+    "title",
+    "body",
+    "link",
+    "tags",
+    "updated_at",
+    "at",
+    "content_sha256",
+    "is_private",
+    "deleted",
+    "fresh_until",
+]
+
+
+class _Records:
+    """A team's own table of records on this run's ClickHouse, and the user its
+    reader signs in as: read-only, with `SELECT` on the one table."""
+
+    def __init__(self, client: Any, directory: Path) -> None:
+        target = ch_target()
+        address = ipaddress.ip_address(socket.gethostbyname(target["host"]))
+        if not address.is_loopback or target["secure"]:
+            pytest.skip("the table reader asks plain HTTP only at a loopback address")
+        self.client = client
+        suffix = secrets.token_hex(4)
+        self.database, self.user = f"it_records_{suffix}", f"it_records_reader_{suffix}"
+        self.table = f"`{self.database}`.`records`"
+        password = secrets.token_hex(16)
+        self.password_file = directory / "table-password"
+        self.password_file.write_text(password)
+        self.password_file.chmod(0o400)
+        self.origin = f"http://{address}:{target['port']}"
+        client.command(f"CREATE DATABASE `{self.database}`")
+        client.command(_RECORDS.format(table=self.table))
+        # Password syntax needs a literal; this locally generated hash is hex only.
+        hashed = hashlib.sha256(password.encode()).hexdigest()
+        client.command(
+            f"CREATE USER `{self.user}` IDENTIFIED WITH sha256_hash BY '{hashed}' "
+            "SETTINGS readonly = 2"
+        )
+        client.command(f"GRANT SELECT ON {self.table} TO `{self.user}`")
+
+    def write(
+        self,
+        number: int,
+        text: str,
+        *,
+        minute: int,
+        repository: str = REPOSITORY,
+        private: int = 0,
+        deleted: int = 0,
+    ) -> None:
+        """Write a version of record `number`, changed `minute` minutes into the day."""
+        row = [
+            f"{repository}#{number}",
+            repository,
+            f"Record {number}",
+            text,
+            f"https://tracker.example.test/{repository}/records/{number}",
+            ["bug", "state:open", "source:spoofed"],
+            f"2026-01-0{1 + number % 9} 08:00:00.000",
+            f"2026-02-01 {minute // 60:02}:{minute % 60:02}:00.000",
+            hashlib.sha256(text.encode()).hexdigest(),
+            private,
+            deleted,
+            "2099-01-01 00:00:00.000",
+        ]
+        self.client.insert(
+            "records",
+            [row],
+            column_names=_RECORD_COLUMNS,
+            database=self.database,
+            settings={"async_insert": 0},
+        )
+
+    def profile(self) -> dict[str, Any]:
+        return {
+            "reader": "table",
+            "origin": self.origin,
+            "database": self.database,
+            "table": "records",
+            "final": True,
+            "user": self.user,
+            "password_file": str(self.password_file),
+            "namespaces": [DOCS],
+            "items": [REPOSITORY],
+            "columns": {
+                "id": "item_id",
+                "title": "title",
+                "body": "body",
+                "link": "link",
+                "updated_at": "at",
+                "date": "updated_at",
+                "revision": "content_sha256",
+                "tags": "tags",
+                "deleted": "deleted",
+                "private": "is_private",
+                "fresh_until": "fresh_until",
+                "container": "repository",
+            },
+            "allow_private_address": True,
+        }
+
+    def drop(self) -> None:
+        self.client.command(f"DROP USER IF EXISTS `{self.user}`")
+        self.client.command(f"DROP DATABASE IF EXISTS `{self.database}`")
+
+
+async def test_a_table_of_records_is_imported_edited_and_retired(
+    control_plane_url: str,
+    mint_test_token: Any,
+    worker_source_org: Any,
+    ch_client: Any,
+    tmp_path: Path,
+) -> None:
+    """Fails when the table reader does not import each of a container's 30 rows as a
+    searchable copy with its title, link and tags, imports a row of another container
+    or a row marked private, sends a tag the put sets itself, reads an unchanged row
+    again on the next turn, does not upload the one row that was edited, or keeps the
+    copy of the one row that was marked deleted."""
+    base = control_plane_url
+    org = worker_source_org(unique_org("table-turn"))
+    records = _Records(ch_client, tmp_path)
+    try:
+        for number, word in enumerate(_WORDS, start=1):
+            records.write(number, f"The {word} pump is primed before each shift.", minute=number)
+        records.write(31, "The embergate pump is private.", minute=31, private=1)
+        records.write(1, "The otherhull pump is elsewhere.", minute=32, repository="acme/gadgets")
+        profile = parse_profile(json.dumps(records.profile()).encode())
+        backend = ServiceBackend([profile])
+        administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+        made = _post(
+            base,
+            administrator,
+            "knowledge.source.worker_assign",
+            {
+                "org": org,
+                "namespace": DOCS,
+                "name": NAME,
+                "worker_subject": SERVICE,
+                "reader": "table",
+                "ref": "records",
+                "generation": 1,
+                "profile_digest": profile.digest,
+                "selection": "listed",
+                "changed_since": True,
+                "items": [{"id": REPOSITORY}],
+            },
+        )
+        assert made.status_code == 200 and made.json()["created"], made.text[:300]
+        token = tmp_path / "loom-token"
+        token.write_text(
+            mint_test_token(org=org, namespaces=[DOCS], roles=["writer"], subject=SERVICE)
+        )
+        token.chmod(0o400)
+        loom = HttpLoom(origin=base, org=org, token=partial(read_token, token))
+        reader = mint_test_token(org=org, namespaces=[DOCS], roles=["viewer"], subject="vera")
+
+        def shown() -> dict[str, Any]:
+            listed = _post(base, reader, "knowledge.source.list", {"org": org, "namespace": DOCS})
+            assert listed.status_code == 200, listed.text[:300]
+            (source,) = listed.json()["sources"]
+            return dict(source["sync"])
+
+        def hits(query: str, *tags: str) -> dict[str, dict[str, Any]]:
+            """What a reader of the namespace finds for `query`, by the row's id: among
+            the documents that carry every one of `tags`, when any is given."""
+            search = {"org": org, "namespace": DOCS, "query": query, "top_k": 5}
+            if tags:
+                search.update(tags=list(tags), tags_every=True)
+            found = _post(base, reader, "knowledge.search", search)
+            assert found.status_code == 200, found.text[:300]
+            return {
+                hit["synced_from"]["document_id"]: hit
+                for hit in found.json()["results"]
+                if hit.get("synced_from")
+            }
+
+        try:
+            await _until_idle(loom, backend)
+            sync = shown()
+            assert (sync["status"], sync["documents_seen"], sync["changed"]) == ("ok", 30, 30)
+            first, last = f"{REPOSITORY}#1", f"{REPOSITORY}#30"
+            found = hits("quillfen pump")
+            hit = found[first]
+            assert hit["source_class"] == "imported"
+            assert (hit["title"], hit["source_link"]) == (
+                "Record 1",
+                f"https://tracker.example.test/{REPOSITORY}/records/1",
+            )
+            assert hit["synced_from"] == {
+                "name": NAME,
+                "document_id": first,
+                "synced_at": sync["verified_at"],
+                "uploaded_by": SERVICE,
+            }
+            # Neither the private row nor the other container's row has a copy.
+            every = {**found, **hits("embergate pump private"), **hits("otherhull pump elsewhere")}
+            assert f"{REPOSITORY}#31" not in every and "acme/gadgets#1" not in every
+            assert last in hits("dapplemere pump")
+            # The copy carries the row's tags, without the one the put sets itself.
+            assert first in hits("quillfen pump", "bug", "state:open")
+            assert not hits("quillfen pump", "source:spoofed")
+
+            # One row is edited and another is marked deleted; the next turn lists what
+            # changed since the last one, uploads the one and retires the other's copy.
+            records.write(1, "The quillfen pump is primed after the thornwick alarm.", minute=60)
+            records.write(30, "The dapplemere pump is primed.", minute=61, deleted=1)
+            writer = mint_test_token(org=org, namespaces=[DOCS], roles=["writer"], subject="wes")
+            asked = _post(
+                base,
+                writer,
+                "knowledge.source.sync_now",
+                {"org": org, "namespace": DOCS, "name": NAME},
+            )
+            assert asked.status_code == 200, asked.text[:300]
+            await _until_idle(loom, backend)
+            sync = shown()
+            assert (sync["status"], sync["documents_seen"]) == ("ok", 1)
+            assert (sync["changed"], sync["removed"]) == (1, 1)
+            assert first in hits("thornwick alarm")
+            assert last not in hits("dapplemere pump")
+        finally:
+            await loom.aclose()
+            await backend.aclose()
+    finally:
+        records.drop()

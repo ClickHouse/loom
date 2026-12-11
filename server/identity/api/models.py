@@ -250,6 +250,18 @@ class NamespaceRegisterInput(BaseModel):
             "None keeps the stored mode."
         ),
     )
+    review_policy: Literal["off", "independent"] | None = Field(
+        default=None,
+        description=(
+            "Whether new shared memory (no `user_id` and no `session_id`) from a service "
+            "account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason "
+            "`review_required`: `off` (the default) or `independent`. A person's write "
+            "and a write that keeps the served content are stored either way. Only a "
+            "signed-in person who administers the namespace changes it, and it turns on "
+            "only on a server that requires sign-in, once every replica enforces it (503 "
+            "`OVERLOADED` until then). None keeps the stored rule."
+        ),
+    )
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -264,6 +276,8 @@ class NamespaceRegisterOutput(BaseModel):
     # deletes them after their restamp and the TTL merge it schedules. Null when the
     # call changes no retention or the estimate could not be read.
     retention_applies_by: datetime | None = None
+    # The review rule stored by this write: `off`, or the stored word.
+    review_policy: str = "off"
 
 
 class NamespaceListInput(BaseModel):
@@ -297,6 +311,9 @@ class _NamespaceEntry(BaseModel):
     # Whether the curator's scheduled pass reads the namespace: the stored word, `off`
     # for a row that never set one.
     curator_mode: str = "off"
+    # Whether new shared memory from a writer who is not a person is refused: `off` for
+    # a row that never set the rule, else the stored word (`independent`).
+    review_policy: str = "off"
     created_at: datetime
     updated_at: datetime
 
@@ -391,6 +408,9 @@ class NamespaceGetOutput(BaseModel):
     # never set a mode, else the stored word (`findings`, `assist`, or a mode a newer
     # build stored, served as it is).
     curator_mode: str | None = None
+    # Whether new shared memory from a writer who is not a person is refused: `off` for
+    # a row that never set the rule, else the stored word (`independent`).
+    review_policy: str | None = None
     # Per-tag configuration rows (retention, dedup threshold, hot quota, conflict policy);
     # empty when none are registered.
     tag_registry: list[dict[str, Any]] | None = None

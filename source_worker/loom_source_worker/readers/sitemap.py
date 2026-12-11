@@ -671,8 +671,8 @@ class SitemapSite:
         files_per_call: int = FILES_PER_CALL,
     ) -> None:
         upstream = profile.upstream
-        # The profile parser admits an https origin only; the reader checks it again,
-        # so no other way to build a profile reaches a plain-text request.
+        # The profile parser also admits http at a loopback address; this reader asks
+        # https only.
         if upstream is None or upstream.sends_credential or not https_origin(upstream.origin):
             raise ValueError("a sitemap profile names an https origin and no credential file")
         self._config = _Config.model_validate_json(json.dumps(dict(profile.config)))
