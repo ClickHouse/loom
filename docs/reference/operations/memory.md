@@ -2599,7 +2599,7 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `entity` | `str` | `''` | Only memories tagged with this entity (matched lowercased); empty = no filter. |
+| `entity` | `str` | `''` | Only memories tagged with this entity, in any spelling a stored node can have for it (`repo` for `repos`); empty = no filter. |
 | `tags` | `list[str]` | *(computed)* | Only memories carrying at least one of these tags; empty = no filter. |
 | `memory_key_prefix` | `str` | `''` | Only memories whose key starts with this; empty = no filter. |
 | `since` | `datetime \| None` | `None` | Inclusive lower bound on `coalesce(valid_at, created_at)`; `None` = unbounded. |

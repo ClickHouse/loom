@@ -363,7 +363,8 @@ class MemoryTimelineInput(_Identity):
     `tags` / `memory_key_prefix` must be set to scope the scan.
     """
 
-    # Only memories tagged with this entity (matched lowercased); empty = no filter.
+    # Only memories tagged with this entity, in any spelling a stored node can have for it
+    # (`repo` for `repos`); empty = no filter.
     entity: str = ""
     # Only memories carrying at least one of these tags; empty = no filter.
     tags: list[str] = Field(default_factory=list)
