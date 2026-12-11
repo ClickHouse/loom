@@ -1352,17 +1352,43 @@ def test_a_claude_plugin_from_before_is_left_as_it_is(
     assert "Your agents keep the Loom setup they had." in result.stdout
 
 
-def test_a_disabled_loom_at_loom_is_not_kept(install, installer_env: dict[str, str]) -> None:
-    """A disabled plugin loads nothing: the renamed one is installed as for a new machine."""
+# `claude plugin list` as Claude Code prints it: each plugin's Version, Scope and
+# Status under its name, a blank line between plugins, the built-in ones after.
+_OLD_PLUGIN = (
+    "Installed plugins:\\n\\n  ❯ loom@loom\\n    Version: 1.2.233\\n    Scope: user\\n"
+    "    Status: {status}\\n\\nBuilt-in plugins:\\n\\n  ❯ cc-plugin-verbs@builtin\\n"
+    "    Status: ✔ enabled"
+)
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["✘ disabled", "✘ failed to load\\n    Error: Plugin loom not found in marketplace loom"],
+    ids=["disabled", "failed-to-load"],
+)
+def test_a_loom_at_loom_that_loads_nothing_is_not_kept(
+    install, installer_env: dict[str, str], status: str
+) -> None:
+    """The renamed plugin is installed as for a new machine, and the old one is named."""
     run, _ = install
     _start_stubs(installer_env)
-    claude = _agent_cli(installer_env, "claude", "  ❯ loom@loom\\n    Status: ✘ disabled")
+    claude = _agent_cli(installer_env, "claude", _OLD_PLUGIN.format(status=status))
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code", LOOM_PORT="7777")
     assert result.returncode == 0, result.stderr
-    assert "uninstall loom@loom" not in result.stdout
     assert any(
         c.startswith("plugin install clickhouse-loom@loom") for c in claude.read_text().splitlines()
     )
+    assert "`claude plugin uninstall loom@loom` removes it" in result.stdout
+
+
+def test_an_enabled_loom_at_loom_as_listed_is_kept(install, installer_env: dict[str, str]) -> None:
+    run, _ = install
+    _start_stubs(installer_env)
+    claude = _agent_cli(installer_env, "claude", _OLD_PLUGIN.format(status="✔ enabled"))
+    result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code", LOOM_PORT="7777")
+    assert result.returncode == 0, result.stderr
+    assert claude.read_text().splitlines() == ["plugin list"]
+    assert "loom@loom is installed already" in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -1399,6 +1425,11 @@ def test_a_disabled_clickhouse_loom_is_told_to_enable(
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code", LOOM_PORT="7777")
     assert result.returncode == 0, result.stderr
     assert "claude plugin enable clickhouse-loom@loom" in result.stdout
+    assert (
+        'claude plugin install clickhouse-loom@loom --config "server_url='
+        'http://localhost:7777/mcp?toolset=coding&schema_profile=plugin"` points it here'
+        in result.stdout
+    )
     assert "Connected:" not in result.stdout
 
 

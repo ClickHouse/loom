@@ -413,6 +413,15 @@ def test_a_loom_at_loom_install_is_told_to_reinstall(tmp_path: Path, ids: list[s
         assert _grades(disabled)["client:claude-code:mcp"] == "WARN"
     else:
         assert _grades(disabled)["client:claude-code:plugin"] == "PASS"
+        # every recorded id disabled: installed, not missing
+        settings = {"enabledPlugins": {"loom@loom": False, "clickhouse-loom@loom": False}}
+        (tmp_path / ".claude" / "settings.json").write_text(json.dumps(settings))
+        off = dc.claude_code_checks(tmp_path, "https://loom.test")
+        assert _grades(off)["client:claude-code:plugin"] == "WARN"
+        assert "installed but disabled" in _detail(off, "client:claude-code:plugin")
+        assert "`claude plugin enable clickhouse-loom@loom`" in _detail(
+            off, "client:claude-code:plugin"
+        )
     (tmp_path / ".claude" / "settings.json").unlink()
     record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
     assert (
