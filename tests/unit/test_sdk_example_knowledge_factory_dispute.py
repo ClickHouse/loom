@@ -1,7 +1,8 @@
 """Unit tests of the dispute case of the knowledge factory example: `run --case dispute`
 on a scripted server, with the three states the name reads, the retry and the edit that
 select no winner, the allow, the definition the read withholds, the same read over MCP,
-and what every module of the example keeps. No ClickHouse and no server."""
+what the reader's search hit says in each state over HTTP and over MCP, and what every
+module of the example keeps. No ClickHouse and no server."""
 
 from __future__ import annotations
 
@@ -48,7 +49,7 @@ MODULE = "knowledge_factory_dispute.py"
 SETUP, DISPUTE, RESOLUTION, REOPEN = "setup", "dispute", "resolution", "reopen"
 STAGES = ["preflight", SETUP, DISPUTE, RESOLUTION, REOPEN]
 SET, GET, PROMOTE, SEARCH = "memory.set", "memory.get", "memory.promote", "memory.search"
-DISPUTES, RESOLVE = "memory.definitions.disputes", "conflicts.resolve"
+DISPUTES, RESOLVE, ACROSS = "memory.definitions.disputes", "conflicts.resolve", "search.query"
 LISTED, LINEAGE = "memory.definitions.list", "memory.lineage"
 BEGIN, COMPLETE, RELIANCE = "run.begin", "run.complete", "run.reliance"
 NAME = "active customer"
@@ -58,6 +59,21 @@ OVER_MCP = ("--transport", "mcp")
 # Each stage with an MCP half: the state its check names and its first call over HTTP.
 MCP_READS = [(DISPUTE, "suspected", DISPUTES), (RESOLUTION, "allowed", BEGIN)]
 MCP_READS += [(REOPEN, "reopened", GET)]
+# What the search hit of the published definition reads in each of the three stages.
+HITS = [
+    (DISPUTE, "clarify_dispute", "unresolved", "suspected"),
+    (RESOLUTION, "validate_lead", "none", "allowed"),
+    (REOPEN, "clarify_dispute", "unresolved", "suspected"),
+]
+# The check of each stage that reads the `memory.search` hit.
+HIT_READS = {
+    DISPUTE: "dispute_hit_reads_unresolved_with_the_other_claim",
+    RESOLUTION: "resolution_hit_reads_no_dispute_and_carries_the_allowed_claim",
+    REOPEN: "reopen_hit_reads_unresolved_with_the_edited_claim",
+}
+# The first write of the reviewer or the curator in each stage whose state a hit reads:
+# a fault scripted after it is first met by that stage's searches.
+STATE_WRITES = {DISPUTE: None, RESOLUTION: (RESOLUTION, RESOLVE, 1), REOPEN: (REOPEN, SET, 1)}
 Fault = Callable[[Any], Any]
 # A fault: its name, the call it is scripted after (None: from the start), what the
 # server then gets wrong, and the checks that must fail on it.
@@ -357,6 +373,69 @@ FAULTS: dict[str, list[Row]] = {
             {"edited_claim_holds_a_hash_the_allow_did_not_name"},
         ),
     ],
+    "the hit before the allow": [
+        (what, None, wrong(flag), {HIT_READS[DISPUTE]})
+        for what, flag in (
+            ("carries no dispute object", "a hit carries no dispute object"),
+            ("reads no dispute and another step", "a suspected hit reads none"),
+            ("lists no other claim", "a hit leaves the other claim out"),
+            ("lists the claim under another key", "a hit's other claim holds another memory_key"),
+            ("lists the claim at another version", "a hit's other claim holds another version"),
+            ("lists the claim with a stale hash", "a hit's other claim holds a stale hash"),
+            ("lists the claim for another team", "a hit's other claim holds another applies_to"),
+        )
+    ],
+    "the two HTTP reads": [
+        (
+            f"differ in {name}",
+            STATE_WRITES[name],
+            wrong("search.query serves another guidance"),
+            {f"{name}_hit_agrees_on_both_http_reads"},
+        )
+        for name in (DISPUTE, RESOLUTION, REOPEN)
+    ],
+    "a withheld claim on a hit": [
+        (
+            "as a result",
+            None,
+            wrong("a high row is a hit"),
+            {"withheld_claim_in_no_hit_and_no_guidance"},
+        ),
+        (
+            "inside the other claims",
+            None,
+            wrong("a high row is a claim of a hit"),
+            {"withheld_claim_in_no_hit_and_no_guidance", HIT_READS[DISPUTE]},
+        ),
+    ],
+    "the hit after the allow and after the edit": [
+        (
+            "unresolved kept after the allow",
+            STATE_WRITES[RESOLUTION],
+            wrong("a hit stays unresolved after an allow"),
+            {HIT_READS[RESOLUTION]},
+        ),
+        (
+            "allowed kept after the edit",
+            STATE_WRITES[REOPEN],
+            wrong("a hit stays allowed after an edit"),
+            {HIT_READS[REOPEN]},
+        ),
+        (
+            "the text before the edit kept after it",
+            STATE_WRITES[REOPEN],
+            wrong("a hit's other claim holds a stale hash"),
+            {HIT_READS[REOPEN]},
+        ),
+    ],
+    "an allowed hit": [
+        (
+            "carries a claim whose hash the allow did not name",
+            STATE_WRITES[RESOLUTION],
+            wrong("a hit's other claim holds a stale hash"),
+            {HIT_READS[RESOLUTION]},
+        )
+    ],
 }
 
 
@@ -399,11 +478,8 @@ async def test_the_dispute_result_equals_the_expected_document(
     code, result = await run_case(kf, tmp_path / "result.json")
     expected = json.loads((kf.FIXTURE / EXPECTED[CASE]).read_text())
     assert code == 0 and comparable(result, CASE) == expected["result"]
-    assert (result["qualified"], result["links"], result["reach"]) == (
-        None,
-        [],
-        {"role": "reporter"},
-    )
+    assert (result["qualified"], result["links"]) == (None, [])
+    assert sorted(result["reach"]) == ["http", "role"]
     coverage = result["coverage"]
     assert coverage["disputes"] == {
         "kind": "extension",
@@ -594,19 +670,19 @@ async def test_the_mcp_read_of_the_dispute_equals_the_http_read_in_each_state(
     assert all(passed[f"mcp_read_equals_http_{state}"] for _, state, _ in MCP_READS)
     entries = [stage(result, name) for name, _, _ in MCP_READS]
     assert all(entry["mcp_read_equals_http"] is True for entry in entries)
-    # One session of the reader for each stage, and one read in each.
+    # In each stage one session of the reader for the dispute read, with one read in
+    # it, and then one for the search.
     sessions = [entry["mcp_session_id"] for entry in entries]
-    assert len(set(sessions)) == 3 and [post["session"] for post in loom.posts[::2]] == sessions
+    assert len(set(sessions)) == 3 and [post["session"] for post in loom.posts[::4]] == sessions
+    assert len({post["session"] for post in loom.posts}) == 6
     assert {post["subject"] for post in loom.posts} == {REPORTER}
     methods = [post["envelope"]["method"] for post in loom.posts]
-    assert methods == ["initialize", "tools/call"] * 3
+    assert methods == ["initialize", "tools/call"] * 6
     over_mcp = [call for call in loom.calls if call.get("tool")]
-    assert [(call["op"], call["tool"]) for call in over_mcp] == [(DISPUTES, "loom_op")] * 3
-    for call in over_mcp:
+    tools = [(DISPUTES, "loom_op"), (ACROSS, "loom_search")]
+    assert [(call["op"], call["tool"]) for call in over_mcp] == tools * 3
+    for call in over_mcp[::2]:
         assert call["body"] == {**call["body"], "org": ORG, "namespace": TEAM, "term": NAME}
-    assert result["reach"]["mcp"]["operations"] == [
-        {"op": DISPUTES, "tool": "loom_op", "answered": True}
-    ]
     assert [call["subject"] for call in loom.ops(RESOLVE)] == [CURATOR, REVIEWER]
     assert not any(call.get("tool") for call in loom.ops(RESOLVE))
 
@@ -647,9 +723,8 @@ async def test_an_mcp_read_answered_503_is_read_again_in_its_session(
             code, result = await run_case(kf, tmp_path / f"behind-{number}.json", *OVER_MCP)
         assert code == 0 and stage(result, name)["status"] == "passed", name
         assert checks(result)[f"mcp_read_equals_http_{state}"] is True
-        sent = [call for call in loom.calls if call.get("tool") and call["stage"] == name]
-        assert [call["op"] for call in sent] == [DISPUTES] * 2
-        assert len({call["session"] for call in sent}) == 1
+        sent = [call for call in loom.ops(DISPUTES) if call.get("tool") and call["stage"] == name]
+        assert len(sent) == 2 and len({call["session"] for call in sent}) == 1
 
 
 async def test_an_operation_the_connection_does_not_route_ends_the_stage_unavailable(
@@ -680,6 +755,289 @@ async def test_without_the_flag_the_dispute_case_sends_nothing_to_the_mcp_endpoi
     assert not [call for call in server.calls if call.get("tool")]
     assert not [check for check in result["checks"] if check["name"].startswith("mcp_")]
     assert not [entry for entry in result["stages"] if "mcp_session_id" in entry]
+
+
+# ---- the search hit of the published definition ----------------------------------------------
+
+
+def hit(result: dict[str, Any], name: str, transport: str = "http") -> dict[str, Any]:
+    """What the stage `name` printed of the definition's hit on `transport`."""
+    return dict(stage(result, name)["hit"][transport])
+
+
+def check(result: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(found for found in result["checks"] if found["name"] == name)
+
+
+@rows("the hit before the allow")
+async def test_the_hit_reads_disputed_with_the_other_claim_before_the_allow(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, row: Row
+) -> None:
+    result = await fails(kf, server, tmp_path / "result.json", row)
+    # Only a hit with no dispute object reads `not_recorded`: the others hold one.
+    absent = row[0] == "carries no dispute object"
+    assert check(result, HIT_READS[DISPUTE])["detail"] == ("not_recorded" if absent else "")
+    assert (hit(result, DISPUTE)["state"] == "not_recorded") == absent
+    # The dispute read of the same state is as it was: nothing of the hit is filled from it.
+    assert checks(result)["withheld_claim_absent_from_the_answer"] is True
+
+
+async def test_the_hit_of_a_passing_run_carries_the_second_definition_as_the_dispute_read_lists_it(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    code, result = await run_case(kf, tmp_path / "result.json")
+    assert code == 0, [found for found in result["checks"] if not found["passed"]]
+    read = hit(result, DISPUTE)
+    assert (read["next_step"], read["dispute"], read["state"]) == HITS[0][1:]
+    (claim,) = [c for c in stage(result, DISPUTE)["claims"] if c["key"] == SECOND]
+    assert read["others"] == [
+        {"memory_key": SECOND, "version": claim["version"], "sha256": claim["sha256"]}
+        | {"applies_to": {}}
+    ]
+    # Each of the reader's searches names the question, and the second its three fields.
+    sent = [call["body"] for call in server.ops(ACROSS)]
+    assert len(sent) == 3 and {call["subject"] for call in server.ops(ACROSS)} == {REPORTER}
+    for body in sent:
+        asked = (body["query"], body["namespace_scope"], body["recipe"], body["bodies"])
+        assert asked == ("What is an active customer?", "this", "fast", "unit")
+
+
+@rows("the two HTTP reads")
+async def test_guidance_that_differs_between_the_two_http_reads_fails_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, row: Row
+) -> None:
+    result = await fails(kf, server, tmp_path / "result.json", row)
+    # The `memory.search` hit reads as expected: only the other read's guidance differs.
+    name = next(iter(row[3])).partition("_hit_")[0]
+    assert checks(result)[HIT_READS[name]] is True
+
+
+@pytest.mark.parametrize("at", range(3), ids=[name for name, *_ in HITS])
+async def test_guidance_that_differs_between_http_and_mcp_fails_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, at: int
+) -> None:
+    name, first = HITS[at][0], MCP_READS[at][2]
+    server.script[(name, first, 1)] = wrong("an MCP search serves another guidance")
+    code, result = await run_case(kf, tmp_path / "result.json", *OVER_MCP)
+    assert code == 1 and stage(result, name)["status"] == "failed"
+    passed = checks(result)
+    assert passed[f"{name}_hit_agrees_over_mcp"] is False
+    assert passed[HIT_READS[name]] and passed[f"{name}_hit_agrees_on_both_http_reads"]
+    assert hit(result, name, "mcp")["next_step"] == "inspect_only"
+    assert hit(result, name)["next_step"] == HITS[at][1]
+
+
+@rows("a withheld claim on a hit")
+async def test_a_withheld_claim_in_a_hit_fails_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, row: Row
+) -> None:
+    result = await fails(kf, server, tmp_path / "result.json", row)
+    # The dispute read withholds the row: only the search gives it away.
+    assert checks(result)["withheld_claim_absent_from_the_answer"] is True
+
+
+async def test_a_withheld_claim_in_the_mcp_text_fails_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    server.wrong.add("the MCP text names a high row")
+    code, result = await run_case(kf, tmp_path / "result.json", *OVER_MCP)
+    assert code == 1 and stage(result, DISPUTE)["status"] == "failed"
+    passed = checks(result)
+    assert passed["withheld_claim_in_no_mcp_result"] is False
+    # The structured content and both HTTP answers hold nothing of the row.
+    assert passed["withheld_claim_in_no_hit_and_no_guidance"] is True
+    assert passed["dispute_hit_agrees_over_mcp"] is True
+
+
+@rows("the hit after the allow and after the edit")
+async def test_the_hit_reads_no_dispute_after_the_allow_and_disputed_after_the_edit(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, row: Row
+) -> None:
+    result = await fails(kf, server, tmp_path / "result.json", row)
+    assert checks(result)[HIT_READS[DISPUTE]] is True
+    if row[0] == "allowed kept after the edit":
+        read = hit(result, REOPEN)
+        assert (read["dispute"], read["state"]) == ("none", "allowed")
+
+
+async def test_the_three_hits_of_a_passing_run_read_disputed_then_allowed_then_disputed(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    code, result = await run_case(kf, tmp_path / "result.json")
+    assert code == 0
+    for name, step, dispute, state in HITS:
+        read = hit(result, name)
+        assert (read["next_step"], read["dispute"], read["state"]) == (step, dispute, state)
+        assert [other["memory_key"] for other in read["others"]] == [SECOND]
+    # The allowed hit carries the text the allow named, and the reopened one another.
+    named = stage(result, RESOLUTION)["exception"]["sha256"]
+    assert hit(result, RESOLUTION)["others"][0]["sha256"] in named
+    assert hit(result, REOPEN)["others"][0]["sha256"] not in named
+
+
+@rows("an allowed hit")
+async def test_an_allowed_hit_whose_other_claim_is_not_a_hash_of_the_allow_fails_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, row: Row
+) -> None:
+    result = await fails(kf, server, tmp_path / "result.json", row)
+    read = hit(result, RESOLUTION)
+    # The hit reads allowed with no dispute: only its claim's hash is not the allow's.
+    assert (read["dispute"], read["state"]) == ("none", "allowed")
+    assert read["others"][0]["sha256"] not in stage(result, RESOLUTION)["exception"]["sha256"]
+
+
+async def test_a_mark_that_reads_unknown_is_waited_for_and_then_fails_the_check(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+        loom = fresh(kf, patch)
+        # The dispute of the first three searches is not derived in time.
+        loom.marks_late = 3
+        code, result = await run_case(kf, tmp_path / "late.json")
+    assert code == 0 and loom.marks_late == 0
+    assert hit(result, DISPUTE)["dispute"] == "unresolved"
+    # Both searches were sent again: the first pair and half of the second read unknown.
+    first = [call for call in loom.ops(ACROSS) if call["stage"] == DISPUTE]
+    assert len(first) == 3
+
+    with monkeypatch.context() as patch:
+        loom = fresh(kf, patch)
+        loom.marks_late = 10**6
+        code, result = await run_case(kf, tmp_path / "never.json")
+    assert code == 1 and stage(result, DISPUTE)["status"] == "failed"
+    read = check(result, HIT_READS[DISPUTE])
+    # A dispute that stays unknown is never read as none.
+    assert (read["passed"], read["detail"]) == (False, "unknown")
+    assert hit(result, DISPUTE)["dispute"] == "unknown"
+    searches = [call for call in loom.ops(ACROSS) if call["stage"] == DISPUTE]
+    assert len(searches) == kf.VISIBILITY_READS
+
+
+async def test_the_mcp_guidance_is_read_from_the_text_when_the_structured_hit_has_none_and_the_entry_says_so(
+    kf: ModuleType, dispute: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+        fresh(kf, patch)
+        code, result = await run_case(kf, tmp_path / "structured.json", *OVER_MCP)
+    assert code == 0, [found for found in result["checks"] if not found["passed"]]
+    for name, step, dispute_read, state in HITS:
+        read = {"next_step": step, "dispute": dispute_read, "state": state}
+        assert hit(result, name, "mcp") == {**read, "read": "structured"}
+
+    with monkeypatch.context() as patch:
+        loom = fresh(kf, patch)
+        loom.wrong.add("an MCP hit carries no guidance")
+        code, result = await run_case(kf, tmp_path / "text.json", *OVER_MCP)
+    assert code == 0, [found for found in result["checks"] if not found["passed"]]
+    for name, step, dispute_read, state in HITS:
+        read = {"next_step": step, "dispute": dispute_read, "state": state}
+        assert hit(result, name, "mcp") == {**read, "read": "text"}
+        assert checks(result)[f"{name}_hit_agrees_over_mcp"] is True
+
+    # The other claim as an item under the definition's line, which is how the text
+    # prints a claim that is no hit, in the two layouts of the text.
+    lead = f'DISPUTED with {FIRST} (name "active customer"): none is preferred.'
+    plain = "\n".join(
+        [
+            "Memory hits:",
+            f'  - [{FIRST}] (ns=-) {{"body": "30 days"}} [use: clarify_dispute]',
+            f"      - [{SECOND} by=process:sa] {lead} 90 days",
+            f'  - [{SALES}] (ns=-) {{"body": "no order"}} [use: validate_lead]',
+        ]
+    )
+    block = "\n\n".join(
+        [
+            f"[2026-01-02 03:04] [{FIRST}] [use: validate_lead] (definition) 30 days\n"
+            f'  - [{SECOND} by=process:sa] BOTH APPLY with {FIRST} (name "active customer"). 90',
+            f"[2026-01-02 03:04] [{SALES}] [use: clarify_dispute] (definition) {lead} no order",
+        ]
+    )
+    unresolved = {"next_step": "clarify_dispute", "dispute": "unresolved", "state": "suspected"}
+    allowed = {"next_step": "validate_lead", "dispute": "none", "state": "allowed"}
+    assert dispute.text_read(plain, FIRST) == unresolved
+    assert dispute.text_read(block, FIRST) == allowed
+    # A lead on the definition's own line: the other claim is a hit of its own.
+    assert dispute.text_read(block, SALES) == unresolved
+    # A line that prints no lead and no step, and a key the text does not hold.
+    unread = dict.fromkeys(("next_step", "dispute", "state"), "not_recorded")
+    assert dispute.text_read(plain, SALES) == {**unread, "next_step": "validate_lead"}
+    assert dispute.text_read(plain, WITHHELD) == unread
+
+
+async def test_without_the_flag_no_search_is_sent_to_the_mcp_endpoint(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    code, result = await run_case(kf, tmp_path / "result.json")
+    assert code == 0 and not server.posts
+    # The reader searched three times over HTTP, and no search went through a tool.
+    assert len(server.ops(ACROSS)) == 3 and not [c for c in server.ops(ACROSS) if c.get("tool")]
+    assert not [found for found in result["checks"] if "mcp" in found["name"]]
+    for name, *_ in HITS:
+        assert sorted(stage(result, name)["hit"]) == ["http"]
+    assert "mcp" not in result["reach"]
+
+
+async def test_reach_lists_the_readers_operations_of_the_case_per_transport(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+        loom = fresh(kf, patch)
+        code, result = await run_case(kf, tmp_path / "result.json", *OVER_MCP)
+    assert code == 0
+    reach = result["reach"]
+    assert (reach["role"], reach["http"]["stage"], reach["mcp"]["stage"]) == (
+        "reporter",
+        DISPUTE,
+        DISPUTE,
+    )
+    # Every operation the reader called in the three stages, each once, and answered.
+    staged = [c for c in loom.calls if c["stage"] in (DISPUTE, RESOLUTION, REOPEN)]
+    sent = {
+        t: [c["op"] for c in staged if c["subject"] == REPORTER and bool(c.get("tool")) == t]
+        for t in (False, True)
+    }
+    http = [found["op"] for found in reach["http"]["operations"]]
+    assert http == list(dict.fromkeys(sent[False])) and len(http) == 7
+    assert {DISPUTES, SEARCH, ACROSS, BEGIN, COMPLETE, RELIANCE} <= set(http)
+    assert reach["mcp"]["operations"] == [
+        {"op": DISPUTES, "tool": "loom_op", "answered": True},
+        {"op": ACROSS, "tool": "loom_search", "answered": True},
+    ]
+    assert all(
+        found == {"op": found["op"], "answered": True} for found in reach["http"]["operations"]
+    )
+    # No call of the reviewer or the curator is listed: the allow and the writes are theirs.
+    others = {c["op"] for c in staged if c["subject"] != REPORTER}
+    assert {RESOLVE, SET} <= others and not {RESOLVE, SET} & set(http)
+
+    # A search Loom refuses for the role is listed with its code and fails the stage,
+    # over HTTP and over MCP, where it is the stage's second `search.query`.
+    for number, transport in ((1, "http"), (2, "mcp")):
+        with monkeypatch.context() as patch:
+            loom = fresh(kf, patch)
+            loom.script[(REOPEN, ACROSS, number)] = coded(403, "AUTH_INSUFFICIENT")
+            code, result = await run_case(kf, tmp_path / f"refused-{number}.json", *OVER_MCP)
+        ended = stage(result, REOPEN)
+        assert code == 1 and ended["status"] == "failed", transport
+        assert ended["detail"].endswith("403 AUTH_INSUFFICIENT"), transport
+        refused = [f for f in result["reach"][transport]["operations"] if not f["answered"]]
+        assert [(found["op"], found["code"]) for found in refused] == [
+            (ACROSS, "AUTH_INSUFFICIENT")
+        ], transport
+
+
+@pytest.mark.parametrize("op,field", [(SEARCH, "rerank"), (ACROSS, "recipe")])
+async def test_a_search_whose_answer_names_a_sent_field_as_ignored_ends_the_stage_unavailable(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, op: str, field: str
+) -> None:
+    # The stage's first search of each op is the hit read's: the server ran another search.
+    body = {"results": [], "memory": {"results": []}, "ignored_args": [field]}
+    server.script[(DISPUTE, op, 1)] = answered(**body)
+    code, result = await run_case(kf, tmp_path / "result.json")
+    ended = stage(result, DISPUTE)
+    assert code == 4 and (result["status"], ended["status"]) == ("unavailable", "unavailable")
+    assert ended["detail"] == f"{op}: the server ignored {field}"
+    assert "hit" not in ended
 
 
 # ---- what every module of the example keeps --------------------------------------------------
@@ -742,7 +1100,7 @@ async def test_every_call_of_dispute_stays_in_the_runs_org_and_named_scopes(
         # An erasure names its scope apart from the identity.
         assert body.get("scope_value", TEAM) in (TEAM, OWN), op
     # Every definition, dispute read, allow and run is of the team namespace.
-    for op in (SET, GET, PROMOTE, DISPUTES, RESOLVE, BEGIN, COMPLETE, RELIANCE, SEARCH):
+    for op in (SET, GET, PROMOTE, DISPUTES, RESOLVE, BEGIN, COMPLETE, RELIANCE, SEARCH, ACROSS):
         assert {call["body"]["namespace"] for call in server.ops(op)} == {TEAM}, op
     assert {call["body"]["agent"] for call in server.ops(SET)} == {"-"}
     assert {call["body"]["memory_type"] for call in server.ops(SET)} == {"definition"}
@@ -757,12 +1115,16 @@ async def test_dispute_calls_no_model_written_op_and_every_search_is_fast_and_un
     needs = {**kf.SHARED_NEEDS, **kf.sibling(MODULE).NEEDS}
     assert MODEL_WRITTEN <= set(OPERATIONS_BY_NAME)
     assert not MODEL_WRITTEN & ({call["op"] for call in server.calls} | set(needs))
+    # The copy's read, the two fresh runs and one search in each of the three states.
     searches = [call["body"] for call in server.ops(SEARCH)]
-    assert len(searches) == 3 and not server.ops("search.query")
+    assert len(searches) == 6
     for body in searches:
         scoped = (body["rerank"], body["namespace_scope"], body["retrieval_budget"])
         assert scoped == ("none", "this", "fast")
         assert body["query"] == "What is an active customer?"
+    # The search across sources runs the recipe that calls no model.
+    across = [call["body"] for call in server.ops(ACROSS)]
+    assert len(across) == 3 and {body["recipe"] for body in across} == {"fast"}
 
 
 def lacking() -> list[tuple[str, str]]:
@@ -790,7 +1152,7 @@ async def test_an_op_or_field_of_dispute_missing_in_preflight_ends_unavailable_b
 
 
 AFTER_THE_PROBE = [(SETUP, op, 1) for op in (SET, GET, PROMOTE, LISTED, SEARCH)]
-AFTER_THE_PROBE += [(DISPUTE, op, 1) for op in (DISPUTES, LINEAGE, RESOLVE)]
+AFTER_THE_PROBE += [(DISPUTE, op, 1) for op in (DISPUTES, LINEAGE, RESOLVE, ACROSS)]
 AFTER_THE_PROBE += [(RESOLUTION, op, 1) for op in (BEGIN, SEARCH, COMPLETE, RELIANCE, RESOLVE)]
 AFTER_THE_PROBE += [(REOPEN, SET, 1)]
 
@@ -816,7 +1178,7 @@ async def test_the_default_run_passes_when_only_an_op_of_dispute_is_missing(
 ) -> None:
     module = kf.sibling(MODULE)
     only = set(module.NEEDS) - set(kf.NEEDS)
-    assert only == {DISPUTES, RESOLVE}
+    assert only == {DISPUTES, RESOLVE, ACROSS}
     server.lacks_ops |= only
     # A field of the case alone, on an op the default loop calls too.
     assert "sensitivity" in module.NEEDS[SET] and "sensitivity" not in kf.NEEDS[SET]
