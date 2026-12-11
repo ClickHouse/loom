@@ -33,10 +33,11 @@ VERSIONS = 10
 AGENTS, USERS = 5, 1000
 # The budget of a page of 100 at another time, at p95.
 PAGE_BUDGET_S = 1.5
-# The sent form may be slower than its alternative by this share, and no more.
+# Where the sent form is held to be no slower than its alternative, its median may be
+# over the other's by this share, or by the spread of the runs when that is more.
 SLOWER_BY = 1.25
-# A difference under this is the noise of one statement on a shared machine.
-NOISE_US = 10_000
+# One statement's runs differ in the bytes they read by hundredths of a percent.
+BYTES_JITTER = 1.01
 RUNS = 5
 REQUESTS = 20
 
@@ -119,31 +120,53 @@ def _logged(ch: Any, tag: str) -> dict[str, int]:
 
 
 def _pair(
-    ch: Any, name: str, sent: str, other: str, params: dict[str, Any]
-) -> tuple[dict[str, int], dict[str, int]]:
-    """`sent`, the statement the code sends, against `other`, each run `RUNS` times in
-    turn: the median time and the rows and bytes read of each. Fails when they return
-    different rows, or when `sent` is slower than `other` by more than a quarter."""
-    runs: dict[str, list[dict[str, int]]] = {"sent": [], "other": []}
-    answers: dict[str, list[Any]] = {}
-    for _ in range(RUNS):
-        for form, sql in (("sent", sent), ("other", other)):
-            rows, cost = _measure(ch, sql, params)
-            runs[form].append(cost)
-            assert answers.setdefault(form, rows) == rows, f"{name}: {form} is not stable"
+    ch: Any,
+    name: str,
+    sent: str,
+    other: str,
+    params: dict[str, Any],
+    *,
+    reads_no_more: bool = True,
+    no_slower: bool = False,
+) -> None:
+    """`sent`, the statement the code sends, against `other`: each is run once to warm
+    it, then `RUNS` times in turn, and the rows and bytes read, the peak memory and the
+    times of each are printed. Fails when the two return different rows. With
+    `reads_no_more`, fails when every run of `sent` read more rows than every run of
+    `other`, or more bytes by over a hundredth: a merge between two runs moves what
+    both read by a granule, so the fewest of one are held against the most of the
+    other. With `no_slower`, fails when the median time of `sent` is over that of
+    `other` by more than a quarter and by more than the spread between the fastest and
+    the slowest run of either form: under that spread a difference between two medians
+    is the noise of the runs."""
+    forms = (("sent", sent), ("other", other))
+    answers = {form: _measure(ch, sql, params)[0] for form, sql in forms}
     assert answers["sent"] == answers["other"], f"{name}: the two forms return different rows"
-    figures = []
-    for form in ("sent", "other"):
-        median = statistics.median(c["us"] for c in runs[form])
-        figures.append({**runs[form][0], "us": int(median)})
+    runs: dict[str, list[dict[str, int]]] = {"sent": [], "other": []}
+    for _ in range(RUNS):
+        for form, sql in forms:
+            rows, cost = _measure(ch, sql, params)
+            assert rows == answers[form], f"{name}: {form} is not stable"
+            runs[form].append(cost)
+    times = {form: sorted(c["us"] for c in costs) for form, costs in runs.items()}
+    median = {form: statistics.median(us) for form, us in times.items()}
+    for form, costs in runs.items():
         print(
-            f"{name:<28} {form:<6} rows {figures[-1]['rows']:>10,}  "
-            f"bytes {figures[-1]['bytes']:>12,}  median {median / 1000:>8.1f} ms"
+            f"{name:<28} {form:<6} rows {costs[0]['rows']:>10,}  "
+            f"bytes {costs[0]['bytes']:>12,}  memory {max(c['memory'] for c in costs):>11,}  "
+            f"median {median[form] / 1000:>7.1f} ms  "
+            f"({times[form][0] / 1000:.1f} to {times[form][-1] / 1000:.1f})"
         )
-    ours, theirs = figures
-    slower = ours["us"] > theirs["us"] * SLOWER_BY and ours["us"] - theirs["us"] > NOISE_US
-    assert not slower, f"{name}: the form the code sends is slower by more than 25%: {figures}"
-    return ours, theirs
+    if reads_no_more:
+        for unit, allowed in (("rows", 1.0), ("bytes", BYTES_JITTER)):
+            fewest = min(c[unit] for c in runs["sent"])
+            most = max(c[unit] for c in runs["other"])
+            assert fewest <= most * allowed, f"{name}: the sent form reads more {unit}: {runs}"
+    if no_slower:
+        over = median["sent"] - median["other"]
+        spread = max(us[-1] - us[0] for us in times.values())
+        slower = over > median["other"] * (SLOWER_BY - 1) and over > spread
+        assert not slower, f"{name}: the form the code sends is slower past the noise: {times}"
 
 
 def _granules(ch: Any, sql: str, params: dict[str, Any]) -> tuple[int, int]:
@@ -197,9 +220,13 @@ async def test_final_cost_measured(client, me, ch_client) -> None:
     """The statement that names a page's keys is measured against the three forms it
     could take instead: with `FINAL`, with the aggregation in key order, and with the
     cursor as a tuple comparison. Fails when the form the code sends returns other rows
-    than its alternative or is slower than it by more than 25%, when the cursor form
-    sent selects more granules than the tuple form, or when a page of 100 takes more
-    than 1.5 s at p95, also when each of its hundred users holds a deletion."""
+    than its alternative or reads more rows or bytes than it, when it is slower than
+    the form with `FINAL` past the noise of the runs, when the cursor form sent selects
+    more granules than the tuple form, or when a page of 100 takes more than 1.5 s at
+    p95, also when each of its hundred users holds a deletion. The times against the
+    forms with no fence leg, in key order and with the tuple cursor are printed and not
+    held: at this size they are tens of milliseconds, and nothing claims the sent form
+    is the faster."""
     base = _now() - timedelta(days=VERSIONS + 2)
     _seed(ch_client, me, base)
     known = base + timedelta(days=VERSIONS // 2, hours=12)  # five versions a key count
@@ -218,15 +245,16 @@ async def test_final_cost_measured(client, me, ch_client) -> None:
         query, record_ns, scope=WHOLE_NAMESPACE, after=None, limit=101, **fence
     )
     # The statement leaves out the users an erasure's fence holds: with no such erasure
-    # it returns the rows it returns without that leg, and the pair shows what it costs.
+    # it returns the rows it returns without that leg, and the pair shows what it costs,
+    # the rows of the erasure ledger among it.
     assert sent.count(store._UNFENCED) == 1
-    _pair(ch_client, "with the fence's leg", sent, sent.replace(store._UNFENCED, ""), params)
+    unfenced = sent.replace(store._UNFENCED, "")
+    _pair(ch_client, "with the fence's leg", sent, unfenced, params, reads_no_more=False)
     table = "FROM loom.memory_versions\n"
     assert sent.count(table) == 1
-    ours, final = _pair(
-        ch_client, "FINAL", sent, sent.replace(table, "FROM loom.memory_versions FINAL\n"), params
-    )
-    assert ours["rows"] <= final["rows"]
+    with_final = sent.replace(table, "FROM loom.memory_versions FINAL\n")
+    _pair(ch_client, "FINAL", sent, with_final, params, no_slower=True)
+    # No setting stops the aggregation early: in key order it reads the same rows.
     _pair(
         ch_client,
         "aggregation in key order",
@@ -314,9 +342,9 @@ async def test_the_heads_the_history_lacks_measured(me, ch_client) -> None:
     ceilings of a caller-shaped read, when a page of 100 reads more than a tenth of the
     rows the whole scope does, when the whole scope answers under a row limit that
     holds its version rows and not its rows with them or is refused under one that
-    holds both, or when the statement is slower than it is with the set of the history's
-    keys built as a key condition. Prints the rows and bytes read, the memory and the
-    time of each."""
+    holds both, or when the statement reads more rows or bytes than it does with the set
+    of the history's keys built as a key condition, or is slower than that form past the
+    noise of the runs. Prints the rows and bytes read, the memory and the time of each."""
     from server.core.ch import caller_shaped_ceilings
 
     assert KEYS >= 2_000
@@ -394,6 +422,7 @@ async def test_the_heads_the_history_lacks_measured(me, ch_client) -> None:
         whole.sql,
         whole.sql.replace(off, off[:-1] + "1"),
         whole.params,
+        no_slower=True,
     )
 
 
