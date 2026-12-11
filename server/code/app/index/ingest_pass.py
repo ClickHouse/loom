@@ -622,7 +622,7 @@ async def _retire_refused(
     except customer.HOLDS:
         raise  # the dependents step re-ingests: the repository waits
     except Exception as e:
-        result.errors.append(f"retire: {type(e).__name__}: {e}")
+        result.errors.append(f"retire: {type(e).__name__}: {caller_text(e)}")
         logger.exception("code_ingest: retiring refused paths failed for %s", cfg.label)
         result.tier_failed(cfg, "ingest", f"retire: {caller_text(e)}")
 
@@ -658,7 +658,7 @@ async def _drain_pending_unscheduled(
     except customer.HOLDS:
         raise  # the drain re-ingests: the repository waits
     except Exception as e:
-        result.errors.append(f"pending: {type(e).__name__}: {e}")
+        result.errors.append(f"pending: {type(e).__name__}: {caller_text(e)}")
         logger.exception("code_ingest: draining dependents failed for %s", cfg.label)
         result.tier_failed(cfg, "ingest", f"pending: {caller_text(e)}")
 
