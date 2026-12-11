@@ -137,23 +137,24 @@ def test_the_embed_phase_stops_on_a_refused_key(monkeypatch, capsys) -> None:
     assert recorded[0]["errors"] == 1 and recorded[0]["counters"]["credentials_refused"] == 1
 
 
-@pytest.mark.parametrize(("full_scan_s", "wait_s"), [(600, 600), (0, 1800)])
-def test_a_refused_orgs_repositories_wait_out_a_full_scan_interval(
+@pytest.mark.parametrize(("full_scan_s", "wait_s"), [(3600, 3600), (0, 1800)])
+def test_a_refused_orgs_repositories_wait_and_its_release_scans_from_zero(
     monkeypatch, full_scan_s, wait_s
 ) -> None:
     """Its stubs stay where the version-ordered scan reads first: scanned every pass,
-    they would fill the page and starve the other orgs, with every pass a full scan too."""
+    they would fill the page and starve the other orgs, with every pass a full scan too.
+    The pass that asks it again reads from version 0: the watermark moved past them."""
     from server.code.store import index as code_index
-    from server.workers import pass_context
+    from tests.unit.clock_fake import ManualClock
 
-    scanned: list[list[tuple[str, str]]] = []
+    passes: list[tuple[list[tuple[str, str]], bool]] = []
     refuse = {"acme"}
-    clock = [1000.0]
+    clock = ManualClock(t=10_000.0)
 
     async def recover(table: str, repos: list[tuple[str, str]], *a: Any, **k: Any) -> int:
-        scanned.append(repos)
-        result = a[3]
-        result.key_refused.update({o: "HTTP 403" for o, _ns in repos if o in refuse})
+        if table == "code_chunks":
+            passes.append((repos, k["from_zero"]))
+        a[3].key_refused.update({o: "HTTP 403" for o, _ns in repos if o in refuse})
         return 0
 
     class _Counts:
@@ -166,28 +167,25 @@ def test_a_refused_orgs_repositories_wait_out_a_full_scan_interval(
     monkeypatch.setattr(code_index, "CodeRepo", _Counts)
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: object())
     monkeypatch.setattr(w, "_unpublished", set())
+    monkeypatch.setattr(w, "_watermark", {})
     monkeypatch.setattr(w, "_key_refused", {})
-    monkeypatch.setattr(w, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    # a full scan ran at the second pass, so none is due again before the release
+    monkeypatch.setattr(w, "_full_scan_at", clock.t + 60)
+    monkeypatch.setattr(w, "time", clock)
     monkeypatch.setattr(settings, "code_embed_recovery_full_scan_seconds", full_scan_s)
     both = [("acme", "code-acme"), ("beta", "code-beta")]
+    full = full_scan_s == 0  # every pass is a full scan
 
-    def one_pass(at: float) -> tuple[list[tuple[str, str]], int]:
-        scanned.clear()
-        clock[0] = 1000.0 + at
+    def one_pass(after: float) -> tuple[list[tuple[str, str]], bool]:
+        clock.advance(after)
+        asyncio.run(w._run(w.CodeEmbedRecoveryResult()))
+        return passes[-1]
 
-        async def run() -> int:
-            with pass_context.ensure_pass("code_embed_recovery") as ctx:
-                await w._run(w.CodeEmbedRecoveryResult())
-                return ctx.count
-
-        legs = asyncio.run(run())
-        return scanned[0], legs
-
-    assert one_pass(0)[0] == both  # refused here
-    assert one_pass(10) == ([("beta", "code-beta")], 1)  # waits, still a failed leg
+    assert one_pass(30) == (both, full)  # refused here
+    assert one_pass(30) == ([("beta", "code-beta")], full)
     refuse.clear()  # the key is fixed
-    assert one_pass(wait_s - 1)[0] == [("beta", "code-beta")]
-    assert one_pass(wait_s) == (both, 0)
+    assert one_pass(wait_s - 31) == ([("beta", "code-beta")], full)
+    assert one_pass(1) == (both, True)  # released: from version 0
 
 
 def test_a_refused_org_still_lands_its_copied_vectors(monkeypatch) -> None:

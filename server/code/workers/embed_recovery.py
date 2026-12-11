@@ -68,11 +68,10 @@ _full_scan_at: float = 0.0
 # The (org, namespace) pairs whose chunks this process embedded since their
 # counts and coverage rows were last republished.
 _unpublished: set[tuple[str, str]] = set()
-# The orgs whose embed calls the provider refused, with when and its status and error
-# code: their repositories are left out of the scans for `_key_refused_wait_s()`, so
-# their stubs, which stay where the version-ordered scan reads first, never fill the
-# page of every pass.
-_key_refused: dict[str, tuple[float, str]] = {}
+# The orgs whose embed calls the provider refused, and when: their repositories are left
+# out of the scans for `_key_refused_wait_s()`, so their stubs, which stay where the
+# version-ordered scan reads first, do not fill the page of every pass meanwhile.
+_key_refused: dict[str, float] = {}
 
 
 def _key_refused_wait_s() -> int:
@@ -85,17 +84,15 @@ def _key_refused_wait_s() -> int:
     return int(field_info.default)
 
 
-def _key_refused_waiting() -> set[str]:
-    """The refused orgs still waiting, each a failed leg of this pass (no provider call),
-    so the worker reads as failing for as long as the key is; one whose wait is over is
-    dropped and scanned again."""
+def _release_key_refused() -> tuple[set[str], bool]:
+    """The refused orgs still waiting, and whether one was released this pass: its wait
+    is over and it is asked again, from version 0, since the watermark has moved past
+    its stubs."""
     now = time.monotonic()
-    for org, (at, _why) in list(_key_refused.items()):
-        if now - at >= _key_refused_wait_s():
-            del _key_refused[org]
-    for org, (_at, why) in _key_refused.items():
-        pass_context.note_failure(CredentialsRefused(why), f"embed:{org}")
-    return set(_key_refused)
+    released = [org for org, at in _key_refused.items() if now - at >= _key_refused_wait_s()]
+    for org in released:
+        del _key_refused[org]
+    return set(_key_refused), bool(released)
 
 
 def _full_scan_due(*, now: float | None = None) -> bool:
@@ -124,7 +121,7 @@ class CodeEmbedRecoveryResult:
     # Stubs left as they are: the provider refused the credentials of their org's call.
     credentials_refused: int = 0
     # The orgs whose calls the provider refused this pass, with the refusal's status and
-    # error code: not asked again in it, and left out of later scans (`_key_refused`).
+    # error code: not asked again in it, and left out of the next scans (`_key_refused`).
     key_refused: dict[str, str] = field(default_factory=dict)
     # Vectors copied from the namespace's `embed_reuse_from` instead of embedded.
     reused: int = 0
@@ -186,8 +183,8 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
     refused = await org_registry.work_refused()
     if refused is None:  # a shut cell gate: nothing may be taken
         return
-    result.full_scan = _full_scan_due()
-    waiting = _key_refused_waiting()
+    waiting, released = _release_key_refused()
+    result.full_scan = _full_scan_due() or released
     # A namespace being erased is not scanned either: a row written after the purge
     # would fail the erasure's residue check.
     repos = [
@@ -214,8 +211,7 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
             result.chunks_embedded += embedded
         else:
             result.summaries_embedded += embedded
-    now = time.monotonic()
-    _key_refused.update({org: (now, why) for org, why in result.key_refused.items()})
+    _key_refused.update(dict.fromkeys(result.key_refused, time.monotonic()))
     if result.full_scan:
         await _note_behind(repo, set(repos) - _unpublished, result)
     await _republish(repo, set(repos), embedder, max_attempts, result, refused)
