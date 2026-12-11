@@ -120,17 +120,17 @@ the list, and its pairs are linked to the new value.
 
 ### Entity types
 
-`namespace.register_ontology` with `kind: "entity_type"` and `status: "accepted"` registers a type and its
-description. Each replica caches a namespace's accepted entries for `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` (60
-seconds by default), so an accepted type reaches another replica's extraction and reads within that time. While a
-namespace has accepted types, `memory.set_from_messages` offers the first 20 by name, each with the first 160
-characters of its description, in its extraction prompt (not in a session capture's), beside the first 20 of the
-namespace's accepted verbs as preferred relation words for a relation the text states, read subject first. A relation
-the text denies, or says has ended without a date, keeps its own words; one that ended on a date keeps the listed
-word, with that date as the fact's `valid_to`. The relation backfill, which gives a relation to a fact the first
-reading left two entities and none, is not offered the verbs. A fact may then give some of its entities a listed type.
-A type outside the accepted set is not stored and yields an `ontology_warnings` entry. Each typed entity of a row the
-write stores becomes a `loom.entity_type_rows` row, under the entity's name as the row stores it.
+`namespace.register_ontology` with `kind: "entity_type"` and `status: "accepted"` registers a type and its description.
+Each replica caches a namespace's accepted entries for `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` (60 seconds by
+default), so an accepted type reaches another replica's extraction and reads within that time. While a namespace has
+accepted types, `memory.set_from_messages` offers the first 20 by name, each with the first 160 characters of its
+description, in its extraction prompt (not in a session capture's), beside the first 20 of the namespace's accepted
+verbs as preferred relation words for a relation the text states, read subject first. A relation the text denies, or
+says has ended without a date, keeps its own words; one that ended on a date keeps the listed word, with that date as
+the fact's `valid_to`. The relation backfill, which gives a relation to a fact the first reading left with two or more
+entities and no relation, is not offered the verbs. A fact may then give some of its entities a listed type. A type
+outside the accepted set is not stored and yields an `ontology_warnings` entry. Each typed entity of a row the write
+stores becomes a `loom.entity_type_rows` row, under the entity's name as the row stores it.
 
 - An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie; an entity typed
   in more than 256 rows is voted on 256 of them, chosen by a hash of the row id among every row that ever typed it, so
