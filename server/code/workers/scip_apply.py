@@ -167,18 +167,13 @@ async def _run(result: CodeScipApplyResult) -> None:
 async def _mark_unlisted(repo: CodeRepo, org: str, ns: str, delta: ScipDelta) -> None:
     """The Go producer uploads a batch per module it builds (`run_go_monorepo_delta.sh`),
     so the watermark a batch moves vouches only for the files it lists. Before it moves,
-    mark stale (`SCIP_STALE_PREFIX`, at the batch's commit) each Go file that reads stale
-    against it by age (`paths_written_after`), holds compiler rows and is not in the
-    batch: a file of a module the producer could not build, or of one whose batch has not
-    applied yet. A batch then makes no file it did not apply read current, except one
-    whose row the fast tier writes between this read and the watermark's write: the
-    window the age test leaves every tier's watermark. A file the fast tier wrote again
-    after an earlier batch applied it (a heal, or the fast tier's first index of the
-    batch's commit) reads stale by age as well and is marked too, so it reads stale, not
-    current, until its module's next batch. A delta that
-    applies the file ends the mark (`apply_delta`), and a mark in force stands. The reads
-    see the watermark and marks the batches before this one have just written: an older
-    watermark would mark the files they applied."""
+    mark stale, at the batch's commit, each Go file with compiler rows that the batch does
+    not list and that reads stale by age (`paths_written_after`): a file of a module the
+    producer could not build, or of one whose batch has not applied yet. A delta that
+    applies the file ends the mark, and a mark in force stands. The reads see what the
+    batches before this one wrote, or they would mark the files those applied. The age
+    test misses a row the fast tier writes between this read and the watermark's write,
+    and marks a file an earlier batch applied that the fast tier wrote again since."""
     from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.domain.index.state import SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
