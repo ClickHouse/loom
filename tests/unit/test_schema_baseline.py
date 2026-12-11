@@ -234,7 +234,8 @@ def test_the_journal_files() -> None:
         "185_memory_spelling_word_indexes.sql",
         "186_captured_conflict_provenance.sql",
         "187_name_lookup_projections.sql",
-        "190_code_chunk_doc_lines.sql",
+        "188_namespace_review_policy.sql",
+        "191_code_chunk_doc_lines.sql",
     ]
 
 

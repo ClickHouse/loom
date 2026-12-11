@@ -2060,6 +2060,12 @@ type KnowledgeSourceWorkerRegisterInput = wire.KnowledgeSourceWorkerRegisterInpu
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = wire.KnowledgeSourceWorkerRegisterOutput
 
+// KnowledgeSourceWorkerResourcesInput is the request to knowledge.source.worker_resources.
+type KnowledgeSourceWorkerResourcesInput = wire.KnowledgeSourceWorkerResourcesInput
+
+// KnowledgeSourceWorkerResourcesOutput is the response from knowledge.source.worker_resources.
+type KnowledgeSourceWorkerResourcesOutput = wire.KnowledgeSourceWorkerResourcesOutput
+
 // KnowledgeSourceWorkerStoredInput is the request to knowledge.source.worker.stored.
 type KnowledgeSourceWorkerStoredInput = wire.KnowledgeSourceWorkerStoredInput
 
@@ -4426,6 +4432,15 @@ type WorkerRegisterInput = wire.WorkerRegisterInput
 
 // WorkerRegisterOutput is a model used by Loom operations.
 type WorkerRegisterOutput = wire.WorkerRegisterOutput
+
+// WorkerResourceChoice is a model used by Loom operations.
+type WorkerResourceChoice = wire.WorkerResourceChoice
+
+// WorkerResourcesInput is a model used by Loom operations.
+type WorkerResourcesInput = wire.WorkerResourcesInput
+
+// WorkerResourcesOutput is a model used by Loom operations.
+type WorkerResourcesOutput = wire.WorkerResourcesOutput
 
 // WorkerUnlinkInput is a model used by Loom operations.
 type WorkerUnlinkInput = wire.WorkerUnlinkInput
@@ -7664,6 +7679,17 @@ func (s KnowledgeService) SourceWorkerRegister(ctx context.Context, in Knowledge
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerRegisterOutput](s.client, ctx, "knowledge.source.worker_register", in)
+}
+
+// SourceWorkerResources calls knowledge.source.worker_resources.
+func (s KnowledgeService) SourceWorkerResources(ctx context.Context, in KnowledgeSourceWorkerResourcesInput) (*KnowledgeSourceWorkerResourcesOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerResourcesOutput](s.client, ctx, "knowledge.source.worker_resources", in)
 }
 
 // SourceWorkerUnlink calls knowledge.source.worker_unlink.
@@ -11390,6 +11416,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.worker_preview":    {idempotent: false, readOnly: false},
 	"knowledge.source.worker_profiles":   {idempotent: true, readOnly: false},
 	"knowledge.source.worker_register":   {idempotent: false, readOnly: false},
+	"knowledge.source.worker_resources":  {idempotent: true, readOnly: false},
 	"knowledge.source.worker_unlink":     {idempotent: true, readOnly: false},
 	"knowledge.suites.add_draft":         {idempotent: true, readOnly: false},
 	"knowledge.suites.dismiss_drafts":    {idempotent: true, readOnly: false},

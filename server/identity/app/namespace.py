@@ -63,7 +63,9 @@ from server.knowledge.app.sources import (
     sources_lease,
 )
 from server.memory.app import namespace_retrieval_defaults as _rd
-from server.memory.domain import code_change, curator
+from server.memory.domain import code_change, curator, review_policy
+from server.observability import audit
+from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role, grant_rank
 
 if TYPE_CHECKING:
@@ -284,6 +286,12 @@ def registry_row(
         ),
         # Preserved unless the form set it, a mode this build does not know included.
         "curator_mode": _set_or_stored(input.curator_mode, existing, "curator_mode", ""),
+        # Preserved unless the form set it, a rule this build does not know included.
+        "review_policy": (
+            review_policy.stored(input.review_policy)
+            if input.review_policy is not None
+            else str((existing or {}).get("review_policy") or "")
+        ),
         # Preserve auth fields written by self_signup, else a
         # settings-only update wipes the user's login silently.
         "contact_email": ((existing or {}).get("contact_email") or ""),
@@ -411,6 +419,40 @@ def refuse_curator_mode(row: dict[str, Any]) -> None:
             "or set the mode on a shared namespace",
             code="PERSONAL_NAMESPACE",
         )
+
+
+async def admit_review_policy_change(after: str, ch: CHClient) -> str:
+    """Refuse a change of the namespace's review rule to the stored `after` unless a
+    person makes it, and a turn-on unless the server requires sign-in and every live
+    replica enforces the rule. Answers the person's actor, which the change's audit row
+    names. The caller has passed the admin check."""
+    from server.auth.context import current_auth
+    from server.auth.machines import fleet_at
+    from server.core.errors import AuthInsufficientError, OverloadedError
+    from server.identity.app import reviewers
+    from server.memory.domain import trust
+    from server.settings import settings
+
+    person = reviewers.person()
+    if person is None:
+        principal = current_auth()
+        if principal is not None and principal.subject:
+            raise AuthInsufficientError("Only a person can change a namespace's review policy.")
+        raise ValidationError("Sign in to change a namespace's review policy.", reason="signed_out")
+    if review_policy.rule_on(after):
+        if not settings.auth_actually_required():
+            raise ValidationError(
+                "This server does not require sign-in, so independent review cannot be turned on.",
+                reason="signed_out",
+            )
+        # An older build stores what the rule refuses, and an unread fleet refuses.
+        if not await fleet_at(ch, review_policy.REVIEW_POLICY_MIGRATION):
+            raise OverloadedError(
+                "not every replica enforces the review policy; retry after the rollout",
+                retry_after_s=30,
+            )
+    note_budget_shape("review_policy")
+    return trust.actor_for(person.subject, is_service_account=False)
 
 
 def _is_auto_registered_owner(existing: dict[str, Any], caller: str) -> bool:
@@ -631,9 +673,32 @@ async def handle_namespace_register(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
         refuse_curator_mode(row)
+        rule_was = str((existing or {}).get("review_policy") or "")
+        rule_by = (
+            await admit_review_policy_change(row["review_policy"], ch)
+            if row["review_policy"] != rule_was
+            else ""
+        )
         async with retention_admitted(row, existing, lengthens, ch):
             with identity_write(input.org):
-                await ch.insert("loom.namespaces", [row])
+                # A changed rule is in the table before the call answers: the next
+                # write, through any replica, reads it.
+                await ch.insert(
+                    "loom.namespaces",
+                    [row],
+                    settings={"async_insert": 0, "wait_for_async_insert": 1} if rule_by else None,
+                )
+        if rule_by:
+            await audit.emit(
+                "namespace.review_policy",
+                org=input.org,
+                namespace=input.namespace,
+                actor=rule_by,
+                subject={
+                    "from": review_policy.served(rule_was),
+                    "to": review_policy.served(row["review_policy"]),
+                },
+            )
     retention_stamp.forget(input.org, input.namespace)
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(input.org)
@@ -702,6 +767,7 @@ async def handle_namespace_register(
         updated_at=now,
         visibility=row["visibility"],
         retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
+        review_policy=review_policy.served(row["review_policy"]),
     )
 
 
@@ -735,6 +801,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                retention_days, warm_days,
                toString(visibility) AS visibility,
                curator_mode,
+               review_policy,
                created_at, updated_at
         FROM loom.namespaces FINAL
         WHERE {" AND ".join(where)}
@@ -768,6 +835,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 warm_days=int(r.get("warm_days") or 0),
                 visibility=r.get("visibility") or "private",
                 curator_mode=curator.stored_mode(r.get("curator_mode")),
+                review_policy=review_policy.served(r.get("review_policy")),
                 created_at=r["created_at"],
                 # An auto-registered row's version is the epoch; it was last changed when made.
                 updated_at=max(r["updated_at"], r["created_at"]),
@@ -803,6 +871,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
                proposal_policy,
                code_change_policy,
                curator_mode,
+               review_policy,
                toString(classification) AS classification,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
@@ -883,6 +952,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         proposal_policy=_parse_proposal_policy(row.get("proposal_policy")),
         code_change_policy=code_change.policy_of(str(row.get("code_change_policy") or "")),
         curator_mode=curator.stored_mode(row.get("curator_mode")),
+        review_policy=review_policy.served(row.get("review_policy")),
         tag_registry=tag_registry,
         # Only on the found branch: the transport's restricted gate has already admitted the
         # caller to this row, so the word says nothing the caller could not read.

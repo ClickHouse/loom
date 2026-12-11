@@ -65,8 +65,11 @@ def _matches(item: Admitted, input: KnowledgeListInput, cursor: Position | None)
     dated = date_range(input.since, input.until)
     if dated is not None and not dated.holds(item.document["dated_at"]):
         return False
+    served = public_tags(item.document["tags"])
+    if not set(served).isdisjoint(tag for tag in input.tags_none if tag):
+        return False
     asked = {tag.lower() for tag in input.tags if tag}
-    tags = {tag.lower() for tag in public_tags(item.document["tags"])}
+    tags = {tag.lower() for tag in served}
     return not asked or (asked <= tags if input.tags_every else bool(asked & tags))
 
 

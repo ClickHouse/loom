@@ -860,6 +860,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.source.worker_resources",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.source.worker_preview",
         false,
         false,
@@ -31164,6 +31171,12 @@ pub struct KnowledgeListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tags_none: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub since: Option<Option<String>>,
@@ -31223,6 +31236,7 @@ impl KnowledgeListInput {
             namespaces: None,
             tags: None,
             tags_every: None,
+            tags_none: None,
             since: None,
             until: None,
             uri_prefix: None,
@@ -31251,6 +31265,10 @@ impl KnowledgeListInput {
     }
     pub fn tags_every(mut self, tags_every: bool) -> Self {
         self.tags_every = Some(tags_every);
+        self
+    }
+    pub fn tags_none(mut self, tags_none: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags_none = Some(tags_none.into_iter().map(Into::into).collect());
         self
     }
     pub fn since(mut self, since: impl Into<String>) -> Self {
@@ -37319,6 +37337,122 @@ impl WorkerRegisterInput {
     ) -> Result<crate::CallResult<WorkerRegisterOutput>, crate::CallFailure> {
         client
             .call("knowledge.source.worker_register", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerResourcesOutputStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "reconnect")]
+    Reconnect,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "overloaded")]
+    Overloaded,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerResourceChoice {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerResourcesOutput {
+    pub status: WorkerResourcesOutputStatus,
+    #[serde(default = "default_worker_resources_output_items")]
+    pub items: Vec<WorkerResourceChoice>,
+    #[serde(default = "default_worker_resources_output_next_cursor")]
+    pub next_cursor: Option<String>,
+    #[serde(default = "default_worker_resources_output_complete")]
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerResourcesInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub worker_id: String,
+    pub profile_digest: String,
+    pub connection_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub query: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+impl WorkerResourcesInput {
+    pub fn new(
+        worker_id: impl Into<String>,
+        profile_digest: impl Into<String>,
+        connection_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            worker_id: worker_id.into(),
+            profile_digest: profile_digest.into(),
+            connection_id: connection_id.into(),
+            query: None,
+            cursor: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn query(mut self, query: impl Into<String>) -> Self {
+        self.query = Some(query.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<WorkerResourcesOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker_resources", &self, options)
             .await
     }
 }
@@ -58134,6 +58268,8 @@ pub struct NamespaceGetOutput {
     pub code_change_policy: Option<NamespaceGetOutputCodeChangePolicy>,
     #[serde(default = "default_namespace_get_output_curator_mode")]
     pub curator_mode: Option<String>,
+    #[serde(default = "default_namespace_get_output_review_policy")]
+    pub review_policy: Option<String>,
     #[serde(default = "default_namespace_get_output_tag_registry")]
     pub tag_registry: Option<Vec<std::collections::HashMap<String, Value>>>,
     #[serde(default = "default_namespace_get_output_classification")]
@@ -59052,6 +59188,8 @@ pub struct NamespaceEntry {
     pub visibility: NamespaceEntryVisibility,
     #[serde(default = "default_namespace_entry_curator_mode")]
     pub curator_mode: String,
+    #[serde(default = "default_namespace_entry_review_policy")]
+    pub review_policy: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -59509,6 +59647,8 @@ pub struct NamespaceRegisterOutput {
     pub visibility: NamespaceRegisterOutputVisibility,
     #[serde(default = "default_namespace_register_output_retention_applies_by")]
     pub retention_applies_by: Option<String>,
+    #[serde(default = "default_namespace_register_output_review_policy")]
+    pub review_policy: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59959,6 +60099,15 @@ pub enum NamespaceRegisterInputCuratorMode {
     Assist,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterInputReviewPolicy {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "independent")]
+    Independent,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceRegisterInput {
@@ -60161,6 +60310,12 @@ pub struct NamespaceRegisterInput {
         deserialize_with = "present_nullable"
     )]
     pub curator_mode: Option<Option<NamespaceRegisterInputCuratorMode>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub review_policy: Option<Option<NamespaceRegisterInputReviewPolicy>>,
 }
 impl NamespaceRegisterInput {
     pub fn new(owner_email: impl Into<String>) -> Self {
@@ -60199,6 +60354,7 @@ impl NamespaceRegisterInput {
             proposal_policy: None,
             code_change_policy: None,
             curator_mode: None,
+            review_policy: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -60451,6 +60607,14 @@ impl NamespaceRegisterInput {
     }
     pub fn curator_mode_null(mut self) -> Self {
         self.curator_mode = Some(None);
+        self
+    }
+    pub fn review_policy(mut self, review_policy: NamespaceRegisterInputReviewPolicy) -> Self {
+        self.review_policy = Some(Some(review_policy));
+        self
+    }
+    pub fn review_policy_null(mut self) -> Self {
+        self.review_policy = Some(None);
         self
     }
     pub async fn send(
@@ -83329,6 +83493,15 @@ fn default_worker_register_output_copies() -> Option<String> {
 fn default_worker_register_output_retiring() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_worker_resources_output_items() -> Vec<WorkerResourceChoice> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_worker_resources_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_resources_output_complete() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_suites_get_output_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -86212,6 +86385,9 @@ fn default_namespace_get_output_code_change_policy() -> Option<NamespaceGetOutpu
 fn default_namespace_get_output_curator_mode() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_get_output_review_policy() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_get_output_tag_registry(
 ) -> Option<Vec<std::collections::HashMap<String, Value>>> {
     serde_json::from_str("null").expect("schema default")
@@ -86354,6 +86530,9 @@ fn default_namespace_entry_visibility() -> NamespaceEntryVisibility {
 fn default_namespace_entry_curator_mode() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
+fn default_namespace_entry_review_policy() -> String {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
 fn default_namespace_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -86404,6 +86583,9 @@ fn default_namespace_register_output_visibility() -> NamespaceRegisterOutputVisi
 }
 fn default_namespace_register_output_retention_applies_by() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_register_output_review_policy() -> String {
+    serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_namespace_register_category_output_written() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")

@@ -138,7 +138,11 @@ async def stage(
     for start in range(0, len(plan), size):
         chunk = plan[start : start + size]
         rows, audits = _rows(chunk, None if heads is None else heads[start : start + size])
-        done = await pg_memory.commit_versions(rows, audits, targets=targets, publisher_lease=False)
+        # The run's namespaces are its own and hold no review rule, so none is read.
+        rules = {(str(r["org"]), str(r["namespace"])): "" for r in rows}
+        done = await pg_memory.commit_versions(
+            rows, audits, writer=SUBJECT, rules=rules, targets=targets, publisher_lease=False
+        )
         if len(done.seqs) != len(rows):
             raise SystemExit(f"staging committed {len(done.seqs)} of {len(rows)} revisions")
         committed.extend(done.rows)
