@@ -115,7 +115,7 @@ def _comment_above(node: Any, source: bytes) -> str:
     return "\n".join(parts)[:_MAX_DOC] if parts else ""
 
 
-def _owns_whole_rows(source: bytes, start: tuple[int, int], end: tuple[int, int]) -> bool:
+def _owns_whole_rows(rows: list[bytes], start: tuple[int, int], end: tuple[int, int]) -> bool:
     """True when only indentation sits before the doc on its first row and only
     whitespace after it on its last, so cutting those rows cuts the doc and no code.
 
@@ -125,13 +125,14 @@ def _owns_whole_rows(source: bytes, start: tuple[int, int], end: tuple[int, int]
     where the sliced text does. `splitlines()` is not used either -- it breaks on
     form feed and U+2028, which the row arithmetic does not count.
     """
-    rows = source.split(b"\n")
     if not (0 <= start[0] < len(rows) and 0 <= end[0] < len(rows)):
         return False
     return not rows[start[0]][: start[1]].strip() and not rows[end[0]][end[1] :].strip()
 
 
-def _doc_with_span(node: Any, body: Any, source: bytes) -> tuple[str, tuple[int, int]]:
+def _doc_with_span(
+    node: Any, body: Any, source: bytes, rows: list[bytes]
+) -> tuple[str, tuple[int, int]]:
     """The doc a def or class carries and the rows of the source it stands on: its
     first statement when that is a string literal, which sits inside the symbol's own
     span, else the comment run above it. (0, 0) when it carries none, and also when it
@@ -141,14 +142,14 @@ def _doc_with_span(node: Any, body: Any, source: bytes) -> tuple[str, tuple[int,
     expr = _docstring_node(body)
     if expr is not None:
         doc = node_text(expr, source).strip("\"' \n")[:_MAX_DOC]
-        if _owns_whole_rows(source, expr.start_point, expr.end_point):
+        if _owns_whole_rows(rows, expr.start_point, expr.end_point):
             return doc, (expr.start_point[0] + 1, expr.end_point[0] + 1)
         return doc, (0, 0)
     comments = _comment_nodes_above(node)
     if not comments:
         return "", (0, 0)
     doc = "\n".join(node_text(c, source) for c in comments)[:_MAX_DOC]
-    if _owns_whole_rows(source, comments[0].start_point, comments[-1].end_point):
+    if _owns_whole_rows(rows, comments[0].start_point, comments[-1].end_point):
         return doc, (comments[0].start_point[0] + 1, comments[-1].end_point[0] + 1)
     return doc, (0, 0)
 
@@ -159,6 +160,7 @@ def parse_python(path: str, source: bytes) -> ParsedFile:
     tree = bounded_parse.parse(parser, source)
     pf = ParsedFile(path=path, lang="python", tree=tree, source=source)
     mod = module_scope(path)
+    rows = source.split(b"\n")  # once per file: every doc's rows are read from it
 
     def add_symbol(node: Any, scope: tuple[str, ...], kind: str) -> str:
         if (name_node := node.child_by_field_name("name")) is None:
@@ -168,7 +170,7 @@ def parse_python(path: str, source: bytes) -> ParsedFile:
         params = node.child_by_field_name("parameters")
         sig = node_text(params, source) if params is not None else ""
         body = node.child_by_field_name("body")
-        doc, doc_span = _doc_with_span(node, body, source)
+        doc, doc_span = _doc_with_span(node, body, source, rows)
         # the return annotation, so `x = make_client()` types x
         rt = ""
         if kind == "fixture":

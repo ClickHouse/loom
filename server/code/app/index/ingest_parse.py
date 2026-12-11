@@ -490,45 +490,6 @@ _LANE_INCLUDE_LANGS: frozenset[str] = frozenset(
     {"tla", "tla_config", "flatbuffers", "cmake", "doc"}
 )
 
-# The lanes cut on their symbol spans and bound by their reference sites (`lane_units`):
-# those without a grammar, and Ruby, which stays out of the stamped chunker and edge walker
-LANE_UNIT_LANGS: frozenset[str] = frozenset(
-    {"proto", "thrift", "gotemplate", "hcl", "k8s", "jsonnet", "lua", "graphql", "ruby"}
-)
-
-
-def _lane_module(lang: str) -> Any:
-    """The lane module of a `LANE_UNIT_LANGS` lane: `parse_*`, `reference_sites`,
-    `SITE_RULES`, `CHUNK_OPTIONS`, `wanted_paths` / `resolve_imports` for a lane with
-    imports, and `facets` for one with facet rows."""
-    from server.code.domain.extract import lang_gotemplate, lang_hcl, lang_k8s, lang_proto
-
-    if lang == "hcl":
-        return lang_hcl
-    if lang == "k8s":
-        return lang_k8s
-    if lang == "jsonnet":
-        from server.code.domain.extract import lang_jsonnet
-
-        return lang_jsonnet
-    if lang == "lua":
-        from server.code.domain.extract import lang_lua
-
-        return lang_lua
-    if lang == "thrift":
-        from server.code.domain.extract import lang_thrift
-
-        return lang_thrift
-    if lang == "graphql":
-        from server.code.domain.extract import lang_graphql
-
-        return lang_graphql
-    if lang == "ruby":
-        from server.code.domain.extract import lang_ruby
-
-        return lang_ruby
-    return lang_proto if lang == "proto" else lang_gotemplate
-
 
 def _shell_islands_on() -> bool:
     """Gate for a shell test's SQL islands as statement records and its leftover chunks

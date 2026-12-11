@@ -12,11 +12,9 @@ from typing import Any
 
 from server.code.app.index.ingest_parse import (
     CODE_ISLAND_LANGS,
-    LANE_UNIT_LANGS,
     TS_LANGS,
     _code_sql_units,
     _host_islands_on,
-    _lane_module,
     _py_islands_on,
     _shell_islands_on,
     _statement_records_on,
@@ -26,6 +24,8 @@ from server.code.domain.extract.bounded_parse import ParseTimeout
 from server.code.domain.extract.chunker import Chunk, chunk_file
 from server.code.domain.extract.context_text import build_context_text
 from server.code.domain.extract.edges_treesitter import call_sites
+from server.code.domain.extract.lane_units import LANE_UNIT_LANGS
+from server.code.domain.extract.lane_units import lane_module as _lane_module
 from server.code.domain.extract.lang_hosts import host_kind
 from server.code.domain.extract.lang_py_islands import py_sql_units
 from server.code.domain.extract.lang_reference import REFERENCE_LANG, reference_chunk

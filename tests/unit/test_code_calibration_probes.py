@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.app.index.ingest_chunks import _chunks_for
-from server.code.app.index.ingest_parse import LANE_UNIT_LANGS, _lane_module, parse_for_ingest
+from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.domain.calibration_probes import (
     Unit,
     probe_query,
@@ -20,7 +20,12 @@ from server.code.domain.calibration_probes import (
 )
 from server.code.domain.extract import lang_gotemplate, lang_lua
 from server.code.domain.extract.chunker import _COMMENT_LEADER, _split_oversized, chunk_file
-from server.code.domain.extract.lane_units import span_chunks
+from server.code.domain.extract.lane_units import (
+    LANE_UNIT_LANGS,
+    span_chunks,
+)
+from server.code.domain.extract.lane_units import lane_module as _lane_module
+from server.code.domain.extract.lang_python import parse_python
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 
 
@@ -954,3 +959,28 @@ def test_the_probe_filter_recognises_every_leader_a_chunker_writes(lang: str) ->
     _, piece, *_ = _split_oversized(content, "total()", 1, 200, leader=leader)
     assert piece[0].startswith(leader + " " + _CONTINUATION)
     assert without_doc(_as_unit_text(piece[0]), _SUM) is None
+
+
+class _CountingSource(bytes):
+    """A source that counts how often it is split into rows."""
+
+    splits = 0
+
+    def split(self, *args, **kwargs):
+        type(self).splits += 1
+        return super().split(*args, **kwargs)
+
+
+def test_python_doc_rows_are_split_once_per_file() -> None:
+    src = "".join(f'def f{i}():\n    """doc {i}"""\n    return {i}\n\n' for i in range(12))
+    _CountingSource.splits = 0
+    pf = parse_python("pkg/mod.py", _CountingSource(src.encode()))
+    assert sum(1 for s in pf.symbols if s.doc_span != (0, 0)) == 12
+    assert _CountingSource.splits == 1
+
+
+def test_domain_lane_registry_needs_no_app_package() -> None:
+    from server.code.domain.extract import lane_units
+
+    assert lane_units.lane_module("ruby").__name__.endswith("lang_ruby")
+    assert lane_units.lane_leaders() >= {"//"}
