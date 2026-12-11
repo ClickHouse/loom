@@ -26640,6 +26640,7 @@ class StewardshipItem(TypedDict, total=False):
     ]
     next_review_at: NotRequired[Optional[str]]
     last_review: NotRequired[Optional["StewardshipReview"]]
+    rewritten_since_review: NotRequired[bool]
 
 
 class StewardshipReview(TypedDict, total=False):
@@ -26648,6 +26649,7 @@ class StewardshipReview(TypedDict, total=False):
     result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
     target_version: Required[int]
     target_version_text: Required[str]
+    target_revision: NotRequired[Optional[int]]
 
 
 class StewardshipGetInput(TypedDict, total=False):
@@ -26682,6 +26684,7 @@ class StewardshipReviewRow(TypedDict, total=False):
     result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
     target_version: Required[int]
     target_version_text: Required[str]
+    target_revision: NotRequired[Optional[int]]
     of_current_content: Required[bool]
 
 

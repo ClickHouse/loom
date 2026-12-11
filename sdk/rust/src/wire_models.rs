@@ -72551,6 +72551,8 @@ pub struct StewardshipReview {
     pub result: StewardshipReviewResult,
     pub target_version: Integer,
     pub target_version_text: String,
+    #[serde(default = "default_stewardship_review_target_revision")]
+    pub target_revision: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72628,6 +72630,12 @@ pub struct StewardshipItem {
         deserialize_with = "present_nullable"
     )]
     pub last_review: Option<Option<StewardshipReview>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rewritten_since_review: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72762,6 +72770,8 @@ pub struct StewardshipReviewRow {
     pub result: StewardshipReviewRowResult,
     pub target_version: Integer,
     pub target_version_text: String,
+    #[serde(default = "default_stewardship_review_row_target_revision")]
+    pub target_revision: Option<Integer>,
     pub of_current_content: bool,
 }
 
@@ -88532,10 +88542,16 @@ fn default_skill_usage_subjects() -> Vec<SkillFetchSubject> {
 fn default_skill_usage_output_skills() -> Vec<SkillUsage> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_stewardship_review_target_revision() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_stewardship_assign_output_item() -> Option<StewardshipItem> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_stewardship_get_output_item() -> Option<StewardshipItem> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stewardship_review_row_target_revision() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_stewardship_get_output_reviews() -> Vec<StewardshipReviewRow> {
