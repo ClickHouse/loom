@@ -670,6 +670,36 @@ async def test_a_file_the_branch_refuses_at_its_published_head_is_not_a_delete_i
 
 
 @pytest.mark.asyncio
+async def test_a_delete_of_a_generated_infix_file_ingest_still_indexes_keeps_the_pair_unstable(
+    world, monkeypatch
+) -> None:
+    """With the builtin denylist on, a `.generated.` file is refused for its text but ingest
+    still declares its definitions, so it is a file the index holds. Its delete, in progress
+    while the head's tree still holds the blob, is a publish not yet named by the head."""
+    fake, _ = world
+    monkeypatch.setattr(settings, "code_ingest_denylist_builtin", True)
+    for ns in (TRUNK, FEATURE):
+        fake.write_files(ns, {"pkg/api.generated.py": blob("gen")}, H[ns])
+    trees = _trees(fake)
+
+    async def tree(org: str, ns: str, head: str, paths):
+        return trees.get(head)
+
+    async def show(git_dir: str, sha: str, path: str, max_bytes: int = 0):
+        return None
+
+    from server.code.app.index import gitrepo
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    monkeypatch.setattr(gitrepo, "show_file", show)
+    fake.head_set_at[FEATURE] = fake.clock + 10
+    fake.write_files(FEATURE, {"pkg/api.generated.py": None}, "e" * 40)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert "pkg/api.generated.py" in out.files_removed
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("retired", [blob("moved"), ("", "")], ids=["other-blob", "no-blob"])
 async def test_a_tombstone_that_did_not_retire_the_trees_file_is_left_alone(
     world, monkeypatch, retired

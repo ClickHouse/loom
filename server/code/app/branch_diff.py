@@ -469,7 +469,9 @@ async def _tree_holds(
 async def _refused_at_head(org: str, ns: str, head: str, paths: list[str]) -> set[str]:
     """The `paths` the namespace's own rules refuse at `head`: not under its prefixes, or
     refused by its denylist with the ignore file and `.gitattributes` read at that head.
-    The test ingest applies to a path (`ingest_pass._scope_of`), asked of the rules the branch
+    A file refused only as generated is not one of them: ingest still declares its definitions
+    (`declared=True`). The test ingest applies to a path (`ingest_pass._scope_of`), asked of
+    the rules the branch
     is published under. A path refused there is one the index declines to hold, so its
     tombstone is not a publish in progress, whether or not the file ever changed."""
     if not paths:
@@ -482,7 +484,7 @@ async def _refused_at_head(org: str, ns: str, head: str, paths: list[str]) -> se
     if cfg is None:
         return set()
     denylist = await load_denylist(cfg, head, gitrepo.show_file)
-    return {p for p in paths if not takes_path(cfg.path_prefixes, denylist, p, declared=False)}
+    return {p for p in paths if not takes_path(cfg.path_prefixes, denylist, p, declared=True)}
 
 
 async def _as_of(repo: CodeRepo, org: str, ns: str, commit: str) -> dict[str, Any]:
