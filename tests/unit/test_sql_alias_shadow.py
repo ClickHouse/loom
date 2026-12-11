@@ -98,24 +98,36 @@ _BRACKET_OR_UNION = re.compile(r"[()]|\bUNION\s+(?:ALL|DISTINCT)\b", re.IGNORECA
 _COMMENT_OR_LITERAL = re.compile(r"--[^\n]*|'[^']*'")
 
 
+def _blank(text: str, *, literals: bool) -> str:
+    """`text` with its comments, and with `literals` its strings too, blanked at the same
+    length."""
+    return _COMMENT_OR_LITERAL.sub(
+        lambda m: m.group(0) if m.group(0)[0] == "'" and not literals else " " * len(m.group(0)),
+        text,
+    )
+
+
 def _union_sides(level: str) -> list[str]:
-    """The sides of the UNIONs outside any bracket of `level`. Each side resolves its WHERE
-    against its own SELECT list, and the text before the first side's SELECT (a WITH) is
-    carried onto each later side, as ClickHouse applies that WITH to every side."""
+    """The sides of the UNIONs outside any bracket of `level`, without their comments. Each
+    side resolves its WHERE against its own SELECT list, and the text before the first
+    side's SELECT (a WITH) is carried onto each later side, as ClickHouse applies that
+    WITH to every side."""
+    text = _blank(level, literals=False)
+    # Brackets, UNIONs and SELECTs inside a string are text too.
+    masked = _blank(level, literals=True)
     sides: list[str] = []
     depth = start = 0
-    # Brackets and UNIONs inside a comment or a string are text: blanked, at the same length.
-    masked = _COMMENT_OR_LITERAL.sub(lambda m: " " * len(m.group(0)), level)
     for m in _BRACKET_OR_UNION.finditer(masked):
         if m.group(0) == "(":
             depth += 1
         elif m.group(0) == ")":
             depth -= 1
         elif depth == 0:
-            sides.append(level[start : m.start()])
+            sides.append(text[start : m.start()])
             start = m.end()
-    first, *rest = [*sides, level[start:]]
-    head = re.split(r"\bSELECT\b", first, maxsplit=1, flags=re.IGNORECASE)[0]
+    first, *rest = [*sides, text[start:]]
+    select = re.search(r"\bSELECT\b", masked[: len(first)], re.IGNORECASE)
+    head = first[: select.start()] if select else first
     return [first, *(head + side for side in rest)]
 
 
@@ -217,6 +229,14 @@ def test_detector_reads_each_side_of_a_union_alone() -> None:
     )
     assert shadowed_aliases(bracketed) == ["scope"]
     assert shadowed_aliases(bracketed.replace("'x'", "')'")) == ["scope"]
+    # A SELECT inside the WITH's string does not end the WITH; a comment carries no alias.
+    with_select = (
+        "WITH 'SELECT' AS label, 0 AS units SELECT units FROM t "
+        "UNION ALL SELECT units FROM t WHERE units > 0"
+    )
+    assert shadowed_aliases(with_select) == ["units"]
+    commented = "-- 'x' AS scope\nSELECT v FROM t UNION ALL SELECT v FROM t WHERE scope = 'n'"
+    assert shadowed_aliases(commented) == []
     for mention in ("-- no UNION ALL\n", "'a UNION ALL b' AS label, "):
         assert shadowed_aliases(
             f"SELECT {mention}toString(memory_id) AS memory_id FROM loom.memory "
