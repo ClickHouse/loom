@@ -1047,3 +1047,44 @@ async def test_an_erasure_counts_and_removes_a_keyed_link_written_after_its_dele
     assert [residue.get(f"loom.{table}", 0) for table in _LINK_TABLES] == [0, 0]
     for table in _LINK_TABLES:
         assert await _link_keys(ch, org, table, merged=False) == []
+
+
+async def test_a_candidate_of_an_id_two_keys_hold_names_one_of_its_rows(ch, org) -> None:
+    # The legs that link a fact at a row's current value read the row's sort key with
+    # one aggregate a column. Fails when those aggregates take their values from
+    # different rows of an id that is live under two keys: the link would name a key
+    # no row has, and no sweep keys a link that has one.
+    from server.memory import store as M
+    from server.memory.domain.triples_follow_rows import SortKey
+    from server.memory.store import graph_relink as store
+
+    now, ids = naive_utc_now(), [str(uuid.uuid4()) for _ in range(300)]
+    # Each id under two keys that differ in every column, one insert a key.
+    for agent, user, session, name in (("bot-a", USER, "sa", "ka"), ("bot-b", "u2", "sb", "kb")):
+        await M.insert_memory_versions(
+            [
+                _row(org, session, f"I like genre {i}", now, memory_key=f"{name}{i}")
+                | {"agent": agent, "user_id": user, "memory_id": mid}
+                for i, mid in enumerate(ids)
+            ],
+            ch=ch,
+        )
+    # A link of each id at a value neither of its rows holds.
+    await _bare_links(ch, org, *[(mid, USER, "f" * 64, f"g{i}") for i, mid in enumerate(ids)])
+    rows = {
+        mid: {SortKey("bot-a", USER, "sa", f"ka{i}"), SortKey("bot-b", "u2", "sb", f"kb{i}")}
+        for i, mid in enumerate(ids)
+    }
+    (live,) = await ch.query_all(
+        f"SELECT count() AS n FROM loom.memory FINAL {_OF_NS} AND memory_id IN {{ids:Array(UUID)}}"
+        " SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": NS, "ids": ids},
+    )
+    assert live["n"] == 2 * len(ids)  # both rows of each id are read
+
+    for tables in (store.TRIPLES, store.PAIRS):
+        page = await store.rows_linking_another_value(
+            ch, tables, org=org, namespace=NS, after="", limit=2 * len(ids), since=None
+        )
+        assert sorted(c.memory_id for c in page.candidates) == sorted(ids)
+        assert all(c.key in rows[c.memory_id] for c in page.candidates)
