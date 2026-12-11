@@ -17,7 +17,7 @@ import {
   type ProposalOrder,
   type Scope,
 } from "../../api";
-import { curatorStatus, type OpinionOnProposal, opinionsByProposal } from "../../api/curator";
+import { type CuratorRequest, curatorStatus, type OpinionOnProposal, opinionsByProposal } from "../../api/curator";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
@@ -45,6 +45,7 @@ import { ProposalChecks, requiredHold } from "./ProposalChecks";
 import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
 import { ProposalCitations, ReviewCitations, readCitations, type CitationRead } from "./ProposalCitations";
 import { OPINIONS_MAX, OPINIONS_OVER, ProposalOpinionsRequest } from "./ProposalOpinionsRequest";
+import { ProposalOpinionsState } from "./ProposalOpinionsState";
 import { ProposalSameText } from "./ProposalSameText";
 import { ProposalSourceRow } from "./ProposalSource";
 
@@ -62,6 +63,8 @@ const SHARED_KEY =
   "More than one proposal holds this key; a decision names only the key, so it cannot choose between them.";
 // The list serves neither the text nor the hash of a sensitive row.
 const SENSITIVE_ALONE = "Sensitive proposals are decided one at a time.";
+// The server passes a sensitive row over, so its review opens no request for it.
+const SENSITIVE_UNASKED = "A sensitive proposal is not sent to a model.";
 
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
@@ -83,6 +86,8 @@ const ORDER_IGNORED = "Oldest first is not available on this deployment yet.";
 const CURSOR_IGNORED = "More proposals wait. This deployment lists only the first page for now.";
 // The most proposals one read of the model's opinions names (`curator.status`).
 const OPINION_IDS_MAX = 100;
+// No request for opinions read yet, or none in the namespace.
+const NO_REQUEST = { row: null, unread: false };
 
 /** The complete row of a proposal once it is read, and why it cannot be shown. */
 interface Read {
@@ -220,6 +225,10 @@ export function ProposalsPanel() {
   // again.
   const readsOpinions = callReason("curator.status", roleRead, whoami, identity.namespace) === null;
   const [opinions, setOpinions] = useState<Map<string, OpinionOnProposal>>(new Map());
+  // The namespace's newest request for opinions, which the same read answers, and whether
+  // the last read failed. Counting up `opinionsRead` makes the read again.
+  const [request, setRequest] = useState<{ row: CuratorRequest | null; unread: boolean }>(NO_REQUEST);
+  const [opinionsRead, setOpinionsRead] = useState(0);
   const readOpinions = (page: MemoryProposal[], signal: AbortSignal) => {
     const ids = page.map((p) => p.memory_id).slice(0, OPINION_IDS_MAX);
     // The page's rows take what this read answers; the rows of other pages keep theirs.
@@ -232,8 +241,16 @@ export function ProposalsPanel() {
       });
     if (!readsOpinions || ids.length === 0) return;
     curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
-      .then((r) => !signal.aborted && land(opinionsByProposal(r)))
-      .catch(() => !signal.aborted && land(new Map()));
+      .then((r) => {
+        if (signal.aborted) return;
+        land(opinionsByProposal(r));
+        setRequest({ row: r.opinions?.request ?? null, unread: false });
+      })
+      .catch(() => {
+        if (signal.aborted) return;
+        land(new Map());
+        setRequest((held) => ({ ...held, unread: true }));
+      });
   };
 
   // A decision holds every row until the list is read again.
@@ -272,14 +289,20 @@ export function ProposalsPanel() {
     [identity.org, identity.namespace, reload, order],
   );
 
-  // The opinions of the first page. A first page with no row, and a role that reads none,
-  // hold no line.
+  // The opinions of the first page, and of every row listed when the read is asked for
+  // again, so a request's opinions reach the rows Load more added. A first page with no
+  // row, and a role that reads none, hold no line and no request.
   useAbortableEffect(
     (signal) => {
-      if (!readsOpinions || !firstPage?.length) return void setOpinions(new Map());
-      readOpinions(firstPage, signal);
+      if (!readsOpinions || !firstPage?.length) {
+        setRequest(NO_REQUEST);
+        return void setOpinions(new Map());
+      }
+      const all = rows ?? firstPage;
+      for (let at = 0; at < all.length; at += OPINION_IDS_MAX)
+        readOpinions(all.slice(at, at + OPINION_IDS_MAX), signal);
     },
-    [firstPage, readsOpinions],
+    [firstPage, readsOpinions, opinionsRead],
   );
 
   // The last page removes Load more, which held the focus: the first row it added takes it.
@@ -548,6 +571,18 @@ export function ProposalsPanel() {
           <Button type="secondary" htmlType="button" disabled={busy} onClick={closeReview}>
             Cancel
           </Button>
+          {/* The request dialog opens over the review, on this one proposal: a row with no
+              checkbox is asked about from here. */}
+          <Unavailable reason={askReason ?? (review?.proposal.sensitivity === "high" ? SENSITIVE_UNASKED : null)}>
+            <Button
+              type="secondary"
+              htmlType="button"
+              disabled={busy}
+              onClick={() => review && setAsking([review.proposal.memory_id])}
+            >
+              Get an opinion
+            </Button>
+          </Unavailable>
           <Unavailable reason={rejectReason}>
             <Button type="danger" htmlType="button" disabled={busy || unread} onClick={() => void decide("reject")}>
               Reject
@@ -574,7 +609,14 @@ export function ProposalsPanel() {
           panel.current?.focus();
         }}
       />
-      <ProposalOpinionsRequest ids={asking} scope={scope} onClose={() => setAsking(null)} />
+      {/* A sent request is read at once, so its line does not wait for a poll. */}
+      <ProposalOpinionsRequest
+        ids={asking}
+        scope={scope}
+        layer={review ? "confirm" : "dialog"}
+        onClose={() => setAsking(null)}
+        onSent={() => setOpinionsRead((n) => n + 1)}
+      />
       {notice && (
         <Alert
           role="status"
@@ -653,6 +695,11 @@ export function ProposalsPanel() {
               </span>
             </div>
           </ListToolbar>
+          <ProposalOpinionsState
+            request={request.row}
+            unread={request.unread}
+            onPoll={() => setOpinionsRead((n) => n + 1)}
+          />
           {error ? (
             <ListState kind="error" things="proposals" error={error} onRetry={() => setReload((n) => n + 1)} />
           ) : (

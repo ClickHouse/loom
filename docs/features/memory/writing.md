@@ -1166,6 +1166,42 @@ the guide, is withheld: `curator.status` lists the proposal under `opinions.with
 with the reason, `proposal_changed` or `evidence_changed`, and no verdict, and counts
 it in `proposals.opinion_withheld`. The next pass asks about it again.
 
+A namespace admin asks for opinions on chosen proposals without waiting for the next
+pass, at most 20 a request. `loom curator opinions` names the proposals by key, and in
+the dashboard the **Proposals** tab's **Get opinions…** takes the selected rows and a
+review's **Get an opinion** the proposal under review. Each shows the plan first: the
+proposals the model would be asked about, the ones passed over with why, and the
+estimated cost. Nothing is sent to a model before `--apply` or **Ask the model**, and a
+sent request cannot be withdrawn.
+
+```console
+$ loom curator opinions --namespace support deploy-window refund-window payroll-note
+would ask the model about 2 proposals:
+  deploy-window  019a0000-0000-7000-8000-000000000001
+  refund-window  019a0000-0000-7000-8000-000000000002
+passed over 1:
+  payroll-note: Marked or read as sensitive
+estimated cost: $0.0028 for 2 calls
+starts at the curator's next check, within 5 minutes; a sent request cannot be withdrawn
+dry run: nothing was sent; re-run with --apply to send it
+```
+
+The curator's worker serves the request at its next check. `loom curator status` prints
+the namespace's newest request on one line, and the **Proposals** tab shows its state
+until it ends ([a request for opinions](../../architecture/curator.md#a-request-for-opinions)):
+
+| State          | What it means                                                                                        |
+| -------------- | ---------------------------------------------------------------------------------------------------- |
+| `queued`       | The request is filed and no worker took it yet.                                                      |
+| `running`      | A worker took it and asks the model about each proposal.                                             |
+| `done`         | The worker closed it. Fewer opinions than proposals means the model work stopped early; it says why. |
+| `expired`      | No worker took it within 20 minutes, and none will. Ask again.                                       |
+| `abandoned`    | Its worker stopped or its model work failed before it finished, and it stored no opinion. Ask again. |
+| `mode_changed` | The namespace left `assist` mode before the request ran. Opinions are asked for in `assist` mode.    |
+
+A request that expires or is abandoned twice points at the curator's worker, which an
+administrator of the deployment checks. A namespace holds one open request at a time.
+
 In this mode the curator sends content of this namespace to the deployment's model
 provider: the namespace's guide, the text of each pending proposal of its shared scope
 that is not marked `high`, cut to 2,000 characters, the questions people keep asking

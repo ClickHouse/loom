@@ -452,20 +452,54 @@ In Python the report is `await agent.client.curator.status()`.
 [Curator status](../architecture/curator.md) describes what each section reads.
 
 In `assist` mode a namespace admin asks for the model's opinion on chosen proposals
-without waiting for the next pass. The first call prints the plan and sends nothing: the
-proposals that would be asked about, the ids passed over with why, and the estimated
-cost. The same call with `dry_run:=false` files the request, which cannot be withdrawn:
+without waiting for the next pass. `loom curator opinions` names at most 20 proposals by
+key, as `loom proposals list` prints them, and prints the plan: the proposals that would
+be asked about, the ones passed over with why, and the estimated cost. It sends nothing
+to a model:
 
 ```console
-$ loom call curator.opinions_request namespace=support memory_ids:='["<memory_id>"]'
-$ loom call curator.opinions_request namespace=support memory_ids:='["<memory_id>"]' dry_run:=false
+$ loom curator opinions --namespace support deploy-window refund-window payroll-note
+would ask the model about 2 proposals:
+  deploy-window  019a0000-0000-7000-8000-000000000001
+  refund-window  019a0000-0000-7000-8000-000000000002
+passed over 1:
+  payroll-note: Marked or read as sensitive
+estimated cost: $0.0028 for 2 calls
+starts at the curator's next check, within 5 minutes; a sent request cannot be withdrawn
+dry run: nothing was sent; re-run with --apply to send it
 ```
 
-To file no more than the plan listed, send the ids it answered under `asked`.
+The cost reads "unknown (the model has no listed price)" for a model the price table
+does not hold. A key that several pending proposals hold stops the command, which lists
+their ids: name one with `--id <memory_id>`. `--id` alone names a proposal without its
+key. With `--apply` the command files the request, which cannot be withdrawn, and names
+the command that shows its state:
 
-The curator's worker serves the request at its next check, within 5 minutes, and
-`loom curator status --json` then reports it under `opinions.request` beside the
-opinions ([filing a request](../architecture/curator.md#filing-a-request)).
+```console
+$ loom curator opinions --namespace support deploy-window refund-window --apply
+asks the model about 2 proposals:
+  deploy-window  019a0000-0000-7000-8000-000000000001
+  refund-window  019a0000-0000-7000-8000-000000000002
+estimated cost: $0.0028 for 2 calls
+starts at the curator's next check, within 5 minutes; a sent request cannot be withdrawn
+sent: request curq-1799999940 is queued
+`loom curator status --namespace support` shows its state and the opinions
+```
+
+A request that cannot be filed says why before it ends with the server's refusal: the
+prerequisite that is not met and who can change it, or the request that is already
+queued or running in the namespace. `--json` prints the answer of
+`curator.opinions_request` ([filing a request](../architecture/curator.md#filing-a-request)).
+
+The curator's worker serves the request at its next check, within 5 minutes.
+`loom curator status` prints the namespace's newest request after the opinions: its id,
+its [state](../features/memory/writing.md#a-models-opinion-on-a-proposal), how many of
+the proposals it names were answered and what its calls cost, with why when the model
+work stopped early. `--json` holds it under `opinions.request`.
+
+```console
+request curq-1799999940: done, 2 of 2 answered, $0.0026
+```
 
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you
 administer: `off`, `findings`, under which the pass reports what `loom curator status`

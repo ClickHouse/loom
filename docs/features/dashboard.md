@@ -1735,6 +1735,26 @@ shown with its title and who can change it, a namespace outside `assist` mode re
 opinions are asked for in that mode, a request that is already queued or running is said,
 and a busy curator offers **Retry**. The rows stay selected when the dialog closes.
 
+A proposal's review offers **Get an opinion** beside its decisions. It opens the same
+dialog on that one proposal, over the review, which stays open: a row with no checkbox,
+whose key several proposals hold, is asked about from there. It is unavailable, with the
+reason, for a role that cannot file a request and for a sensitive proposal, which is not
+sent to a model.
+
+Under the toolbar the tab says how the namespace's newest
+[request for opinions](memory/writing.md#a-models-opinion-on-a-proposal) stands, whoever
+filed it: when it was asked and that the curator starts at its next check, within 5
+minutes; how many proposals the model is reading; how many of them got an opinion, with
+why when fewer did; that the request was not started within 20 minutes and was dropped,
+or stopped before it finished, with what to do; or that the namespace left `assist` mode
+before it ran. The line comes with the tab's read of the opinions. While the request is
+queued or running and the page is visible, the tab makes that read again every 15
+seconds, and once more when a request has been queued for 20 minutes; it reads no more
+once the request ended. The opinions appear on the rows with the read that says the
+request is done. A read that fails keeps the line, says that the state could not be read
+and offers **Retry**. A request that ended is shown for an hour after it was filed. A
+namespace with no request, an empty list and a role below admin show no line.
+
 The **Learnings** tab (`?tab=learnings`) shows a namespace admin each
 [answer the curator drafted](memory/writing.md#a-drafted-answer-to-a-repeated-question)
 with the badge **Curator draft** and, under its key, the question it answers. The key

@@ -21,7 +21,9 @@ how many a shared document could answer and why not the others, what the curator
 of its share of the namespace's daily cost cap, and one line per opinion: whether the
 model read the pending proposal as fitting the namespace's guide, why, and the
 proposal's key, then how many proposals need a new opinion with one line each: whether
-the text or the guide changed since the model read them, and the key; and one line per
+the text or the guide changed since the model read them, and the key; one line for the
+namespace's newest request for opinions, in any mode: its id, its state, how many of
+the proposals it names were answered and what its calls cost; and one line per
 drafted answer that waits for review: its key, whether
 its question is still kept and whether its quotes stand in the document it cites. The
 last lines count the items under stewardship that wait, by state,
@@ -30,6 +32,11 @@ posted, with the week and the status of the newest reminder. No fact's value, no
 question and no passage of a document is printed. `--json` prints the
 operation's answer, which holds each write's arguments and, for a drafted answer, its
 question and the passage it quotes. The caller is a namespace admin.
+
+`loom curator opinions`: ask the deployment's model about chosen pending proposals.
+
+  loom curator opinions --namespace support deploy-window refund-window
+  loom curator opinions --namespace support deploy-window refund-window --apply
 
 `loom curator mode`: whether the curator's scheduled pass reads a namespace.
 
@@ -47,11 +54,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
-from collections.abc import AsyncIterator, Mapping
+import math
+import sys
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
+from loom.errors import LoomError
 
 # The sections in the order they are printed; `proposals` and `primer` are counts,
 # `opinions` lists the model's answers, `drafts` the drafted answers that wait for
@@ -83,6 +93,35 @@ _WAITING_STATES = (
 )
 # The modes `namespace.register` takes in `curator_mode`.
 MODES = ("off", "findings", "assist")
+# The most proposals one request for opinions names; the server refuses more.
+OPINIONS_MAX = 20
+_OPINIONS_OVER = f"at most {OPINIONS_MAX} proposals a request"
+# The most rows one `memory.proposals` listing answers.
+_LISTING_MAX = 500
+
+_OPINIONS_DOC = """Ask the deployment's model whether chosen pending proposals fit the guide.
+
+  loom curator opinions --namespace support deploy-window refund-window
+  loom curator opinions --namespace support deploy-window refund-window --apply
+  loom curator opinions --namespace support deploy-window --id <memory_id> --apply
+
+A proposal is named by its key, as `loom proposals list` prints it. A key several
+pending proposals hold needs `--id` with the id of one of them; the command lists
+their ids. `--id` alone names a proposal without its key. A request names at most 20
+proposals.
+
+Prints the plan: the proposals the model would be asked about, the ones passed over
+with why, the estimated cost of the calls and how long the request waits for the
+curator's worker. Nothing is sent to a model without `--apply`.
+
+With `--apply` the request is filed. The curator then sends the namespace's guide and
+the text of each named proposal, cut to 2,000 characters, to the deployment's model
+provider. A sent request cannot be withdrawn. `loom curator status` shows the
+request's state and the opinions. An opinion is for the reviewer: it accepts and
+rejects nothing.
+
+`--json` prints the operation's answer. The caller is a namespace admin.
+"""
 
 _MODE_DOC = """Set whether the curator's scheduled pass reads a namespace.
 
@@ -135,8 +174,8 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "curator",
         help=(
-            "report what in a namespace needs a person, set its curator mode and "
-            "name its reminders inbox"
+            "report what in a namespace needs a person, ask a model about chosen "
+            "proposals, set its curator mode and name its reminders inbox"
         ),
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -154,6 +193,29 @@ def add_parser(sub: Any) -> None:
     # The command as it was run (`loom curator status`, `python -m loom curator status`),
     # for the hints the report prints.
     status.set_defaults(command=status.prog)
+    opinions = actions.add_parser(
+        "opinions",
+        help="ask the deployment's model for its opinion on chosen pending proposals",
+        description=_OPINIONS_DOC,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    opinions.add_argument("key", nargs="*", metavar="KEY", help="the key of a pending proposal")
+    opinions.add_argument(
+        "--id",
+        action="append",
+        default=[],
+        metavar="MEMORY_ID",
+        help="a pending proposal by its id: one of those a key holds, or one with no key named",
+    )
+    opinions.add_argument("--namespace", required=True, help="the namespace the proposals wait in")
+    add_apply_flags(
+        opinions, sends="ask the model", dry_run="print the plan and its cost, send nothing"
+    )
+    opinions.add_argument("--json", action="store_true", help="print the operation's answer")
+    _session_options(opinions)
+    # The status command as this one was run, for the line that says where the request's
+    # state is shown.
+    opinions.set_defaults(command=status.prog)
     mode = actions.add_parser(
         "mode",
         help="set whether the curator's scheduled pass reads the namespace",
@@ -254,6 +316,130 @@ def _line(text: object) -> str:
     """`text` on one terminal line: a key is its writer's text, so a line break or a
     control character in it is shown escaped."""
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
+
+
+async def _named(agent: Any, keys: Sequence[str], ids: Sequence[str]) -> list[str]:
+    """The ids of the proposals the command names, each once: for each key the pending
+    proposal that holds it, from one listing of the keys, then the ids given. Of the
+    several proposals a key holds, the ones an id names. Raises ValueError for a key no
+    pending proposal holds and for one several hold and no id chooses from."""
+    named: list[str] = []
+    if keys:
+        listed = await agent.call(
+            "memory.proposals", {"memory_keys": list(keys), "limit": _LISTING_MAX}
+        )
+        if listed.get("next_cursor"):
+            raise ValueError(
+                "more proposals wait under these keys than one listing reads; "
+                "name each proposal with --id"
+            )
+        held: dict[str, list[str]] = {key: [] for key in keys}
+        for row in listed.get("proposals") or []:
+            if row.get("memory_key") in held:
+                held[row["memory_key"]].append(str(row.get("memory_id")))
+        for key, rows in held.items():
+            if not rows:
+                raise ValueError(f"no pending proposal holds {_line(key)}")
+            chosen = rows if len(rows) == 1 else [i for i in rows if i in ids]
+            if not chosen:
+                raise ValueError(
+                    f"{_line(key)} is held by {len(rows)} pending proposals; name one with "
+                    f"--id: {', '.join(map(_line, rows))}"
+                )
+            named += chosen
+    return list(dict.fromkeys([*named, *ids]))
+
+
+def _refusal(e: LoomError) -> str:
+    """What a refused request says before the dispatcher prints the server's message:
+    the prerequisite that does not hold with who can change it, or the request that is
+    open in the namespace. '' for any other refusal."""
+    detail = e.detail
+    if e.status != 409:
+        return ""
+    if detail.get("gate") and detail.get("title"):
+        who = str(detail.get("changed_by") or "")
+        return (
+            f"not met: {_line(detail['title'])}; {_line(_CHANGED_BY.get(who, who))} can change it"
+        )
+    if detail.get("request_id"):
+        return f"a request is already {_line(detail.get('state'))}: {_line(detail['request_id'])}"
+    return ""
+
+
+async def request_opinions(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
+    """The `curator.opinions_request` answer for the proposals the command names: the
+    plan, or with `--apply` the request that was filed. More proposals than a request
+    takes stop the command before the operation is called."""
+    keys, ids = list(dict.fromkeys(args.key)), list(dict.fromkeys(args.id))
+    if not keys and not ids:
+        raise ValueError("name a proposal by its KEY or with --id")
+    # Each key and each id names at least one proposal.
+    if max(len(keys), len(ids)) > OPINIONS_MAX:
+        raise ValueError(_OPINIONS_OVER)
+    async with _session(args, base_url) as agent:
+        named = await _named(agent, keys, ids)
+        if len(named) > OPINIONS_MAX:
+            raise ValueError(_OPINIONS_OVER)
+        try:
+            answer: dict[str, Any] = await agent.call(
+                "curator.opinions_request", {"memory_ids": named, "dry_run": args.dry_run}
+            )
+        except LoomError as e:
+            if said := _refusal(e):
+                print(said, file=sys.stderr)
+            raise
+        return answer
+
+
+def _plural(count: int, noun: str) -> str:
+    """`count` of `noun`, in words: "1 call", "3 calls"."""
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def render_request(answer: Mapping[str, Any], command: str, namespace: str, *, sent: bool) -> str:
+    """The plan of a request for opinions as lines: the proposals asked about with
+    their ids, the ones passed over with why, the estimated cost and the wait; then the
+    dry-run line, or for a request that was `sent` its id and the `command` that shows
+    its state. An answer that asks about nothing says so and lists what it passed
+    over."""
+    asked = [a for a in answer.get("asked") or [] if isinstance(a, Mapping)]
+    passed = [
+        f"  {_line(p.get('memory_key') or p.get('memory_id'))}: "
+        f"{_line(p.get('title') or p.get('code'))}"
+        for p in answer.get("passed_over") or []
+        if isinstance(p, Mapping)
+    ]
+    if not asked:
+        return "\n".join(["nothing to ask: every proposal named was passed over", *passed])
+    keys = [_line(a.get("memory_key")) for a in asked]
+    width = max(map(len, keys))
+    verb = "asks" if sent else "would ask"
+    out = [f"{verb} the model about {_plural(len(asked), 'proposal')}:"]
+    out += [
+        f"  {key.ljust(width)}  {_line(a.get('memory_id'))}"
+        for key, a in zip(keys, asked, strict=True)
+    ]
+    out += [f"passed over {len(passed)}:", *passed] if passed else []
+    estimate = answer.get("estimate")
+    priced = estimate if isinstance(estimate, Mapping) else {}
+    usd = priced.get("usd")
+    cost = (
+        f"${usd:.4f}" if isinstance(usd, int | float) else "unknown (the model has no listed price)"
+    )
+    minutes = math.ceil(_count(answer.get("starts_within_s")) / 60)
+    out += [
+        f"estimated cost: {cost} for {_plural(_count(priced.get('calls')), 'call')}",
+        f"starts at the curator's next check, within {_plural(minutes, 'minute')}; "
+        "a sent request cannot be withdrawn",
+    ]
+    if not sent:
+        return "\n".join([*out, APPLY_HINT])
+    out += [
+        f"sent: request {_line(answer.get('request_id'))} is queued",
+        f"`{command} --namespace {namespace}` shows its state and the opinions",
+    ]
+    return "\n".join(out)
 
 
 # What the state line says after each `state` of the answer. `{due}` is the answer's
@@ -454,6 +640,27 @@ def _opinions(section: Mapping[str, Any], proposals: object) -> list[str]:
     return out
 
 
+def _request(section: Mapping[str, Any]) -> list[str]:
+    """The line of the namespace's newest request for opinions: its id and state, how
+    many of the proposals it names were answered, and what its calls cost, which a
+    `queued` request has none of. The model's words follow for a request that stopped
+    before its last proposal. No line for a namespace with no request, and none from a
+    server that sends none."""
+    request = section.get("request")
+    if not isinstance(request, Mapping):
+        return []
+    state = request.get("state")
+    asked, answered = _count(request.get("asked")), _count(request.get("answered"))
+    said = f"request {_line(request.get('request_id'))}: {_line(state)}, "
+    said += f"{answered} of {asked} answered"
+    if state != "queued":
+        usd = request.get("usd")
+        said += f", ${usd:.4f}" if isinstance(usd, int | float) else ", cost unknown"
+    if answered < asked and request.get("model_title"):
+        said += f" ({_line(request['model_title'])})"
+    return [said]
+
+
 def _drafts(section: Mapping[str, Any]) -> list[str]:
     """The drafted answers that wait for review, against the most that may: one line a
     draft with its key, whether its question is still kept and the verdict of the quote
@@ -641,8 +848,10 @@ def render(
             continue
         if section.get("unavailable"):
             out.append(f"{name}: not computed ({_line(section['unavailable'])})")
-            # The open reports are served with a flagged section that lists nothing.
+            # The open reports are served with a flagged section that lists nothing, and
+            # the newest request with opinions that were not computed.
             out += _reports(section.get("reports"), at) if name == "flagged" else []
+            out += _request(section) if name == "opinions" else []
             continue
         if name == "proposals":
             out += _proposals(section)
@@ -651,7 +860,7 @@ def render(
             out += _drafts(section)
             continue
         if name == "opinions":
-            out += _opinions(section, answer.get("proposals"))
+            out += _opinions(section, answer.get("proposals")) + _request(section)
             continue
         items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
         # What a listed section leaves out, in the server's words.
@@ -670,10 +879,18 @@ def render(
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> str:
-    """What `loom curator status`, `loom curator mode` and `loom curator reminders`
-    print."""
+    """What `loom curator status`, `loom curator opinions`, `loom curator mode` and
+    `loom curator reminders` print."""
     import asyncio
 
+    if args.action == "opinions":
+        plan = asyncio.run(request_opinions(args, base_url))
+        if not args.json:
+            return render_request(plan, args.command, args.namespace, sent=not args.dry_run)
+        if args.dry_run:
+            # The hint goes to stderr, so stdout holds the JSON alone.
+            print(APPLY_HINT, file=sys.stderr)
+        return json.dumps(plan, indent=2, default=str)
     if args.action == "reminders":
         row = asyncio.run(set_reminders(args, base_url))
         if args.dry_run:

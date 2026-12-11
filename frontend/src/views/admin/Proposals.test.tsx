@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
-import { curatorOpinionsRequest, curatorStatus, type CuratorOpinion } from "../../api/curator";
+import { curatorOpinionsRequest, curatorStatus, type CuratorOpinion, type CuratorRequest } from "../../api/curator";
 import { toast, toastError } from "../../components/Toast";
 import type { MemoryById, MemoryProposal, ProposalCitationCheck, SuiteChecks } from "../../api";
 import { FOUND_NOTE } from "../../lib/citationReasons";
@@ -2686,5 +2686,166 @@ describe("more pages of proposals", () => {
       await second.catch(() => {});
     });
     expect(line("key_3")).toHaveTextContent(/^Model opinion: Does not fit, the server says$/);
+  });
+});
+
+describe("a request for opinions on the Proposals tab", () => {
+  const POLL_MS = 15_000;
+  const request = (over: Partial<CuratorRequest> = {}): CuratorRequest => ({
+    request_id: "curq-1700000000",
+    state: "queued",
+    filed_at: new Date(Date.now() - 60_000).toISOString(),
+    asked: 1,
+    answered: 0,
+    calls: 0,
+    usd: 0,
+    model: "",
+    model_title: "",
+    ...over,
+  });
+  const opinion: CuratorOpinion = {
+    memory_id: "m1",
+    verdict: { code: "fits", title: "Fits, the server says" },
+    reason: { code: "in_scope", title: "In the guide's scope" },
+  };
+  const stateLine = () => screen.getByTestId("opinions-request-state");
+  const rowLine = () =>
+    within(screen.getByRole("button", { name: P.memory_key }).closest("tr") as HTMLElement).queryByTestId(
+      "proposal-opinion",
+    );
+  /** Lets `ms` of the tab's clock pass, and what the timers then started settle. */
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const PLAN = {
+    dry_run: true,
+    asked: [{ memory_id: "m1", memory_key: P.memory_key }],
+    passed_over: [],
+    estimate: { calls: 1, usd: 0.0014, priced: true },
+    starts_within_s: 300,
+    request_id: "",
+    state: "",
+  };
+
+  afterEach(() => vi.useRealTimers());
+
+  it("the opinions appear when the request is done, and the tab then reads no more", async () => {
+    // Fails when the tab waits for a reload to show a request's opinions, reads them in a
+    // call of its own, or keeps reading once the request ended.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [], request: request() } })
+      .mockResolvedValueOnce({ opinions: { items: [], request: request({ state: "running" }) } })
+      .mockResolvedValue({
+        opinions: { items: [opinion], request: request({ state: "done", answered: 1, calls: 1 }) },
+      });
+    await show([P]);
+    await waitFor(() => expect(stateLine()).toHaveTextContent("Opinions requested at"));
+    expect(stateLine()).toHaveAttribute("role", "status");
+    expect(rowLine()).toBeNull();
+
+    await pass(POLL_MS);
+    expect(curatorStatus).toHaveBeenCalledTimes(2);
+    expect(stateLine()).toHaveTextContent("The model is reading 1 proposal.");
+    await pass(POLL_MS);
+    expect(curatorStatus).toHaveBeenCalledTimes(3);
+    // The read that says done is the one that brings the opinions.
+    expect(vi.mocked(curatorStatus).mock.calls[2][1]).toMatchObject({ sections: ["opinions"], memoryIds: ["m1"] });
+    expect(stateLine()).toHaveTextContent("1 of 1 proposal got an opinion.");
+    expect(rowLine()).toHaveTextContent("Model opinion: Fits, the server says");
+    await pass(POLL_MS * 8);
+    expect(curatorStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it("a read that fails keeps the line, and Retry reads again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [], request: request({ state: "running" }) } })
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockResolvedValue({ opinions: { items: [], request: request({ state: "abandoned" }) } });
+    await show([P]);
+    await waitFor(() => expect(stateLine()).toHaveTextContent("The model is reading 1 proposal."));
+    await pass(POLL_MS);
+    expect(stateLine()).toHaveTextContent("The model is reading 1 proposal. The request's state could not be read.");
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(stateLine()).toHaveTextContent("The request stopped before it finished."));
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(curatorStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it("a sent request shows as queued at once", async () => {
+    // Fails when the line waits for the next poll after "Ask the model".
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [], request: null } })
+      .mockResolvedValue({ opinions: { items: [], request: request() } });
+    vi.mocked(curatorOpinionsRequest)
+      .mockResolvedValueOnce(PLAN)
+      .mockResolvedValueOnce({ ...PLAN, dry_run: false, request_id: "curq-1700000000", state: "queued" });
+    await show([P]);
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    expect(stateLine()).toBeEmptyDOMElement();
+    await userEvent.click(screen.getByRole("checkbox", { name: `Select ${P.memory_key}` }));
+    await userEvent.click(screen.getByRole("button", { name: "Get opinions…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Get opinions" });
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Ask the model" }));
+    await waitFor(() => expect(stateLine()).toHaveTextContent("Opinions requested at"));
+    expect(curatorStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("a server that sends no request draws no line, and a role without the report reads nothing", async () => {
+    // Fails when the tab polls with no request open, or calls an op the role cannot.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await show([P]);
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    await pass(POLL_MS * 4);
+    expect(stateLine()).toBeEmptyDOMElement();
+    expect(curatorStatus).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+    signIn("writer");
+    await show([P]);
+    await pass(POLL_MS * 4);
+    expect(stateLine()).toBeEmptyDOMElement();
+    expect(curatorStatus).not.toHaveBeenCalled();
+  });
+
+  it("the review dialog asks about the proposal under review", async () => {
+    // Fails when a row with no checkbox cannot be asked about, when the request names
+    // another row, or when asking closes the review.
+    vi.mocked(curatorOpinionsRequest).mockResolvedValue(PLAN);
+    const twin: MemoryProposal = { ...P, memory_id: "m9", content_sha256: "b".repeat(64) };
+    await show([P, twin]);
+    expect(screen.queryByRole("checkbox", { name: `Select ${P.memory_key}` })).toBeNull();
+    const review = await open();
+    await userEvent.click(within(review).getByRole("button", { name: "Get an opinion" }));
+    const dialog = await screen.findByRole("dialog", { name: "Get opinions" });
+    await waitFor(() => expect(curatorOpinionsRequest).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(curatorOpinionsRequest).mock.calls[0][0]).toEqual(SCOPE);
+    expect(vi.mocked(curatorOpinionsRequest).mock.calls[0][1]).toMatchObject({ memoryIds: ["m1"], dryRun: true });
+    // Cancel closes the request alone: the review is open under it, with its text.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(review).toBeInTheDocument();
+    expect(within(review).getByText("The complete proposal text")).toBeInTheDocument();
+    expect(curatorOpinionsRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it("Get an opinion is unavailable for a sensitive row, and for a role that cannot ask", async () => {
+    // Fails when the review opens a request the server passes over or refuses.
+    const high: MemoryProposal = { ...P, value_preview: "", sensitivity: "high" };
+    await show([high]);
+    let ask = within(await open()).getByRole("button", { name: "Get an opinion" });
+    expect(ask).toHaveAttribute("aria-disabled", "true");
+    expect(ask).toHaveAccessibleDescription("A sensitive proposal is not sent to a model.");
+    await userEvent.click(ask);
+
+    cleanup();
+    signIn("viewer");
+    await show([P]);
+    ask = within(await open()).getByRole("button", { name: "Get an opinion" });
+    expect(ask).toHaveAttribute("aria-disabled", "true");
+    expect(ask).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
+    await userEvent.click(ask);
+    expect(screen.queryByRole("dialog", { name: "Get opinions" })).toBeNull();
+    expect(curatorOpinionsRequest).not.toHaveBeenCalled();
   });
 });
