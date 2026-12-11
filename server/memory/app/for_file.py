@@ -62,8 +62,8 @@ _OWN_ROWS_SECONDS = 0.5
 _TAKEN_UP_NAMESPACES = 3
 # not a setting: with the namespace bound, what the block can grow by
 _TAKEN_UP_ROWS = 2
-# How long the read of what the caller took up may take, and then the one read of those
-# namespaces, here and on ClickHouse.
+# How long the read of what the caller took up may take here, and then the one read of
+# those namespaces here and on ClickHouse.
 # not a setting: the bound of an additive read, under the plugins' own
 _TAKEN_UP_SECONDS = 0.5
 _LINE_CHARS = 220
@@ -1094,6 +1094,10 @@ async def _taken_up_names(input: MemoryForFileInput) -> tuple[list[str], list[st
         taken = await asyncio.wait_for(
             taken_up_memory_namespaces(input.org, input.namespace), _TAKEN_UP_SECONDS
         )
+    except TimeoutError as e:
+        degradations.partial("memory.for_file", "taken_up_unread", e)
+        log.debug("memory.for_file: the take-up read ran past its bound")
+        return [], []
     except Exception as e:  # noqa: BLE001 — additive; the request's own namespaces stand
         degradations.partial("memory.for_file", "taken_up_unread", e)
         log.warning("memory.for_file: the take-up read failed: %r", e)

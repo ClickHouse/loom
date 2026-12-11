@@ -1469,11 +1469,12 @@ async def test_the_callers_own_rows_in_a_taken_up_namespace_print_the_same_with_
 
 @pytest.mark.asyncio
 async def test_a_slow_take_up_read_answers_the_home_rows(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when a take-up read that does not answer holds the lookup, loses the home
-    rows or is not reported."""
+    rows or is not reported, or when the cut at its bound is logged as a failure."""
     import asyncio
+    import logging
 
     from server.identity.app import namespace_membership
     from server.observability import degradations
@@ -1487,11 +1488,16 @@ async def test_a_slow_take_up_read_answers_the_home_rows(
     monkeypatch.setattr(namespace_membership, "taken_up_memory_namespaces", slow)
     monkeypatch.setattr(mff, "_TAKEN_UP_SECONDS", 0.05)
     degradations.begin()
-    async with asyncio.timeout(5):
-        out = await mff.handle_memory_for_file(_request(include_taken_up=True))
+    with caplog.at_level(logging.DEBUG, logger=mff.log.name):
+        async with asyncio.timeout(5):
+            out = await mff.handle_memory_for_file(_request(include_taken_up=True))
     assert [h.memory_key for h in out.hits] == ["mine"] and _taken(ch) == []
     assert out.namespaces_skipped == []
     assert _noted() == ["memory.for_file: taken_up_unread (TimeoutError)"]
+    # A bound the lookup sets for itself is not a failure: one debug line, as the file's
+    # other bounds log.
+    logged = [(r.levelno, r.getMessage()) for r in caplog.records if r.name == mff.log.name]
+    assert logged == [(logging.DEBUG, "memory.for_file: the take-up read ran past its bound")]
 
 
 def test_extra_namespaces_is_bounded() -> None:
