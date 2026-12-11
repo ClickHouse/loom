@@ -28,10 +28,10 @@ def read_once_sql(name: str, select: str, columns: Sequence[str]) -> str:
     """The `WITH` clause that names the rows of `select` (which returns `columns`) as
     `name`, read once however often the statement reads `name`. A plain `WITH name AS
     (...)` is read again at each place that names it, and the support test names the
-    pairs a read reached once more, for their links, and those links twice: for the rows
-    to read and for the pairs those rows keep. The rows are gathered into one array by a
-    scalar subquery, which ClickHouse evaluates once in a statement, and `name` unfolds
-    that array."""
+    pairs a read reached again in each test, for their links, and those links twice: for
+    the rows to read and for the pairs those rows keep. The rows are gathered into one
+    array by a scalar subquery, which ClickHouse evaluates once in a statement, and
+    `name` unfolds that array."""
     fields = ", ".join(f"r.{at} AS {column}" for at, column in enumerate(columns, 1))
     return f"""
     WITH (

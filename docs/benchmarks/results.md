@@ -2099,10 +2099,10 @@ fixtures.
 **Pairs read under the support rule.** An unlabeled `facts.traverse` and a `facts.path`
 over pairs keep a pair only while a live row names it
 ([entity graph](../features/entity-graph.md)). Each hop and each path frontier reads the
-links of the pairs it reached, by pair and once, and the heads of the rows those links
-name. On `hub-small`, after the relink worker's first sweep has gone past it, held to a
-server on `main` beside it on the same ClickHouse, each read sent 50 times to one and then
-50 times to the other:
+links of the pairs it reached, by pair, once for a read now and once for each of its two
+tests with `as_of`, and the heads of the rows those links name. On `hub-small`, after the
+relink worker's first sweep has gone past it, held to a server on `main` beside it on the
+same ClickHouse, each read sent 50 times to one and then 50 times to the other:
 
 | Read                          | `read_rows` on `main` | `read_rows` | `read_bytes` |       p50 | p50 ratio |       p95 | p95 ratio | Bar    |
 | ----------------------------- | --------------------: | ----------: | -----------: | --------: | --------: | --------: | --------: | ------ |
@@ -2122,8 +2122,10 @@ link read to the pairs asked for
 (`test_a_walk_from_a_hub_reads_no_more_link_rows_as_the_namespace_grows`).
 
 Reproduce, on a ClickHouse started for the run, with a server from source with background
-workers off and the fake providers. The fixtures are registered as bench namespaces: a
-server that runs the `namespace_gc` worker erases one left without a write for
+workers off and the fake providers. The support-rule table needs the `graph_relink` worker
+to have run once over the fixtures on the server under test; with background workers off
+the rule is not applied. The fixtures are registered as bench namespaces: a server that
+runs the `namespace_gc` worker erases one left without a write for
 `LOOM_NAMESPACE_GC_IDLE_HOURS` (24 by default), and it is then built again. `--build` refuses a
 ClickHouse that holds another organization's memory; the large fixtures take `--fixture
 hub-large --fixture relations-large`, and a run adds its fixtures to the file `--out`
@@ -2135,7 +2137,7 @@ B="env PYTHONPATH=$PWD .venv/bin/python -m bench.graph_read_cost --base-url http
 $B --build --fixture hub-small --fixture relations-small
 # with the server on main
 $B --run --fixture hub-small --fixture relations-small --out bench/out/graph_read_cost_main.json
-# with the server on the change
+# with the server on the change, after the graph_relink worker's first sweep has gone past both fixtures
 $B --run --fixture hub-small --fixture relations-small --out bench/out/graph_read_cost.json \
     --baseline bench/out/graph_read_cost_main.json
 $B --erase
