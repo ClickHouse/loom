@@ -27,6 +27,7 @@ from server.core.errors import LoomServerError, ValidationError  # noqa: E402
 from server.erasure.store import steps_ledgers  # noqa: E402
 from server.erasure.store.predicates import REPORT_PERSON  # noqa: E402
 from server.knowledge.api.models_reports import (  # noqa: E402
+    KnowledgeReportSearch,
     KnowledgeReportsEvidenceInput,
     KnowledgeReportsGetInput,
     KnowledgeReportsSubmitInput,
@@ -133,7 +134,9 @@ async def test_a_version_stores_every_column_and_the_latest_wins() -> None:
         resolution_key="policy/refunds",
         resolution_agent="docs-bot",
         search=rules.search_text(
-            rules.check_search("", {"request_id": "req-1", "op": "memory.search"})
+            rules.check_search(
+                "", KnowledgeReportSearch(request_id="req-1", op="memory.search").model_dump()
+            )
         ),
     )
     await reports_store.insert_version(named)

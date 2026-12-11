@@ -381,7 +381,7 @@ def test_a_repeated_hit_is_stored_once() -> None:
         {"kind": "memory", "key": "k", "version": 3},
         {"kind": "document", "key": "k", "version": 1},
         {"kind": "memory", "key": "k", "version": 9},
-        {"kind": "memory", "key": "k2"},
+        {"kind": "memory", "key": "k2", "version": 0},
     ]
     reference = check_search("", _sent(hits=hits))
     assert reference is not None

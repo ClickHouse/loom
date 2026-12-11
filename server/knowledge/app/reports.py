@@ -563,10 +563,10 @@ async def handle_knowledge_reports_submit(
     """File a report, or return the one the same reporter already filed about the same
     problem, in the state it is in now. The caller must be able to read the target; one
     they cannot read answers as not found. A report with no target may name the search
-    that found nothing usable (`search`): it is stored once, with the first filing, as
-    the caller reported it and once every replica stores its column, each hit marked
-    with whether the read record held it then (`_recorded_hits`). No query text is
-    taken, and no miss is recorded."""
+    that found nothing usable (`search`): it is stored with the first filing alone, as the
+    caller reported it, and only when every replica stores its column; each hit is marked
+    with whether the read record held it then (`_recorded_hits`). No query text is taken,
+    and no miss is recorded."""
     await record_writes.require_rollout(every_replica_stores_reports, "knowledge reports")
     started_s = int(time.time())
     try:

@@ -7069,16 +7069,16 @@ type KnowledgeReportSearch struct {
 
 // KnowledgeReportSearchHit is a model used by Loom operations.
 type KnowledgeReportSearchHit struct {
-	Kind    string          `json:"kind"`
-	Key     string          `json:"key"`
-	Version json.RawMessage `json:"version,omitempty"`
+	Kind    string  `json:"kind"`
+	Key     string  `json:"key"`
+	Version *uint64 `json:"version,omitempty"`
 }
 
 // KnowledgeReportSearchHitServed is a model used by Loom operations.
 type KnowledgeReportSearchHitServed struct {
 	Kind        string  `json:"kind"`
 	Key         string  `json:"key"`
-	Version     *int64  `json:"version,omitempty"`
+	Version     *uint64 `json:"version,omitempty"`
 	VersionText *string `json:"version_text,omitempty"`
 	Recorded    *bool   `json:"recorded,omitempty"`
 }

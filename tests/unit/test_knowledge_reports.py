@@ -105,12 +105,14 @@ class _Store:
         limit: int = 50,
         **_: Any,
     ) -> Any:
-        """Filtered as the statement filters, `copies` included, then cut to `limit`."""
+        """Filtered as the statement filters, `copies` included, then cut to `limit`; a row
+        holds every column but `search`, as the statement selects."""
         rows = [r for r in self.rows.values() if not target_key or r["target_key"] == target_key]
         rows = [r for r in rows if not target_kind or r["target_kind"] == target_kind]
         if copies is not None:
             rows = [r for r in rows if r["target_kind"] != "document" or r["target_copy"] in copies]
-        return sorted(rows, key=lambda r: r["updated_at"], reverse=True)[:limit]
+        page = sorted(rows, key=lambda r: r["updated_at"], reverse=True)[:limit]
+        return [{c: v for c, v in r.items() if c != "search"} for r in page]
 
     async def copies_at(self, org: str, namespace: str, target_key: str, **_: Any) -> Any:
         docs = (r for r in self.rows.values() if r["target_kind"] == "document")

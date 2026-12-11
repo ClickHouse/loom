@@ -442,6 +442,11 @@ report states by serving the mark as a hint:
   under one request id are not told apart.
 - A hit of another namespace has its receipt in that namespace, which the statement does
   not read.
+- A passage hit is recorded under its parent row's key, so a passage sent by its own key
+  is not marked.
+- A search that read a mirrored source writes no receipt, so none of its hits is marked.
+- With authentication off every caller has the empty subject, so a receipt any caller
+  left under the request id marks the hit.
 - With `read_receipts_enabled` off the statement does not run and nothing is marked.
 
 Which runs were served a revision, by its hash:

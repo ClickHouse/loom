@@ -112,22 +112,22 @@ def check_search(target_kind: str, search: Mapping[str, Any] | None) -> dict[str
     if target_kind:
         raise ReportRefused("a search reference goes with a report that names no target")
     hits: dict[tuple[str, str], dict[str, Any]] = {}
-    for hit in search.get("hits") or ():
+    for hit in search["hits"]:
         pair = (str(hit["kind"]), str(hit["key"]))
         hits.setdefault(
             pair,
             {
                 "kind": pair[0],
                 "key": pair[1],
-                "version": str(int(hit.get("version") or 0)),
+                "version": str(int(hit["version"])),
                 "recorded": False,
             },
         )
     reference: dict[str, Any] = {
         "request_id": str(search["request_id"]),
         "op": str(search["op"]),
-        **{name: str(search.get(name) or "") for name in _SEARCH_CODES},
-        "degraded": [str(entry) for entry in search.get("degraded") or ()],
+        **{name: str(search[name]) for name in _SEARCH_CODES},
+        "degraded": [str(entry) for entry in search["degraded"]],
         "hits": list(hits.values()),
     }
     # `recorded` false is the longer spelling, so no mark makes the text longer.
