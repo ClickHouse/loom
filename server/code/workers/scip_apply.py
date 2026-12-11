@@ -101,7 +101,8 @@ async def _run(result: CodeScipApplyResult) -> None:
     if refused is not None:  # None: a shut cell gate, nothing may be taken
         batches = await repo.pending_scip_batches(per_namespace=3, refused=refused)
     # A watermark whose batch could not publish: the namespace's later batches for it wait
-    # behind it, oldest first, or the older batch would move it back past them next pass
+    # behind it, oldest first, or the older batch would move it back past them next pass.
+    # They still take the namespace's slots, so another tier's batch past them waits too.
     held: set[tuple[str, str, str]] = set()
     for batch in batches:
         org, ns = str(batch["org"]), str(batch["namespace"])

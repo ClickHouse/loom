@@ -288,11 +288,12 @@ async def test_a_failed_mark_fails_the_batch_and_keeps_the_watermark(
 
 
 @pytest.mark.asyncio
-async def test_a_held_go_batch_holds_back_no_other_tiers_batch(
+async def test_a_held_go_batch_holds_back_no_other_tiers_batch_the_pass_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Only `scip_commit_go` can move back past a held Go batch: the namespace's C++
-    batch behind it applies in the same pass."""
+    batch the pass read behind it applies in the same pass. A batch past the pass's
+    per-namespace limit waits for a later pass, held batches ahead of it or not."""
     repo = _Uploads([_module_b(), ScipDelta(commit=C)], rows={"a/x.go"})
     repo.producers = ["go", "scip-clang"]
     repo.refusals = [FenceUnavailableError("busy", kind="busy")]
