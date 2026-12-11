@@ -1773,10 +1773,12 @@ namespace over several serving processes. Eight closed-loop clients send a mix w
 five orgs whose first namespace, seeded with 2,000 memories, takes most of the writes. Each
 delete forgets a key the run set. One profile spreads the writes over 20 user ids; the other
 leaves every write's user id at `'-'`, so the writes of an org share one user scope, which a
-Postgres forget locks whole. A materialized view sleeps 100 ms on each insert into
-`loom.memory_embeddings`, so each search-document send holds its KeeperMap fence, and under
-Postgres its heads, 100 ms longer. The ClickHouse authority on the same build is the
-control.
+Postgres forget locks whole. In both, each `memory.get` reads a seeded key as the user id
+that seeded it, so the gets do the same work and the profiles differ only in their writes;
+the load starts each seed's value with its key and reads every seed back. A materialized
+view sleeps 100 ms on each insert into `loom.memory_embeddings`, so each search-document
+send holds its KeeperMap fence, and under Postgres its heads, 100 ms longer. The ClickHouse
+authority on the same build is the control.
 
 - **Holds**: probes in each process time a commit from its refusal locks to the end of its
   transaction (a `memory.bulk_set` commit apart) and name the error each rolled-back commit
@@ -1791,6 +1793,13 @@ control.
   the lines it read. It names a wait on a user scope's refusal lock, the advisory lock
   `refusals.lock_postgres` takes shared for a commit and exclusive for a forget, by its org
   and user id, from the keys the run records.
+- **Answers**: each run counts the gets that found their row; the gate fails a run with a
+  missed get, or with any 4xx but the 409 `PINNED_CONFLICT` that a `memory.set` or
+  `memory.pin` draws when it lands close to one of the run's pinned rows, a correct answer
+  the report counts apart as `pinned_conflicts`.
+- **Code**: each run and each server start records its git head and a hash of its
+  uncommitted diff under `server/`, `schemas/` and the harness; the report refuses a run
+  whose servers ran other code or restarted inside its window.
 - **Bulk returns**: the passes a `memory.bulk_set` call made through its verdicts after its
   first, under Postgres; a ClickHouse-only batch writes once.
 - **Saturation**: each run counts the statements ClickHouse refused for memory in its window
@@ -1798,7 +1807,9 @@ control.
   share of 10 seconds in which every runnable task waited for memory, from Linux's pressure
   stall information); the gate gives no pass to a run with a refusal or an uncounted one,
   or whose load reached the cores or memory stall 5% (a saturated host is no verdict), and
-  fails one with any 5xx but a 503 or a dropped connection.
+  fails one with any 5xx but a 503 or a dropped connection. A run on a host without
+  pressure stall information says why before its clients start, records it, and gives no
+  verdict.
 
 The report reads only the probe and Postgres log lines of the run's window. The runs used
 one host with 32 cores shared with other workloads, ClickHouse 26.11 in Docker with 3 GiB of
@@ -1819,6 +1830,15 @@ was taken again. No run had a statement refused for memory. Times in ms, every f
 | ClickHouse | 2         | `'-'`    | 29.3              | 11.3      | 0.0                 | 0                          | 137 of 138 | none           | 449.8 / 1365.1         | none                                       | –                       | –                       | –                     | –                          | 182.8 / 440.0             | 7445.4 / 554.1                              | –                        | –                                   | –                               | –                        | passes |
 | ClickHouse | 4         | spread   | 33.6              | 17.2      | 0.0                 | 0                          | 143 of 143 | none           | 419.7 / 1373.7         | none                                       | –                       | –                       | –                     | –                          | 171.6 / 450.2             | 5238.3 / 657.2                              | –                        | –                                   | –                               | –                        | passes |
 | ClickHouse | 4         | `'-'`    | 35.2              | 24.3      | 0.0                 | 0                          | 138 of 141 | none           | 411.6 / 1217.5         | none                                       | –                       | –                       | –                     | –                          | 177.9 / 402.2             | 3778.3 / 502.0                              | –                        | –                                   | –                               | –                        | passes |
+
+The runs in the table read every `memory.get` as user id u0, or `'-'` with every user id at
+`'-'`, and counted no get outcome. A replay of each run's request choices from its recorded
+seed, cut at its recorded request count (its `memory.get` count lands within 16 of the
+recorded one), estimates that 24.5 to 28.1% of the gets with the writes spread and 67.0 to
+72.9% with every user id at `'-'` answered `found: false`. That is an estimate, not a
+measurement: the clients share one random generator whose delete draws depend on which sets
+had answered, so the draw sequence drifts with timing. Their seed values did not start with
+their key, and they record no commit. The table stays as measured.
 
 **The gate fails under the Postgres authority** in three of the four runs, at both process
 counts: each answered three to six writes `ADMISSION_CONTENDED` and passed 1% 503s on
@@ -1879,7 +1899,9 @@ $B report --run users.json --probe probe_*.jsonl --pg-log pg.log
 ```
 
 The control's processes and `run` take `LOOM_STORAGE_AUTHORITY=clickhouse` and no
-`LOOM_PG_DSN`, and its `report` no `--pg-log`.
+`LOOM_PG_DSN`, and its `report` no `--pg-log`. An edit under `server/`, `schemas/` or the
+harness, or any commit, between `serve` and the end of `run` voids the run, which the report
+refuses: commit write-ups after the run's report.
 
 ### Documents at scale
 
