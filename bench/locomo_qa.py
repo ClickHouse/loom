@@ -441,19 +441,16 @@ _READER_TEMPLATE = (
     "Question: {question}\nAnswer:"
 )
 
-# Adapted from the widely used LoCoMo judge prompt: generous
-# on phrasing and date format, strict on topic. Returns one label.
 _JUDGE_TEMPLATE = (
     "Your task is to label an answer to a question as CORRECT or WRONG. You "
     "will be given:\n"
     "  (1) a question posed about two people's past conversations,\n"
     "  (2) a gold (ground truth) answer,\n"
     "  (3) a generated answer.\n\n"
-    "The gold answer is usually short and names the referenced topic, e.g.\n"
-    "  Question: Do you remember what I got the last time I went to Hawaii?\n"
-    "  Gold answer: A shell necklace\n"
-    "The generated answer may be longer; be generous — if it touches the same "
-    "topic and does not contradict the gold answer, label it CORRECT.\n\n"
+    "Label the answer CORRECT only if it supplies every substantive item the question "
+    "asks for and is consistent with the gold answer. Accept equivalent wording, order, "
+    "and extra context that does not change the answer. A partial list, a vague statement "
+    "about the topic, or a contradictory claim is WRONG.\n\n"
     "For time questions the gold answer is a date, month or year. Be generous "
     "about format ('May 7th' vs '7 May') and about relative phrasing that "
     "resolves to the same period, but a different date is WRONG.\n\n"
@@ -477,6 +474,11 @@ _JUDGE_ADVERSARIAL_TEMPLATE = (
     'Reply with a JSON object with a single key "label" whose value is '
     "CORRECT or WRONG. Do not include both words."
 )
+
+
+def judge_prompt(category: int, question: str, gold: str, generated: str) -> str:
+    template = _JUDGE_ADVERSARIAL_TEMPLATE if category == 5 else _JUDGE_TEMPLATE
+    return template.format(question=question, gold=gold, generated=generated)
 
 
 def parse_judge_label(reply: str) -> str | None:
@@ -1300,10 +1302,7 @@ async def answer_question(
                 )
                 answer_ms = int((time.perf_counter() - t1) * 1000)
                 abstained = _ABSTAIN_TEXT.lower()[:20] in generated.lower()
-        if category == 5:
-            prompt = _JUDGE_ADVERSARIAL_TEMPLATE.format(question=question, generated=generated)
-        else:
-            prompt = _JUDGE_TEMPLATE.format(question=question, gold=gold, generated=generated)
+        prompt = judge_prompt(category, question, gold, generated)
         reply = await _chat(client, judge_model, prompt, api_key, max_tokens=20, usage=usage)
         label = parse_judge_label(reply) or "ERROR"
     except (httpx.HTTPError, KeyError, IndexError, ValueError) as e:
@@ -1927,14 +1926,7 @@ async def run(args: argparse.Namespace) -> int:
             sj_sem = asyncio.Semaphore(max(1, args.qa_concurrency))
 
             async def _rejudge(r: QuestionResult) -> None:
-                if r.category == 5:
-                    prompt = _JUDGE_ADVERSARIAL_TEMPLATE.format(
-                        question=r.question, generated=r.generated
-                    )
-                else:
-                    prompt = _JUDGE_TEMPLATE.format(
-                        question=r.question, gold=r.gold, generated=r.generated
-                    )
+                prompt = judge_prompt(r.category, r.question, r.gold, r.generated)
                 async with sj_sem:
                     try:
                         reply = await _chat(
