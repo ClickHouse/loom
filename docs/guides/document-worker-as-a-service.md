@@ -140,8 +140,8 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
   claimed turn names the listed documents, and the worker drops them from the listing:
   one is not read, not uploaded, in none of the turn's counts and takes none of
   `documents_per_turn`. The worker keeps no list, so a change holds from the source's
-  next turn with no restart. A worker one release behind the list still reads the
-  document when a listing names it: Loom answers the upload `unchanged` and writes
+  next turn with no restart. A worker that does not read the claim's list still reads
+  the document when a listing names it: Loom answers the upload `unchanged` and writes
   nothing, and the turn counts it `unchanged` and goes on.
   `loom knowledge source exclude` puts a document on the list and takes it off
   ([excluding a document of a source](../features/knowledge.md#excluding-a-document-of-a-source)).

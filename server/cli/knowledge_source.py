@@ -161,8 +161,8 @@ def register_knowledge_source_cli(ksub: Any) -> None:
 
 def _register_exclude(ssub: Any) -> None:
     text = (
-        "Keep documents of this source out of search: each copy is retired, and the turns of "
-        "a source assigned to a worker subject store the document no more. --id is a "
+        "Keep documents of this source out of search: each copy is retired, and the source's "
+        "turns store the document no more. --id is a "
         "document's address, its source_uri as knowledge.source.inspect and a search hit "
         "show it. With --remove the documents return at the next full turn "
         "(knowledge.source.exclude)."

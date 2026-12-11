@@ -74,10 +74,10 @@ async def test_a_claim_answer_without_the_field_skips_nothing() -> None:
     server = _Server()
     server.excluded, server.sends_excluded = ["b"], False
     server.lean = False  # the answer is the op's whole output, so the field is absent
+    assert "excluded" not in server._claim({}).structured["source"]
 
     report = await _turn(server, upstream)
 
-    assert "excluded" not in server.sent("claim")[0]
     assert upstream.fetched == ["a", "b"]
     assert [put["document_id"] for put in server.sent("put")] == ["a", "b"]
     # The server stores nothing for the listed document and answers `unchanged`.

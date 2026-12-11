@@ -697,11 +697,11 @@ statement on the table's sort key. A listed document is counted among the turn's
 skipped documents and costs no fetch. A list that does not decode fails the turn at
 the first document it would fetch, with the error `exclusions_unreadable`: nothing is
 stored and the turn's stamp stays, so the turn after the list is written again lists
-the same documents. The list does not decide a retirement: a live copy at a listed address is still the source's to retire
-when the upstream stops serving the document. A copy that is live at a listed address
-(written through a replica that does not read the list, or by a write that passed its
-check before the document was listed) stays until `knowledge.source.exclude` names its
-address in `add` again, which retires it.
+the same documents. The list does not decide a retirement: a live copy at a listed
+address is still the source's to retire when the upstream stops serving the document.
+A copy that is live at a listed address (written through a replica that does not read
+the list, or by a write that passed its check before the document was listed) stays
+until `knowledge.source.exclude` names its address in `add` again, which retires it.
 
 ### Copies of a connection nobody verified
 
