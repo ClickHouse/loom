@@ -1,7 +1,6 @@
-"""Working-memory version rows keep the block's `created_at`: append,
-replace and delete build on the head they read and carry its first-write
-time; only a blind `set` (which reads no head) stamps a new one. CH-free: a
-fake client keeps the rows and answers the head read like FINAL."""
+"""Working-memory version rows keep the block's `created_at`: every mutation
+builds on the head it reads and carries its first-write time. CH-free: a fake
+client keeps the rows and answers the head read like FINAL."""
 
 from __future__ import annotations
 
@@ -24,17 +23,22 @@ _ID = {"org": "o", "namespace": "ns", "agent": "ag", "block_key": "plan"}
 class _CH:
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
+        self.reads = 0
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
         assert table == "loom.working_memory"
         self.rows.extend(dict(r) for r in rows)
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
+        self.reads += 1
         live = [r for r in self.rows if r["block_key"] == params["key"]]
         if not live:
             return None
         head = max(live, key=lambda r: r["version"])
-        return None if head["tombstoned_at"] is not None else dict(head)
+        # `get` filters tombstones after FINAL; a writer reads the top row as it is.
+        if "tombstoned_at IS NULL" in sql and head["tombstoned_at"] is not None:
+            return None
+        return dict(head)
 
 
 @pytest.fixture
@@ -75,8 +79,20 @@ async def test_append_to_a_missing_block_is_its_first_write(env) -> None:
     assert row["content"] == "only" and row["created_at"] == row["updated_at"]
 
 
-async def test_a_blind_set_reads_no_head_and_starts_a_new_created_at(env) -> None:
+async def test_a_set_reads_the_head_under_the_lease_and_keeps_created_at(env) -> None:
     ch, _ = env
     await wm.handle_working_memory_set(WorkingMemorySetInput(**_ID, content="a"))
     await wm.handle_working_memory_set(WorkingMemorySetInput(**_ID, content="b"))
-    assert ch.rows[1]["created_at"] > ch.rows[0]["created_at"]
+    assert ch.reads == 2
+    assert ch.rows[1]["created_at"] == ch.rows[0]["created_at"]
+    assert ch.rows[1]["content"] == "b"
+
+
+async def test_a_write_after_a_delete_starts_a_new_created_at(env) -> None:
+    ch, _ = env
+    await wm.handle_working_memory_set(WorkingMemorySetInput(**_ID, content="a"))
+    await wm.handle_working_memory_delete(WorkingMemoryDeleteInput(**_ID))
+    await wm.handle_working_memory_append(WorkingMemoryAppendInput(**_ID, addition="b"))
+    assert ch.rows[2]["content"] == "b"
+    assert ch.rows[2]["created_at"] > ch.rows[0]["created_at"]
+    assert ch.rows[2]["version"] > ch.rows[1]["version"]

@@ -8258,6 +8258,12 @@
           "type": "string",
           "description": "auto mode: where the lease holder runs the workers. child = a separate process it starts and stops with the lease, so the passes do not share the event loop that serves requests; inline = in the serving process."
         },
+        "working_memory_lease_wait_s": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a working_memory.set, append, replace or delete waits for another write to the same block to finish; past it the write answers 503 and writes nothing."
+        },
         "workload_exchanges_per_agent": {
           "default": 300,
           "minimum": 1,

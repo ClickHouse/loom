@@ -3669,6 +3669,10 @@ settings:
   # "(truncated)". [restart]
   # memory_scratchpad_max_chars: 2000
 
+  # Seconds a working_memory.set, append, replace or delete waits for another write to
+  # the same block to finish; past it the write answers 503 and writes nothing. [live]
+  # working_memory_lease_wait_s: 1.0
+
   # --- pre-edit block ---
 
   # Tokens (4 characters each) memory.for_file gives its decision and constraint rows,

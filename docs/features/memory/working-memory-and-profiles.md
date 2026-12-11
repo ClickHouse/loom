@@ -63,6 +63,25 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as bot:
     # <working-memory block="state">cursor: ticket 4812 ...</working-memory>
 ```
 
+### Concurrent writes
+
+Writes to one block run one at a time. Each holds the block's lease from its read of the
+block to the end of its insert, so concurrent appends each build on the one before and none
+is lost. Every write keeps the block's `created_at`, `set` included; a write after a
+`delete` starts a new one.
+
+- A write that waits longer than `LOOM_WORKING_MEMORY_LEASE_WAIT_S` (1 s by default) for
+  another write to the block answers 503 `BACKEND_UNAVAILABLE` with `outcome_unknown` false
+  and `retryable` true. It wrote nothing: send it again after `retry_after_s`. The SDKs
+  resend `set`, `replace` and `delete` themselves, not `append`.
+- A write that fails after its insert was sent answers 503 with `outcome_unknown` true: it
+  may have landed. Until that insert has landed or stopped, about two and a half minutes
+  with the default write timeout, every write to the block is refused as above.
+- Read the block with `working_memory.get` before you resend an `append` or a `replace` that
+  answered 503, and resend it only if its change is absent, or write the whole content with
+  `set`. An SDK raises the answer of its last attempt, so the refusal it raises can follow
+  an earlier attempt that landed.
+
 ## Profiles
 
 A profile section is a memory row with `memory_type='profile'` whose key is the section
