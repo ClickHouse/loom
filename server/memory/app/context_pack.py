@@ -59,11 +59,13 @@ from server.memory.domain.context_layout import (
     _trim,
     added_chars,
     author_label,
+    disputed,
     escape_data,
     guide_item,
     home_tokens,
     label_part,
     one_item,
+    place_dispute_items,
     served_item_counts,
     served_rows,
 )
@@ -71,6 +73,7 @@ from server.memory.domain.cut_mark import rest_call
 from server.memory.domain.decision_statement import memory_value, states_reason
 from server.memory.domain.evidence_pack import (
     EvidenceItem,
+    OtherDefinitions,
     PackedEvidence,
     cut_to_fit,
     pack_evidence,
@@ -696,8 +699,7 @@ def _other_pins(
     evidence = [
         EvidenceItem(
             citation=f"memory:{namespace}/{r.memory_key}",
-            # Escaped as `put` stores it, so a line is measured at its stored length.
-            text=escape_data(_value_text(r.value)),
+            text=_value_text(r.value),
             source="fact",
             group=f"fact:{namespace}",
             temporal_anchor=(
@@ -1174,13 +1176,7 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
         )
         for h in taken
     ]
-    evidence = cut_to_fit(
-        # Escaped as `put` stores it, so the text is measured at its stored length; a
-        # `<` or `>` in a key or a writer is three characters longer in the stored label.
-        [replace(item, text=escape_data(item.text)) for item in whole],
-        [_get_call(h, input) for h in taken],
-        char_budget=budget,
-    )
+    evidence = cut_to_fit(whole, [_get_call(h, input) for h in taken], char_budget=budget)
     packed = pack_evidence(evidence, char_budget=budget)
     hit_behind = {id(item): h for item, h in zip(evidence, taken, strict=True)}
     printed = [hit_behind[id(item)] for item in packed.kept]
@@ -1286,9 +1282,7 @@ async def _pack_memories(st: _PackState) -> None:
     if taken := _without_transcript_rows(list(getattr(out, "taken_up_results", None) or [])):
         _put_taken_up(st, taken, out)
     if hits:
-        evidence: list[EvidenceItem] = []
-        row_of: dict[str, tuple[str, str]] = {}
-        hit_of: dict[str, Any] = {}
+        section = _MemoryLines(input.namespace)
         for h in hits:
             ns = h.namespace or input.namespace
             source = getattr(h, "source", "fact") or "fact"
@@ -1308,11 +1302,9 @@ async def _pack_memories(st: _PackState) -> None:
                 author=_hit_author(actors, input, h, label=_writer_label),
                 changed_in=session_change.changed_in(tags_of[id(h)]),
             )
-            row_of[item.citation] = hit_row(h, input.namespace)  # a chunk's parent
-            hit_of.setdefault(item.citation, h)
-            evidence.append(item)
+            section.add(item, h)
         packed = pack_evidence(
-            evidence,
+            section.with_other_claims(),
             char_budget=_section_budget(
                 input,
                 "memories",
@@ -1321,17 +1313,18 @@ async def _pack_memories(st: _PackState) -> None:
             # Keep relevance (rank) order in the packed block; the event
             # date rides each line as a label, not as a sort key.
         )
-        # Two rows of one key share a citation and one is printed: the receipt names that
-        # one, at its own version.
-        hit_behind = {id(item): h for item, h in zip(evidence, hits, strict=True)}
-        printed = [hit_item(hit_behind[id(item)], input.namespace) for item in packed.kept]
+        # The citations of the hits printed: another definition's line is no hit.
+        hit_of = section.hit_of
+        cited = [c for c in packed.citations if c in hit_of]
         st.put(
             "memories",
             packed.rendered,
             citations=packed.citations,
             # see _pack_decisions_from_hits: an abstaining search shows no answer
-            rows=None if out.abstain else [row_of[c] for c in packed.citations],
-            receipts=printed,
+            rows=None if out.abstain else [section.row_of[c] for c in packed.citations],
+            # Two rows of one key share a citation and one is printed: the receipt names
+            # that one, at its own version.
+            receipts=[section.receipt_of[id(item)] for item in packed.kept],
             guidance=[item.use_guidance for item in packed.kept],
             source_count=packed.source_count,
             extra_meta={
@@ -1342,12 +1335,78 @@ async def _pack_memories(st: _PackState) -> None:
                 "retrieval_confidence": out.retrieval_confidence,
                 "retrieval_risk": out.retrieval_risk,
                 "route_agreement": out.route_agreement,
-                **_session_changes(
-                    [(c, hit_of[c], tags_of[id(hit_of[c])]) for c in packed.citations]
-                ),
-                **_code_places([(c, hit_of[c]) for c in packed.citations], input.namespace),
+                **_session_changes([(c, hit_of[c], tags_of[id(hit_of[c])]) for c in cited]),
+                **_code_places([(c, hit_of[c]) for c in cited], input.namespace),
             },
         )
+
+
+@dataclass
+class _MemoryLines:
+    """The `memories` section's hits as its lines, and what each line stands for."""
+
+    home: str  # the pack's namespace
+    items: list[EvidenceItem] = field(default_factory=list)
+    hits: list[Any] = field(default_factory=list)
+    # By citation: the stored row behind the line (a chunk's parent), and its first hit.
+    row_of: dict[str, tuple[str, str]] = field(default_factory=dict)
+    hit_of: dict[str, Any] = field(default_factory=dict)
+    # By the `id` of a line's item, what a read receipt records for it.
+    receipt_of: dict[int, Item | None] = field(default_factory=dict)
+
+    def add(self, item: EvidenceItem, hit: Any) -> None:
+        self.items.append(item)
+        self.hits.append(hit)
+        self.row_of[item.citation] = hit_row(hit, self.home)
+        self.hit_of.setdefault(item.citation, hit)
+
+    def with_other_claims(self) -> list[EvidenceItem]:
+        """The section's items with the other claims of its disputed definitions, as the
+        dispute mark of each definition hit serves them. A disputed definition's item
+        carries, for `pack_evidence`, the citations of the claims its own mark lists
+        and the mark's `incomplete` (`EvidenceItem.others`).
+
+        Another claim is data: an item of its own after its definition's line, under a
+        lead that prefers no claim, with its own writer label, never the definition's.
+        A claim that is itself a hit is printed once, where it ranks, and its text
+        starts with the lead. A printed claim is a row of the section, with a receipt
+        at the version the mark names and no guidance of its own."""
+        home = self.home
+        # Only a hit of the pack's namespace can be a claim of its definitions.
+        keys = [h.memory_key if (h.namespace or home) == home else "" for h in self.hits]
+        details = [
+            getattr(getattr(h, "use_guidance", None), "definition_dispute", None) for h in self.hits
+        ]
+        leads, under = place_dispute_items(list(zip(keys, details, strict=True)))
+        cited: dict[str, str] = {}
+        for key, item in zip(keys, self.items, strict=True):
+            if key:
+                cited.setdefault(key, item.citation)
+        lines: list[EvidenceItem] = []
+        for hit, item, detail, lead, claims in zip(
+            self.hits, self.items, details, leads, under, strict=True
+        ):
+            line = replace(item, text=f"{lead} {item.text}") if lead else item
+            if detail is not None and disputed(detail):
+                listed = tuple(
+                    cited.get(o.memory_key) or f"memory:{home}/{o.memory_key}"
+                    for o in detail.others
+                )
+                line = replace(line, others=OtherDefinitions(listed, detail.incomplete))
+            lines.append(line)
+            self.receipt_of[id(line)] = hit_item(hit, home)
+            versions = {i.key: i for i in other_claims(getattr(hit, "use_guidance", None), home)}
+            for claim in claims:
+                other = EvidenceItem(
+                    citation=f"memory:{home}/{claim.memory_key}",
+                    text=f"{claim.lead} {claim.body}",
+                    author=_writer_label([claim.actor]),
+                    follows=item.citation,
+                )
+                lines.append(other)
+                self.row_of[other.citation] = (home, claim.memory_key)
+                self.receipt_of[id(other)] = versions.get(claim.memory_key)
+        return lines
 
 
 async def _pack_procedures(st: _PackState) -> None:

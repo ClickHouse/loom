@@ -87,8 +87,13 @@ export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
 export interface TransportOptions {
   baseUrl: string;
-  /** Application-owned durable control; binding alone does not declare protocol capability. */
+  /** Application-owned durable control; binding a handle alone sends no declaration. */
   sessionProtection?: SessionProtection;
+  /**
+   * Send `X-Loom-Session-Protection: v1` with every request: the promise that text of a private source
+   * reaches nothing this client sends later on its own. Needs `sessionProtection`, which keeps the promise.
+   */
+  declareSessionProtection?: boolean;
   apiKey?: string;
   /** A credential fetched per request (a bot's `MachineLogin`, a `StoredLogin`); not with `apiKey`. */
   tokenProvider?: TokenProvider;
@@ -276,6 +281,19 @@ export class Transport {
     for (const name of Object.keys(this.headers)) if (name.toLowerCase() === "authorization") delete this.headers[name];
     this.consumer = opts.consumer ?? "";
     if (opts.onBehalfOf) this.headers["X-Loom-On-Behalf-Of"] = opts.onBehalfOf;
+    if (opts.declareSessionProtection) {
+      // The declaration promises what only a handle enforces.
+      if (!opts.sessionProtection)
+        throw classed(
+          new LoomError("Transport: declareSessionProtection needs a sessionProtection handle"),
+          "input",
+          false,
+        );
+      // One value: the server reads a repeated header as no declaration.
+      for (const name of Object.keys(this.headers))
+        if (name.toLowerCase() === "x-loom-session-protection") delete this.headers[name];
+      this.headers["X-Loom-Session-Protection"] = "v1";
+    }
     this.timeoutMs = opts.timeoutMs ?? 60_000;
     this.timeoutUnset = opts.timeoutMs === undefined;
     this.retry = resolveRetryPolicy(DEFAULT_RETRY_POLICY, opts.retry);

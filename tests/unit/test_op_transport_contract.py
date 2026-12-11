@@ -82,6 +82,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "run.reliance": {"run_id": "r"},
     # The item is named by its key, or a report by its id: one of the two.
     "run.revision_runs": {"key": "k"},
+    # A version is decimal text, and the two name different versions.
+    "run.compare_revisions": {"key": "k", "baseline": "1", "compared": "2"},
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},

@@ -1274,6 +1274,18 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
         ch, *item, since=_DT, until=_DT, groups=groups, run_namespaces=[NS, "team"], listed=50
     )
     await runs.runs_by_id(ch, ORG, [NS, "team"], ["r1", "r2"], key="k1")
+    # run.compare_revisions's read of two revisions' runs, inside a task set: its handler
+    # stops at a version the record does not hold.
+    await receipt_reads.run_comparison(
+        ch,
+        *item,
+        since=_DT,
+        until=_DT,
+        groups=groups[:2],
+        run_namespaces=[NS, "team"],
+        task_set={"agent": [], "environment": ["ci"], "model": ["m-large", ""], "consumer": []},
+        listed=10,
+    )
     # The pin section's count of the readers of every memory key of a namespace.
     await receipt_reads.broad_readers(
         ORG,

@@ -14128,6 +14128,96 @@ type RunBeginOutput struct {
 	Next        *string            `json:"next,omitempty"`
 }
 
+// RunCompareRevisionsInput is the request to run.compare_revisions.
+type RunCompareRevisionsInput struct {
+	Org           string                      `json:"org"`
+	Namespace     string                      `json:"namespace"`
+	Kind          *string                     `json:"kind,omitempty"`
+	Key           string                      `json:"key"`
+	Baseline      string                      `json:"baseline"`
+	Compared      string                      `json:"compared"`
+	TaskSet       *RunCompareRevisionsTaskSet `json:"task_set,omitempty"`
+	RunNamespaces *[]string                   `json:"run_namespaces,omitempty"`
+	Since         Optional[string]            `json:"since,omitempty"`
+	Until         Optional[string]            `json:"until,omitempty"`
+}
+
+// RunCompareRevisionsInterval is a model used by Loom operations.
+type RunCompareRevisionsInterval struct {
+	Low  float64 `json:"low"`
+	High float64 `json:"high"`
+}
+
+// RunCompareRevisionsOutput is the response from run.compare_revisions.
+type RunCompareRevisionsOutput struct {
+	IgnoredArgs    *[]string                         `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string                `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                             `json:"mirrored,omitempty"`
+	Degraded       *[]string                         `json:"degraded,omitempty"`
+	Found          bool                              `json:"found"`
+	Kind           string                            `json:"kind"`
+	Key            string                            `json:"key"`
+	Since          string                            `json:"since"`
+	Until          string                            `json:"until"`
+	Baseline       Optional[RunCompareRevisionsSide] `json:"baseline,omitempty"`
+	Compared       Optional[RunCompareRevisionsSide] `json:"compared,omitempty"`
+	Missing        *[]string                         `json:"missing,omitempty"`
+	Truncated      *bool                             `json:"truncated,omitempty"`
+	ServedBoth     *int64                            `json:"served_both,omitempty"`
+	OutsideTaskSet *int64                            `json:"outside_task_set,omitempty"`
+	Differs        *[]string                         `json:"differs,omitempty"`
+	Statement      string                            `json:"statement"`
+	Note           *string                           `json:"note,omitempty"`
+}
+
+// RunCompareRevisionsSide is a model used by Loom operations.
+type RunCompareRevisionsSide struct {
+	Versions            []string                              `json:"versions"`
+	Runs                int64                                 `json:"runs"`
+	Grades              map[string]int64                      `json:"grades"`
+	PassShare           Optional[float64]                     `json:"pass_share,omitempty"`
+	PassShareInterval   Optional[RunCompareRevisionsInterval] `json:"pass_share_interval,omitempty"`
+	Reported            Optional[int64]                       `json:"reported,omitempty"`
+	RetrievedOnly       Optional[int64]                       `json:"retrieved_only,omitempty"`
+	RelianceUnknown     Optional[int64]                       `json:"reliance_unknown,omitempty"`
+	DurationMsP50       Optional[int64]                       `json:"duration_ms_p50,omitempty"`
+	DurationMsP90       Optional[int64]                       `json:"duration_ms_p90,omitempty"`
+	RunsWithoutDuration *int64                                `json:"runs_without_duration,omitempty"`
+	Values              RunCompareRevisionsSideValues         `json:"values"`
+	RunsExamined        int64                                 `json:"runs_examined"`
+	RunsElsewhere       *int64                                `json:"runs_elsewhere,omitempty"`
+	RunsAmbiguous       *int64                                `json:"runs_ambiguous,omitempty"`
+	SessionRuns         *int64                                `json:"session_runs,omitempty"`
+}
+
+// RunCompareRevisionsSideValues is a model used by Loom operations.
+type RunCompareRevisionsSideValues struct {
+	Agent       RunCompareRevisionsValues `json:"agent"`
+	Environment RunCompareRevisionsValues `json:"environment"`
+	Model       RunCompareRevisionsValues `json:"model"`
+	Consumer    RunCompareRevisionsValues `json:"consumer"`
+}
+
+// RunCompareRevisionsTaskSet is a model used by Loom operations.
+type RunCompareRevisionsTaskSet struct {
+	Agent       *[]string `json:"agent,omitempty"`
+	Environment *[]string `json:"environment,omitempty"`
+	Model       *[]string `json:"model,omitempty"`
+	Consumer    *[]string `json:"consumer,omitempty"`
+}
+
+// RunCompareRevisionsValue is a model used by Loom operations.
+type RunCompareRevisionsValue struct {
+	Value string `json:"value"`
+	Runs  int64  `json:"runs"`
+}
+
+// RunCompareRevisionsValues is a model used by Loom operations.
+type RunCompareRevisionsValues struct {
+	Top   *[]RunCompareRevisionsValue `json:"top,omitempty"`
+	Other *int64                      `json:"other,omitempty"`
+}
+
 // RunCompleteInput is the request to run.complete.
 type RunCompleteInput struct {
 	Org               string                      `json:"org"`

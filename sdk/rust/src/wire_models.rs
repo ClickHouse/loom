@@ -1736,6 +1736,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("run.revision_runs", true, true, &["namespace", "org"], &[]),
+    (
+        "run.compare_revisions",
+        true,
+        true,
+        &["namespace", "org"],
+        &[],
+    ),
     ("calibration.get", true, true, &["namespace", "org"], &[]),
     (
         "code.search",
@@ -66831,6 +66838,284 @@ impl RunBeginInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunCompareRevisionsInterval {
+    pub low: f64,
+    pub high: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunCompareRevisionsValue {
+    pub value: String,
+    pub runs: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunCompareRevisionsValues {
+    #[serde(default = "default_run_compare_revisions_values_top")]
+    pub top: Vec<RunCompareRevisionsValue>,
+    #[serde(default = "default_run_compare_revisions_values_other")]
+    pub other: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunCompareRevisionsSideValues {
+    pub agent: RunCompareRevisionsValues,
+    pub environment: RunCompareRevisionsValues,
+    pub model: RunCompareRevisionsValues,
+    pub consumer: RunCompareRevisionsValues,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunCompareRevisionsSide {
+    pub versions: Vec<String>,
+    pub runs: Integer,
+    pub grades: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_run_compare_revisions_side_pass_share")]
+    pub pass_share: Option<f64>,
+    #[serde(default = "default_run_compare_revisions_side_pass_share_interval")]
+    pub pass_share_interval: Option<RunCompareRevisionsInterval>,
+    #[serde(default = "default_run_compare_revisions_side_reported")]
+    pub reported: Option<Integer>,
+    #[serde(default = "default_run_compare_revisions_side_retrieved_only")]
+    pub retrieved_only: Option<Integer>,
+    #[serde(default = "default_run_compare_revisions_side_reliance_unknown")]
+    pub reliance_unknown: Option<Integer>,
+    #[serde(default = "default_run_compare_revisions_side_duration_ms_p50")]
+    pub duration_ms_p50: Option<Integer>,
+    #[serde(default = "default_run_compare_revisions_side_duration_ms_p90")]
+    pub duration_ms_p90: Option<Integer>,
+    #[serde(default = "default_run_compare_revisions_side_runs_without_duration")]
+    pub runs_without_duration: Integer,
+    pub values: RunCompareRevisionsSideValues,
+    pub runs_examined: Integer,
+    #[serde(default = "default_run_compare_revisions_side_runs_elsewhere")]
+    pub runs_elsewhere: Integer,
+    #[serde(default = "default_run_compare_revisions_side_runs_ambiguous")]
+    pub runs_ambiguous: Integer,
+    #[serde(default = "default_run_compare_revisions_side_session_runs")]
+    pub session_runs: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunCompareRevisionsOutput {
+    pub found: bool,
+    pub kind: String,
+    pub key: String,
+    pub since: String,
+    pub until: String,
+    #[serde(default = "default_run_compare_revisions_output_baseline")]
+    pub baseline: Option<RunCompareRevisionsSide>,
+    #[serde(default = "default_run_compare_revisions_output_compared")]
+    pub compared: Option<RunCompareRevisionsSide>,
+    #[serde(default = "default_run_compare_revisions_output_missing")]
+    pub missing: Vec<String>,
+    #[serde(default = "default_run_compare_revisions_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_run_compare_revisions_output_served_both")]
+    pub served_both: Integer,
+    #[serde(default = "default_run_compare_revisions_output_outside_task_set")]
+    pub outside_task_set: Integer,
+    #[serde(default = "default_run_compare_revisions_output_differs")]
+    pub differs: Vec<String>,
+    pub statement: String,
+    #[serde(default = "default_run_compare_revisions_output_note")]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RunCompareRevisionsInputKind {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "skill")]
+    Skill,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunCompareRevisionsTaskSet {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub environment: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub model: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub consumer: Option<Vec<String>>,
+}
+impl Default for RunCompareRevisionsTaskSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl RunCompareRevisionsTaskSet {
+    pub fn new() -> Self {
+        Self {
+            agent: None,
+            environment: None,
+            model: None,
+            consumer: None,
+        }
+    }
+    pub fn agent(mut self, agent: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.agent = Some(agent.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn environment(mut self, environment: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.environment = Some(environment.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn model(mut self, model: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.model = Some(model.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn consumer(mut self, consumer: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.consumer = Some(consumer.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunCompareRevisionsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub kind: Option<RunCompareRevisionsInputKind>,
+    pub key: String,
+    pub baseline: String,
+    pub compared: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub task_set: Option<RunCompareRevisionsTaskSet>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+}
+impl RunCompareRevisionsInput {
+    pub fn new(
+        key: impl Into<String>,
+        baseline: impl Into<String>,
+        compared: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            kind: None,
+            key: key.into(),
+            baseline: baseline.into(),
+            compared: compared.into(),
+            task_set: None,
+            run_namespaces: None,
+            since: None,
+            until: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn kind(mut self, kind: RunCompareRevisionsInputKind) -> Self {
+        self.kind = Some(kind);
+        self
+    }
+    pub fn task_set(mut self, task_set: RunCompareRevisionsTaskSet) -> Self {
+        self.task_set = Some(task_set);
+        self
+    }
+    pub fn run_namespaces(
+        mut self,
+        run_namespaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.run_namespaces = Some(run_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<RunCompareRevisionsOutput>, crate::CallFailure> {
+        client.call("run.compare_revisions", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum RunCompleteOutputStatus {
@@ -86380,6 +86665,69 @@ fn default_run_begin_output_status() -> RunBeginOutputStatus {
 }
 fn default_run_begin_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_compare_revisions_side_pass_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_compare_revisions_side_pass_share_interval() -> Option<RunCompareRevisionsInterval> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_compare_revisions_side_reported() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_compare_revisions_side_retrieved_only() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_compare_revisions_side_reliance_unknown() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_compare_revisions_side_duration_ms_p50() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_compare_revisions_side_duration_ms_p90() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_compare_revisions_side_runs_without_duration() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_compare_revisions_values_top() -> Vec<RunCompareRevisionsValue> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_compare_revisions_values_other() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_compare_revisions_side_runs_elsewhere() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_compare_revisions_side_runs_ambiguous() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_compare_revisions_side_session_runs() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_compare_revisions_output_baseline() -> Option<RunCompareRevisionsSide> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_compare_revisions_output_compared() -> Option<RunCompareRevisionsSide> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_compare_revisions_output_missing() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_compare_revisions_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_run_compare_revisions_output_served_both() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_compare_revisions_output_outside_task_set() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_compare_revisions_output_differs() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_compare_revisions_output_note() -> String {
+    serde_json::from_str("\"The counts describe the runs listed. A difference between the two sides is an association, not a cause: the runs differ in more than the revision they were served.\"").expect("schema default")
 }
 fn default_run_complete_output_used_applied() -> Integer {
     serde_json::from_str("0").expect("schema default")

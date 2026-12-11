@@ -1913,7 +1913,8 @@ def reserved_for(hosts: Iterable[str]) -> frozenset[str]:
 
 
 async def reserved_names(conn: Any) -> frozenset[str]:
-    """`reserved_for` every cell's host, read."""
+    """`reserved_for` every cell's host, read: the reserved names with the first label of
+    every cell's host and of the shared host."""
     return reserved_for(str(r["host"]) for r in await conn.fetch(_HOSTS))
 
 

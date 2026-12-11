@@ -96,6 +96,22 @@ const StewardshipDialog = lazy(() =>
   import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
 );
 
+// The other definitions of a definition's name: its chunk, and the client of the read it
+// makes, load when the drawer opens on a namespace-wide definition and for no other row.
+const DefinitionsOfName = lazy(() => import("./DefinitionsOfName").then((m) => ({ default: m.DefinitionsOfName })));
+
+/** The term of a memory that is a namespace-wide definition, or null for any other row: its
+ *  type is `definition`, its key starts with `definition/`, it was saved for the whole
+ *  namespace (agent, user and session `-`) and its value is an object with a string `term`. */
+function namespaceWideTerm(memoryKey: string, row: MemoryDetail): string | null {
+  const wide = row.agent === "-" && (row.user_id ?? "-") === "-" && (row.session_id ?? "-") === "-";
+  if (row.memory_type !== "definition" || !memoryKey.startsWith("definition/") || !wide) return null;
+  const value = row.value;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const term = (value as Record<string, unknown>).term;
+  return typeof term === "string" && term.trim() ? term : null;
+}
+
 // A report of the memory opens on a click too: its chunk loads on the first open.
 const ReportProblemDialog = lazy(() =>
   import("../flows/ReportProblemDialog").then((m) => ({ default: m.ReportProblemDialog })),
@@ -310,6 +326,9 @@ export function MemoryInspector({
   const leaving = useRef(false);
   const inspect = useStore((s) => s.inspect);
   const openMemory = onInspectMemory ?? ((key: string) => inspect(key, { namespace: identity.namespace }));
+  // Another definition of the name is a namespace-wide row: it opens as one, whoever reads.
+  const openDefinition =
+    onInspectMemory ?? ((key: string) => inspect(key, { agent: "-", namespace: identity.namespace }));
   // A rename's destination is this row moved: it opens under the writer identity this one
   // was read as. A redirect's target may be another writer's (a deduplicated row's
   // canonical), as may related rows, mentions and provenance links: those open as before.
@@ -567,6 +586,8 @@ export function MemoryInspector({
   // Each role-gated action stays in view for a role that cannot call it, unavailable with
   // the role it needs (`callReason`), so nobody is sent a request the server would refuse.
   const why = (op: Parameters<typeof callReason>[0]) => callReason(op, roleRead, whoami, identity.namespace);
+  // Set only for a namespace-wide definition: every other row makes no dispute read.
+  const definedTerm = detail?.found ? namespaceWideTerm(memoryKey, detail) : null;
   const moveReason = why("memory.move");
   const pinReason = why(detail?.pinned ? "memory.unpin" : "memory.pin");
   const restoreReason = why("memory.restore");
@@ -1505,6 +1526,17 @@ export function MemoryInspector({
                     )}
                   </div>
                 </section>
+
+                {definedTerm && (
+                  <Suspense fallback={null}>
+                    <DefinitionsOfName
+                      identity={identity}
+                      memoryKey={memoryKey}
+                      term={definedTerm}
+                      onOpen={openDefinition}
+                    />
+                  </Suspense>
+                )}
 
                 {/* The Graph is reached from here — an entity on the
                 memory opens the Explorer walked from it — not from the rail. */}

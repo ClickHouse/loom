@@ -180,3 +180,39 @@ class RunTally(NamedTuple):
     retrieved_only: int
     reliance_unknown: int
     listed: tuple[str, ...]
+
+
+class ComparedRuns(NamedTuple):
+    """The run labels that were served one set of two compared groups of an item's
+    pairs, an MCP session's own run left out, counted by what the run rows of the
+    namespaces read hold for each. `served` is 1 for the labels served the first group
+    alone, 2 for the second alone and 3 for both.
+
+    Of its `labels`, `elsewhere` have no row, `ambiguous` have rows in two or more
+    namespaces, `outside` have one row that the task set leaves out and `runs` one row
+    inside it: the four sum to `labels`. Every later count is of `runs`: the grades and
+    the reliance as `RunTally` counts them, `untimed` (a duration of 0) and the two
+    exact quantiles of the durations above 0, both 0 when every run is untimed. `top`
+    holds, for each run field compared, its most frequent values with the runs of each,
+    the most frequent first and ties by value, and `other` the runs with any value past
+    them. `differing` names the fields whose sets of values are not equal between the
+    runs of sets 1 and 2; every row of one read holds the same."""
+
+    served: int
+    labels: int
+    elsewhere: int
+    ambiguous: int
+    outside: int
+    runs: int
+    passed: int
+    failed: int
+    ungraded: int
+    reported: int
+    retrieved_only: int
+    reliance_unknown: int
+    untimed: int
+    duration_p50: int
+    duration_p90: int
+    top: dict[str, tuple[tuple[str, int], ...]]
+    other: dict[str, int]
+    differing: tuple[str, ...]

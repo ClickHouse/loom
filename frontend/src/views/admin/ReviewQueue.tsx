@@ -42,7 +42,6 @@ import {
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { CuratorPanel } from "./Curator";
 import { CuratorDraftPanel, DRAFT_NEEDS_PERSON, DRAFT_NOT_READ } from "./CuratorDraftReview";
-import { DefinitionsPanel } from "./Definitions";
 import { DuplicatesPanel } from "./Duplicates";
 import { ProposalsPanel } from "./Proposals";
 import { STEWARDSHIP_ITEM_KEYS, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
@@ -77,6 +76,8 @@ const SkillDraftsPanel = lazy(() => import("./SkillDrafts").then((m) => ({ defau
 const SchemaChecksPanel = lazy(() => import("./SchemaChecks").then((m) => ({ default: m.SchemaChecksPanel })));
 // The Reports tab's code loads the same way, with its client and the report dialog.
 const ReportsPanel = lazy(() => import("./Reports").then((m) => ({ default: m.ReportsPanel })));
+// The Definitions tab's code loads the same way, with the client the memory drawer shares.
+const DefinitionsPanel = lazy(() => import("./Definitions").then((m) => ({ default: m.DefinitionsPanel })));
 // The Corrections tab's code loads the same way, with its client and the correction's view.
 const CorrectionsPanel = lazy(() => import("./Corrections").then((m) => ({ default: m.CorrectionsPanel })));
 
@@ -513,16 +514,18 @@ export function ReviewQueue() {
         <Tabs.Content value="definitions">
           {/* Keyed by namespace: another namespace's definitions are a new panel. Always
               mounted while the tab is open: the panel shows the reason itself. */}
-          <DefinitionsPanel
-            key={scopeKey}
-            listReason={definitionsReason}
-            onAllowed={onAllowed}
-            term={term}
-            onClearTerm={() => {
-              setViewParam("term", null);
-              setTermCleared((n) => n + 1);
-            }}
-          />
+          <Suspense fallback={<TableSkeleton label="Loading definitions" />}>
+            <DefinitionsPanel
+              key={scopeKey}
+              listReason={definitionsReason}
+              onAllowed={onAllowed}
+              term={term}
+              onClearTerm={() => {
+                setViewParam("term", null);
+                setTermCleared((n) => n + 1);
+              }}
+            />
+          </Suspense>
         </Tabs.Content>
         <Tabs.Content value="stewardship">
           {/* Keyed by namespace: another namespace's stewards are a new panel. Shown to every

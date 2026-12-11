@@ -279,6 +279,7 @@ async def _parked_slice(
             ],
             parked=True,
             same_parked_scope=same_scope,
+            reviewed_only=reviewed_only,
         )
         current_ids = {id(h) for h in current}
         for (at, _), is_stale, is_withheld, hit in zip(
@@ -509,7 +510,9 @@ def _build_search_output(
         # that reads the rest
         rows = ctx.reader_order or final_hits
         _output.reader_block = render_reader_block(
-            [marked(h, READER_EXCERPT_CHARS) for h in rows], input.query
+            [marked(h, READER_EXCERPT_CHARS) for h in rows],
+            input.query,
+            namespace=input.namespace,
         )
         _output.reader_instructions = reader_instructions()
     _output.set_expansion_phrases = len(ctx.set_expansion_phrases)

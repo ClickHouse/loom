@@ -113,6 +113,8 @@ import { listSchemaChecks } from "../../api/schemaChecks";
 import { getReport, listReports } from "../../api/reports";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
 import { allowBoth, listDefinitionDisputes, listDefinitions } from "../../api/definitions";
+// Loaded here, so the tab's lazy import of its panel resolves from the module cache.
+import "./Definitions";
 import {
   acceptResolverSuggestions,
   countReview,

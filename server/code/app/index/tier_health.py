@@ -15,7 +15,8 @@ orgs run each tier (`refresh_failing`, on the code_repos refresh timer), which t
 `code_tier_failing` health problem (`problem_rows`) and the fleet tier gauges
 (`fleet_counts`) read without a ClickHouse read. The gauges count the entries of the
 tiers whose worker is enabled (`enabled_tiers`); a failing record is a problem whoever
-wrote it, since a tier run from cron or by `code.refresh` records the same way.
+wrote it, since a tier run from cron or by `code.refresh` records the same way, except
+the record of a tier switched off on Lite (`switched_off_tiers`).
 """
 
 from __future__ import annotations
@@ -188,6 +189,16 @@ def enabled_tiers() -> frozenset[str]:
     return frozenset(tier for tier, worker in RECORDED_BY.items() if worker in enabled)
 
 
+def switched_off_tiers() -> frozenset[str]:
+    """The compiler tiers whose worker runs nowhere (`registry.runs_nowhere_else`): the
+    record such a worker left is not a live failure. Empty on a server."""
+    from server.workers.registry import runs_nowhere_else
+
+    if not runs_nowhere_else():
+        return frozenset()
+    return frozenset({*tier_health.COMPILER_TIERS, "clang_full"} - enabled_tiers())
+
+
 # The failing tiers of every entry, as this process last read them: the health probe
 # reads this snapshot and never ClickHouse. None until the first read.
 _FAILING: tuple[FailingTier, ...] | None = None
@@ -205,10 +216,11 @@ async def refresh_failing(ch: Any | None = None) -> None:
     clang's, or on its own while the clang delta worker is off. A failing record counts
     whoever wrote it: it stays until a pass of its tier succeeds or drops it (`forget`).
     Called on the code_repos refresh timer. A record of an entry no longer configured
-    (removed from the config, or retired), or kept while code intelligence is off, is
-    not a problem: nothing runs it. Until the registry is first read, which entries are
-    configured is unknown, and the snapshot stays as it was. Never raises: a failed read
-    keeps the last snapshot."""
+    (removed from the config, or retired), of a tier switched off on Lite
+    (`switched_off_tiers`), or kept while code intelligence is off, is not a problem:
+    nothing runs it. Until the registry is first read, which entries are configured is
+    unknown, and the snapshot stays as it was. Never raises: a failed read keeps the
+    last snapshot."""
     global _FAILING, _RUNNING
     from server.code.domain.index.repos import configured_repos, derived_once, externally_indexed
     from server.code.store.index import CodeRepo
@@ -233,11 +245,12 @@ async def refresh_failing(ch: Any | None = None) -> None:
                 for tier in ("fetch", "ingest")
                 if tier in enabled
             }
+            off = switched_off_tiers()
             failing: list[tuple[str, str, tier_health.TierHealth]] = []
             held: dict[str, set[tuple[str, str]]] = {}
             for row in await store.tier_records(tier_health.STATE_PREFIX):
                 org, ns, tier = str(row["org"]), str(row["namespace"]), str(row["tier"])
-                if (org, ns) not in configured:
+                if (org, ns) not in configured or tier in off:
                     continue
                 if tier in enabled:
                     held.setdefault(tier, set()).add((org, ns))
