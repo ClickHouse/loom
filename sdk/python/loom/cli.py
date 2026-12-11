@@ -93,7 +93,13 @@ from loom import (
     cli_worklist,
     credentials,
 )
-from loom.cli_declaration import agent_options, answer_hint, refusal_hint, scope
+from loom.cli_declaration import (
+    WITHHELD_HINT,
+    agent_options,
+    answer_hint,
+    refusal_hint,
+    scope,
+)
 from loom.errors import BackendUnavailable, LoomError
 from loom.ops import OPS
 from loom.run import run_header
@@ -525,6 +531,8 @@ def _report(cmd: str, e: Exception) -> None:
         )
         return
     print(f"loom {cmd}: {e}", file=sys.stderr)
+    if isinstance(e, SessionProtectionUnavailable):
+        print(WITHHELD_HINT, file=sys.stderr)
     detail = getattr(e, "detail", {})
     reason = detail.get("reason")
     if isinstance(reason, str) and reason:

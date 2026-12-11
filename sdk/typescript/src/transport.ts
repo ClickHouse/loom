@@ -289,6 +289,9 @@ export class Transport {
           "input",
           false,
         );
+      // One value: the server reads a repeated header as no declaration.
+      for (const name of Object.keys(this.headers))
+        if (name.toLowerCase() === "x-loom-session-protection") delete this.headers[name];
       this.headers["X-Loom-Session-Protection"] = "v1";
     }
     this.timeoutMs = opts.timeoutMs ?? 60_000;

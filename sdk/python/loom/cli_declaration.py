@@ -30,6 +30,12 @@ HINT = (
 NO_STATE_HINT = (
     "This call declared no session protection: its state could not be created on this machine."
 )
+# What a declaring command says when its capsule withheld an answer it could not check.
+WITHHELD_HINT = (
+    "This call declared session protection and the server's answer could not be checked "
+    "(a body that is not a JSON object, such as a proxy's error page, cannot be), so it was "
+    "withheld. LOOM_SESSION_PROTECTION=0 runs the command without a declaration."
+)
 
 # The running command's capsule, and whether one was wanted and could not be created.
 _capsule: SessionProtection | None = None
@@ -104,7 +110,9 @@ def refusal_hint(code: str) -> str:
 
 def answer_hint(op: str, answer: Any) -> str:
     """The line an undeclared command prints after `op`'s answer, or "": a worker
-    source operation answers a client that sent no declaration `denied`."""
+    source operation answers a client that sent no declaration `denied`. `op` is the
+    operation's name or its `/v1/` path."""
+    op = op.removeprefix("/v1/")
     if op != "knowledge.source.live" and not op.startswith("knowledge.source.worker_"):
         return ""
     status = answer.get("status") if isinstance(answer, dict) else None

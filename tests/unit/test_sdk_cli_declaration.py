@@ -16,7 +16,9 @@ import httpx
 import loom
 import pytest
 from loom import cli, cli_declaration
+from loom.cli_declaration import WITHHELD_HINT
 from loom.session_protection import SessionProtection, SessionProtectionUnavailable
+from loom.transport import Transport
 
 from server.cli import _client
 from tests.unit.cli_declaration_cases import CASES, HINT
@@ -49,11 +51,13 @@ class Stream(io.StringIO):
 
 
 class Server:
-    """Every request a command sends, each answered `status` with `body`, and what the
-    temporary directory held while the request was served."""
+    """Every request a command sends, each answered `status` with `body` (or with `page`,
+    an HTML body, when set), and what the temporary directory held while the request was
+    served."""
 
     def __init__(self, scratch: Path) -> None:
         self.status, self.body = 200, {"ok": True}
+        self.page = b""
         self.scratch = scratch
         self.requests: list[httpx.Request] = []
         self.held: list[list[Path]] = []
@@ -61,6 +65,10 @@ class Server:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         self.held.append(sorted(self.scratch.iterdir()))
+        if self.page:
+            return httpx.Response(
+                self.status, content=self.page, headers={"content-type": "text/html"}
+            )
         return httpx.Response(self.status, json=self.body)
 
 
@@ -183,8 +191,19 @@ def test_the_capsule_is_private_and_goes_with_a_command_that_raises(
         (GET, 409, REFUSAL, 1),
         (ACCOUNTS, 200, {"status": "denied"}, 0),
         (["call", "knowledge.source.live", "name=wiki", *SCOPE], 200, {"status": "unavailable"}, 0),
+        (
+            ["call", "/v1/knowledge.source.worker_accounts", "--data", "{}"],
+            200,
+            {"status": "denied"},
+            0,
+        ),
     ],
-    ids=["a refused session-content call", "a denied worker call", "an unavailable live read"],
+    ids=[
+        "a refused session-content call",
+        "a denied worker call",
+        "an unavailable live read",
+        "a denied worker call by its path",
+    ],
 )
 def test_an_undeclared_refusal_prints_the_hint(
     monkeypatch: pytest.MonkeyPatch,
@@ -219,6 +238,34 @@ def test_an_undeclared_call_that_was_not_refused_for_it_prints_no_hint(
     stderr = _streams(monkeypatch, out=False)
     assert cli.main(argv) == 0
     assert stderr.getvalue() == ""
+
+
+def test_a_withheld_answer_says_why_and_how_to_run_undeclared(
+    monkeypatch: pytest.MonkeyPatch, server: Server
+) -> None:
+    """Fails when a declaring command whose capsule withheld an answer it could not
+    check (a proxy's error page) ends without saying that it was withheld and how to run
+    without a declaration, or when a command that did not declare is told so."""
+
+    async def no_wait(*_args: Any) -> float:
+        return 0.0
+
+    monkeypatch.setattr(Transport, "_backoff", staticmethod(no_wait))
+    server.status, server.page = 502, b"<html>bad gateway</html>"
+    stderr = _streams(monkeypatch, out=True)
+    assert cli.main(GET) == 1
+    assert stderr.getvalue().splitlines() == [
+        "loom call: Session protection state could not be confirmed",
+        WITHHELD_HINT,
+    ]
+    assert len(server.requests) == 1
+    stderr = _streams(monkeypatch, out=False)
+    assert cli.main(GET) == 1
+    assert stderr.getvalue().splitlines() == [
+        "loom call: [BACKEND_UNAVAILABLE] <html>bad gateway</html>"
+    ]
+    # The undeclared command reads the status and retries it.
+    assert len(server.requests) > 2
 
 
 @pytest.mark.parametrize("cause", ["no private files", "a directory others read"])

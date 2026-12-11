@@ -622,6 +622,22 @@ describe("Transport session protection declaration", () => {
       undefined,
       undefined,
     ]);
+    // A header the app also set by hand in another case would be sent as a repeated value.
+    const names: string[][] = [];
+    const t = new Transport({
+      baseUrl: "http://loom.test",
+      apiKey: "k",
+      headers: { "x-loom-session-protection": "v1" },
+      sessionProtection: handle(),
+      declareSessionProtection: true,
+      fetch: async (_url: string, init: RequestInit) => {
+        const sent = Object.keys(init.headers as Record<string, string>);
+        names.push(sent.filter((name) => name.toLowerCase() === HEADER.toLowerCase()));
+        return json({ status: "ok" });
+      },
+    });
+    await t.post("knowledge.source.worker_accounts", {});
+    expect(names).toEqual([[HEADER]]);
   });
 
   it("the option without a handle is refused", () => {

@@ -19,8 +19,9 @@ def _literals(annotation: Any) -> set[str]:
 
 def test_worker_and_live_status_name_the_declaration() -> None:
     """Fails when a `knowledge.source.*` operation whose `status` admits `denied` does
-    not say that `denied` is also what a client without a declaration is answered: an SDK
-    caller reads that description and nothing else names the cause."""
+    not say that `denied` is also what a client without a declaration is answered: the
+    output schema (the OpenAPI document and the MCP `full` profile) is where a caller
+    reads what `denied` means."""
     assert NO_DECLARATION == (
         " `denied` is also the answer to a client that sent no session protection declaration."
     )
