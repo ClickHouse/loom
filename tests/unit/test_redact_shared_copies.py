@@ -19,12 +19,10 @@ from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import redaction
 from server.memory.store.history import HistoryTarget
 from server.memory.store.redaction import SharedCopy
-from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, VECTOR, KeptCH, ddl, view
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, SHARED, VECTOR, KeptCH
 
 SECRET = {"note": "the vault code is 4417"}
 SOURCE = promotion_source("acme", "shop", "a", "-", "-", "k")
-# loom.shared, the history of its rows and the view that fills it.
-SHARED = (ddl("shared"), ddl("shared_versions"), view("shared_versions_mv"))
 
 
 def _target(value: Any = SECRET) -> HistoryTarget:

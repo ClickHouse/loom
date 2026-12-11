@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run, view
+from tests.unit.clickhouse_local import CLICKHOUSE, SHARED, ddl, run
 
 _SECRET = "00000000-0000-0000-0000-00000000000a"
 _OTHER = "00000000-0000-0000-0000-00000000000b"
@@ -76,11 +76,7 @@ _PROFILE_TABLES = (
     ddl("memory_embeddings"),
     ddl("memory_chunks"),
     ddl("memory_code_links"),
-    # loom.shared, the history of its rows and the view that fills it: a redaction reads
-    # and scrubs a promoted version's copies in both tables.
-    ddl("shared"),
-    ddl("shared_versions"),
-    view("shared_versions_mv"),
+    *SHARED,
 )
 
 
