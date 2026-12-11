@@ -2022,10 +2022,16 @@ every fixture.
 by read and fixture by fixture: its p50 is at most 1.25 times the baseline's and its p95
 at most 1.5 times. A read filtered by the name of an entity other than the hub
 (`facts.list` by subject, `facts.related`, `facts.traverse` and `facts.path` from such an
-entity) also reads at most twice the rows on a large fixture that it reads on the small
-one: what it reads follows the entity, not the namespace. `--run --baseline` prints
-`inside` or `over` for each read and exits 1 when one is over; a read with no baseline row
-is over.
+entity) is also held on the rows it reads beyond the baseline's on the same fixture: on a
+large fixture it adds at most twice what it adds on the small one, where the small figure
+counts as at least one index granule (8,192 rows), because a read cannot read less than a
+granule and a smaller difference is noise. A read that reads what the baseline reads is
+inside at any size, a join that reads the namespace's links adds rows in proportion to the
+table and is over, and a leg that reads by key adds the same rows at both sizes and is
+inside. `--run --baseline` prints `inside` or `over` for each read and exits 1 when one is
+over. A read with no baseline row is over, and so is one whose rows rule lacks a baseline
+row on either fixture of the pair: the run prints
+`no baseline for <fixture>: rows rule not applied`.
 
 **The baseline.** One machine of 8 cores and 31 GB with other workloads beside the run,
 ClickHouse and one server process built from source, with background workers off, auth

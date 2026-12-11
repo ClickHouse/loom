@@ -31,9 +31,15 @@ the request's tag) and the p50 and p95 of the request. A read that answers nothi
 error: an empty answer measures nothing.
 
 The bar. With `--baseline`, a read is over its bar when its p50 is more than 1.25 times
-the baseline's on the same fixture or its p95 more than 1.5 times; a read filtered by a
-name is also over when its `read_rows` on a large fixture is more than twice the small
-one's. `--run` exits 1 on a read over its bar. Compare two runs of one machine: the
+the baseline's on the same fixture or its p95 more than 1.5 times. A read filtered by a
+name is also held on the rows it reads beyond the baseline's: it is over when it adds
+more than twice as many on a large fixture as on the small one, where the small figure
+counts as at least one index granule (8,192 rows). A read that reads what the baseline
+reads is inside at any size, a join that reads the namespace's links is over, and a leg
+that reads by key is inside. A read with no baseline row is over (`no baseline`), and
+so is one whose rows rule lacks a baseline row on either fixture of the pair
+(`no baseline for <fixture>: rows rule not applied`). `--run` exits 1 on a read over its
+bar, and without `--baseline` holds no read to one. Compare two runs of one machine: the
 committed `bench/results/graph_read_cost.json` is one machine's run, so to hold a change
 to the bar, run on `main` first and pass that run as `--baseline`.
 
@@ -85,6 +91,8 @@ CALLS = 50
 P50_BAR = 1.25
 P95_BAR = 1.5
 ROWS_BAR = 2.0
+# A read cannot read less than one index granule, so a smaller difference is noise.
+GRANULE_ROWS = 8_192
 # Memory rows built and inserted at a time: at ten relations a row, 100,000 relations.
 BATCH_ROWS = 10_000
 # Rows with a search document, before the tombstoned tenth of them is left out.
@@ -139,7 +147,7 @@ FIXTURES = {
         Fixture("relations-small", 100_000, 10),
     )
 }
-# The fixture a large one's `read_rows` is held against.
+# The fixture the rows a read adds on a large one are held against.
 SMALL_OF = {"hub-large": "hub-small", "relations-large": "relations-small"}
 
 
@@ -427,8 +435,32 @@ def _measure(result: dict[str, Any], fixture: str, read: str) -> dict[str, Any] 
     return found if isinstance(found, dict) else None
 
 
+def _rows_rule(
+    result: dict[str, Any], baseline: dict[str, Any], fixture: str, read: Read
+) -> str | None:
+    """What the rows rule says of `read` on `fixture`: nothing when the read is inside
+    it or the rule is not for it. A read filtered by a name may read more rows than the
+    baseline's on a large fixture, up to `ROWS_BAR` times what it adds on the small one."""
+    small = SMALL_OF.get(fixture, "")
+    if not read.by_name or _measure(result, small, read.name) is None:
+        return None
+    added: dict[str, int] = {}
+    for name in (fixture, small):
+        got, base = _measure(result, name, read.name), _measure(baseline, name, read.name)
+        if got is None or base is None:
+            return f"no baseline for {name}: rows rule not applied"
+        added[name] = max(int(got["read_rows"]) - int(base["read_rows"]), 0)
+    if added[fixture] <= ROWS_BAR * max(added[small], GRANULE_ROWS):
+        return None
+    floored = f", counted as one granule of {GRANULE_ROWS:,}" if added[small] < GRANULE_ROWS else ""
+    return (
+        f"reads {added[fixture]:,} rows over the baseline, more than {ROWS_BAR:g} times the"
+        f" {added[small]:,} on {small}{floored}"
+    )
+
+
 def over_bar(result: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
-    """Each read of `result` that is over its bar against `baseline`, in words."""
+    """Each read of `result` that is not inside its bar against `baseline`, in words."""
     over: list[str] = []
     for fixture in result.get("reads", {}):
         for read in READS:
@@ -439,22 +471,17 @@ def over_bar(result: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
             base = _measure(baseline, fixture, read.name)
             if base is None:
                 over.append(f"{what}: no baseline")
-                continue
-            for field, bar in (("p50", P50_BAR), ("p95", P95_BAR)):
-                ms, base_ms = float(got[f"{field}_ms"]), float(base[f"{field}_ms"])
-                if ms > bar * base_ms:
-                    over.append(
-                        f"{what}: {field} {ms:.1f} ms is over {bar:g} times the baseline"
-                        f" {base_ms:.1f} ms"
-                    )
-            small = _measure(result, SMALL_OF.get(fixture, ""), read.name)
-            if read.by_name and small is not None:
-                rows, small_rows = int(got["read_rows"]), int(small["read_rows"])
-                if rows > ROWS_BAR * small_rows:
-                    over.append(
-                        f"{what}: read_rows {rows} is over twice the {small_rows} of"
-                        f" {SMALL_OF[fixture]}"
-                    )
+            else:
+                for field, bar in (("p50", P50_BAR), ("p95", P95_BAR)):
+                    ms, base_ms = float(got[f"{field}_ms"]), float(base[f"{field}_ms"])
+                    if ms > bar * base_ms:
+                        over.append(
+                            f"{what}: {field} {ms:.1f} ms is over {bar:g} times the baseline"
+                            f" {base_ms:.1f} ms"
+                        )
+            rows = _rows_rule(result, baseline, fixture, read)
+            if rows:
+                over.append(f"{what}: {rows}")
     return over
 
 

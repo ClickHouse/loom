@@ -201,24 +201,139 @@ def test_a_read_over_its_bar_is_reported_as_over() -> None:
     assert grc.over_bar(slow_p95, baseline) == [
         "facts.related on relations-large: p95 30.1 ms is over 1.5 times the baseline 20.0 ms"
     ]
-    # A read filtered by a name does not grow with the namespace; one that reads the
-    # namespace may.
+    # A read filtered by a name is held on the rows it adds to the baseline's; one that
+    # reads the namespace may add any number.
     by_name = next(read.name for read in grc.READS if read.by_name)
     whole = next(read.name for read in grc.READS if not read.by_name)
     grown = _result(
         {
-            ("relations-large", by_name): _measure(10.0, 20.0, 2001),
-            ("relations-large", whole): _measure(10.0, 20.0, 9000),
+            ("relations-large", by_name): _measure(10.0, 20.0, 1000 + 2 * grc.GRANULE_ROWS + 1),
+            ("relations-large", whole): _measure(10.0, 20.0, 9_000_000),
         }
     )
     assert grc.over_bar(grown, baseline) == [
-        f"{by_name} on relations-large: read_rows 2001 is over twice the 1000 of relations-small"
+        f"{by_name} on relations-large: reads 16,385 rows over the baseline, more than 2 times"
+        " the 0 on relations-small, counted as one granule of 8,192"
     ]
     assert "over" in grc.report(grown, baseline)
     assert "over" not in grc.report(_result(), baseline)
     # A read the baseline lacks cannot be held to it, and says so.
     del baseline["reads"]["hub-small"]["facts.path"]
-    assert grc.over_bar(_result(), baseline) == ["facts.path on hub-small: no baseline"]
+    assert grc.over_bar(_result(), baseline) == [
+        "facts.path on hub-large: no baseline for hub-small: rows rule not applied",
+        "facts.path on hub-small: no baseline",
+    ]
+
+
+BY_NAME = "facts.related"
+
+
+def _pair(small_rows: int, large_rows: int) -> dict[str, Any]:
+    """A run whose reads filtered by a name read `small_rows` on the small fixtures and
+    `large_rows` on the large ones."""
+    return _result(
+        {
+            (fixture, read.name): _measure(
+                10.0, 20.0, large_rows if fixture in grc.SMALL_OF else small_rows
+            )
+            for fixture in grc.FIXTURES
+            for read in grc.READS
+            if read.by_name
+        }
+    )
+
+
+def _rows_lines(result: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
+    return [line for line in grc.over_bar(result, baseline) if line.startswith(f"{BY_NAME} on ")]
+
+
+def test_a_run_equal_to_its_baseline_is_inside_the_rows_rule() -> None:
+    # These reads read in proportion to the table as the server stands: the rule holds
+    # what a change adds, so an unchanged server is inside on every fixture.
+    unchanged = _pair(100_000, 1_000_000)
+
+    assert grc.over_bar(unchanged, _pair(100_000, 1_000_000)) == []
+    assert "over" not in grc.report(unchanged, unchanged)
+
+
+def test_rows_added_in_proportion_to_the_table_are_over() -> None:
+    # A join that reads the namespace's links adds ten times the rows on ten times the table.
+    baseline = _pair(100_000, 1_000_000)
+    joined = _pair(200_000, 2_000_000)
+
+    assert _rows_lines(joined, baseline) == [
+        f"{BY_NAME} on {large}: reads 1,000,000 rows over the baseline, more than 2 times"
+        f" the 100,000 on {small}"
+        for large, small in grc.SMALL_OF.items()
+    ]
+    assert f"| `{BY_NAME}` | `hub-large` | 2,000,000 | 1 | 10.0 ms | 20.0 ms | over |" in (
+        grc.report(joined, baseline)
+    )
+    assert f"| `{BY_NAME}` | `hub-small` | 200,000 | 1 | 10.0 ms | 20.0 ms | inside |" in (
+        grc.report(joined, baseline)
+    )
+
+
+def test_rows_added_by_key_are_inside() -> None:
+    # A leg that reads by key adds rows that do not grow with the namespace.
+    baseline = _pair(100_000, 1_000_000)
+
+    assert grc.over_bar(_pair(120_000, 1_030_000), baseline) == []
+    # At the bar is inside it, and one row more is over.
+    assert grc.over_bar(_pair(120_000, 1_040_000), baseline) == []
+    assert len(_rows_lines(_pair(120_000, 1_040_001), baseline)) == 2
+
+
+def test_a_small_difference_counts_as_one_granule() -> None:
+    # A read cannot read less than a granule, so a large fixture is held to twice a
+    # granule where the small one adds less, or reads fewer rows than its baseline.
+    baseline = _pair(100_000, 1_000_000)
+    floor = 2 * grc.GRANULE_ROWS
+    assert grc.GRANULE_ROWS == 8192
+
+    assert grc.over_bar(_pair(100_100, 1_000_000 + floor), baseline) == []
+    assert grc.over_bar(_pair(90_000, 1_000_000 + floor), baseline) == []
+    assert _rows_lines(_pair(100_100, 1_000_000 + floor + 1), baseline) == [
+        f"{BY_NAME} on {large}: reads 16,385 rows over the baseline, more than 2 times"
+        f" the 100 on {small}, counted as one granule of 8,192"
+        for large, small in grc.SMALL_OF.items()
+    ]
+
+
+def test_the_rows_rule_is_not_applied_without_a_baseline_of_both_fixtures() -> None:
+    # The run adds rows in proportion to the table, which a baseline of both would refuse.
+    joined = _pair(200_000, 2_000_000)
+    small_only = _pair(100_000, 1_000_000)
+    for large in grc.SMALL_OF:
+        del small_only["reads"][large]
+
+    lines = grc.over_bar(joined, small_only)
+
+    assert _rows_lines(joined, small_only) == [
+        f"{BY_NAME} on hub-large: no baseline",
+        f"{BY_NAME} on hub-large: no baseline for hub-large: rows rule not applied",
+        f"{BY_NAME} on relations-large: no baseline",
+        f"{BY_NAME} on relations-large: no baseline for relations-large: rows rule not applied",
+    ]
+    assert not [line for line in lines if "times" in line]
+    # A read of the whole namespace has no rows rule, so only its times lack a baseline.
+    assert [line for line in lines if line.startswith("facts.list on ")] == [
+        "facts.list on hub-large: no baseline",
+        "facts.list on relations-large: no baseline",
+    ]
+    # Without the small fixture the times are held and the rows rule is not, which is
+    # never reported as inside.
+    large_only = _pair(100_000, 1_000_000)
+    del large_only["reads"]["hub-small"][BY_NAME]
+    assert _rows_lines(joined, large_only) == [
+        f"{BY_NAME} on hub-large: no baseline for hub-small: rows rule not applied",
+        f"{BY_NAME} on relations-large: reads 1,000,000 rows over the baseline, more than 2"
+        " times the 100,000 on relations-small",
+        f"{BY_NAME} on hub-small: no baseline",
+    ]
+    assert f"| `{BY_NAME}` | `hub-large` | 2,000,000 | 1 | 10.0 ms | 20.0 ms | over |" in (
+        grc.report(joined, large_only)
+    )
 
 
 class _Wire(httpx.SyncByteStream):
