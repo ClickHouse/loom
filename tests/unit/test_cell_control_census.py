@@ -334,6 +334,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_purge_tombstones", "DELETE FROM", "{TABLE}"): 1,
         ("_drop_unlinkable", "DELETE FROM", "{TABLE}"): 1,
     },
+    # A row-link table's links, written again with their row's sort key.
+    "server/memory/store/graph_relink.py": {("_key_links_sql", "INSERT INTO", "{tables.rowed}"): 1},
     "server/memory/store/graph_projections.py": {("KeeperLayout", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/lifecycle.py": {("_tombstone_where", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/redaction.py": {("delete_by_key", "ALTER TABLE", "{table}"): 1},
