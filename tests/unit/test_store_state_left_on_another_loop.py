@@ -126,16 +126,53 @@ async def test_connects_the_clickhouse_client_on_the_shared_loop(clickhouse):
     assert not ch.get_client().connected
     await ch.get_client().connect()
     await ch.get_client().disconnect()
+
+
+_OPEN = []
+
+
+def test_leaves_a_pool_on_a_private_loop_it_keeps_open(postgres):
+    loop = asyncio.new_event_loop()
+    _OPEN.append(loop)
+    loop.run_until_complete(pg._pool_for_loop())
+
+
+def test_leaves_a_kept_pool_close_on_its_own_loop():
+    async def close():
+        loop = asyncio.get_running_loop()
+        pg._closing[loop] = loop.create_task(asyncio.sleep(0))
+        await pg._closing[loop]
+
+    asyncio.run(close())
+
+
+def test_fails_and_leaves_a_pool_on_its_own_loop(postgres):
+    asyncio.run(pg._pool_for_loop())
+    raise AssertionError("the test's own failure")
+
+
+async def test_closes_the_pool_of_the_shared_loop_after_them(postgres):
+    _OPEN.pop().close()
+    await pg._pool_for_loop()
+    await pg.close_pool()
+    assert not pg._pools and not pg._closing
 """
     result = _run(pytester, monkeypatch, guard, tests)
     # State left on the shared loop stays. Each test that leaves it on another loop
-    # passes its call and errors at teardown, and the next one passes.
-    result.assert_outcomes(passed=6, errors=2)
+    # errors at teardown, beside its own failure if it has one, and the next one passes.
+    result.assert_outcomes(passed=9, failed=1, errors=5)
     result.stdout.fnmatch_lines(
         [
             *_LEFT_POOL,
             "*ERROR at teardown of test_leaves_the_clickhouse_client_on_its_own_loop*",
             "*: the ClickHouse client connected on a closed event loop. *",
+            "*ERROR at teardown of test_leaves_a_pool_on_a_private_loop_it_keeps_open*",
+            "*: a Postgres pool on an event loop the tests do not share. *",
+            "*ERROR at teardown of test_leaves_a_kept_pool_close_on_its_own_loop*",
+            "*: a Postgres pool close, running or kept, on a closed event loop. *",
+            "*ERROR at teardown of test_fails_and_leaves_a_pool_on_its_own_loop*",
+            "*: a Postgres pool on a closed event loop. *",
+            "*AssertionError: the test's own failure*",
         ]
     )
 

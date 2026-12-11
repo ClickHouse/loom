@@ -1448,7 +1448,9 @@ def _pg_state_on_the_shared_loop(_shared_loop: asyncio.AbstractEventLoop) -> Ite
     """Fail a test that leaves a Postgres pool, its close or its opening registered for an
     event loop other than the session's (one `asyncio.run` opened, or the test's own
     function loop, closed by now), and forget it: `pg.close_pool()` on another loop
-    refuses while it is held (`tests/_loop_state.py`)."""
+    refuses while it is held (`tests/_loop_state.py`). Its name sorts before every
+    autouse fixture that takes `monkeypatch`, so a registry a test patched in is put back
+    before it reads them."""
     yield
     if forgotten := _loop_state.forget_state_off(_shared_loop):
         pytest.fail(forgotten, pytrace=False)

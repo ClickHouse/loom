@@ -59,7 +59,7 @@ def _forget_postgres(shared: asyncio.AbstractEventLoop) -> list[str]:
         return []
     held = {
         "a Postgres pool": set(pg._pools),
-        "a Postgres pool close in progress": set(pg._closing),
+        "a Postgres pool close, running or kept,": set(pg._closing),
         "a Postgres pool opening in progress": {
             loop for loop, lock in pg._opening.items() if lock.locked()
         },
@@ -91,6 +91,7 @@ def _forget_clickhouse(shared: asyncio.AbstractEventLoop, connected: Connected) 
     if client._client is None or client._client is not driver or loop is shared:
         return []
     client._client = None
+    connected.pop(client, None)
     return [f"the ClickHouse client connected on {_named(loop)}"]
 
 
@@ -112,7 +113,9 @@ def forget_state_off(shared: asyncio.AbstractEventLoop, connected: Connected | N
         said.append(
             "While a pool is held there, every pg.close_pool() on the shared loop raises "
             "ProcessStopping ('Another event loop still owns Postgres state'), and nothing "
-            "can close it from there: await the work in an async test, on the shared loop."
+            "can close it from there. Await the work in an async test, on the shared loop; a "
+            "test that needs a loop of its own patches in a registry of its own "
+            "(monkeypatch pg._pools, pg._opening and pg._closing)."
         )
     if clickhouse:
         said.append(

@@ -326,7 +326,8 @@ def _store_state_on_the_shared_loop(
 ) -> Iterator[None]:
     """Fail a test that leaves this process's Postgres pool or ClickHouse client on an
     event loop of its own (`asyncio.run`, a private loop), and forget that state, so the
-    tests after it do not fail on it instead (`tests/_loop_state.py`)."""
+    tests after it do not fail on it instead (`tests/_loop_state.py`). No autouse fixture
+    takes `monkeypatch`, so what a test patched is put back before it reads."""
     yield
     if forgotten := _loop_state.forget_state_off(_shared_loop, _ch_connected_on):
         pytest.fail(forgotten, pytrace=False)
