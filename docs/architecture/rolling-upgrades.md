@@ -3609,21 +3609,6 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      checks the gate, the constant against the migration's file name and the read of a
      row N-1 wrote, and the mixed-version gate does not check this rule
      ([regression suites](regression-suites.md#rolling-upgrades)).
-193. **The revision a document review read** (migration
-     `190_stewardship_target_revision.sql`, the column `target_revision` of
-     `loom.stewardship_events`, default -1). N writes the document's revision on a
-     document's `review` row, reads the column in both statements of the table and
-     serves `rewritten_since_review` on an item and `target_revision` on a review. N-1
-     names the column in no insert and no read: a review it records holds -1, which N
-     reads as no stored revision, so that review never carries the flag and the item
-     reads as it does on N-1. N-1 serves an item without the two fields, which a client
-     reads as false and null. No write is held while the fleet is mixed, and a rollback
-     needs no step: the reviews N recorded keep their revision and carry the flag again
-     once N serves. The dashboard's Stewardship tab sends no `fields` on its list, so it
-     names no field an older replica refuses. `tests/unit/test_stewardship_state.py`
-     checks that a review without a stored revision is never flagged, and the
-     mixed-version gate checks the read of a review stored without the column
-     ([stewardship](stewardship.md#rolling-upgrades)).
 
 193. **A held retirement of an assigned source** (setting
      `knowledge_source_absent_share_max`, no migration; keys of the source's sync
@@ -3669,6 +3654,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      restricted row: the gate still treats it as restricted, and the tracker source
      reads public rows only. `tests/unit/test_take_back_registers_again.py` checks N's
      side, and the mixed-version gate does not check this rule.
+
+195. **The revision a document review read** (migration
+     `190_stewardship_target_revision.sql`, the column `target_revision` of
+     `loom.stewardship_events`, default -1). N writes the document's revision on a
+     document's `review` row, reads the column in both statements of the table and
+     serves `rewritten_since_review` on an item and `target_revision` on a review. N-1
+     names the column in no insert and no read: a review it records holds -1, which N
+     reads as no stored revision, so that review never carries the flag and the item
+     reads as it does on N-1. N-1 serves an item without the two fields, which a client
+     reads as false and null. No write is held while the fleet is mixed, and a rollback
+     needs no step: the reviews N recorded keep their revision and carry the flag again
+     once N serves. The dashboard's Stewardship tab sends no `fields` on its list, so it
+     names no field an older replica refuses. `tests/unit/test_stewardship_state.py`
+     checks that a review without a stored revision is never flagged, and the
+     mixed-version gate checks the read of a review stored without the column
+     ([stewardship](stewardship.md#rolling-upgrades)).
 
 ## What checks them
 
@@ -3717,6 +3718,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   that does not know the reference kind serves the report without the reference and
   refuses more evidence on it with a 422, and a base build that knows the kind serves
   the reference (rule 145; skipped where the base build has no report table);
+- a review of a document stored without `target_revision`, as a build without the
+  column writes it, reads on this build, once the text is stored again under the same
+  hash, with `last_review.target_revision` null and `rewritten_since_review` false; a
+  base build without the column serves the item with neither field, and one with it
+  answers as this build does (`review_without_revision_across`, rule 195; skipped where
+  the base build has no stewardship ops);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);
