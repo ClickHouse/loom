@@ -305,7 +305,7 @@ async def test_a_memory_due_for_a_followed_rename_has_its_text_revised_under_eve
 ) -> None:
     asked: list[tuple[str, list[str]]] = []
 
-    async def revise(org, head, links, files):
+    async def revise(org, head, links, files, result=None):
         assert (files.org, files.cns) == ("o", "code-a")  # the pass's own reads
         assert all(a["inputs_hash"] == _inputs(head) for a in links)
         asked.append((head["mid"], sorted(a["state"] for a in links)))
@@ -351,7 +351,7 @@ async def test_a_changed_link_elsewhere_than_its_text_says_has_the_text_revised_
 ) -> None:
     asked: list[str] = []
 
-    async def revise(org, head, links, files):
+    async def revise(org, head, links, files, result=None):
         asked.append(head["mid"])
         return head["mid"] == "followed"
 
@@ -389,7 +389,7 @@ async def test_a_link_judged_against_the_code_it_is_at_is_not_judged_again(
     """A judged link that moved is due for its memory's text alone: where the text is
     withheld, the claim and the code are those the judge has read."""
 
-    async def revise(org, head, links, files):
+    async def revise(org, head, links, files, result=None):
         return False
 
     reads = code_links.store.for_memories
@@ -419,7 +419,7 @@ async def test_a_link_judged_against_the_code_it_is_at_is_not_judged_again(
 async def test_a_recheck_in_a_callers_request_revises_no_text_and_leaves_it_due(
     world, monkeypatch
 ) -> None:
-    async def revise(org, head, links, files):
+    async def revise(org, head, links, files, result=None):
         raise AssertionError("the link worker revises, as itself")
 
     monkeypatch.setattr(code_link_policy.code_renames, "revise", revise)
@@ -444,7 +444,7 @@ async def test_a_revision_that_fails_leaves_its_memory_due_and_the_pass_goes_on(
         "held": ModelCallRefused("the writer's model calls are refused"),
     }
 
-    async def revise(org, head, links, files):
+    async def revise(org, head, links, files, result=None):
         if head["mid"] in failures:
             raise failures[head["mid"]]
         return head["mid"] == "b"

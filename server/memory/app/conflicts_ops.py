@@ -400,22 +400,12 @@ async def _sides(
     flagged = [p for p, head in peers.items() if _awaits_decision(head)]
     if input.peer_id and not flagged:
         return None
+    if any(review_policy.shared_scope(head) for head in (target, *(peers[p] for p in flagged))):
+        # Past the answer for an unknown target and before the write: where the
+        # namespace requires independent review, a person settles a conflict whose
+        # target or written peer is shared. The settlement passes the commit check.
+        await refuse_non_person(input.org, input.namespace)
     return target, peers, flagged
-
-
-async def _sides_a_writer_settles(
-    input: ConflictsResolveInput, target: Any
-) -> tuple[Any, dict[str, Any], list[str]] | None:
-    """`_sides`, refused where the namespace requires independent review, the writer is
-    not a person and the target or a peer the resolve writes is shared. The refusal
-    comes after the answer for an unknown target and before the write: a settlement
-    changes what the shared scope serves and passes the commit check."""
-    sides = await _sides(input, target)
-    if sides is not None:
-        head, peers, flagged = sides
-        if any(review_policy.shared_scope(row) for row in (head, *(peers[p] for p in flagged))):
-            await refuse_non_person(input.org, input.namespace)
-    return sides
 
 
 async def handle_conflicts_resolve(input: ConflictsResolveInput) -> ConflictsResolveOutput:
@@ -481,7 +471,7 @@ async def _resolve_conflict(
         return decided or unresolved
     if confirm:
         return unresolved  # no live target: as for an unknown memory
-    sides = await _sides_a_writer_settles(input, target)
+    sides = await _sides(input, target)
     if sides is None:
         return unresolved
     target, peers, flagged = sides
