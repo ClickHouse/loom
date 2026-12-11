@@ -34,7 +34,7 @@ def live_chunk_sql(
     The subquery reads the retired ingestions of the statement's own scope: the org
     bound as `{org:String}`, and the namespace bound under the name `namespace`
     (a String), the namespaces bound under the name `namespaces` (an
-    Array(String)) or the namespaces of the set the statement computes as
+    Array(String)) or the namespaces of the array the statement computes as
     `namespace_set` (a WITH name), which must cover every namespace the statement
     reads chunks of. `model` names the bound embedding model of a statement that
     reads one model. The three are a prefix of the side table's sort key, so another
@@ -46,7 +46,8 @@ def live_chunk_sql(
     elif namespaces:
         scope = f"org = {{org:String}} AND namespace IN {{{namespaces}:Array(String)}}"
     else:
-        scope = f"org = {{org:String}} AND namespace IN {namespace_set}"
+        # has(), not IN: the primary key prunes by a computed array only through has()
+        scope = f"org = {{org:String}} AND has({namespace_set}, namespace)"
     if model:
         scope += f" AND embedding_model = {{{model}:String}}"
     return _live_chunk_sql(scope, alias)
@@ -92,8 +93,8 @@ def live_chunk_at_sql(
 
 
 # Every namespace's retired ingestions: for the erasure census and the erasure health
-# count, which read every namespace in one statement. A statement that serves a request
-# names its scope through `live_chunk_sql`.
+# count, which read every namespace in one statement. Every other statement names its
+# scope through `live_chunk_sql`.
 LIVE_CHUNK_SQL_ALL = _live_chunk_sql("")
 
 

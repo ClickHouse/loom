@@ -67,7 +67,7 @@ class MemoryKeySlices(Protocol):
 @dataclass(frozen=True, slots=True)
 class StateInputs:
     # the knowledge plane's predicate for live `loom.chunks` rows of the org bound as
-    # `{org:String}`, in the namespaces of the set the statement names (a WITH name)
+    # `{org:String}`, in the namespaces of the array the statement names (a WITH name)
     live_chunk_sql: Callable[[str], str]
     # the memory types that never get an embedding row (the memory plane's)
     unembedded_memory_types: tuple[str, ...]

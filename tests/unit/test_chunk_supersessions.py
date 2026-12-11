@@ -65,7 +65,9 @@ def test_predicate_shape() -> None:
     assert live_chunk_sql(namespaces="nss", model="model") == (
         scoped + " IN {nss:Array(String)} AND embedding_model = {model:String})"
     )
-    assert live_chunk_sql(namespace_set="cands") == scoped + " IN cands)"
+    assert live_chunk_sql(namespace_set="cands") == (
+        head + " WHERE org = {org:String} AND has(cands, namespace))"
+    )
     assert live_chunk_sql(namespace="ns", alias="c").startswith(
         "c.doc_superseded_at IS NULL AND (c.org, c.namespace,"
     )

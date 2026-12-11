@@ -284,12 +284,17 @@ class _Copies:
 
 def _assert_pruned_by_org(ch: Any, sql: str, params: dict[str, Any]) -> None:
     """Under EXPLAIN indexes = 1, every table the statement reads is pruned by its
-    primary key on the org."""
+    primary key on the org. A scalar subquery runs before the plan is built, so the edge
+    statement's candidates are checked on their own; with none, the chunk read reads no
+    part and has no index to show."""
+    scalar = re.search(r"WITH \((.*)\) AS candidates", sql, re.S)
+    if scalar:
+        _assert_pruned_by_org(ch, scalar.group(1), params)
     plan = [
         str(r[0]) for r in ch.query(f"EXPLAIN indexes = 1 {sql}", parameters=params).result_rows
     ]
     keys = [i for i, line in enumerate(plan) if line.strip() == "PrimaryKey"]
-    assert keys, sql
+    assert keys or (scalar and not any("Parts:" in line for line in plan)), sql
     for i in keys:
         condition = next(line for line in plan[i:] if "Condition:" in line)
         assert "(org in " in condition, (condition, sql)
@@ -475,6 +480,57 @@ def test_a_step_reads_no_edge_or_chunk_where_memory_lives(ch_client, monkeypatch
             parameters={"tag": prefix},
         ).result_rows[0]
         assert read[1] > 10 and read[0] <= 300, read
+    finally:
+        for t in TABLES:
+            ch_client.command(f"DROP TABLE IF EXISTS loom.{prefix}{t}")
+
+
+def test_the_edge_statement_reads_a_collection_once(ch_client, monkeypatch) -> None:
+    """A knowledge collection of 1,000 entity edges and 100 chunks, with no memory, beside
+    an edge-only namespace: the statement that counts orphaned graphs reads each edge once
+    and only the collection's chunks, and counts the edge-only namespace alone."""
+    now = dt.datetime.now().replace(microsecond=0)
+    prefix = f"census_kb_{uuid.uuid4().hex[:8]}_"
+    try:
+        _create_copies(ch_client, prefix)
+        ch_client.insert(
+            f"loom.{prefix}memory",
+            [["o", ns, "a", "-", "-", "k", "v", 1, now, []] for ns in ("a", "z")],
+            column_names=[
+                "org", "namespace", "agent", "user_id", "session_id", "memory_key", "value",
+                "version", "created_at", "entities",
+            ],
+        )  # fmt: skip
+        edges = [["o", "kb", f"e{i}", "x", 1, now] for i in range(1000)]
+        edges += [["o", "orphan", f"e{i}", "x", 1, now] for i in range(10)]
+        ch_client.insert(
+            f"loom.{prefix}entity_edges",
+            edges,
+            column_names=["org", "namespace", "entity_a", "entity_b", "co_occur", "last_seen"],
+        )
+        for ns, n in (("kb", 100), ("other", 2000)):
+            ch_client.command(
+                f"INSERT INTO loom.{prefix}chunks (org, namespace, source_uri, chunk_idx, "
+                "content, embedding_model, doc_version, created_at, embedding) "
+                f"SELECT 'o', '{ns}', concat('u://', toString(number)), 0, 'c', 'm1', 1, "
+                f"now(), arrayWithConstant({settings.embedding_dim}, toBFloat16(0)) "
+                f"FROM numbers({n})"
+            )
+        expected = _expected(ch_client, prefix)
+        assert expected["orphan_graph_namespaces"] == 1  # orphan
+        copies = _Copies(ch_client, prefix)
+        got = _walk(copies)
+        assert {k: got[k] for k in COUNTS} == expected
+        ch_client.command("SYSTEM FLUSH LOGS")
+        read = ch_client.query(
+            "SELECT read_rows FROM system.query_log "
+            "WHERE log_comment = {tag:String} AND type = 'QueryFinish' "
+            "AND query LIKE '%entity_edges%' AND query LIKE '%chunks%' "
+            "AND event_date >= yesterday()",
+            parameters={"tag": prefix},
+        ).result_rows
+        # 1,010 edges, two memory rows and 100 chunks, in granules of 16
+        assert read and all(r[0] < 1_400 for r in read), read
     finally:
         for t in TABLES:
             ch_client.command(f"DROP TABLE IF EXISTS loom.{prefix}{t}")

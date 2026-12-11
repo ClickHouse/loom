@@ -240,7 +240,7 @@ def test_the_integrity_census_reads_the_retired_ingestions_of_its_candidates() -
     from server.observability import integrity_census
 
     sql = integrity_census.graph_sql("namespace > {ns_lo:String}")
-    assert _subquery_scopes(sql) == [" WHERE org = {org:String} AND namespace IN candidates"]
+    assert _subquery_scopes(sql) == [" WHERE org = {org:String} AND has(candidates, namespace)"]
 
 
 def _chunk(org: str, namespace: str, uri: str, *, model: str = MODEL) -> str:

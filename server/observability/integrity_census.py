@@ -7,9 +7,11 @@ The census walks every org on the process that holds the census lease, one bound
 org (the repair walks' slice bound): the memory and vector counts of the keys it holds, and
 the namespace counts of the namespaces whose last key it holds. Every statement fixes the
 org and bounds its key or namespace range, so a step reads the memory rows its slice holds,
-not what the deployment holds, and entity edges, chunks and retired ingestions only in the
-namespaces its slice spans whole with no memory row or ends with no live memory. A new walk
-starts once `otel_invariants_probe_s` has passed since the last one started.
+not what the deployment holds. Entity edges, chunks and retired ingestions are read only in
+the namespaces its slice spans whole with no memory row or ends with no live memory, and
+all of each one's: a knowledge collection is such a namespace, so a step whose slice spans
+collections reads all their edges and chunks. A new walk starts once
+`otel_invariants_probe_s` has passed since the last one started.
 
 The walk is kept in `loom.worker_status` under WORKER, one row a step: where it stands, the
 running totals of the walk in progress and the totals and duration of the last finished
@@ -186,20 +188,20 @@ def graph_sql(gap: str) -> str:
     between the namespaces of the slice's bounding keys, so the gaps of an org's slices
     hold each namespace without memory once. Its memory rows are the slice's own; the
     memory filter prunes the edge read, so edges, chunks and retired ingestions are read
-    only in the candidates."""
+    only in the candidates, and all of a candidate's are read. The candidates are a
+    scalar subquery, which ClickHouse runs once; a `WITH name AS (subquery)` runs at
+    every use."""
     live = state_inputs().live_chunk_sql("candidates")
     return f"""
-        WITH candidates AS (
-            SELECT DISTINCT namespace FROM loom.entity_edges
+        WITH (
+            SELECT groupUniqArray(namespace) FROM loom.entity_edges
             WHERE org = {{org:String}}
               AND (namespace IN {{emptied:Array(String)}}
                    OR ({gap} AND namespace NOT IN (
                        SELECT namespace FROM loom.memory WHERE org = {{org:String}} AND {gap})))
-        )
-        SELECT count() FROM candidates
-        WHERE namespace NOT IN (
-            SELECT namespace FROM loom.chunks
-            WHERE org = {{org:String}} AND namespace IN candidates AND {live})
+        ) AS candidates
+        SELECT length(candidates) - uniqExact(namespace) FROM loom.chunks
+        WHERE org = {{org:String}} AND has(candidates, namespace) AND {live}
     """
 
 

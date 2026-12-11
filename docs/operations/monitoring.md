@@ -572,8 +572,11 @@ reads the same memory rows in a deployment of any size, and a walk takes one ste
 some 40 hours for 250 million memory rows. A step reads entity edges, chunks and retired
 ingestions only in the namespaces between its slice's first and last namespace that hold no
 memory row, and in those the slice ends with no live memory; a step inside one large
-namespace reads none of them. A new walk starts once `LOOM_OTEL_INVARIANTS_PROBE_S` (3600 s)
-has passed since the last one started, so a small deployment walks once an hour.
+namespace reads none of them. In each of those namespaces it reads all the edges and chunks,
+so the step whose slice spans a knowledge collection, which holds no memory, reads the whole
+collection's edges and chunk liveness columns, and a walk reads each collection once. A new
+walk starts once `LOOM_OTEL_INVARIANTS_PROBE_S` (3600 s) has passed since the last one
+started, so a small deployment walks once an hour.
 
 Each gauge reads the greater of the last finished walk's count and the count of the walk in
 progress, so a breach shows on the step that finds it, and a repaired one leaves the gauge
