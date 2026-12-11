@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -55,8 +57,9 @@ from server.memory.store import conflicts as _conflicts_repo
 from server.memory.store.conflict_candidates import (
     _PEER_ROWS_SQL,
     PEER_LIMIT,
-    PINNED_PEERS_SQL,
     _peer_candidates_sql,
+    not_renamed_key,
+    pinned_peers_sql,
 )
 from server.settings import settings
 
@@ -67,6 +70,30 @@ log = logging.getLogger(__name__)
 
 
 DEFAULT_CONFLICT_POLICY = "auto_reinforce"
+
+# The key the running `memory.move` renames, while it writes its destination.
+_renamed_key: ContextVar[str] = ContextVar("conflict_renamed_key", default="")
+
+
+@contextmanager
+def renaming(memory_key: str) -> Iterator[None]:
+    """A write inside is the destination of a move that renames `memory_key`: it stands
+    for the row under that key, so its peers exclude that key as they exclude its own.
+    Judged against the row it replaces, a move that keeps the value would merge into
+    it, write nothing and leave the caller to retire the source into itself."""
+    token = _renamed_key.set(memory_key)
+    try:
+        yield
+    finally:
+        _renamed_key.reset(token)
+
+
+def _own_keys(memory_key: str) -> dict[str, str]:
+    """The key parameters of a write's peer statements: its own key (a re-write is
+    last-writer-wins by version, not a conflict) and, inside `renaming`, the key it
+    renames."""
+    renamed = _renamed_key.get()
+    return {"self_key": memory_key, **({"renamed_key": renamed} if renamed else {})}
 
 
 async def _threshold_from(
@@ -268,7 +295,7 @@ async def nearest_peer_rows(
     sort by memory_key (the join's order among equal distances is arbitrary).
     Both stages stay inside `scope`, so other users' rows never take the places."""
     params = dict(params)
-    in_scope = scope_and(scope, params)
+    in_scope = scope_and(scope, params) + not_renamed_key(params)
     k = _PEER_FIRST_K
     while True:
         cand = await ch.query_all(_peer_candidates_sql(in_scope), params={**params, "k": k})
@@ -285,7 +312,8 @@ async def nearest_peer_rows(
         if len(out) >= limit or exhausted:
             break
         if k >= _PEER_MAX_K:
-            return await _peer_rows_joined(ch, params, scope_and(scope, params, "m"), limit)
+            joined_scope = scope_and(scope, params, "m") + not_renamed_key(params, "m")
+            return await _peer_rows_joined(ch, params, joined_scope, limit)
         k *= 4
     out.sort(key=lambda r: (r["dist"], str(r.get("memory_key") or "")))
     return out[:limit]
@@ -369,13 +397,13 @@ async def _foreign_pinned_rows(
 ) -> list[dict[str, Any]]:
     """The pinned peers the scoped peer query cannot see, for a write whose scope is
     below the namespace: a pinned row outside it (another user's or a shared one)
-    still blocks the write. Its own statement (`PINNED_PEERS_SQL`), so the writer's
+    still blocks the write. Its own statement (`pinned_peers_sql`), so the writer's
     closer rows never hide a pinned one, and the pinned memory rows decide type, not
     their vectors' metadata. Disjoint from the scoped read (`scope_where` and
     `row_in_read_scope` test the same user and session), so no row appears in both."""
     if scope is not None and not scope.narrowed:
         return []
-    pinned = await ch.query_all(PINNED_PEERS_SQL, params=params)
+    pinned = await ch.query_all(pinned_peers_sql(not_renamed_key(params, "m")), params=params)
     return [dict(r) for r in pinned if _foreign_pinned(r, scope)]
 
 
@@ -523,16 +551,16 @@ async def check_on_commit(
     )
     max_distance = _peer_query_distance(threshold)
 
-    # Excludes our own memory_key (re-write is LWW by version, not a conflict)
-    # and filters peers by embedding_dim so cosineDistance gets equal-length
-    # arrays — mixed-embedder rows in a namespace else raise SIZES_OF_ARRAYS.
+    # Excludes our own memory_key (`_own_keys`) and filters peers by embedding_dim so
+    # cosineDistance gets equal-length arrays — mixed-embedder rows in a namespace else
+    # raise SIZES_OF_ARRAYS.
     ch = get_client()
     new_dim = len(new_embedding)
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "mt": memory_type,
-        "self_key": memory_key,
+        **_own_keys(memory_key),
         "emb": new_embedding,
         "max_dist": max_distance,
         "dim": new_dim,
@@ -1094,7 +1122,7 @@ async def peer_rows(
         "org": org,
         "ns": namespace,
         "mt": memory_type,
-        "self_key": memory_key,
+        **_own_keys(memory_key),
         "emb": embedding,
         "max_dist": max_distance,
         "dim": len(embedding),
@@ -1120,7 +1148,7 @@ async def _without_erased(
 def trim_peers(rows: list[dict[str, Any]], user_id: str) -> list[dict[str, Any]]:
     """Nearest first, the shape `peer_rows` returns: at most `PEER_LIMIT` rows inside the
     writer's scope, and the pinned rows outside it among the `PEER_LIMIT` nearest
-    pinned ones (`PINNED_PEERS_SQL`)."""
+    pinned ones (`pinned_peers_sql`)."""
     scope = _writer_scope(user_id)
 
     def inside(r: Mapping[str, Any]) -> bool:
