@@ -7629,6 +7629,9 @@ type KnowledgeSourceSync struct {
 	Reason             *string           `json:"reason,omitempty"`
 	VerifiedAt         *string           `json:"verified_at,omitempty"`
 	CopiesExpiredAt    *string           `json:"copies_expired_at,omitempty"`
+	LastFullAt         *string           `json:"last_full_at,omitempty"`
+	AbsentHeld         *int64            `json:"absent_held,omitempty"`
+	Copies             *int64            `json:"copies,omitempty"`
 	Silent             *bool             `json:"silent,omitempty"`
 	CopiesWithheldAt   *string           `json:"copies_withheld_at,omitempty"`
 	CopiesDeleteAt     *string           `json:"copies_delete_at,omitempty"`
@@ -7654,10 +7657,11 @@ type KnowledgeSourceSync struct {
 
 // KnowledgeSourceSyncNowInput is the request to knowledge.source.sync_now.
 type KnowledgeSourceSyncNowInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	Full      *bool  `json:"full,omitempty"`
+	Org          string `json:"org"`
+	Namespace    string `json:"namespace"`
+	Name         string `json:"name"`
+	Full         *bool  `json:"full,omitempty"`
+	AcceptAbsent *bool  `json:"accept_absent,omitempty"`
 }
 
 // KnowledgeSourceSyncNowOutput is the response from knowledge.source.sync_now.
@@ -7818,6 +7822,7 @@ type KnowledgeSourceWorkerCommitOutput struct {
 	NextDueS    *int64             `json:"next_due_s,omitempty"`
 	SourceID    *string            `json:"source_id,omitempty"`
 	Retired     *int64             `json:"retired,omitempty"`
+	AbsentHeld  *int64             `json:"absent_held,omitempty"`
 }
 
 // KnowledgeSourceWorkerCounts is a model used by Loom operations.
@@ -7829,6 +7834,7 @@ type KnowledgeSourceWorkerCounts struct {
 	Failed     *int64 `json:"failed,omitempty"`
 	OverCap    *int64 `json:"over_cap,omitempty"`
 	OverBudget *int64 `json:"over_budget,omitempty"`
+	Absent     *int64 `json:"absent,omitempty"`
 }
 
 // KnowledgeSourceWorkerDisconnectInput is the request to knowledge.source.worker_disconnect.
