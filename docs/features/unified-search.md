@@ -483,7 +483,8 @@ not know the field builds the whole pack and names the field in `ignored_args`.
 
 ```python
 pack = await agent.context.pack("can I deploy on Friday", reviewed_only=True)
-print(pack.rendered.rsplit("\n", 1)[-1])  # Left out (reviewed_only): skills, other_namespaces, working_memory, ...
+print(pack.rendered.rsplit("\n", 1)[-1])
+# Left out (reviewed_only): skills, other_namespaces, working_memory, ...
 ```
 
 ## `context.offload` and `context.fetch`
