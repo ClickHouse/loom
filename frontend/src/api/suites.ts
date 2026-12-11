@@ -36,12 +36,17 @@ export interface SuiteCase {
 }
 
 /** A suite's current revision as the list reads it: what it covers and its cases counted by
- *  kind, with no case text or id. Both selections are empty for a retired suite. */
+ *  kind, with no case text or id. All four selections are empty for a retired suite. */
 export interface SuiteHead {
   suite: string;
   revision: number;
   memory_keys: string[];
   memory_key_prefixes: string[];
+  /** The document addresses the suite covers; absent from a server a release behind, which
+   *  holds none. */
+  source_uris?: string[];
+  /** The prefixes of document addresses the suite covers; absent as `source_uris` is. */
+  source_uri_prefixes?: string[];
   case_counts: Record<string, number>;
   written_by: string;
   written_at: string;
@@ -77,6 +82,11 @@ export interface SuiteDetail {
   revision: number;
   memory_keys: string[];
   memory_key_prefixes: string[];
+  /** The document addresses the suite covers; absent from a server a release behind, which
+   *  holds none. */
+  source_uris?: string[];
+  /** The prefixes of document addresses the suite covers; absent as `source_uris` is. */
+  source_uri_prefixes?: string[];
   /** The revision's cases, sorted by id. */
   cases: SuiteCase[];
   written_by: string;
@@ -103,12 +113,28 @@ export interface SuitePublished {
   /** The suite's requirement after the call; absent from a server a release behind, which
    *  took none. */
   required?: boolean;
+  /** The request fields the server holds no field for and did not apply: a server a
+   *  release behind names `source_uris` and `source_uri_prefixes` here. */
+  ignored_args?: string[];
 }
+
+/** The request fields that state a suite's document selection. */
+const DOCUMENT_ARGS = ["source_uris", "source_uri_prefixes"];
+
+/** Whether the server that took a publish named a document list as ignored: it wrote the
+ *  revision without the selection the request stated. */
+export const documentsIgnored = (answer: SuitePublished): boolean =>
+  (answer.ignored_args ?? []).some((arg) => DOCUMENT_ARGS.includes(arg));
 
 /** What one revision holds: the whole of what a publish sends for a suite. */
 export interface SuiteDocument {
   memory_keys: string[];
   memory_key_prefixes: string[];
+  /** The document addresses, on a publish that states them: without the list the suite
+   *  keeps its own. */
+  source_uris?: string[];
+  /** The prefixes of document addresses, stated or kept as `source_uris` is. */
+  source_uri_prefixes?: string[];
   cases: SuiteCase[];
   /** The requirement, on a publish that changes it: without it the suite keeps its own. */
   required?: boolean;
@@ -131,19 +157,29 @@ export async function publishSuite(
     memory_keys: document.memory_keys,
     memory_key_prefixes: document.memory_key_prefixes,
     cases: document.cases,
+    ...(document.source_uris === undefined ? {} : { source_uris: document.source_uris }),
+    ...(document.source_uri_prefixes === undefined ? {} : { source_uri_prefixes: document.source_uri_prefixes }),
     ...(document.required === undefined ? {} : { required: document.required }),
   });
 }
 
-/** A publish with nothing covered: the suite keeps `cases`, its current ones, and covers
- *  no key. `revision` is the one the caller was shown. */
+/** A publish with nothing covered: the suite keeps the cases of `held`, its current
+ *  revision, and covers no key and no document. The two document lists go out, empty, only
+ *  when `held` selects a document: a suite without one is retired by the request a server a
+ *  release behind expects. `revision` is the one the caller was shown. */
 export async function retireSuite(
   id: Scope,
   suite: string,
   revision: number,
-  cases: SuiteCase[],
+  held: Pick<SuiteDetail, "cases" | "source_uris" | "source_uri_prefixes">,
 ): Promise<SuitePublished> {
-  return publishSuite(id, suite, revision, { memory_keys: [], memory_key_prefixes: [], cases });
+  const documents = (held.source_uris?.length ?? 0) + (held.source_uri_prefixes?.length ?? 0) > 0;
+  return publishSuite(id, suite, revision, {
+    memory_keys: [],
+    memory_key_prefixes: [],
+    cases: held.cases,
+    ...(documents ? { source_uris: [], source_uri_prefixes: [] } : {}),
+  });
 }
 
 export interface DraftsDismissed {
