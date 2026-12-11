@@ -27,15 +27,16 @@ class SkillFile(BaseModel):
     text: str = Field(max_length=400_000)
 
 
-class SkillEvidence(BaseModel):
-    """One row a draft was built from, named by its id. No text of the row is stored."""
+class SkillDraftEvidence(BaseModel):
+    """One memory a built draft copies, shaped as an entry of `evidence` on
+    `skill.save`."""
 
-    # `run`: a run of the run ledger. `memory`: a memory.
-    kind: Literal["run", "memory"]
-    # The namespace that holds the row.
-    namespace: str = Field(min_length=1, max_length=NAMESPACE_MAX_LEN)
-    # The run's `run_id` or the memory's `memory_id`.
-    id: str = Field(min_length=1, max_length=128)
+    # Always `memory`.
+    kind: Literal["memory"] = "memory"
+    # The namespace that holds the memory.
+    namespace: str
+    # The memory's `memory_id`.
+    id: str
 
 
 class SkillMemoryRef(BaseModel):
@@ -164,7 +165,7 @@ class SkillCheckOutput(BaseModel):
     draft: str = ""
     # With `from_memories`: one entry a memory of `draft`, in the order named, for the
     # `evidence` of a `skill.save`. Empty when `draft` is.
-    evidence: list[SkillEvidence] = Field(default_factory=list)
+    evidence: list[SkillDraftEvidence] = Field(default_factory=list)
 
 
 class SkillListInput(BaseModel):
@@ -493,6 +494,17 @@ class SkillGetOutput(BaseModel):
     # With `known_as_of`: what the answer covers and what it may leave out. `state`
     # and `revision_state` are today's. A `found=false` answer carries it too.
     coverage: Coverage | None = None
+
+
+class SkillEvidence(BaseModel):
+    """One row a draft was built from, named by its id. No text of the row is stored."""
+
+    # `run`: a run of the run ledger. `memory`: a memory.
+    kind: Literal["run", "memory"]
+    # The namespace that holds the row.
+    namespace: str = Field(min_length=1, max_length=NAMESPACE_MAX_LEN)
+    # The run's `run_id` or the memory's `memory_id`.
+    id: str = Field(min_length=1, max_length=128)
 
 
 class SkillSaveInput(BaseModel):

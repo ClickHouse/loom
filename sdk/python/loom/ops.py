@@ -25831,7 +25831,7 @@ class SkillCheckOutput(TypedDict, total=False):
     file_count: NotRequired[int]
     operations: NotRequired[list["SkillOperation"]]
     draft: NotRequired[str]
-    evidence: NotRequired[list["SkillEvidence"]]
+    evidence: NotRequired[list["SkillDraftEvidence"]]
 
 
 class SkillNote(TypedDict, total=False):
@@ -25852,10 +25852,10 @@ class SkillOperation(TypedDict, total=False):
     line: Required[int]
 
 
-class SkillEvidence(TypedDict, total=False):
-    "One row a draft was built from, named by its id. No text of the row is stored."
+class SkillDraftEvidence(TypedDict, total=False):
+    "One memory a built draft copies, shaped as an entry of `evidence` on"
 
-    kind: Required[Literal["run", "memory"]]
+    kind: NotRequired[Literal["memory"]]
     namespace: Required[str]
     id: Required[str]
 
@@ -26155,6 +26155,14 @@ class SkillSaveInput(TypedDict, total=False):
     source: NotRequired["SkillSource"]
     source_class: NotRequired[Optional[str]]
     evidence: NotRequired[list["SkillEvidence"]]
+
+
+class SkillEvidence(TypedDict, total=False):
+    "One row a draft was built from, named by its id. No text of the row is stored."
+
+    kind: Required[Literal["run", "memory"]]
+    namespace: Required[str]
+    id: Required[str]
 
 
 class SkillSaveBody(TypedDict, total=False):

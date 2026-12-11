@@ -12,6 +12,8 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
+import yaml
+
 NOT_FOUND = "memory_not_found"
 SENSITIVITY_HIGH = "memory_sensitivity_high"
 FILED_UNDER_USER = "memory_filed_under_user"
@@ -42,9 +44,21 @@ def message(code: str, namespace: str, key: str) -> str:
     return _MESSAGES[code].format(pair=f"{namespace}/{key}")
 
 
-def _frontmatter_line(key: str, value: str) -> str:
+def _quoted_line(key: str, value: str) -> str:
     # A JSON string is a YAML double-quoted scalar, so a colon or a `#` in it loads.
     return f"{key}: {json.dumps(value, ensure_ascii=False)}" if value else f"{key}:"
+
+
+def _name_line(name: str) -> str:
+    """`name` unquoted, as a skill's frontmatter writes it, when YAML reads that line as
+    the same string; quoted otherwise. Unquoted, `yes` loads as a flag and `1` as a
+    number, text after ` #` is a comment, and a line feed starts another key."""
+    plain = f"name: {name}"
+    try:
+        loads_as_given = yaml.safe_load(plain) == {"name": name}
+    except (yaml.YAMLError, ValueError):
+        loads_as_given = False
+    return plain if loads_as_given else _quoted_line("name", name)
 
 
 def _section(key: str, value: Any) -> str:
@@ -59,11 +73,10 @@ def render(name: str, description: str, memories: Sequence[tuple[str, Any]]) -> 
     """The `SKILL.md` built from `memories`, each a key and its value, in the order
     given.
 
-    The frontmatter holds `name` as given and `description` as a JSON string; an empty
-    one is the bare key. A string value is written as it is, without its trailing white
-    space; any other value as a fenced JSON block, keys in their stored order. Sections
-    are one empty line apart and the text ends with one line feed."""
-    name_line = f"name: {name}" if name else "name:"
-    head = ["---", name_line, _frontmatter_line("description", description), "---"]
+    The frontmatter holds `name` (`_name_line`) and `description` as a JSON string; an
+    empty one is the bare key. A string value is written as it is, without its trailing
+    white space; any other value as a fenced JSON block, keys in their stored order.
+    Sections are one empty line apart and the text ends with one line feed."""
+    head = ["---", _name_line(name), _quoted_line("description", description), "---"]
     sections = [_section(key, value) for key, value in memories]
     return "\n\n".join(["\n".join(head), *sections]) + "\n"

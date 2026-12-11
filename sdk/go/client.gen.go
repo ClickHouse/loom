@@ -3770,6 +3770,9 @@ type SkillDeleteInput = wire.SkillDeleteInput
 // SkillDeleteOutput is the response from skill.delete.
 type SkillDeleteOutput = wire.SkillDeleteOutput
 
+// SkillDraftEvidence is a model used by Loom operations.
+type SkillDraftEvidence = wire.SkillDraftEvidence
+
 // SkillEvidence is a model used by Loom operations.
 type SkillEvidence = wire.SkillEvidence
 

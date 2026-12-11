@@ -36,7 +36,7 @@ Report whether a skill folder passes the package rules (not whether its text is 
 | `file_count` | `int` | How many files the package holds. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the text names in code spans, each at its first mention; empty for a package over its byte or file limit, whose text is not read. |
 | `draft` | `str` | With `from_memories`: the `SKILL.md` built from the named memories, which the other fields report on. |
-| `evidence` | `list[SkillEvidence]` | With `from_memories`: one entry a memory of `draft`, in the order named, for the `evidence` of a `skill.save`. |
+| `evidence` | `list[SkillDraftEvidence]` | With `from_memories`: one entry a memory of `draft`, in the order named, for the `evidence` of a `skill.save`. |
 
 ## `skill.decide`
 

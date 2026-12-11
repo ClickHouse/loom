@@ -13438,8 +13438,8 @@ export interface SkillOperation {
   line: number;
 }
 
-export interface SkillEvidence {
-  kind: "run" | "memory";
+export interface SkillDraftEvidence {
+  kind?: "memory";
   namespace: string;
   id: string;
 }
@@ -13456,7 +13456,7 @@ export interface SkillCheckOutput {
   file_count?: number;
   operations?: SkillOperation[];
   draft?: string;
-  evidence?: SkillEvidence[];
+  evidence?: SkillDraftEvidence[];
 }
 
 export interface SkillDecideInput {
@@ -13663,6 +13663,12 @@ export interface SkillListOutput {
   next_cursor?: string;
   namespaces_skipped?: string[];
   namespaces_not_listed?: string[];
+}
+
+export interface SkillEvidence {
+  kind: "run" | "memory";
+  namespace: string;
+  id: string;
 }
 
 export interface SkillSaveInput {

@@ -15049,22 +15049,22 @@ type SkillCheckInput struct {
 
 // SkillCheckOutput is the response from skill.check.
 type SkillCheckOutput struct {
-	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored      *bool              `json:"mirrored,omitempty"`
-	Degraded      *[]string          `json:"degraded,omitempty"`
-	Ok            bool               `json:"ok"`
-	Refusals      *[]SkillNote       `json:"refusals,omitempty"`
-	Findings      *[]SkillNote       `json:"findings,omitempty"`
-	Name          *string            `json:"name,omitempty"`
-	Description   *string            `json:"description,omitempty"`
-	ListingLine   *string            `json:"listing_line,omitempty"`
-	ContentSHA256 *string            `json:"content_sha256,omitempty"`
-	Bytes         *int64             `json:"bytes,omitempty"`
-	FileCount     *int64             `json:"file_count,omitempty"`
-	Operations    *[]SkillOperation  `json:"operations,omitempty"`
-	Draft         *string            `json:"draft,omitempty"`
-	Evidence      *[]SkillEvidence   `json:"evidence,omitempty"`
+	IgnoredArgs   *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored      *bool                 `json:"mirrored,omitempty"`
+	Degraded      *[]string             `json:"degraded,omitempty"`
+	Ok            bool                  `json:"ok"`
+	Refusals      *[]SkillNote          `json:"refusals,omitempty"`
+	Findings      *[]SkillNote          `json:"findings,omitempty"`
+	Name          *string               `json:"name,omitempty"`
+	Description   *string               `json:"description,omitempty"`
+	ListingLine   *string               `json:"listing_line,omitempty"`
+	ContentSHA256 *string               `json:"content_sha256,omitempty"`
+	Bytes         *int64                `json:"bytes,omitempty"`
+	FileCount     *int64                `json:"file_count,omitempty"`
+	Operations    *[]SkillOperation     `json:"operations,omitempty"`
+	Draft         *string               `json:"draft,omitempty"`
+	Evidence      *[]SkillDraftEvidence `json:"evidence,omitempty"`
 }
 
 // SkillCurrent is a model used by Loom operations.
@@ -15118,6 +15118,13 @@ type SkillDeleteOutput struct {
 	DeletedRevisions int64              `json:"deleted_revisions"`
 	Archived         bool               `json:"archived"`
 	TextRemoved      bool               `json:"text_removed"`
+}
+
+// SkillDraftEvidence is a model used by Loom operations.
+type SkillDraftEvidence struct {
+	Kind      *string `json:"kind,omitempty"`
+	Namespace string  `json:"namespace"`
+	ID        string  `json:"id"`
 }
 
 // SkillEvidence is a model used by Loom operations.

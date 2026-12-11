@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from server.core.paths import REPO_ROOT
 from server.identity.api.models_skills import SkillCheckInput, SkillCheckOutput
 from server.identity.app.skills import handle_skill_check
 from server.identity.domain import skill_format
@@ -175,6 +176,35 @@ async def test_memories_of_two_namespaces_are_one_read_each(store: Skills) -> No
     assert [e.namespace for e in answer.evidence] == ["team", "ops", "team"]
     assert store.keys_asked == [("team", ["a", "c"]), ("ops", ["b"])]
     assert store.scopes_asked == ["team", "ops"]
+
+
+@pytest.mark.parametrize("name", ["yes", "on", "null", "1"])
+async def test_a_name_yaml_reads_as_no_string_is_the_skills_name(store: Skills, name: str) -> None:
+    """Each is a name the package rules accept. Fails if the frontmatter loads it as a
+    flag, a null or a number, which the rules refuse."""
+    store.remember("team", "a", "A.")
+    answer = await _check("team/a", name=name)
+    assert (answer.ok, answer.name) == (True, name)
+    assert answer.draft.startswith(f'---\nname: "{name}"\n')
+
+
+async def test_a_name_with_a_comment_mark_names_no_other_skill(store: Skills) -> None:
+    """Fails if the text after ` #` is read as a comment and the draft is checked as the
+    skill `deploy`."""
+    store.remember("team", "a", "A.")
+    answer = await _check("team/a", name="deploy #rules")
+    assert (answer.ok, answer.name) == (False, "")
+    assert [n.code for n in answer.refusals] == ["name_invalid"]
+
+
+def test_the_save_input_keeps_its_evidence_type_in_the_rust_sdk() -> None:
+    """The Rust generator writes one struct for a model a request sends and another for
+    the same model in an answer, and qualifies the second name. Fails if the answer of
+    `skill.check` shares the model of `evidence` on `skill.save`, which renames the type
+    a caller of the save builds."""
+    generated = (REPO_ROOT / "sdk/rust/src/wire_models.rs").read_text(encoding="utf-8")
+    assert "pub fn evidence(mut self, evidence: Vec<SkillEvidence>) -> Self {" in generated
+    assert "SkillSaveInputSkillEvidence" not in generated
 
 
 async def test_a_text_the_package_rules_refuse_is_answered_with_its_refusal(store: Skills) -> None:

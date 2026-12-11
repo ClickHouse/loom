@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
-from server.identity.api.models_skills import SkillEvidence, SkillMemoryRef, SkillNote
+from server.identity.api.models_skills import SkillDraftEvidence, SkillMemoryRef, SkillNote
 from server.identity.domain import skill_from_memories as template
 from server.memory.app.exposure_ledger import record_exposure
 from server.operations.base import Role
@@ -30,7 +30,7 @@ class Built(NamedTuple):
     """What the named memories give: the text and its evidence, or the refusals."""
 
     text: str
-    evidence: list[SkillEvidence]
+    evidence: list[SkillDraftEvidence]
     refusals: list[SkillNote]
 
 
@@ -74,8 +74,7 @@ async def build(org: str, refs: Sequence[SkillMemoryRef], *, name: str, descript
     used = [(ref, rows[(ref.namespace, ref.key)]) for ref in refs]
     text = template.render(name, description, [(ref.key, row.value) for ref, row in used])
     evidence = [
-        SkillEvidence(kind="memory", namespace=ref.namespace, id=str(row.memory_id))
-        for ref, row in used
+        SkillDraftEvidence(namespace=ref.namespace, id=str(row.memory_id)) for ref, row in used
     ]
     return Built(text, evidence, [])
 
