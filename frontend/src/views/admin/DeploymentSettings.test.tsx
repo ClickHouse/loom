@@ -127,20 +127,6 @@ describe("DeploymentSettings", () => {
     expect(api.adminSettingSet).toHaveBeenCalledWith("memory_ask_recency_weight", 0.4, 0.35);
   });
 
-  it("returns focus to Change once a save's list read lands", async () => {
-    render(<DeploymentSettings />);
-    fireEvent.click(await screen.findByRole("button", { name: "Change memory_ask_recency_weight" }));
-    fireEvent.change(screen.getByLabelText("New value for memory_ask_recency_weight"), { target: { value: "0.4" } });
-    api.adminSettingsList.mockResolvedValue([row({ value: 0.4 }), ROWS[1]]);
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    });
-    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
-    await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Change memory_ask_recency_weight" })),
-    );
-  });
-
   it("moves focus to the list when a reset takes the row off it", async () => {
     render(<DeploymentSettings />);
     const reset = await screen.findByRole("button", { name: "Reset memory_ask_recency_weight" });
@@ -150,31 +136,6 @@ describe("DeploymentSettings", () => {
     await waitFor(() => expect(api.adminSettingReset).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByRole("button", { name: "Change memory_ask_recency_weight" })).toBeNull());
     await waitFor(() => expect(document.activeElement?.id).toBe("settings-list"));
-  });
-
-  // Fails when focus is placed before the list is read again: the row's Change button
-  // takes it, leaves with the row when the list lands, and nothing holds focus.
-  it("places focus after a reset only once the list is read again", async () => {
-    render(<DeploymentSettings />);
-    const reset = await screen.findByRole("button", { name: "Reset memory_ask_recency_weight" });
-    let land: (rows: SettingRow[]) => void = () => {};
-    api.adminSettingsList.mockReturnValue(
-      new Promise<SettingRow[]>((resolve) => {
-        land = resolve;
-      }),
-    );
-    reset.focus();
-    await act(async () => {
-      fireEvent.click(reset);
-    });
-    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
-    // The reset is stored and the list is still being read: focus has not moved.
-    expect(document.activeElement).toBe(reset);
-    await act(async () => {
-      land([row({ value: 0.2, source: "default" }), ROWS[1]]);
-    });
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Change memory_ask_recency_weight" })).toBeNull());
-    expect(document.activeElement?.id).toBe("settings-list");
   });
 
   /** Holds every list read from here on until the returned function gives its rows. */
@@ -190,6 +151,77 @@ describe("DeploymentSettings", () => {
         land(rows);
       });
   }
+
+  // Fails when focus is placed before the list is read again: the row's Change button
+  // takes it, leaves with the row when the list lands, and nothing holds focus.
+  it("places focus after a reset only once the list is read again", async () => {
+    render(<DeploymentSettings />);
+    const reset = await screen.findByRole("button", { name: "Reset memory_ask_recency_weight" });
+    const land = heldList();
+    reset.focus();
+    await act(async () => {
+      fireEvent.click(reset);
+    });
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
+    // The reset is stored and the list is still being read: focus has not moved.
+    expect(document.activeElement).toBe(reset);
+    await land([row({ value: 0.2, source: "default" }), ROWS[1]]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Change memory_ask_recency_weight" })).toBeNull());
+    expect(document.activeElement?.id).toBe("settings-list");
+  });
+
+  // Fails when a reset answered while nothing holds focus hands it to the row's Change
+  // button before the list is read again: under "Changed only" that button may leave with
+  // its row.
+  it("a reset hands focus that nothing holds to the list until the list is read again", async () => {
+    render(<DeploymentSettings />);
+    const reset = await screen.findByRole("button", { name: "Reset memory_ask_recency_weight" });
+    const land = heldList();
+    await act(async () => {
+      fireEvent.click(reset);
+    });
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("button", { name: "Change memory_ask_recency_weight" })).toBeTruthy();
+    expect(document.activeElement?.id).toBe("settings-list");
+    await land([row({ value: 0.2, source: "default" }), ROWS[1]]);
+    expect(screen.queryByRole("button", { name: "Change memory_ask_recency_weight" })).toBeNull();
+    expect(document.activeElement?.id).toBe("settings-list");
+  });
+
+  // Fails when a reset waits for a list other than the one shown when its write answers:
+  // a read that lands between the press and the answer then counts as the read after the
+  // reset, and the read that takes Reset away leaves focus on nothing.
+  it("a reset waits for the list read after its answer, not for one that lands before it", async () => {
+    render(<DeploymentSettings />);
+    const reset = await screen.findByRole("button", { name: "Reset memory_ask_recency_weight" });
+    const landRefresh = heldList();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+    });
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
+    let answer: (after: unknown) => void = () => {};
+    api.adminSettingReset.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const land = heldList();
+    reset.focus();
+    await act(async () => {
+      fireEvent.click(reset);
+    });
+    await waitFor(() => expect(api.adminSettingReset).toHaveBeenCalled());
+    // The Refresh lands while the reset is on its way.
+    await landRefresh([...ROWS]);
+    await act(async () => {
+      answer({ setting: row({ value: 0.2, source: "default" }), warnings: [] });
+    });
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(3));
+    expect(document.activeElement).toBe(reset);
+    await land([row({ value: 0.2, source: "default" }), ROWS[1]]);
+    expect(screen.queryByRole("button", { name: "Reset memory_ask_recency_weight" })).toBeNull();
+    expect(document.activeElement?.id).toBe("settings-list");
+  });
 
   // Fails when a save pressed while the field holds focus leaves focus on the page while
   // the list is read again: the field is gone, and the row's Change button, which stays,
@@ -226,6 +258,24 @@ describe("DeploymentSettings", () => {
     await land([row({ value: 0.4 }), ROWS[1]]);
     expect(screen.getByText("0.4")).toBeTruthy();
     expect(document.activeElement).toBe(filter);
+  });
+
+  // Fails when the list read after a save takes focus from the table, where a click on a
+  // cell during the read put it.
+  it("leaves focus on the table when the user clicked in it while the list is read again", async () => {
+    render(<DeploymentSettings />);
+    fireEvent.click(await screen.findByRole("button", { name: "Change memory_ask_recency_weight" }));
+    fireEvent.change(screen.getByLabelText("New value for memory_ask_recency_weight"), { target: { value: "0.4" } });
+    const land = heldList();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
+    const table = screen.getByRole("table", { name: "Settings" });
+    table.focus();
+    await land([row({ value: 0.4 }), ROWS[1]]);
+    expect(screen.getByText("0.4")).toBeTruthy();
+    expect(document.activeElement).toBe(table);
   });
 
   it("moves focus to the field it opens and back to Change when it closes", async () => {
