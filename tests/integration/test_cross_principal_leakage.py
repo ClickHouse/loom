@@ -4947,9 +4947,8 @@ def _sign_in_enforced(base: str) -> bool:
 
 async def _registered_sources(*found: Any) -> None:
     """Write each of `found` as a registry row, the way a registration leaves it: a
-    connected one under a connection id of its own, minted as an account's is. The
-    connected-account cleanup of `loom reconcile`, which another test of the run may
-    call, stops on any other."""
+    connected one without a connection id gets one minted as an account's is, the only
+    kind the connected-account cleanup of `loom reconcile` accepts."""
     from server.core.ch import get_client, set_query_tag
     from server.knowledge.app import connected_accounts as accounts
     from server.knowledge.store import sources
@@ -4959,7 +4958,7 @@ async def _registered_sources(*found: Any) -> None:
     try:
         await ch.connect()
         for src in found:
-            if src.credential_mode == "connected":
+            if src.credential_mode == "connected" and not src.connection_id:
                 src = dataclasses.replace(src, connection_id=accounts._next_connection())
             await sources.insert_source(src)
     finally:
