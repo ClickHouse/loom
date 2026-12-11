@@ -688,34 +688,34 @@ async def _failing_edge_world(
     monkeypatch.setattr(seed, "raised_dependents_cap", lambda: 10)
 
 
-async def test_the_edge_pass_holds_its_cursor_at_a_failed_path_the_full_queue_refuses(
+async def test_the_seed_takes_the_full_build_when_the_dependents_queue_is_full(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A failed path goes where the drain and the reconcile replay it from. With the queue
-    full it is neither dropped nor passed: the cursor stays before it, the phase returns
-    what it owes, and the path is processed on the call that finds room in the queue."""
+    full it has no place to go, and a cursor held at it would never move: the drain comes
+    after this phase. The branch takes the full build, which loses no path; nothing stays
+    held, the copied rows are discarded, and the queue is as it was."""
+    repos = importlib.import_module("server.code.domain.index.repos")
     from server.code.app.index import dependents
 
     head = "c" * 40
     rows = {f"src/{c}.py": (200, head) for c in "abc"}
     repo = _EdgeRepo(rows, mark=150, head=head)
+    detail = json.dumps({"base": "code-main", "head": head})
+    repo.state["code-feat"][seed.CURSOR_KEY] = {"value": seed.EDGES, "detail": detail}
     queued = ["x/1.py", "x/2.py"]
     _full_queue(repo, queued)
     seen: list[str] = []
     await _failing_edge_world(monkeypatch, seen, {"src/b.py"})
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
 
-    left = await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, None)
-    assert left == 2
-    assert json.loads(repo.written[-1][3])["through"] == "src/a.py"
+    assert await seed.build_step(_cfg(), repo, head, result=None) is None
+    last = repo.state["code-feat"][seed.CURSOR_KEY]
+    assert last["value"] == ""
+    assert json.loads(last["detail"]) == {"full": "the dependents queue is full"}
+    assert repo.discarded == ["code-feat"]
     held = json.loads(repo.state["code-feat"][dependents.PENDING_KEY]["detail"])
     assert held["paths"] == queued and not held["dropped_total"]
-
-    seen.clear()
-    _full_queue(repo, [])
-    await _failing_edge_world(monkeypatch, seen, set())
-    detail = json.loads(repo.written[-1][3])
-    assert await seed._edges_phase(repo, _cfg(), head, detail, None) == 0
-    assert seen == ["src/b.py", "src/c.py"]
 
 
 async def test_the_edge_pass_queues_a_failed_path_the_queue_has_room_for(
