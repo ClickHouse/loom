@@ -283,16 +283,19 @@ async def read_recent(
     """Every process of every deployment sharing this ClickHouse whose last beat plus
     `window_s` reaches past `since` (a ClickHouse `DateTime64(3)` as text), or past now
     without one: stopped rows included, which `read_live` drops. `stopped` is its
-    newest row's flag and `live` whether that row is inside the live window and not
-    stopped, both judged in ClickHouse."""
+    newest row's flag, `started` its start time, `live` whether that row is inside the
+    live window and not stopped, and `booted` whether the process started more than
+    `boot_allowance_s()` ago, all judged in ClickHouse."""
     rows = await ch.query_all(
         f"""
         SELECT instance_id,
                argMax(keys_fp, heartbeat_at) AS keys_fp,
                argMax(stopped, heartbeat_at) AS stopped,
                toString(max(heartbeat_at)) AS last_beat,
+               toString(min(started_at)) AS started,
                max(heartbeat_at) > now64(3) - toIntervalMillisecond({{live:UInt32}})
-                   AND stopped = 0 AS live
+                   AND stopped = 0 AS live,
+               min(started_at) < now64(3) - toIntervalMillisecond({{boot:UInt32}}) AS booted
         FROM {TABLE}
         GROUP BY instance_id
         HAVING max(heartbeat_at) + toIntervalMillisecond({{wide:UInt32}})
@@ -300,6 +303,7 @@ async def read_recent(
         """,
         params={
             "live": int(live_window_s() * 1000),
+            "boot": int(boot_allowance_s() * 1000),
             "wide": int(window_s * 1000),
             "since": since or "",
         },
@@ -373,9 +377,7 @@ async def _prune(ch: Any) -> None:
         )
     except Exception as e:  # noqa: BLE001 — a later sweep retries
         log.warning("instance row sweep failed: %s", e)
-    # The cell table's sweep runs under the ClickHouse authority too: an older build
-    # there still writes cell beats during a rolling upgrade (tests/unit/test_instances.py
-    # pins it in its drift and leader test).
+    # Under the ClickHouse authority too: an older build still writes cell beats during a roll.
     try:
         await ch.execute(
             "ALTER TABLE loom.cell_heartbeats DELETE "

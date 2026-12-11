@@ -48,6 +48,7 @@ def _beat(
     mode: str = "recording",
     value: dict[str, Any] | None = None,
     keys_fp: str = "k",
+    booted: bool = False,
 ) -> beats.Beat:
     return beats.Beat(
         instance_id=i,
@@ -55,6 +56,8 @@ def _beat(
         stopped=stopped,
         keys_fp=keys_fp,
         last_beat="2026-01-01 00:00:00.000",
+        started_at="2025-12-31 23:00:00.000",
+        booted=booted,
         cell=cell_name,
         mode=mode if cell_name is not None else "",
         value=(value if value is not None else _value()) if cell_name is not None else None,
@@ -112,6 +115,29 @@ def test_a_stopped_unset_process_refuses_or_is_waited_on_as_asked() -> None:
 def test_a_live_instance_with_no_cell_row_is_booting() -> None:
     verdict = _judge([_beat("a", cell_name=None)])
     assert (verdict.refusals, list(verdict.booting)) == ([], ["a"])
+
+
+@pytest.mark.asyncio
+async def test_settle_refuses_a_process_past_its_boot_with_no_cell_row_at_once(
+    clock: _Clock,
+) -> None:
+    """A process under the ClickHouse authority never writes a cell row: once it started
+    longer ago than a boot takes, attach refuses it instead of waiting out `--wait`."""
+    reads = [[_beat("a", cell_name=None)], [_beat("a", cell_name=None, booted=True)]]
+
+    async def read() -> list[beats.Beat]:
+        return reads.pop(0)
+
+    wait = apg.Wait(100, clock)
+    with pytest.raises(Refused) as e:
+        await beats.settle(read, _judge, wait)
+    assert [str(r) for r in e.value.refusals] == [
+        "process a: reports no cell row though it started at 2025-12-31 23:00:00.000: it runs "
+        "under the ClickHouse authority, which writes none (a cell needs "
+        "LOOM_STORAGE_AUTHORITY=postgres on every process), or check its log for 'cell "
+        "heartbeat failed'"
+    ]
+    assert wait.spent == 1.0
 
 
 def test_a_cell_row_without_the_current_keys_refuses_even_while_booting() -> None:

@@ -76,8 +76,8 @@ class _CellRows:
 @dataclass
 class _Beat:
     """One live process: the `LOOM_CELL` it runs with, its fingerprint's stored form (None
-    with no heartbeat row, as a build before cells writes none, or an unreadable one) and
-    the root-secret fingerprint its instance row reports."""
+    with no readable heartbeat row) and the root-secret fingerprint its instance row
+    reports."""
 
     instance_id: str
     cell: str

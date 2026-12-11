@@ -950,12 +950,12 @@ there is no generation key.
   (`BEGIN`, `RESET ALL` and `COMMIT`), and every process reports a fresh value with no
   prober. A session the pooler stripped, or a process with `LOOM_CELL` unset under the
   Postgres authority, reads `false`; `null` means only that no read has landed (a boot with
-  skipped Postgres migrations whose first read failed, or the ClickHouse authority, where
-  nothing is read). The `cell_marker` readiness check of a process with `LOOM_CELL` set
-  reads the same value: it fails in `enforced` and `partial`, where the triggers refuse an
-  unmarked session's writes for an org the cell does not hold and the tenancy row of each
-  newly placed org, and passes with a warning in `recording`, so a first cell behind such a
-  pooler does not stall its rollout before attach, which refuses the process
+  skipped Postgres migrations whose first read failed). The `cell_marker` readiness check
+  of a process with `LOOM_CELL` set reads the same value: it fails in `enforced` and
+  `partial`, where the triggers refuse an unmarked session's writes for an org the cell
+  does not hold and the tenancy row of each newly placed org, and passes with a warning in
+  `recording`, so a first cell behind such a pooler does not stall its rollout before
+  attach, which refuses the process
   ([troubleshooting](../operations/troubleshooting.md#the-cell_marker-readiness-check-names-the-tenancy-marker)).
 - `router` and `router_why`: with `LOOM_CELL` set, `router` is `null` and `router_why` names
   why until the `first` row is read, and then both are present on a first cell only (a later
@@ -1963,8 +1963,9 @@ It refuses, before any write, naming each:
   rerun passes once the process rereads them), several `keys_fp` values, or none live; a
   booting process (no cell row yet, no mode or `open` from a read before prepare, `marked`
   null, or `router` null where `serves` is true in `recording` or `enforced`) is waited on
-  within `--wait`, and a live process with no cell row is refused at the deadline as
-  booting or as one under the ClickHouse authority, which writes none; in `recording` a
+  within `--wait`; a live process with no cell row that started more than
+  `instances.boot_allowance_s()` ago refuses at once (it runs under the ClickHouse
+  authority, which writes none, or its cell heartbeat fails); in `recording` a
   stopped process with `LOOM_CELL` unset or another cell, or with no cell row, refuses
   too;
 - the ClickHouse writer check and the scan's table list (`server/cli/cell_writers.py`,
