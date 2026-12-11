@@ -253,10 +253,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     serving; N splits a stored fold the next time a write names that mention.
     N keeps a final "s" that is not a plural ending (`tomas`, `kubernetes`), which N-1
     cuts (`toma`, `kubernete`), so the two builds write separate nodes for such a name
-    until N-1 stops serving. N's lookups by name match both spellings. Given the name as
-    written (`Tomas`), N-1's `facts.list`, `facts.related`, `facts.traverse` and
-    `memory.timeline` match both as well, because they also try the name in lower case;
-    its `facts.path` and its `memory.search` entity filter find only the cut one.
+    until N-1 stops serving. N's lookups by name match both spellings. Given the bare name
+    (`Tomas`), N-1's `facts.list`, `facts.related` and `memory.timeline` match both as
+    well, because they also try the name in lower case. Its `facts.traverse` walks from
+    the cut spelling when that one has edges, else from the name in lower case; its
+    `facts.path` and its `memory.search` entity filter find only the cut one.
 14. **An erasure N-1 runs misses the tables N adds.** N-1's saga and its census do not
     know `entity_triple_rows` and `entity_edge_rows`, so an erasure it runs during the
     rollout leaves their rows in its scope and still records the saga `completed`. Once
