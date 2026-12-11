@@ -370,10 +370,18 @@ EMPTY_TEXT = "empty text: nothing to embed"
 
 
 class CredentialsRefused(Exception):
-    """The provider refused the credentials of an embed call (`refused_credentials`),
-    for the deployment's key or, behind a metering gateway, for one org: its stubs wait
-    with no attempt spent. Carries the status and error code, never the provider's
-    message, which can quote part of the key."""
+    """The provider answered an embed call 401, outside the bearer mode
+    (`key_refused`): the key is not accepted, for the deployment or, behind a metering
+    gateway, for one org, and its stubs wait with no attempt spent. Carries the status
+    and error code, never the provider's message, which can quote part of the key."""
+
+
+def key_refused(exc: BaseException) -> str:
+    """`refused_credentials` for a 401 only, the one answer that names the key itself."""
+    from server.clients._http_errors import refused_credentials
+
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return refused_credentials(exc) if status == 401 else ""
 
 
 async def _vectors_for(
@@ -383,10 +391,11 @@ async def _vectors_for(
     so one poison text cannot fail its neighbours; `(vectors, failures)` by
     index. An empty text is never sent: one would fail the whole batch. A
     refused call or an unread switch (`customer.HOLDS`) is not a text's failure
-    and propagates, nor is a provider's refusal of the credentials
-    (`CredentialsRefused`): charging every row an attempt for it would mark them all
-    failed before an operator fixes the key. In the per-text fallback, a refusal after
-    a text of the batch got a vector is that text's failure."""
+    and propagates, nor is a key the provider does not accept (`CredentialsRefused`):
+    charging every row an attempt for it would mark them all failed before an operator
+    fixes the key. A 403 stays each text's failure: a proxy in front of the provider can
+    answer one text's content that way, and parking the org on it would stall it for
+    good; it is stored as its status and code, never the provider's message."""
     from server.clients._http_errors import refused_credentials
 
     failures: dict[int, str] = {i: EMPTY_TEXT for i, t in enumerate(texts) if not t.strip()}
@@ -402,7 +411,7 @@ async def _vectors_for(
         except customer.HOLDS:
             raise
         except Exception as e:  # noqa: BLE001 — a text's failure: fall back per-text
-            if refused := refused_credentials(e):
+            if refused := key_refused(e):
                 raise CredentialsRefused(refused) from None
             logger.warning("code_embed_recovery: batch failed (%s), per-text", e)
     from server.code.app.index.embed_text import embed_shrinking
@@ -414,10 +423,9 @@ async def _vectors_for(
         except customer.HOLDS:
             raise
         except Exception as e:  # noqa: BLE001 — one failing chunk must not fail its group
-            # After a vector this batch the credentials work: the refusal is the text's.
-            if (refused := refused_credentials(e)) and not vectors:
+            if refused := key_refused(e):
                 raise CredentialsRefused(refused) from None
-            failures[i] = refused or str(e)[:300]  # a refusal: no key text
+            failures[i] = refused_credentials(e) or str(e)[:300]  # a 403: no key text
     return vectors, failures
 
 

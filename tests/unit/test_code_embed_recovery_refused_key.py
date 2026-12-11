@@ -57,10 +57,9 @@ async def _pass_in_loop(embedder: Any) -> tuple[_Repo, w.CodeEmbedRecoveryResult
     return repo, result
 
 
-@pytest.mark.parametrize("code", [401, 403])
-def test_a_refused_org_keeps_its_stubs_and_the_others_embed(monkeypatch, code) -> None:
+def test_a_refused_org_keeps_its_stubs_and_the_others_embed(monkeypatch) -> None:
     monkeypatch.setattr(settings, "code_embed_recovery_batch", 2)  # two groups for acme
-    emb = _RefusesOrg("acme", code)
+    emb = _RefusesOrg("acme", 401)
     repo, result = _pass(emb)
     assert {r["org"] for r in repo.written} == {"other"}  # no acme row, no attempt spent
     assert all(r.get("embedding") == [0.5, 0.5] for r in repo.written)
@@ -88,12 +87,12 @@ def test_the_refused_group_is_a_failed_leg_of_the_pass(monkeypatch) -> None:
 
     async def run() -> pass_context.PassContext:
         with pass_context.ensure_pass("code_embed_recovery") as ctx:
-            await _pass_in_loop(_RefusesOrg("acme", 403))
+            await _pass_in_loop(_RefusesOrg("acme", 401))
             return ctx
 
     ctx = asyncio.run(run())
     assert ctx.count == 1  # one leg for the org, not one per group
-    assert ctx.first() == ("embed:acme", "CredentialsRefused", "HTTP 403 invalid_api_key")
+    assert ctx.first() == ("embed:acme", "CredentialsRefused", "HTTP 401 invalid_api_key")
 
 
 def test_the_embed_phase_stops_on_a_refused_key(monkeypatch, capsys) -> None:
@@ -151,10 +150,18 @@ def test_a_refused_orgs_repositories_wait_and_its_release_scans_from_zero(
     refuse = {"acme"}
     clock = ManualClock(t=10_000.0)
 
-    async def recover(table: str, repos: list[tuple[str, str]], *a: Any, **k: Any) -> int:
+    async def recover(
+        table: str,
+        repos: list[tuple[str, str]],
+        repo: Any,
+        embedder: Any,
+        max_attempts: int,
+        result: w.CodeEmbedRecoveryResult,
+        **k: Any,
+    ) -> int:
         if table == "code_chunks":
             passes.append((repos, k["from_zero"]))
-        a[3].key_refused.update({o: "HTTP 403" for o, _ns in repos if o in refuse})
+        result.key_refused.update({o: "HTTP 401" for o, _ns in repos if o in refuse})
         return 0
 
     class _Counts:
@@ -205,7 +212,7 @@ def test_a_refused_org_still_lands_its_copied_vectors(monkeypatch) -> None:
         _reuse_stub("code-rel", "hy", "a.py def y"),  # not sent
     ]
     repo, result = _Repo(), w.CodeEmbedRecoveryResult()
-    emb = _RefusesOrg("acme", 403)
+    emb = _RefusesOrg("acme", 401)
     asyncio.run(
         w._embed_rows(
             repo,
@@ -222,24 +229,20 @@ def test_a_refused_org_still_lands_its_copied_vectors(monkeypatch) -> None:
     assert emb.calls == {"acme": 1} and result.credentials_refused == 2
 
 
-def test_a_refusal_after_a_vector_in_the_batch_is_the_texts_failure() -> None:
-    """A proxy can answer 403 to one text's content: the credentials worked for the
-    text before it, so that text is charged, not the org parked."""
-
-    class _BlocksOne:
-        async def embed_many(self, texts: list[str]) -> list[list[float]]:
-            if len(texts) > 1:
-                raise _status(500)  # the batch: per text after it
-            if "blocked" in texts[0]:
-                raise _status(403)
-            return [[0.5, 0.5]]
-
-    vectors, failures = asyncio.run(w._vectors_for(_BlocksOne(), ["def f()", "blocked", "def g()"]))
-    assert sorted(vectors) == [0, 2] and failures == {1: "HTTP 403 invalid_api_key"}
+def test_a_403_stays_each_texts_failure_with_no_key_text() -> None:
+    """A proxy can answer 403 to one text's content: parking the org on it would stall
+    it for good, so the text is charged, as any provider error is."""
+    emb = _RefusesOrg("", 403)
+    vectors, failures = asyncio.run(w._vectors_for(emb, ["def f(): pass", "class A: ..."]))
+    assert vectors == {} and failures == {
+        0: "HTTP 403 invalid_api_key",
+        1: "HTTP 403 invalid_api_key",
+    }
+    assert emb.calls[""] == 3
 
 
 def test_an_org_refused_on_chunks_sends_nothing_for_its_summaries() -> None:
-    emb, result = _RefusesOrg("acme", 403), w.CodeEmbedRecoveryResult()
+    emb, result = _RefusesOrg("acme", 401), w.CodeEmbedRecoveryResult()
     for table in ("code_chunks", "code_summaries"):
         asyncio.run(
             w._embed_rows(
@@ -254,3 +257,18 @@ def test_an_org_refused_on_chunks_sends_nothing_for_its_summaries() -> None:
             )
         )
     assert emb.calls == {"acme": 1} and result.credentials_refused == 2
+
+
+def test_orgs_refused_at_different_times_are_released_together(monkeypatch) -> None:
+    """One scan from version 0 per interval, however many orgs were refused."""
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=5000.0)
+    monkeypatch.setattr(w, "time", clock)
+    monkeypatch.setattr(settings, "code_embed_recovery_full_scan_seconds", 1800)
+    monkeypatch.setattr(w, "_key_refused_since", {"acme": 5000.0, "beta": 6000.0})
+    clock.advance(1799)
+    assert w._release_key_refused() == ({"acme", "beta"}, False)
+    clock.advance(1)
+    assert w._release_key_refused() == (set(), True)
+    assert w._key_refused_since == {}
