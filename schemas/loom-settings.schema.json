@@ -3313,7 +3313,7 @@
           "default": 600.0,
           "minimum": 0,
           "type": "number",
-          "description": "Seconds a background job leaves the work of an identity the gateway refused (an answer listed under \"refused\") before it calls for it again; 0 calls again at once."
+          "description": "Seconds a background job leaves the work of an identity the gateway refused (an answer listed under \"refused\") before it calls for it again; 0 calls again at once. The memory embedding worker leaves a writer's memories as long when the embedding provider refuses the key (401), with no embedding attempt spent."
         },
         "inference_system_customer": {
           "default": "loom",

@@ -33,6 +33,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.clients._http_errors import CredentialsRefused, refused_credentials, refused_key
 from server.code.app.index import erasing
 from server.core import org_registry
 from server.core.ch import sequential_reads
@@ -369,21 +370,6 @@ async def _recover_table(
 EMPTY_TEXT = "empty text: nothing to embed"
 
 
-class CredentialsRefused(Exception):
-    """The provider answered an embed call 401, outside the bearer mode
-    (`key_refused`): the key is not accepted, for the deployment or, behind a metering
-    gateway, for one org, and its stubs wait with no attempt spent. Carries the status
-    and error code, never the provider's message, which can quote part of the key."""
-
-
-def key_refused(exc: BaseException) -> str:
-    """`refused_credentials` for a 401 only, the one answer that names the key itself."""
-    from server.clients._http_errors import refused_credentials
-
-    status = getattr(getattr(exc, "response", None), "status_code", None)
-    return refused_credentials(exc) if status == 401 else ""
-
-
 async def _vectors_for(
     embedder: Any, texts: list[str]
 ) -> tuple[dict[int, list[float]], dict[int, str]]:
@@ -396,8 +382,6 @@ async def _vectors_for(
     fixes the key. A 403 stays each text's failure: a proxy in front of the provider can
     answer one text's content that way, and parking the org on it would stall it for
     good; it is stored as its status and code, never the provider's message."""
-    from server.clients._http_errors import refused_credentials
-
     failures: dict[int, str] = {i: EMPTY_TEXT for i, t in enumerate(texts) if not t.strip()}
     todo = [i for i in range(len(texts)) if i not in failures]
     if not todo:
@@ -411,7 +395,7 @@ async def _vectors_for(
         except customer.HOLDS:
             raise
         except Exception as e:  # noqa: BLE001 — a text's failure: fall back per-text
-            if refused := key_refused(e):
+            if refused := refused_key(e):
                 raise CredentialsRefused(refused) from None
             logger.warning("code_embed_recovery: batch failed (%s), per-text", e)
     from server.code.app.index.embed_text import embed_shrinking
@@ -423,7 +407,7 @@ async def _vectors_for(
         except customer.HOLDS:
             raise
         except Exception as e:  # noqa: BLE001 — one failing chunk must not fail its group
-            if refused := key_refused(e):
+            if refused := refused_key(e):
                 raise CredentialsRefused(refused) from None
             failures[i] = refused_credentials(e) or str(e)[:300]  # a 403: no key text
     return vectors, failures
