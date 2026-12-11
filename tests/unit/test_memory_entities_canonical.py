@@ -166,6 +166,11 @@ def test_a_name_that_ends_in_one_that_keeps_its_s_keeps_it(raw: str) -> None:
         ("Workers", "worker"),
         ("Houston Rockets", "houston rocket"),
         ("Cloudflare Workers", "cloudflare worker"),
+        # WordNet lists these as a surname, a book and a product; they are plurals first.
+        ("user sessions", "user session"),
+        ("form fields", "form field"),
+        ("phone numbers", "phone number"),
+        ("browser windows", "browser window"),
     ],
 )
 def test_a_name_that_is_also_a_common_plural_still_folds(raw: str, canonical: str) -> None:
@@ -239,6 +244,9 @@ def test_the_noun_lexicon_is_sorted_and_spelled_as_names_are() -> None:
         # A word without a vowel is no plural; a name that keeps its "s" keeps it.
         ("HTTP", ["http"]),
         ("HTTPS", ["https"]),
+        # A kept plural the spelling rule does not read as one ("-is") has no pair.
+        ("API", ["api"]),
+        ("APIs", ["apis"]),
         ("status", ["status"]),
         ("news", ["news"]),
         # A facet row can hold the name lowered; a facet name has no other number.

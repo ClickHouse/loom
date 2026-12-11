@@ -257,7 +257,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     (`Tomas`), N-1's `facts.list`, `facts.related` and `memory.timeline` match both as
     well, because they also try the name in lower case. Its `facts.traverse` walks from
     the cut spelling when that one has edges, else from the name in lower case; its
-    `facts.path` and its `memory.search` entity filter find only the cut one.
+    `facts.path` and its `memory.search` entity filter find only the cut one. A
+    single-valued fact N writes for `tomas` leaves open the value a row holds for `toma`,
+    which N-1 would have closed: both stay current until the older row is written again.
 14. **An erasure N-1 runs misses the tables N adds.** N-1's saga and its census do not
     know `entity_triple_rows` and `entity_edge_rows`, so an erasure it runs during the
     rollout leaves their rows in its scope and still records the saga `completed`. Once

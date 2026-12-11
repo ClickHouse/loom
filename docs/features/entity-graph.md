@@ -147,7 +147,8 @@ given in lower case (a `commit:` or `error:` facet row can hold it), and the can
 last one finds a plural that the noun lexicon keeps from its singular and back (`repos` and `repo`, `webhooks` and
 `webhook`), and a node an older version stored without its final "s" (`toma` for `Tomas`). A plural is offered only
 where a writer keeps it, so
-`kit` matches no `kits`, and a word without a vowel is no plural, so `HTTP` does not match `https`. An identifier (a
+`kit` matches no `kits`, and a word without a vowel is no plural, so `HTTP` does not match `https`; nor does `API`
+match `apis`, a plural the spelling rule does not read as one. An identifier (a
 URL, a commit, an error name, a version, a file path) has no other number: it names one thing exactly. Rows keep the
 spelling they were stored in: `facts.list` shows `toma` until the triple is written again. `facts.traverse` walks
 from every spelling with edges at once and reports the first of them as `seed`; `facts.path` starts each end from all
@@ -272,6 +273,10 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
   says `toma` or `kubernete`; lookups by `Tomas` or `Kubernetes` find it, and a new write of the name stores `tomas`
   beside it. A lookup by a name also reaches a lookalike that differs by a final "s" (`Lucas` reaches `luca`), as it
   did when both were stored `luca`.
+- **A new value closes an older one only under the same spelling of the subject.** A single-valued fact about `Tomas`
+  leaves open the value a row holds for `toma`, and one about `repos` the value held for `repo`: a spelling that a
+  lookup also tries is no proof of one entity. `facts.list` by the name returns both values until the older row is
+  written again or expired.
 
 ## Related
 
