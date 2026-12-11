@@ -549,26 +549,25 @@ async def _index_quality(
 
 
 def _switched_off_notes() -> dict[str, str]:
-    """A note per compiler tier none of whose workers runs under chDB, where this process
-    is the only one on the data directory; none on a server, where a workers pod may run
-    a tier this process does not."""
+    """A note per compiler tier none of whose workers runs anywhere (`switched_off_tiers`).
+    None while code_scip_apply runs: it moves every tier's watermark from uploaded SCIP,
+    so a tier with no local job is still fed."""
+    from server.code.app.index.tier_health import RECORDED_BY, switched_off_tiers
     from server.code.domain.index.compiler_tiers import TIERS
-    from server.observability.problems import COMPILER_TIER_SWITCHES
-    from server.settings import settings
     from server.workers.registry import enabled_worker_names
 
-    if settings.storage != "chdb":
+    off = switched_off_tiers()
+    if not off or "code_scip_apply" in enabled_worker_names():
         return {}
-    running = set(enabled_worker_names())
     notes = {}
     for spec in TIERS:
-        # code_scip_apply, in two tiers' workers, has no switch of its own here
-        switched = [w for w in spec.workers if f"{w}_enabled" in COMPILER_TIER_SWITCHES]
-        if not running.intersection(switched):
-            names = ", ".join(f"LOOM_{w.upper()}_ENABLED" for w in switched)
+        tiers = [tier for tier, worker in RECORDED_BY.items() if worker in spec.workers]
+        if off.issuperset(tiers):
+            names = " and ".join(f"LOOM_{RECORDED_BY[tier].upper()}_ENABLED" for tier in tiers)
+            them = "them" if len(tiers) > 1 else "it"
             notes[spec.producer] = (
                 f"{spec.tool} is switched off here ({names}); "
-                f"set it to true where {spec.tool} is installed."
+                f"set {them} to true where {spec.tool} is installed."
             )
     return notes
 

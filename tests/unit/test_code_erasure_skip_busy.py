@@ -87,6 +87,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(leases, "has_live_holder", has_live_holder)
     monkeypatch.setattr(status_store, "latest_rows", latest_rows)
     monkeypatch.setattr(registry, "enabled_workers", enabled_workers)
+    monkeypatch.setattr(registry, "enabled_worker_names", lambda: list(world.enabled))
     monkeypatch.setattr(memory_steps, "purge_code_index_by_namespace", purge)
     return world
 

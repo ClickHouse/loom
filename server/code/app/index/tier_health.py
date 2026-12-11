@@ -15,7 +15,8 @@ orgs run each tier (`refresh_failing`, on the code_repos refresh timer), which t
 `code_tier_failing` health problem (`problem_rows`) and the fleet tier gauges
 (`fleet_counts`) read without a ClickHouse read. The gauges count the entries of the
 tiers whose worker is enabled (`enabled_tiers`); a failing record is a problem whoever
-wrote it, since a tier run from cron or by `code.refresh` records the same way.
+wrote it, since a tier run from cron or by `code.refresh` records the same way, except
+the record of a tier switched off on Lite (`switched_off_tiers`).
 """
 
 from __future__ import annotations
@@ -189,13 +190,11 @@ def enabled_tiers() -> frozenset[str]:
 
 
 def switched_off_tiers() -> frozenset[str]:
-    """Under chDB, the compiler tiers whose worker this process does not run. A Lite data
-    directory is opened by one process (Settings._check_chdb), so that worker runs
-    nowhere and the record it left is not a live failure. Empty on a server, where a
-    workers pod may run what this process does not."""
-    from server.settings import settings
+    """The compiler tiers whose worker runs nowhere (`registry.runs_nowhere_else`): the
+    record such a worker left is not a live failure. Empty on a server."""
+    from server.workers.registry import runs_nowhere_else
 
-    if settings.storage != "chdb":
+    if not runs_nowhere_else():
         return frozenset()
     return frozenset({*tier_health.COMPILER_TIERS, "clang_full"} - enabled_tiers())
 

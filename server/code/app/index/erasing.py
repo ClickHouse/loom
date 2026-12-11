@@ -45,7 +45,6 @@ async def _pass_begun_before(recorded: datetime) -> str:
     same way. `recorded` is the second the erasure was recorded in, so a pass due anywhere in
     that second counts as begun before it. A status store that cannot be read refuses,
     retryably, since nothing is then known."""
-    from server.settings import settings
     from server.workers import registry, status_store
 
     try:
@@ -58,11 +57,10 @@ async def _pass_begun_before(recorded: datetime) -> str:
         ) from e
     rows = [r for r in all_rows if r.get("trigger") != "manual"]
     newest = {r["worker"]: r for r in sorted(rows, key=lambda r: r.get("pass_finished") or "")}
-    # Loom Lite is one process and the only one that opens its data directory
-    # (Settings._check_chdb), so a code worker it does not run has no pass in flight:
-    # the last row it wrote before its switch was turned off only gets older.
-    if settings.storage == "chdb":
-        running = {spec.name for spec in registry.enabled_workers()}
+    # A code worker that runs nowhere has no pass in flight: the last row it wrote
+    # before its switch was turned off only gets older.
+    if registry.runs_nowhere_else():
+        running = set(registry.enabled_worker_names())
         newest = {name: row for name, row in newest.items() if name in running}
     now, by = _now(), recorded + timedelta(seconds=1)  # recorded before `by`
     for name, row in sorted(newest.items()):

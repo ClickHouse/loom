@@ -174,11 +174,11 @@ The five compiler-tier switches are `LOOM_CODE_SCIP_DELTA_ENABLED`,
 `LOOM_CODE_SCIP_PY_DELTA_ENABLED` and `LOOM_CODE_SCIP_GO_DELTA_ENABLED`. A producer
 found on a host short of memory would re-run its whole job every pass (scip-python holds
 about 15 GB). An install upgraded from a release that ran a tier stops running it, and
-its compiler rows go stale as files change: set `LOOM_CODE_SCIP_PY_DELTA_ENABLED`,
-`LOOM_CODE_SCIP_TS_DELTA_ENABLED`, `LOOM_CODE_SCIP_GO_DELTA_ENABLED`, or
-`LOOM_CODE_SCIP_DELTA_ENABLED` with `LOOM_CODE_SCIP_FULL_ENABLED` (C++) to `true` where
-its indexer is installed and the host has the memory. `code.index_status` names the
-switch of each tier the tree calls for that is off.
+its compiler rows go stale as files change: set the tier's switch (for C++ both
+`LOOM_CODE_SCIP_DELTA_ENABLED` and `LOOM_CODE_SCIP_FULL_ENABLED`) to `true` where its
+indexer is installed and the host has the memory. `code.index_status` names the switch
+of each tier the tree calls for that is off, unless `LOOM_CODE_SCIP_APPLY_ENABLED` feeds
+the tiers from SCIP uploaded through `code.scip_ingest`.
 
 The code plane's other working directories (`LOOM_CODE_SCIP_CHECKOUT_DIR`,
 `LOOM_CODE_SCIP_LOCK_DIR`, `LOOM_CODE_SCIP_GO_MODCACHE`) move under `<data>/var/` too

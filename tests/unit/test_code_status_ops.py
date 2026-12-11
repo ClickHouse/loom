@@ -259,31 +259,44 @@ async def test_index_status_reports_whether_a_detected_tier_is_selected(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("storage", "watermark", "go_warning"),
+    ("storage", "watermark", "apply", "go_warnings"),
     [
         (
             "chdb",
             False,
-            "scip-go is switched off here (LOOM_CODE_SCIP_GO_DELTA_ENABLED); "
-            "set it to true where scip-go is installed.",
+            False,
+            [
+                "scip-go is switched off here (LOOM_CODE_SCIP_GO_DELTA_ENABLED); "
+                "set it to true where scip-go is installed."
+            ],
         ),
         (
             "chdb",
             True,
-            "scip-go is switched off here (LOOM_CODE_SCIP_GO_DELTA_ENABLED); "
-            "set it to true where scip-go is installed.",
+            False,
+            [
+                "scip-go is switched off here (LOOM_CODE_SCIP_GO_DELTA_ENABLED); "
+                "set it to true where scip-go is installed."
+            ],
         ),
+        # Uploads through code.scip_ingest move the tier's watermark: it is current.
+        ("chdb", True, True, []),
         # A web pod with the tier off cannot tell whether a workers pod runs it.
         (
             "clickhouse",
             False,
-            "scip-go is available for this tree but has not run (code_scip_go_delta).",
+            False,
+            ["scip-go is available for this tree but has not run (code_scip_go_delta)."],
         ),
     ],
-    ids=["lite", "lite-upgraded", "server"],
+    ids=["lite", "lite-upgraded", "lite-uploads", "server"],
 )
 async def test_lite_names_the_switch_of_a_go_tier_it_does_not_run(
-    monkeypatch: pytest.MonkeyPatch, storage: str, watermark: bool, go_warning: str
+    monkeypatch: pytest.MonkeyPatch,
+    storage: str,
+    watermark: bool,
+    apply: bool,
+    go_warnings: list[str],
 ) -> None:
     from server.code.api.models_status import CodeIndexStatusInput
 
@@ -301,12 +314,24 @@ async def test_lite_names_the_switch_of_a_go_tier_it_does_not_run(
     monkeypatch.setattr(index_status, "CodeRepo", GoTree)
     monkeypatch.setattr(settings, "storage", storage)
     monkeypatch.setattr(settings, "code_scip_go_delta_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", apply)
     monkeypatch.setattr(settings, "code_repos_json", '[{"namespace": "code-clickhouse"}]')
 
     out = await index_status.handle_code_index_status(CodeIndexStatusInput())
 
     assert out.compiler_candidates == ["go"]
-    assert [w for w in out.quality_warnings if w.startswith("scip-go")] == [go_warning]
+    assert [w for w in out.quality_warnings if w.startswith("scip-go")] == go_warnings
+
+
+def test_lite_names_both_switches_of_the_cpp_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_delta_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_full_enabled", False)
+    assert index_status._switched_off_notes()["clang"] == (
+        "scip-clang is switched off here (LOOM_CODE_SCIP_DELTA_ENABLED and "
+        "LOOM_CODE_SCIP_FULL_ENABLED); set them to true where scip-clang is installed."
+    )
 
 
 def test_an_unselected_tier_of_a_dashboard_repository_names_its_producer() -> None:

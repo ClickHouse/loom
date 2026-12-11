@@ -102,7 +102,7 @@ def test_a_lite_user_turns_one_compiler_tier_back_on(monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("LOOM_CODE_SCIP_PY_DELTA_ENABLED", "true")
     assert on() == ["code_scip_py_delta_enabled"]
     monkeypatch.delenv("LOOM_CODE_SCIP_PY_DELTA_ENABLED")
-    assert on(code_scip_clang_jobs=4, code_scip_delta_enabled=True) == ["code_scip_delta_enabled"]
+    assert on(code_scip_delta_enabled=True) == ["code_scip_delta_enabled"]
 
 
 def test_prepare_persists_the_system_database_once(tmp_path: Path) -> None:
