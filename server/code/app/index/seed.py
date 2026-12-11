@@ -243,6 +243,8 @@ async def build_step(
         phase, detail = EDGES, {"base": base_ns}
     if phase == EDGES:
         left = await _edges_phase(repo, cfg, head, detail, stop_after)
+        if left is None:
+            return None
         if left:
             return await _progress(repo, cfg, EDGES, base_ns, partial=True, owed=left)
         phase = DEPENDENTS
@@ -729,7 +731,7 @@ async def _heal_batch(
 
 async def _edges_phase(
     repo: Any, cfg: Any, head: str, detail: dict[str, Any], stop_after: float | None
-) -> int:
+) -> int | None:
     """The second edge pass, over the branch's manifest at its head: every path
     edges-only, in path order from `detail["through"]`, against the name table the heal
     finished, as the full build's second pass binds them. It covers every path when the
@@ -739,8 +741,8 @@ async def _edges_phase(
     dependents queue (`dependents.enqueue_pending_within_room`), which this build's drain
     and the published branch's reconcile both read: neither the stale walk (its row names
     the head) nor a queue nobody wrote would ever replay it. A path the full queue has no
-    room for is not passed: the cursor stays before it, as a budget cut leaves it, and the
-    call returns partial; the next call tries it again."""
+    room for would be lost, so the branch takes the full build, which loses none; the call
+    returns None then."""
     from server.code.app.index import gitrepo
     from server.code.app.index.denylist import load_denylist
     from server.code.app.index.dependents import reextract_paths
@@ -779,17 +781,16 @@ async def _edges_phase(
         )
         cut = stop_after is not None and time.monotonic() >= stop_after
         untried = [p for p in done.retry_paths if p not in set(done.failed_paths)]
-        refused = await _queue_failed(repo, cfg, head, list(done.failed_paths))
-        if cut or refused:
-            # The budget stopped the batch, or the queue had no room for a failed path.
-            # Resuming at the first path left undone keeps a path that fails on sight from
-            # holding the step when the budget is what cut it; a refused path is held
-            # until the queue has room, as the queue is the only place it would be
-            # replayed from. A budget that expires on the batch's last path leaves none,
-            # and the pass stops there rather than fetching a batch it has no time to run.
-            left = [*untried, *refused] if cut else refused
-            if left:
-                first = min(batch.index(p) for p in left)
+        if await _queue_failed(repo, cfg, head, list(done.failed_paths)):
+            await _give_up(repo, cfg, "the dependents queue is full")
+            return None
+        if cut:
+            # The budget stopped the batch. Resuming at the first path it left undone keeps
+            # a path that fails on sight from holding the step; a budget that expires on
+            # the batch's last path leaves none, and the pass stops there rather than
+            # fetching a batch it has no time to run.
+            if untried:
+                first = min(batch.index(p) for p in untried)
                 through = batch[first - 1] if first else through
                 rest = batch[first:] + rest[cap:]
             else:
@@ -811,7 +812,8 @@ async def _edges_phase(
 async def _queue_failed(repo: Any, cfg: Any, head: str, failed: list[str]) -> list[str]:
     """Queue the batch's failed paths where the drain and the reconcile read them: the
     stale walk cannot see them (their rows name the head) and the drain only replays what
-    is queued. Returns the paths the queue has no room for; they are not queued."""
+    is queued. Returns the paths the queue has no room for; they are not queued, and the
+    caller must not pass them."""
     if not failed:
         return []
     from server.code.app.index.dependents import enqueue_pending_within_room
@@ -825,7 +827,7 @@ async def _queue_failed(repo: Any, cfg: Any, head: str, failed: list[str]) -> li
         pending_max=int(settings.code_ingest_dependents_pending_max),
     )
     logger.warning(
-        "seed: %s: %d edge re-extractions failed (%d pending, %d held for room in the queue)",
+        "seed: %s: %d edge re-extractions failed (%d pending, %d without room in the queue)",
         cfg.label,
         len(failed),
         total,
