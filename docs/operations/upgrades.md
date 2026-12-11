@@ -31,8 +31,8 @@ The journal, numbering, runner directives and the rules for writing a migration 
   discarded, so settle it on the running build before upgrading. One that stopped
   before publication (Admin › Models shows the step: drain, snapshot, rebuild or
   verify) can instead go with the upgrade: `loom migrate --discard-failed-model-change`
-  applies the files and then discards it under the same lock, so no retry runs between
-  the two. One that stopped at publish or later is retried to the end first.
+  applies every pending file and then discards it under the same lock, so no retry
+  runs between the two; it goes without `--status`, `--dry-run` and `--target`. One that stopped at publish or later is retried to the end first.
 - **A container killed while it migrates or reconfigures** blocks the others only for a
   while. The migration lock is taken over once its holder stops renewing it (`ttl_s`).
   The provider lock (TTL 60 s, renewed every 10 s) is taken over once it expired and its

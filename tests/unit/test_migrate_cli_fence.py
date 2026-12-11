@@ -186,14 +186,14 @@ def test_loom_migrate_fences_with_the_boot_wait(monkeypatch) -> None:
         status=False,
         dry_run=False,
         strict=False,
-        target=12,
+        target=None,
         migrations_dir=None,
         discard_failed_model_change=True,
     )
     from server.settings import settings
 
     assert serve._cmd_migrate(ns) == (settings.boot_migrate_lease_wait_s, True, 4)
-    assert seen["argv"] == ["--target", "12"]
+    assert seen["argv"] == []
 
 
 @pytest.mark.asyncio
@@ -431,3 +431,22 @@ def test_a_failed_run_with_the_discard_flag_discards_nothing(monkeypatch) -> Non
         discard_failed_model_change=True,
     )
     assert serve._cmd_migrate(ns) == 1
+
+
+@pytest.mark.parametrize("preview", [{"status": True}, {"dry_run": True}, {"target": 12}])
+def test_the_discard_flag_refuses_a_preview_or_a_target(monkeypatch, preview, capsys) -> None:
+    monkeypatch.setattr(migrate, "main", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(_ch, "run_fenced_migrations", Mock(side_effect=AssertionError))
+    ns = argparse.Namespace(
+        **{
+            "status": False,
+            "dry_run": False,
+            "strict": False,
+            "target": None,
+            "migrations_dir": None,
+            "discard_failed_model_change": True,
+            **preview,
+        }
+    )
+    assert serve._cmd_migrate(ns) == 2
+    assert "goes without --status, --dry-run and --target" in capsys.readouterr().err

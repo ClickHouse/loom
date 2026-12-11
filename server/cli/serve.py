@@ -108,6 +108,18 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
     from server.core.schema.migrate import main as migrate_main
     from server.settings import settings
 
+    if args.discard_failed_model_change and (
+        args.status or args.dry_run or args.target is not None
+    ):
+        import sys
+
+        # A preview changes nothing, and the discard follows every file of this build.
+        print(
+            "  ✗ --discard-failed-model-change applies every pending file, then discards: "
+            "it goes without --status, --dry-run and --target",
+            file=sys.stderr,
+        )
+        return 2
     fenced: list[bool] = []
 
     def fence(apply: Callable[[], int]) -> int:
