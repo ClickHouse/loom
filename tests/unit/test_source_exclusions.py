@@ -328,8 +328,9 @@ def test_the_list_is_bounded_at_1000_entries_and_256_kib(
     world: ops._World, library: ops._Library, copies: None, exclusion_rows: ExclusionRows
 ) -> None:
     """Fails when a list of more than 1,000 entries or more than 256 KiB is stored, when
-    the refusal does not say to remove entries, when the refused call retires a copy, or
-    when a stored list past either bound is read as a list."""
+    the refusal does not say to remove entries, when the refused call retires a copy or
+    records a full sync request, or when a stored list past either bound is read as a
+    list."""
     src = world.assign()
     full = tuple(
         Exclusion(assigned_uri(src.source_id, f"old-{n}"), f"old-{n}", "") for n in range(1000)
@@ -340,6 +341,13 @@ def test_the_list_is_bounded_at_1000_entries_and_256_kib(
     assert (status, code) == (422, "VALIDATION_FAILED")
     assert "1000 documents and 256 KiB" in message and message.endswith("Remove entries first.")
     assert exclusion_rows.writes == [] and library.copies(src.source_id) == [uri]
+    # A refused call that also removes an entry asks for no full turn: nothing changed.
+    second = library.seed(src.source_id, "page-2")
+    states = world.state_writes
+    refused = _refused(lambda: _exclude(remove=[full[0].source_uri], add=[uri, second]))
+    assert refused[:2] == (422, "VALIDATION_FAILED")
+    assert exclusion_rows.writes == [] and world.state_writes == states
+    assert library.copies(src.source_id) == [uri, second]
     # Removing one makes room for one.
     assert _exclude(remove=[full[0].source_uri], add=[uri]).excluded == 1000
     # The byte bound, with few entries: 200 titles of 1,400 bytes are over 256 KiB.

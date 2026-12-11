@@ -132,16 +132,16 @@ async def _copies(src: KnowledgeSource, uris: list[str]) -> dict[str, Exclusion]
     }
 
 
-async def _write(src: KnowledgeSource, entries: tuple[Exclusion, ...]) -> None:
+def _encoded(src: KnowledgeSource, entries: tuple[Exclusion, ...]) -> str:
+    """The row's `detail` for `entries`, or the refusal of a list past either bound."""
     try:
-        detail = exclusions.encode(entries)
+        return exclusions.encode(entries)
     except exclusions.ExclusionsFull:
         raise ValidationError(
             f"the exclusion list of source {src.name!r} holds at most "
             f"{exclusions.MAX_ENTRIES} documents and {exclusions.MAX_BYTES // 1024} KiB. "
             "Remove entries first."
         ) from None
-    await store.write(src.org, src.namespace, src.name, source_id=src.source_id, detail=detail)
 
 
 async def handle_knowledge_source_exclude(
@@ -174,6 +174,7 @@ async def handle_knowledge_source_exclude(
                 f"copy of source {src.name!r}"
             )
         after = exclusions.changed(before or (), copies.values(), remove)
+        detail = _encoded(src, after)  # a list past a bound is refused before any write
         if listed.intersection(remove):
             # Before the list is written: a call that fails between the two writes is
             # sent again, and only a list that still holds the entries asks for the
@@ -183,7 +184,9 @@ async def handle_knowledge_source_exclude(
         if after != before:
             # Before the copies go: an upload that reads the list from here on stores
             # nothing, and one that read it earlier is retired by the next claim.
-            await _write(src, after)
+            await store.write(
+                src.org, src.namespace, src.name, source_id=src.source_id, detail=detail
+            )
         retired = list(copies)
         if retired:
             await source_retirements.retire_listed(_retirement(src), retired)
