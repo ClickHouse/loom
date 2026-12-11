@@ -16,6 +16,9 @@ operation named. A check costs what one package costs, whatever the request hold
 It reads no registry: the caller passes the op groups of the serving build, so a
 repository test and the server take the same names from one text.
 
+`builtin_findings` says when a `SKILL.md` takes a built-in skill's name or repeats its
+text. It reads no file: the caller passes the body lines of the serving build's skills.
+
 `listing_line` is the one line a session's listing carries for a published skill, and
 `listing` chooses the lines that fit a budget. A check, a read and a context pack all
 call them, so the line a reviewer is shown is the line a session is served.
@@ -29,7 +32,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import zip_longest
 from typing import Any, Literal
@@ -63,6 +66,13 @@ NAMESPACE_TOKEN = "{{loom.skill_namespace}}"
 LITERAL_NAMESPACE_CHARS_MIN = 4
 # not a setting: a finding's definition, not a bound on work
 LITERAL_NAMESPACE_PLACES_MAX = 5
+# What makes a saved `SKILL.md` a copy of a built-in skill: at least this many of the
+# built-in's body lines, and at least half of them. A quoted paragraph is under the first.
+# not a setting: a finding's definition, not a bound on work
+BUILTIN_LINES_MIN = 10
+# A shorter line (a list marker, a fence, a one-word step) is in many skills.
+# not a setting: a finding's definition, not a bound on work
+BUILTIN_LINE_CHARS_MIN = 20
 # How much of a description a session's listing carries: its opening has to say when to
 # load the skill.
 # not a setting: the line a reviewer read is the line every build serves
@@ -390,6 +400,51 @@ def original_namespace_findings(files: Sequence[tuple[str, str]], namespace: str
     _check_literal_namespace(
         files, namespace, notes, "original_namespace", _ORIGINAL_NAMESPACE_RULE
     )
+    return notes.findings
+
+
+_BUILTIN_NAME_RULE = (
+    "This name is a built-in skill's, so a session is listed two skills with one name. "
+    "Give the team's skill its own name and have it tell the session to load the "
+    "built-in first."
+)
+_BUILTIN_TEXT_RULE = (
+    "{repeated} of the {distinct} lines of the built-in skill `{name}` are repeated here. "
+    "The built-in changes with the server: keep the team's own rules and tell the session "
+    "to load the built-in first."
+)
+
+
+def body_lines(text: str) -> frozenset[str]:
+    """The body lines of a `SKILL.md`: each line after the frontmatter, trimmed, of at
+    least `BUILTIN_LINE_CHARS_MIN` characters, that is no heading. Many skills share
+    section names, so a heading says nothing about a copy."""
+    _front, body, _found = split_frontmatter(text)
+    lines = (line.strip() for line in body.split("\n"))
+    return frozenset(
+        line for line in lines if len(line) >= BUILTIN_LINE_CHARS_MIN and line[0] != "#"
+    )
+
+
+def builtin_findings(name: str, text: str, builtins: Mapping[str, frozenset[str]]) -> list[Note]:
+    """The findings of a `SKILL.md` that stands in a built-in skill's place.
+
+    `builtin_name` when `name`, the package's name as the report answers it, is a key of
+    `builtins`. `builtin_text` once for each built-in whose body lines `text` repeats, in
+    name order: at least `BUILTIN_LINES_MIN` of them and at least half. `builtins` maps
+    each built-in's name to its `body_lines`. Lines are compared whole, as two sets, so
+    the cost is one pass over `text`. A message quotes the two counts and the built-in's
+    own name, and nothing of `text`."""
+    notes = _Notes()
+    if name in builtins:
+        notes.find("builtin_name", SKILL_FILE, 0, _BUILTIN_NAME_RULE)
+    lines = body_lines(text)
+    for builtin in sorted(builtins):
+        theirs = builtins[builtin]
+        repeated = len(theirs & lines)
+        if repeated >= BUILTIN_LINES_MIN and 2 * repeated >= len(theirs):
+            rule = _BUILTIN_TEXT_RULE.format(repeated=repeated, distinct=len(theirs), name=builtin)
+            notes.find("builtin_text", SKILL_FILE, 0, rule, subject=builtin)
     return notes.findings
 
 

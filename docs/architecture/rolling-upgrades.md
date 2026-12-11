@@ -2483,13 +2483,17 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      dashboard then says under the list that other namespaces were not read, and treats
      an item with no `namespace` as the run's own. A call that names no other namespace
      reads the same rows on both builds. N-1 has no `run.revision_runs` and answers 404
-     for it; N's SDKs and command line surface that error, and no dashboard page calls
-     the op. Both ops only read `loom.read_receipts`, whose columns N-1 already writes,
+     for it; N's SDKs and command line surface that error, and N's dashboard draws no
+     Served revisions section for a read an N-1 replica answered: a document's preview
+     and a skill's Fetches tab read again the next time they are opened, and the memory
+     drawer leaves the section out for the rest of the tab's session, seven days at
+     most. Both ops only read `loom.read_receipts`, whose columns N-1 already writes,
      so a rollback leaves nothing behind. No gate holds the rollout.
      `tests/unit/test_run_reliance.py`, `tests/integration/test_run_reliance.py` and
      `tests/integration/test_run_revision_runs.py` check N's side, the dashboard's
-     `RunReliance.test.tsx` checks the ignored field, and the mixed-version gate does
-     not check this rule.
+     `RunReliance.test.tsx` checks the ignored field, its `ServedRevisions.test.tsx` and
+     `MemoryInspector.sections.test.tsx` check the absent op, and the mixed-version gate
+     does not check this rule.
 
 135. **Schema checks** (`loom.knowledge_schema_checks`, migration
      `157_knowledge_schema_checks.sql`): N-1 answers `knowledge.schema_checks.set` as an
@@ -3641,7 +3645,7 @@ provider identities, sealed credentials and source history still need canonical-
 cleanup and its census. Namespace or end-user erasure cannot substitute for that exact
 owner key. `loom reconcile --apply` ends connection authority before publication for
 either restored store. On a ClickHouse-only deployment, stop all serving processes,
-restore the configured stores, then run `python dev/restore_connected_accounts.py` first
+restore the configured stores, then run `loom restore-cleanup` first
 without flags and then with `--apply`. It refuses recent worker activity and never
 remaps a scratch restore target into the deployment client. Both paths fence all
 historical connection keys and verify physical owner-history deletion. Complete the

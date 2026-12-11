@@ -1097,7 +1097,11 @@ undecided keys by code. Against a server that requires a token it leaves out the
 written with no token and prints which case it left out. It counts calls and undecided
 keys: it does not measure a reviewer's time or whether a decision was right.
 `tests/unit/test_proposal_triage_fixture.py` fails when a `code` of the table above has
-no case. [Proposal triage on the labelled set](../../benchmarks/proposal-triage-set.md)
+no case. The set also checks, with a scripted model, four cases of a recommendation that
+follows its inputs: an opinion is withheld once the proposal's text or the namespace's
+guide changes, an unchanged proposal costs no second model call, and a reader who cannot
+read a proposal's stated source is served only that it is unavailable.
+[Proposal triage on the labelled set](../../benchmarks/proposal-triage-set.md)
 holds the figures of a run.
 
 The same run checks the listings it decides from. Every advice reason of every

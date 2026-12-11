@@ -117,14 +117,22 @@ const ReportProblemDialog = lazy(() =>
   import("../flows/ReportProblemDialog").then((m) => ({ default: m.ReportProblemDialog })),
 );
 
-type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "links";
+// The served revisions of the memory are read when their section opens: the chunk loads then.
+const ServedRevisions = lazy(() => import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisions })));
+
+type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "served" | "links";
 const SECTIONS_KEY = "loom_inspector_sections_v1";
+const SECTIONS_KEPT_MS = 7 * 24 * 3600_000;
+// Set when the server answered that it does not know the served-revisions read: the
+// section is not drawn again in this browser session.
+const SERVED_ABSENT_KEY = "loom_inspector_served_absent_v1";
 const CLOSED: Record<SectionId, boolean> = {
   history: false,
   related: false,
   provenance: false,
   lineage: false,
   evidence: false,
+  served: false,
   links: false,
 };
 
@@ -289,7 +297,11 @@ export function MemoryInspector({
   // ones a person keeps open is remembered for the session so their next card opens the
   // same way.
   const [sections, setSections] = useState<Record<SectionId, boolean>>(
-    () => readSession<Record<SectionId, boolean>>(SECTIONS_KEY, 7 * 24 * 3600_000) ?? { ...CLOSED },
+    // Over the closed set: a state remembered before a section existed holds no entry for it.
+    () => ({ ...CLOSED, ...readSession<Partial<Record<SectionId, boolean>>>(SECTIONS_KEY, SECTIONS_KEPT_MS) }),
+  );
+  const [servedAbsent, setServedAbsent] = useState(
+    () => readSession<boolean>(SERVED_ABSENT_KEY, SECTIONS_KEPT_MS) === true,
   );
   const [done, setDone] = useState<Set<SectionId>>(() => new Set());
   const requested = useRef<Set<SectionId>>(new Set());
@@ -303,6 +315,15 @@ export function MemoryInspector({
   // runs in the closure of that render.
   const formSession = useRef(0);
   const [renameSession, setRenameSession] = useState(0);
+  // "Served revisions" on a finding opens its fact with that section unfolded, once. The
+  // request is taken whenever it is made, not only as a memory loads: asked for on the memory
+  // already shown, it would otherwise wait and unfold the next one.
+  const servedAsked = useStore((s) => s.inspectedSection === "served");
+  useEffect(() => {
+    if (!servedAsked) return;
+    setSections((cur) => (cur.served ? cur : { ...cur, served: true }));
+    useStore.setState({ inspectedSection: undefined });
+  }, [servedAsked]);
   const toggleSection = (id: SectionId) =>
     setSections((cur) => {
       const next = { ...cur, [id]: !cur[id] };
@@ -1608,6 +1629,31 @@ export function MemoryInspector({
                     </>
                   )}
                 </Disclosure>
+
+                {!servedAbsent && (
+                  <Disclosure
+                    id="served"
+                    title="Served revisions"
+                    icon="history"
+                    open={sections.served}
+                    onToggle={toggleSection}
+                  >
+                    <Suspense fallback={<Loading layout="inline" label="Loading served revisions" />}>
+                      <ServedRevisions
+                        // Keyed by the memory: another one opened reads its own, on the first window.
+                        key={`${identity.namespace}/${memoryKey}`}
+                        namespace={identity.namespace}
+                        kind="memory"
+                        itemKey={memoryKey}
+                        note="Harm labels are counted against the key, not a version, and are not in this table."
+                        onAbsent={() => {
+                          writeSession(SERVED_ABSENT_KEY, true);
+                          setServedAbsent(true);
+                        }}
+                      />
+                    </Suspense>
+                  </Disclosure>
+                )}
 
                 <Disclosure
                   id="related"

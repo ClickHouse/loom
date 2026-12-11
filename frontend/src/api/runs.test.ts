@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getRunReliance, listRunsPage, RUN_LIST_MAX_Q } from "./runs";
+import { getRevisionRuns, getRunReliance, listRunsPage, RUN_LIST_MAX_Q } from "./runs";
 
 // run.list takes a search of at most RUN_LIST_MAX_Q characters: a longer one (a pasted
 // goal) is cut to it, so the page shows results rather than a 422.
@@ -68,6 +68,32 @@ describe("getRunReliance", () => {
       namespace: "team",
       run_id: "r-1",
       namespaces: ["platform", "research"],
+    });
+  });
+});
+
+describe("getRevisionRuns", () => {
+  // Fails when the read names the item, its window or the run namespaces under another
+  // field than the server reads, or asks another operation.
+  it("posts the item, the window and the run namespaces", async () => {
+    const answer = { found: false, kind: "document", key: "docs://runbook", revisions: [], statement: "" };
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(answer));
+    vi.stubGlobal("fetch", fetchMock);
+    const got = await getRevisionRuns(
+      { org: "dev", namespace: "kb" },
+      { kind: "document", key: "docs://runbook", since: "2026-11-10T00:00:00.000Z", runNamespaces: ["team"] },
+    );
+    expect(got).toEqual(answer);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/run\.revision_runs$/);
+    // `consumer` is what every dashboard request carries.
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      consumer: "loom-ui",
+      org: "dev",
+      namespace: "kb",
+      kind: "document",
+      key: "docs://runbook",
+      since: "2026-11-10T00:00:00.000Z",
+      run_namespaces: ["team"],
     });
   });
 });

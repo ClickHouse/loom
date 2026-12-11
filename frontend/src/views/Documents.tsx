@@ -120,6 +120,10 @@ const AddSourceToDestination = lazy(() =>
 const StewardshipDialog = lazy(() =>
   import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
 );
+// Loaded when a document's preview opens: the section reads only once it is unfolded.
+const ServedRevisionsSection = lazy(() =>
+  import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisionsSection })),
+);
 
 const FIRST_SCREEN_ROWS = 12;
 type SortBy = "recency" | "source" | "title" | "chunks" | "size";
@@ -2229,6 +2233,17 @@ export function Documents() {
                 write: { kind: "document", docId: previewDoc.doc_id ?? "", revision: previewDoc.revision ?? 0 },
               }}
             />
+          )}
+          {previewEntry && previewDoc?.found && (
+            <Suspense fallback={null}>
+              <ServedRevisionsSection
+                // Keyed by the document, as the checks above are: another one opened reads its own.
+                key={`served:${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
+                namespace={placeOf(previewEntry).namespace}
+                kind="document"
+                itemKey={previewEntry.source_uri}
+              />
+            </Suspense>
           )}
         </div>
         {previewEntry && (

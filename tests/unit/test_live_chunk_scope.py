@@ -214,28 +214,33 @@ def test_the_search_legs_scope_the_subquery_by_model() -> None:
 
 
 def test_only_the_named_readers_use_the_unscoped_form() -> None:
-    """The erasure census, the erasure health statement and the state probe read every
-    namespace in one statement. Fails when another module imports the unscoped form,
-    reads it from the state inputs, or builds it from the private helper."""
-    importers, readers, builders = set(), set(), set()
+    """The erasure census and the erasure health statement read every namespace in one
+    statement. Fails when another module imports the unscoped form or builds it from the
+    private helper."""
+    importers, builders = set(), set()
     for path in (ROOT / "server").rglob("*.py"):
         text = path.read_text()
         rel = str(path.relative_to(ROOT))
         if "LIVE_CHUNK_SQL_ALL" in text:
             importers.add(rel)
-        if re.search(r"\)\.live_chunk_sql\b", text):
-            readers.add(rel)
         if "_live_chunk_sql(" in text:
             builders.add(rel)
     assert importers == {
         "server/knowledge/domain/live_chunks.py",
         "server/erasure/store/census.py",
         "server/erasure/store/health.py",
-        "server/wiring.py",  # hands it to the state probe, which imports no domain
     }
-    assert readers == {"server/observability/otel_probes.py"}
     assert builders == {"server/knowledge/domain/live_chunks.py"}
     assert " WHERE " not in LIVE_CHUNK_SQL_ALL
+
+
+def test_the_integrity_census_reads_the_retired_ingestions_of_its_candidates() -> None:
+    """The census's edge statement scopes the side table by the org and the namespaces
+    it computes: fails when it reads every org's retired ingestions again."""
+    from server.observability import integrity_census
+
+    sql = integrity_census.graph_sql("namespace > {ns_lo:String}")
+    assert _subquery_scopes(sql) == [" WHERE org = {org:String} AND has(candidates, namespace)"]
 
 
 def _chunk(org: str, namespace: str, uri: str, *, model: str = MODEL) -> str:
