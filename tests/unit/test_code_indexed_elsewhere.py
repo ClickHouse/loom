@@ -987,9 +987,9 @@ def test_no_published_lag_is_filled_in_while_a_shipment_is_half_applied() -> Non
     entry another Loom instance indexes the last shipment's `ahead` when that lag is
     unknown. While the state names an unfinished shipment the lag is -1 for the status
     and an answer's block, whatever a snapshot from before counted. The tier health
-    keeps the last count, a lower bound a failing tier escalates on also while a batch
-    that failed part way leaves its shipment unfinished. After the shipment's end the
-    lag is counted again, and an entry indexed here reads the snapshot as before."""
+    reads -1 for such an entry, since no ingest pass here counts a lag for it. After the
+    shipment's end the lag is counted again, and an entry indexed here reads the snapshot
+    as before."""
     from server.code.app import index_status
     from server.code.app.index import tier_health as health_reads
 
@@ -1004,19 +1004,11 @@ def test_no_published_lag_is_filled_in_while_a_shipment_is_half_applied() -> Non
     }
     marks = {"git_head": HEAD}
     assert index_status.published_lags(state, marks, tip, shipped=True) == {"git_head": -1}
-    assert health_reads._published_lag(state, "ingest") == 2  # the lower bound it had
-    # a status published during the shipment says -1: the tier health takes the last
-    # shipment's own count, still the lower bound
-    unknown = {**snapshot, "fast_tier_lag": -1}
-    state["status_snapshot"] = {"value": json.dumps(unknown)}
-    assert health_reads._published_lag(state, "ingest") == 2
-    state["status_snapshot"] = {"value": json.dumps(snapshot)}
+    assert health_reads._published_lag(state, "ingest") == -1  # no ingest pass counted one
     # an entry indexed here leaves such a row inert: the snapshot's lag, as before
     assert index_status.published_lags(state, marks, tip) == {"git_head": 2}
-    assert health_reads._published_lag(state, "ingest") == 2
     state["index_shipment_unfinished"]["value"] = ""  # the shipment has reached its end
     assert index_status.published_lags(state, marks, tip, shipped=True) == {"git_head": 2}
-    assert health_reads._published_lag(state, "ingest") == 2
     del state["status_snapshot"]  # no snapshot: the last shipment's own count
     assert index_status.published_lags(state, marks, tip, shipped=True) == {"git_head": 2}
 

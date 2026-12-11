@@ -1022,18 +1022,25 @@ def test_an_ssh_refusal_before_the_kept_tail_keeps_its_fix_on_the_record() -> No
 
 
 @pytest.mark.asyncio
-async def test_a_shipped_entry_s_failing_parser_tier_keeps_its_lag_while_a_shipment_is_unfinished(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("unfinished", ["batch-2", ""], ids=["shipment-unfinished", "none"])
+async def test_a_shipped_entry_s_failing_parser_tier_is_listed_with_no_lag(
+    monkeypatch: pytest.MonkeyPatch, unfinished: str
 ) -> None:
-    """A batch that failed part way leaves its shipment unfinished until a complete
-    snapshot replaces it, and the status says the lag is unknown meanwhile. The tier
-    health keeps the published lag as the lower bound its error threshold reads, so a
-    failing parser tier far behind can still escalate."""
+    """For an entry another Loom instance indexes no ingest pass runs here, so no lag is
+    counted for it: its failing parser tier is in the snapshot with a lag of -1, with a
+    shipment unfinished and with none, whatever the status snapshot or the last shipment
+    says. An unknown lag is never an error, so the problem warns."""
     cfg = _Cfg("code-x")
     cfg.indexer = "external"  # type: ignore[attr-defined]
-    state = {**_state(), "index_shipment_unfinished": {"value": "batch-2"}}
-    snap = json.loads(state["status_snapshot"]["value"])
-    state["status_snapshot"] = {"value": json.dumps({**snap, "fast_tier_lag": 250})}
+    shipped = {"commit": HEAD, "remote_head": TIP, "ahead": 250, "complete": True}
+    snapshot = {"git_head": HEAD, "clone_head": TIP, "fast_tier_lag": 250, "compiler_tiers": []}
+    state = {
+        "clone_head": {"value": TIP, "detail": "main", "updated_at": datetime.now(UTC)},
+        "git_head": {"value": HEAD},
+        "index_shipment": {"value": "batch-1", "detail": json.dumps(shipped)},
+        "index_shipment_unfinished": {"value": unfinished},
+        "status_snapshot": {"value": json.dumps(snapshot)},
+    }
     store = _Store([_row("code-x", "ingest", _failing(4))], {("o", "code-x"): state})
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda ch=None: store)
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [cfg])
@@ -1047,4 +1054,6 @@ async def test_a_shipped_entry_s_failing_parser_tier_keeps_its_lag_while_a_shipm
     monkeypatch.setattr("server.code.app.index.repo_registry.registry_read", lambda: True)
     await recorder.refresh_failing()
     [failing] = recorder._FAILING or ()
-    assert (failing.health.tier, failing.lag_commits) == ("ingest", 250)
+    assert (failing.namespace, failing.health.tier, failing.lag_commits) == ("code-x", "ingest", -1)
+    [row] = recorder.problem_rows(T0 + timedelta(hours=2)) or ()
+    assert (row["lag_commits"], row["severity"]) == (-1, "warn")
