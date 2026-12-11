@@ -285,33 +285,36 @@ function SettingsTable({
   // elsewhere while the field was open is refused even when a Refresh shows it.
   const [expected, setExpected] = useState<SettingRow["value"]>(null);
   const [busy, setBusy] = useState(false);
-  // What takes focus next. `after` is the list as read when a stored change answered.
-  // `leaves`: a reset to the default takes the row off "Changed only", so until the list
-  // is read again focus goes to the list, not to a Change button that may go with its row.
-  const [focusNext, setFocusNext] = useState<{ id: string; after?: SettingRow[]; leaves?: boolean } | null>(null);
-  // The list as last read: a write answers after the render whose handler sent it.
-  const current = useRef(listed);
-  current.current = listed;
-  // The first look left focus on the list, so the second may move it on: a click in the
-  // table during the read also puts focus on the list, and that user stays.
+  // What takes focus next; `stored` after a save, a reset or an undo. `leaves`: a reset to
+  // the default takes the row off "Changed only", so until the list is read again focus
+  // goes to the list, not to a Change button that may go with its row.
+  const [focusNext, setFocusNext] = useState<{ id: string; stored?: boolean; leaves?: boolean } | null>(null);
+  // The list of the render that first looked for `focusNext`: a stored change waits for
+  // another one, and the read its `onChanged()` starts cannot land before that render.
+  const firstLook = useRef<{ next: object; listed: SettingRow[] } | null>(null);
+  // Whether the first look left focus on the list. Only then does the second look move
+  // it on from there: a click in the table during the read puts focus on the list too,
+  // and that user stays when the first look did not leave it there.
   const onList = useRef(false);
   useEffect(() => {
     if (!focusNext) return;
+    const first = firstLook.current?.next === focusNext ? firstLook.current : { next: focusNext, listed };
+    firstLook.current = first;
     const list = document.getElementById("settings-list");
     const active = document.activeElement;
-    const stored = focusNext.after !== undefined;
-    const read = listed !== focusNext.after;
+    const read = !focusNext.stored || listed !== first.listed;
     // A stored change looks at once and when the list is read again, and takes focus
     // only from nothing: a control that stays keeps it, and so does a user who moved on.
-    const free = !stored || !active || active === document.body || (active === list && (!read || onList.current));
+    const free =
+      !focusNext.stored || !active || active === document.body || (active === list && (!read || onList.current));
     const target = (read || !focusNext.leaves ? document.getElementById(focusNext.id) : null) ?? list;
     if (free) target?.focus();
     onList.current = !read && document.activeElement === list;
     if (read) setFocusNext(null);
   }, [focusNext, listed]);
-  const close = (name: string, refreshed: boolean) => {
+  const close = (name: string, stored: boolean) => {
     setEditing(null);
-    setFocusNext({ id: controlId("change", name), after: refreshed ? current.current : undefined });
+    setFocusNext({ id: controlId("change", name), stored });
   };
 
   const save = async (row: SettingRow) => {
@@ -340,7 +343,7 @@ function SettingsTable({
     try {
       const after = await adminSettingReset(row.name, row.value);
       warned(row.name, after);
-      setFocusNext({ id: controlId("change", row.name), after: current.current, leaves: true });
+      setFocusNext({ id: controlId("change", row.name), stored: true, leaves: true });
       onChanged();
     } catch (e) {
       toastError(`${row.name} not reset`, e);
@@ -355,7 +358,7 @@ function SettingsTable({
         ? await adminSettingReset(row.name, stored)
         : await adminSettingSet(row.name, w.previous, stored);
       warned(row.name, after);
-      setFocusNext({ id: controlId("change", row.name), after: current.current, leaves: true });
+      setFocusNext({ id: controlId("change", row.name), stored: true, leaves: true });
       onChanged();
     } catch (e) {
       toastError(`${row.name} not changed back`, e);

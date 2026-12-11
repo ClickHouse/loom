@@ -223,6 +223,69 @@ describe("DeploymentSettings", () => {
     expect(document.activeElement?.id).toBe("settings-list");
   });
 
+  // Fails when a reset takes as the list to wait from one older than the render that
+  // first looks: a read that lands in the same turn as the reset's answer then counts as
+  // the read after the reset, and the read that takes Reset away leaves focus on nothing.
+  it("a reset answered in the same turn as an earlier list read waits for its own read", async () => {
+    render(<DeploymentSettings />);
+    const reset = await screen.findByRole("button", { name: "Reset memory_ask_recency_weight" });
+    let landRefresh: (rows: SettingRow[]) => void = () => {};
+    api.adminSettingsList.mockReturnValue(
+      new Promise<SettingRow[]>((resolve) => {
+        landRefresh = resolve;
+      }),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /refresh/i }));
+    });
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
+    let answer: (after: unknown) => void = () => {};
+    api.adminSettingReset.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const land = heldList();
+    reset.focus();
+    await act(async () => {
+      fireEvent.click(reset);
+    });
+    await waitFor(() => expect(api.adminSettingReset).toHaveBeenCalled());
+    await act(async () => {
+      landRefresh([...ROWS]);
+      answer({ setting: row({ value: 0.2, source: "default" }), warnings: [] });
+    });
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(3));
+    expect(document.activeElement).toBe(reset);
+    await land([row({ value: 0.2, source: "default" }), ROWS[1]]);
+    expect(screen.queryByRole("button", { name: "Reset memory_ask_recency_weight" })).toBeNull();
+    expect(document.activeElement?.id).toBe("settings-list");
+  });
+
+  // Fails when a save answered while the table holds focus (a press that does not focus
+  // its button leaves it there) does not hand focus to the row's Change button at once.
+  it("a save answered while the table holds focus hands it to Change at once", async () => {
+    render(<DeploymentSettings />);
+    fireEvent.click(await screen.findByRole("button", { name: "Change memory_ask_recency_weight" }));
+    fireEvent.change(screen.getByLabelText("New value for memory_ask_recency_weight"), { target: { value: "0.4" } });
+    let answer: (after: unknown) => void = () => {};
+    api.adminSettingSet.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    heldList();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    screen.getByRole("table", { name: "Settings" }).focus();
+    await act(async () => {
+      answer({ setting: row({ value: 0.4 }), warnings: [] });
+    });
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Change memory_ask_recency_weight" }));
+  });
+
   // Fails when a save pressed while the field holds focus leaves focus on the page while
   // the list is read again: the field is gone, and the row's Change button, which stays,
   // has not taken it.
