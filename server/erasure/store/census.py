@@ -546,12 +546,14 @@ _CENSUS: tuple[Substrate, ...] = (
         "projection_failures.delete",
         "projection_failures.delete",
     ),
-    # The repository index's two content tables — chunked
-    # source text and file/directory summaries — are counted for a namespace
-    # scope and owned by `code_index.purge`; no user axis (the rows are the
-    # repository's, not a subject's).
+    # The repository index's three content tables — chunked source text,
+    # file/directory summaries, and the uploaded parts of an index another Loom
+    # instance ships, which hold chunk text until they expire — are counted for a
+    # namespace scope and owned by `code_index.purge`; no user axis (the rows are
+    # the repository's, not a subject's).
     Substrate("loom.code_chunks", "1", None, "code_index.purge", None),
     Substrate("loom.code_summaries", "1", None, "code_index.purge", None),
+    Substrate("loom.code_paths_parts", "1", None, "code_index.purge", None),
     # The knowledge plane: chunk text, and the whole documents with their
     # uploaded originals. A chunk is live by the predicate every reader and the
     # step's count use; a document by its own `superseded_at`, or while its
@@ -639,7 +641,7 @@ _CENSUS: tuple[Substrate, ...] = (
 #   procedure_runs / query_nodes / session_outcomes / term_aggregates .delete
 #                                    — derived ledgers without a read path
 #                                       into memory content; not censused.
-#   code_index.purge                 — the repository index; its two
+#   code_index.purge                 — the repository index; its three
 #                                       content tables are census rows, the
 #                                       rest are derived from them.
 # Every other `loom.code_*` table keyed by (org, namespace) —
@@ -648,7 +650,7 @@ _CENSUS: tuple[Substrate, ...] = (
 # twin the registry classifies, and a unit test holds the two to the schema
 # so a new code table is classified the day it lands. Not counted
 # by the census: they hold names, ids, counters and cursors derived from the
-# two content tables above, and every one of them is a plain mutation.
+# three content tables above, and every one of them is a plain mutation.
 CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
     "loom.code_call_sites_unresolved",
     "loom.code_caller_guards",
@@ -661,6 +663,7 @@ CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
     "loom.code_files",
     "loom.code_gh_items",
     "loom.code_index_state",
+    "loom.code_paths_batches",
     "loom.code_pr_history",
     "loom.code_pr_reviews",
     "loom.code_review_briefs",

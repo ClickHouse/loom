@@ -171,6 +171,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.coverage.unwatch",
             "code.coverage.watch",
             "code.outcome",
+            "code.paths_ingest",
+            "code.paths_status",
             "code.scip_ingest",
             "code.scip_status",
             "cost.record_turns",

@@ -27,6 +27,7 @@ TRANSIENT_TABLES = {
     "knowledge_gaps": "the gaps grouped from the misses, rebuilt daily",
     "memory_exposures": "an access log of which rows a read served",
     "read_receipts": "which revision of an item a read served: identifiers and a hash",
+    "code_paths_parts": "the uploaded parts of a shipped index; the apply writes the index rows",
     "code_search_trace": "a per-search trace of code search",
     "code_search_outcome": "the outcome of each traced code search",
     "context_blobs": "offloaded context whose writer sets expires_at",
@@ -232,6 +233,7 @@ def test_the_journal_files() -> None:
         "183_sql_runs_view.sql",
         "184_usage_totals_by_bumped.sql",
         "185_memory_spelling_word_indexes.sql",
+        "186_code_paths_staging.sql",
     ]
 
 

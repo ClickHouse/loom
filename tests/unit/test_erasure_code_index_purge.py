@@ -1,7 +1,7 @@
 """A namespace-scope erasure of a code namespace purges the
 repository index. The step reads the code tables from the live schema and
 runs them through the saga's count-then-mutate (DELETE in every mode,
-lightweight on the two content tables, awaited by tag); the two content
+lightweight on the content tables, awaited by tag); the three content
 tables are census rows the step owns, the rest are its step-only tables, and
 the static tuple is held to the schema. CH-free."""
 
@@ -111,7 +111,11 @@ def test_the_step_is_in_the_namespace_saga_and_owns_the_content_tables() -> None
     assert names[-1] == "code_index.purge"
     assert "code_index.purge" not in {name for name, _ in saga_steps._LATE_STEPS_USER}
     owners = erasure_census.step_owners("namespace")
-    assert set(owners["code_index.purge"]) == {"loom.code_chunks", "loom.code_summaries"}
+    assert set(owners["code_index.purge"]) == {
+        "loom.code_chunks",
+        "loom.code_summaries",
+        "loom.code_paths_parts",  # the staged parts of a shipped index hold chunk text
+    }
     assert "code_index.purge" not in erasure_census.step_owners(
         "user_id"
     )  # no user axis on the index

@@ -375,6 +375,14 @@ Raised in `server/code/app/bisect.py`.
 
 Raised in `server/code/app/bisect.py`, `server/code/app/symbol_history.py`, `server/code/domain/time_window.py`.
 
+#### `BATCH_CONFLICT`
+
+Raised in `server/code/app/paths_ingest.py`.
+
+#### `BATCH_NOT_STARTED`
+
+Raised in `server/code/app/paths_ingest.py`.
+
 #### `BLACKLISTED`
 
 Raised in `server/memory/app/blacklist_guard.py`. What to do: [common errors](#common-errors-and-what-to-do).
@@ -634,6 +642,14 @@ HTTP 400, raised as `server.core.errors.IdentityIncompleteError`. A scoped token
 #### `INDEXED_ELSEWHERE`
 
 Raised in `server/code/app/admin.py`, `server/code/app/ingest.py`, `server/code/app/repo_admin.py`.
+
+#### `INDEXED_HERE`
+
+Raised in `server/code/app/paths_ingest.py`.
+
+#### `INDEXER_MISMATCH`
+
+Raised in `server/code/app/paths_ingest.py`.
 
 #### `INTEGRATION_NOT_CONFIGURED`
 
@@ -1030,6 +1046,10 @@ HTTP 409, raised as `server.core.errors.SessionProtectionRequiredError`. 409 —
 #### `SHARED_CONFLICT`
 
 Raised in `server/memory/app/promote.py`.
+
+#### `SHIPMENTS_OFF`
+
+Raised in `server/code/app/paths_ingest.py`.
 
 #### `SIGNUP_IN_PROGRESS`
 

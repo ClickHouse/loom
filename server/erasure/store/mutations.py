@@ -303,6 +303,7 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.chunks",
         "loom.code_chunks",
         "loom.code_summaries",
+        "loom.code_paths_parts",  # rows of up to 4 MiB of a shipped index's body
         "loom.session_summaries",
         "loom.memory_evidence",
         "loom.conversation_embeddings",

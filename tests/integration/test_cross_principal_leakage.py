@@ -167,6 +167,7 @@ _SKIP_OPS = {
     "code.refresh",
     "code.reindex",
     "code.scip_ingest",
+    "code.paths_ingest",
     "code.outcome",
     "code.calibrate",
 }
@@ -179,6 +180,7 @@ _SKIP_OPS = {
 # list of ops that are not reads (test_read_ops_never_5xx walks these).
 _CODE_PLANE_UNPROBED = {
     "code.scip_status",
+    "code.paths_status",
     "code.ask",
     "code.callers",
     "code.callees",

@@ -15,7 +15,9 @@ verdict:
   commit. Chunk coverage is a floor (code.verify's contract), so `absent`
   for grep is "no indexed chunk contains it".
 - `unknown`  — the namespace did not answer: past the deadline, an error,
-  no index watermark, or a `path_prefix` outside its indexed prefixes.
+  no index watermark, or a `path_prefix` outside its indexed prefixes; or it
+  answered while a shipped index was half applied to it (`shipment_unfinished`),
+  when its rows are of two commits and neither verdict holds at the indexed one.
   `reason` says which. An unknown is never folded into absent.
 
 The presence call writes no trace row of its own: each per-namespace call
@@ -38,6 +40,8 @@ from server.settings import settings
 
 MAX_NAMESPACES = 8
 VERDICTS = ("present", "absent", "unknown")
+# The block's reason while a shipped index is half applied (`common.index_as_of`).
+_SHIPMENT = "shipment_unfinished"
 
 # ns -> (single-op output or None, as_of block, wall ms, error or None)
 Answered = tuple[Any, dict[str, Any], int, BaseException | None]
@@ -150,9 +154,10 @@ async def run(
     op: str,
 ) -> list[dict[str, Any]]:
     """Authorize every namespace (fail closed), then run the single op per
-    namespace beside its as_of read, concurrently, under one deadline. A
-    namespace still running at the deadline is cancelled and reported
-    unknown(deadline); one that raised is unknown(error:<code>)."""
+    namespace with the as_of block that holds across it (`_one`), the namespaces
+    concurrently, under one deadline. A namespace still running at the deadline is
+    cancelled and reported unknown(deadline); one that raised is
+    unknown(error:<code>)."""
     from server.code.app import search_fanout as fanout
     from server.code.app.common import resolve_code_identity
     from server.code.store.index import CodeRepo
@@ -187,16 +192,17 @@ async def run(
 
 
 async def _one(org: str, ns: str, repo: Any, call: Awaitable[Any]) -> Answered:
-    """One namespace: the op and its provenance block side by side. The op's
-    own error is caught here — a failing namespace is an unknown row, not a
-    failed request — but a cancellation propagates so the deadline holds."""
-    from server.code.app.common import index_as_of
+    """One namespace: the op and the provenance block that holds across it
+    (`as_of_across`). The op's own error is caught here — a failing namespace is an
+    unknown row, not a failed request — but a cancellation propagates so the deadline
+    holds."""
+    from server.code.app.common import as_of_across, index_as_of
 
     t0 = time.monotonic()
     out: Any = None
     err: BaseException | None = None
     try:
-        out, as_of = await asyncio.gather(call, index_as_of(repo, org, ns))
+        out, as_of = await as_of_across(index_as_of, repo, org, ns, call)
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001 — per-namespace, disclosed as unknown
@@ -251,6 +257,8 @@ def _symbol_row(ns: str, answered: Answered) -> dict[str, Any]:
         return _row(
             ns, "unknown", ms=ms, reason=f"error:{_error_code(err)}", as_of=as_of, definitions=0
         )
+    if as_of.get("stale_reason") == _SHIPMENT:
+        return _row(ns, "unknown", ms=ms, reason=_SHIPMENT, as_of=as_of, definitions=0)
     defs = list(getattr(out, "definitions", []) or [])
     if not defs:
         verdict, reason = _empty_verdict(as_of)
@@ -277,6 +285,8 @@ def _grep_row(ns: str, answered: Answered) -> dict[str, Any]:
         )
     if getattr(out, "not_covered", False):
         return _row(ns, "unknown", ms=ms, reason="not_covered", as_of=as_of, files_total=0)
+    if as_of.get("stale_reason") == _SHIPMENT:
+        return _row(ns, "unknown", ms=ms, reason=_SHIPMENT, as_of=as_of, files_total=0)
     total = int(getattr(out, "files_total", 0) or 0)
     files = list(getattr(out, "files", []) or [])
     if (total <= 0 or not files) and getattr(out, "partial", False):
