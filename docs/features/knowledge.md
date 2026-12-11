@@ -700,10 +700,12 @@ complete_enumeration: unknown
 document_permissions: unsupported
 ```
 
-A word is `supported`, `unsupported` or `unknown`. `complete_enumeration` is never
-`supported`: a server that lists its resources may still leave some out, so it reads
-`unknown`. A caller in a declared session sends the same fields to
-`knowledge.source.worker_capabilities`; the rule for each word is in
+A word is `supported`, `unsupported` or `unknown`. Three keys are never `supported`,
+whatever the server: `removal_evidence` and `document_permissions` are always
+`unsupported`, since no server proves that a resource is gone or says who may see a
+document, and `complete_enumeration` reads `unknown` for a server that lists its
+resources, which may still leave some out. A caller in a declared session sends the same
+fields to `knowledge.source.worker_capabilities`; the rule for each word is in
 [what a server supports](../architecture/mcp-source-worker-boundary.md#what-a-server-supports).
 
 ### Changing a source worker's selection

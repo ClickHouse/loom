@@ -1955,7 +1955,7 @@ module ClickHouse
         end
 
         # `knowledge.source.worker_capabilities` (viewer, read-only, experimental).
-        # Read what the server behind the caller's own worker account supports; nothing is
+        # Read what the server behind the caller's own worker account supports; nothing is stored.
         # Required: org, namespace, worker_id, profile_digest, connection_id.
         def source_worker_capabilities(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_capabilities", body, fields, request_options)

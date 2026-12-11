@@ -566,15 +566,23 @@ on the namespace's knowledge read bucket.
 listing route refuses this one.
 
 **What crosses the boundary.** Towards the upstream: `initialize`, and tool discovery
-where the profile maps a read tool or a search tool. No resource is listed or read and
-no tool is called. A tool's description, annotations or hints change no word: a tool
-counts when its name and schemas equal the reviewed mapping. A mapped read tool that is
-absent or differs fails the call as `unsupported`, as it fails a read; a search tool
-that is absent or differs makes `search` `unsupported`. Towards Loom: the status, the
+where the profile maps a read tool, or maps a search tool on a server that advertises
+tools. No resource is listed or read and no tool is called. A tool's description,
+annotations or hints change no word: a tool counts when its name and schemas equal the
+reviewed mapping, and a listed tool past the profile's data bounds counts as not listed,
+as a search refuses it. A mapped read tool that is absent or differs fails the call as
+`unsupported`, as it fails a read; a search tool that is absent or differs, or a server
+that advertises no tools, makes `search` `unsupported`. Towards Loom: the status, the
 request id and the eight words. Loom accepts exactly those keys within 4,096 bytes, bound
 to the grant by its request id, and a reply that claims `removal_evidence`,
 `document_permissions` or a `supported` `complete_enumeration`, or that leaves a key
 out or adds one, is `unsupported` as a whole.
+
+A capability read answers the statuses of a [live read](#live-read-statuses) with the
+worker's meanings: `reconnect` is an account that must be connected again, `overloaded`
+and `timeout` may be retried, and `unsupported` is a server whose replies the worker
+could not read within its limits, a mapped read tool that is missing or changed, or a
+reply Loom does not accept.
 
 ## Account enrollment
 

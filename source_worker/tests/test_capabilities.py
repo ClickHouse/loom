@@ -44,6 +44,9 @@ _READ = MCPToolMapping(
 )
 _READ_TOOL = {"name": "read", "inputSchema": _READ_INPUT, "outputSchema": _READ_OUTPUT}
 _SUBSCRIBING = {"resources": {"subscribe": True, "listChanged": True}}
+# A server that lists tools advertises them: a search mapping alone is looked for only there.
+_TOOLED: dict[str, Any] = _SUBSCRIBING | {"tools": {}}
+_PLAIN_TOOLED: dict[str, Any] = {"resources": {}, "tools": {}}
 _BOTH: dict[str, Any] = {"read": _READ, "search": _SEARCH}
 # Every kind of server and profile the tests script: what the server advertises, the
 # tools it lists and the profile's mappings.
@@ -53,7 +56,7 @@ _SERVERS: dict[str, tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]]
     "no resources, nothing mapped": ({"tools": {}}, [], {}),
     "mapped read and search": ({"tools": {}}, [_READ_TOOL, _SEARCH_TOOL], _BOTH),
     "mapped read on resources": (_SUBSCRIBING, [_READ_TOOL], {"read": _READ}),
-    "search on resources": (_SUBSCRIBING, [_SEARCH_TOOL], {"search": _SEARCH}),
+    "search on resources": (_TOOLED, [_SEARCH_TOOL], {"search": _SEARCH}),
 }
 
 
@@ -150,7 +153,7 @@ async def test_a_mapped_profile_on_a_server_with_resources_reports_no_listing_an
     for key in ("listing", "subscriptions", "list_changes", "complete_enumeration"):
         assert report[key] == "unsupported", key
     # A profile that only searches by a tool still reads resources by the protocol's call.
-    searching, _ = _served(monkeypatch, _SUBSCRIBING, [_SEARCH_TOOL], search=_SEARCH)
+    searching, _ = _served(monkeypatch, _TOOLED, [_SEARCH_TOOL], search=_SEARCH)
     report = await _report(searching)
     assert [report[key] for key in ("listing", "search", "subscriptions")] == ["supported"] * 3
 
@@ -161,14 +164,32 @@ async def test_a_mapped_search_tool_that_is_absent_or_changed_is_unsupported(
 ) -> None:
     changed_input = _SEARCH_TOOL | {"inputSchema": {"type": "object"}}
     changed_output = _SEARCH_TOOL | {"outputSchema": {"type": "object"}}
-    unbounded = _SEARCH_TOOL | {"inputSchema": {"type": "object", "x": "y" * 20_000}}
-    for listed in ([], [changed_input], [changed_output], [unbounded]):
-        worker, _ = _served(monkeypatch, {"resources": {}}, listed, search=_SEARCH)
+    # Its schemas equal the mapping; its description alone passes the profile's data bound.
+    oversize = _SEARCH_TOOL | {"description": "y" * 1_000_001}
+    for listed in ([], [changed_input], [changed_output], [oversize]):
+        worker, upstream = _served(monkeypatch, _PLAIN_TOOLED, listed, search=_SEARCH)
         report = await _report(worker)
         # The call is answered: only the search word says the tool is not there.
         assert (report["search"], report["listing"]) == ("unsupported", "supported"), listed
-    worker, _ = _served(monkeypatch, {"resources": {}}, [_SEARCH_TOOL], search=_SEARCH)
+        assert upstream.calls("tools/list") == 1
+    worker, _ = _served(monkeypatch, _PLAIN_TOOLED, [_SEARCH_TOOL], search=_SEARCH)
     assert (await _report(worker))["search"] == "supported"
+
+
+@pytest.mark.asyncio
+async def test_a_search_mapping_on_a_server_without_tools_reports_search_unsupported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    worker, upstream = _served(monkeypatch, {"resources": {}}, search=_SEARCH)
+    # A server that advertises no tools answers no tool list, so none is asked of it.
+    upstream.handlers = {}
+    report = await _report(worker)
+    assert (report["listing"], report["search"]) == ("supported", "unsupported")
+    assert upstream.sent == ["initialize", "notifications/initialized"]
+    # A mapped read tool is still looked for, and its absence fails the call as a read's.
+    reading, asked = _served(monkeypatch, {"resources": {}}, **_BOTH)
+    _refused(await reading.post(_grant(reading), _PATH), 422, "unsupported")
+    assert asked.calls("tools/list") == 1
 
 
 @pytest.mark.asyncio
@@ -282,7 +303,7 @@ async def test_only_initialize_and_tool_discovery_are_sent(
     mapped, tooled = _served(monkeypatch, _SUBSCRIBING, [_READ_TOOL, _SEARCH_TOOL], **_BOTH)
     await _report(mapped)
     assert tooled.sent == [*opening, "tools/list"]
-    searching, searched = _served(monkeypatch, _SUBSCRIBING, [_SEARCH_TOOL], search=_SEARCH)
+    searching, searched = _served(monkeypatch, _TOOLED, [_SEARCH_TOOL], search=_SEARCH)
     await _report(searching)
     assert searched.sent == [*opening, "tools/list"]
 
@@ -388,7 +409,7 @@ async def test_a_revoked_or_replaced_record_refuses_and_a_missing_one_asks_to_re
 async def test_a_record_replaced_during_the_call_withholds_the_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    worker, upstream = _served(monkeypatch, {"resources": {}}, [_SEARCH_TOOL], search=_SEARCH)
+    worker, upstream = _served(monkeypatch, _PLAIN_TOOLED, [_SEARCH_TOOL], search=_SEARCH)
 
     def answer(params: dict[str, Any]) -> dict[str, Any]:
         worker.reconnect_elsewhere()
@@ -402,7 +423,7 @@ async def test_a_record_replaced_during_the_call_withholds_the_answer(
 async def test_a_server_that_advertises_differently_on_two_calls_gets_two_answers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    worker, upstream = _served(monkeypatch, _SUBSCRIBING, [_SEARCH_TOOL], search=_SEARCH)
+    worker, upstream = _served(monkeypatch, _TOOLED, [_SEARCH_TOOL], search=_SEARCH)
     first = await _report(worker)
     upstream.capabilities = {"tools": {}}
     upstream.handlers["tools/list"] = lambda params: {"tools": [_OTHER_TOOL]}

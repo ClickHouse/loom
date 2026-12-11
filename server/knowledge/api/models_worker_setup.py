@@ -416,8 +416,7 @@ class WorkerResourcesOutput(BaseModel):
 
 
 class WorkerCapabilitiesInput(BaseModel):
-    """Read what the server behind the caller's own worker account supports; nothing is
-    stored."""
+    """Read what the server behind the caller's own worker account supports; nothing is stored."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
 

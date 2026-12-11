@@ -16449,7 +16449,7 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerCapabilitiesInput(TypedDict, total=False):
-    "Read what the server behind the caller's own worker account supports; nothing is"
+    "Read what the server behind the caller's own worker account supports; nothing is stored."
 
     org: Required[str]
     namespace: Required[str]
@@ -16459,7 +16459,7 @@ class KnowledgeSourceWorkerCapabilitiesInput(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerCapabilitiesBody(TypedDict, total=False):
-    "Read what the server behind the caller's own worker account supports; nothing is"
+    "Read what the server behind the caller's own worker account supports; nothing is stored."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

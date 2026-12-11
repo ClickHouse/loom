@@ -1052,9 +1052,10 @@ class MCPSourceClient:
         self._deadline = 0.0
         self._outer_deadline = deadline
         self._resources = False
-        # What the server advertises of its resources; only a capability report reads them.
+        # What else the server advertises; only a capability report reads these.
         self._subscribe = False
         self._list_changed = False
+        self._tools = False
         self._tool_epoch = 0
         self._tool_dispatch_epoch: int | None = None
 
@@ -1185,6 +1186,7 @@ class MCPSourceClient:
         self._resources = resources is not None
         self._subscribe = resources is not None and resources.subscribe is True
         self._list_changed = resources is not None and resources.listChanged is True
+        self._tools = result.capabilities.tools is not None
         await self._authorize()
 
     async def _close(self) -> None:
@@ -1562,19 +1564,23 @@ class MCPSourceClient:
 
     async def capabilities(self) -> CapabilityReport:
         """What the server advertised when the session opened and what the profile maps.
-        A profile with a mapped tool also runs the tool discovery a read runs; nothing
-        else is sent: no listing, no read, no tool call and no subscription. A mapped
-        read tool that is absent or changed fails the call, as it fails a read."""
+        A mapped read tool, or a mapped search tool on a server that advertises tools,
+        also runs the tool discovery a read runs; nothing else is sent: no listing, no
+        read, no tool call and no subscription. A mapped read tool that is absent or
+        changed fails the call, as it fails a read."""
         config = self._config
+        # A server that advertises no tools refuses a request for its tool list, which
+        # would fail the call: a search mapping alone asks for none there, and reads as
+        # a search tool that is not listed.
+        discovers = config.read is not None or (config.search is not None and self._tools)
 
         async def action(session: ClientSession) -> bool:
-            if config.read is None and config.search is None:
+            if not discovers:
                 return False
             _, searches = await self._tool_listing(session, config.read, config.search)
             return searches
 
-        mapped = config.read is not None or config.search is not None
-        searches = await self._execute(action, calls_tool=mapped)
+        searches = await self._execute(action, calls_tool=discovers)
         self._read_completed = True
         # A mapped read takes an id that is no resource address, so such a profile neither
         # lists nor subscribes, whatever the server advertises.

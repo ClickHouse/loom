@@ -584,12 +584,14 @@ The answer is eight words:
 
 The worker resolves the account's record and credential as a read does and takes
 one read slot. It sends `initialize`, and `tools/list` when the profile has a
-`read` or a `search` mapping. It sends no `resources/list`, reads no resource
-and calls no tool. It reads no tool description, annotation or hint: a tool
-counts when its name and schemas equal the mapping. A `read` tool that is absent
-or differs answers `unsupported` for the call, as it does for a read; a `search`
-tool that is absent or differs answers `search: "unsupported"`. The worker keeps
-nothing of the answer, so two calls ask the server twice.
+`read` mapping, or a `search` mapping on a server that advertises tools. It sends
+no `resources/list`, reads no resource and calls no tool. It reads no tool
+description, annotation or hint: a tool counts when its name and schemas equal the
+mapping, and a listed tool past the profile's data bounds counts as not listed, as
+a search refuses it. A `read` tool that is absent or differs answers `unsupported`
+for the call, as it does for a read; a `search` tool that is absent or differs, or
+a server that advertises no tools, answers `search: "unsupported"`. The worker
+keeps nothing of the answer, so two calls ask the server twice.
 
 ## Enrollment
 
@@ -931,10 +933,10 @@ limit is reached, the listener returns a plain-text `503` that the TLS proxy
 passes through. Callers must handle that `503` without expecting the worker's
 JSON envelope. The TLS proxy also answers with nginx's HTML error page, without
 that envelope: `404` for any request other than an HTTP/1.1 `POST` to one of the
-seven routes, query strings included, `413` for a body over one byte on a read,
-listing or authorization route or over two on the enrollment route, `400` for a
-one-byte body on a read, listing or authorization route or an enrollment request whose declared
-length is not two bytes, chunked transfer
+eight routes, query strings included, `413` for a body over one byte on a read,
+listing, capabilities or authorization route or over two on the enrollment route,
+`400` for a one-byte body on a read, listing, capabilities or authorization route or
+an enrollment request whose declared length is not two bytes, chunked transfer
 encoding, a duplicate `Authorization` header, an oversized header or a missing,
 untrusted or expired client certificate (some TLS stacks see a handshake alert
 for the last two instead), `414` for a request line over the header buffer, and

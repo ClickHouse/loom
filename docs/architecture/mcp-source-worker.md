@@ -75,7 +75,7 @@ returns a signed statement that a connection is provisioned; it takes exactly th
 does not serve it. When a profile carries an authorization block,
 `POST /v1/authorize/start` and `POST /v1/authorize/finish` run a person's own
 authorization and `POST /v1/authorize/revoke` ends it; they take no body and no query
-string, and a worker with no block does not serve them. The worker answers a query string, a body on a read, listing or authorization
+string, and a worker with no block does not serve them. The worker answers a query string, a body on a read, listing, capabilities or authorization
 route, or a transfer encoding with `400` and `invalid`, and on the enrollment route also
 a body other than `{}`, another content type or a content encoding; the proxy refuses
 most of these first with its own non-JSON error page, whose statuses the
@@ -248,13 +248,15 @@ is a verdict about one resource, and a listing names none.
 
 A capability read is the lightest read of the account, under the same record checks,
 credential, deadline and read slots. It sends `initialize`, and tool discovery where the
-profile maps a read tool or a search tool; it lists no resource, reads none and calls no
-tool. The worker answers eight words from what the server advertised and what the
-profile maps: `listing`, `search`, `revisions`, `subscriptions` and `list_changes` are
-`supported` or `unsupported`, `removal_evidence` and `document_permissions` are always
-`unsupported`, and `complete_enumeration` is `unknown` for a server that lists and
-`unsupported` for any other. A tool counts when its name and schemas equal the reviewed
-mapping; its description, annotations and hints are not read. The
+profile maps a read tool, or maps a search tool on a server that advertises tools; it
+lists no resource, reads none and calls no tool. The worker answers eight words from what
+the server advertised and what the profile maps: `listing`, `search`, `revisions`,
+`subscriptions` and `list_changes` are `supported` or `unsupported`, `removal_evidence`
+and `document_permissions` are always `unsupported`, and `complete_enumeration` is
+`unknown` for a server that lists and `unsupported` for any other. A tool counts when its
+name and schemas equal the reviewed mapping; its description, annotations and hints are
+not read, and a listed tool past the profile's data bounds counts as not listed, as a
+search refuses it. The
 [boundary page](mcp-source-worker-boundary.md#what-a-server-supports) has the rule for
 each word.
 
