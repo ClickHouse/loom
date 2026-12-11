@@ -1923,6 +1923,125 @@
           }
          ]
         },
+        "describe-reset": {
+         "prog": "loom code describe-reset",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true,
+          "apply_gated": true,
+          "func": "server.cli.code:_cmd_describe_reset"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "dry_run",
+            "dry_run",
+            "org",
+            "namespace"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "reset the matched chunks (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "report what --apply would write, write nothing (the default)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "default: LOOM_CODE_ORG",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "default: LOOM_CODE_NAMESPACE",
+           "metavar": null
+          }
+         ]
+        },
         "scip-full": {
          "prog": "loom code scip-full",
          "usage": null,
@@ -3277,6 +3396,7 @@
         "repack": "loom code repack",
         "describe": "loom code describe",
         "answers-purge": "loom code answers-purge",
+        "describe-reset": "loom code describe-reset",
         "scip-full": "loom code scip-full",
         "scip-lock-path": "loom code scip-lock-path",
         "entry-lock": "loom code entry-lock",
@@ -3356,6 +3476,11 @@
          "dest": "answers-purge",
          "help": "Tombstone stored code.ask answers. Dry run by default (counts and samples the matches); --apply tombstones.",
          "metavar": "answers-purge"
+        },
+        {
+         "dest": "describe-reset",
+         "help": "Reset live chunks whose description came from the fake LLM provider to structural context. Dry run by default (counts and samples the matches); --apply resets.",
+         "metavar": "describe-reset"
         },
         {
          "dest": "scip-full",

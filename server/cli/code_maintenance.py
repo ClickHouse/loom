@@ -489,6 +489,75 @@ async def _answers_purge(args: argparse.Namespace) -> int:
     return 0
 
 
+_FAKE_DESCRIPTION_PREFIX = "[fake-synthesis:"
+_DESCRIBE_RESET_PREVIEW = 10  # matched chunks a dry run prints
+
+
+async def _describe_reset(args: argparse.Namespace) -> int:
+    """Return live chunks whose description the fake LLM provider wrote to
+    structural context: the description line leaves `context_text`, the row is
+    re-embedded, and a later `describe` on a real provider picks it up again.
+    The description prefix is the only marker: `code_chunks` records no model.
+    Only the served embedding model's label is reset, so the fresh vector is
+    that model's; other labels keep their rows."""
+    from server.code.domain.extract.context_text import build_context_text, with_description
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+    from server.embedding.embedder import get_embedder
+
+    await connect_code_plane(get_client(), args)
+    org, ns = _identity(args)
+    repo = CodeRepo()
+    embedder = get_embedder()
+    rows = await repo._ch.query_all(
+        """
+        SELECT * EXCEPT (embedding) FROM loom.code_chunks FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND embedding_model = {model:String}
+          AND context_source = 'llm'
+          AND startsWith(context_description, {prefix:String})
+          AND tombstoned_at IS NULL
+        """,
+        {"org": org, "ns": ns, "model": embedder.model_name, "prefix": _FAKE_DESCRIPTION_PREFIX},
+    )
+    if not rows:
+        print("no live chunks with a fake description matched")
+        return 0
+    if args.dry_run:
+        print(f"would reset {len(rows)} chunks to structural context")
+        for r in rows[:_DESCRIBE_RESET_PREVIEW]:
+            desc = " ".join(str(r.get("context_description") or "").split())[:100]
+            print(f"  {r.get('path')}#{r.get('scope') or '-'}: {desc}")
+        if len(rows) > _DESCRIBE_RESET_PREVIEW:
+            print(f"  … and {len(rows) - _DESCRIBE_RESET_PREVIEW} more")
+        return 0
+    reset = 0
+    for r in rows:
+        path = str(r.get("path") or "")
+        scope = str(r.get("scope") or "")
+        old_ctx = str(r.get("context_text") or "")
+        ctx = (
+            with_description(old_ctx, scope=scope, description="")
+            if old_ctx
+            else build_context_text(path=path, scope=scope, content=str(r.get("content") or ""))
+        )
+        vec = await embedder.embed(ctx)
+        row = CodeRepo.moved_of(
+            "code_chunks",
+            r,
+            context_description="",
+            context_source="structural",
+            context_text=ctx,
+            embedding=vec,
+            embedding_dim=len(vec),
+        )
+        await repo.insert_rows("code_chunks", [row])
+        reset += 1
+    print(f"reset {reset} chunks to structural context")
+    await _compact_after_bulk(reset, embedder.model_name)
+    return 0
+
+
 @dataclass
 class _DescribeRun:
     """One `loom code describe` run: its bounds, what it did and what it spent."""

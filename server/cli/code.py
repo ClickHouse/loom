@@ -22,6 +22,7 @@ from server.cli.code_maintenance import (
     _coverage_import,
     _crossref,
     _describe,
+    _describe_reset,
     _export_matrix,
     _export_pairs,
     _init,
@@ -339,6 +340,19 @@ def _add_answers_purge_parser(csub: argparse._SubParsersAction[argparse.Argument
     p_purge.set_defaults(func=_cmd_answers_purge)
 
 
+def _add_describe_reset_parser(csub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """`loom code describe-reset`: clear fake-provider chunk descriptions."""
+    p_reset = csub.add_parser(
+        "describe-reset",
+        help="Reset live chunks whose description came from the fake LLM provider "
+        "to structural context. Dry run by default (counts and samples the "
+        "matches); --apply resets.",
+    )
+    add_apply_flags(p_reset, writes="reset the matched chunks")
+    _add_common(p_reset)
+    p_reset.set_defaults(func=_cmd_describe_reset)
+
+
 def _add_github_backfill_parsers(csub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """`backfill-reviews`, `backfill-assignees`, `backfill-items`: GitHub history fills."""
     p_rev = csub.add_parser(
@@ -503,6 +517,7 @@ def register_code_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
     _add_pr_history_parsers(csub)
     _add_describe_parser(csub)
     _add_answers_purge_parser(csub)
+    _add_describe_reset_parser(csub)
 
     _add_scip_full_parser(csub)
 
@@ -720,6 +735,10 @@ def _cmd_answers_purge(args: argparse.Namespace) -> int:
 
 def _cmd_describe(args: argparse.Namespace) -> int:
     return _run("describe", _describe(args))
+
+
+def _cmd_describe_reset(args: argparse.Namespace) -> int:
+    return _run("describe-reset", _describe_reset(args))
 
 
 def _cmd_scip_retry(args: argparse.Namespace) -> int:
