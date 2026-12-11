@@ -28,8 +28,8 @@ from tests.integration.test_cell_attach import (
     cell_clickhouse_databases as cell_clickhouse_databases,
 )
 
-# Each of these refreshes writes a mark row every minute even on an empty store (a
-# migration seeds the cost rollup's first two), and merges fold the marks, so their count
+# Each of these refreshes writes its marks every minute even on an empty store (a
+# migration seeds the cost rollup's first two), and merges fold them, so their count
 # never holds still. Keyed by the column and value of a mark; every other row counts.
 _MARKS = {
     "loom.agent_cost_rollup_daily": ("org", ""),
