@@ -108,8 +108,8 @@ def test_an_acronym_is_not_a_plural(raw: str, canonical: str) -> None:
 
 
 # Names that are no plural, the 67 measured when the noun lexicon was chosen: each keeps
-# its spelling, so its canonical form is the name in lower case. The rule before the
-# lexicon cut the final "s" of 37 of them ("toma", "kubernete", "texa").
+# its spelling, so its canonical form is the name in lower case. The spelling rule alone
+# cuts the final "s" of 37 of them ("toma", "kubernete", "texa").
 NAMES_KEPT = {
     "named in the issue": [
         "Tomas", "James", "Charles", "Texas", "Las Vegas", "Netherlands", "United States",
@@ -180,7 +180,7 @@ def test_a_name_that_ends_in_one_that_keeps_its_s_keeps_it(raw: str) -> None:
 )
 def test_a_name_that_is_also_a_common_plural_still_folds(raw: str, canonical: str) -> None:
     # A team or a product named with an English plural reads as that plural: the
-    # canonical form cannot tell them apart, as before the lexicon.
+    # canonical form cannot tell them apart.
     assert canonical_entity_text(raw) == canonical
     assert canonical_entity_text(canonical) == canonical
 
@@ -232,7 +232,7 @@ def test_the_noun_lexicon_is_sorted_and_spelled_as_names_are() -> None:
         ("Repo", ["repo", "repos"]),
         ("webhook", ["webhook", "webhooks"]),
         ("api keys", ["api key", "api keys"]),
-        # The node the rule before the lexicon stored, and back.
+        # The node the spelling rule alone gives, and back.
         ("Tomas", ["tomas", "toma"]),
         ("Kubernetes", ["kubernetes", "kubernete"]),
         ("Las Vegas", ["las vegas", "las vega"]),

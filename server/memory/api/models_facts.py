@@ -27,10 +27,9 @@ _DEFAULT_LIMIT = 50
 class FactsListInput(BaseModel):
     org: str
     namespace: str
-    # Only triples with this subject, in any spelling a stored node can have for it:
-    # canonicalised like a write, as given lowered, or in the other number (`repo` for
-    # `repos`, `toma` stored before for `Tomas`); subject/object/relation AND together,
-    # and unfiltered returns top triples by co_occur.
+    # Only triples with this subject, in any spelling a stored node can have for it
+    # (`repo` for `repos`); subject/object/relation AND together, and unfiltered returns
+    # top triples by co_occur.
     subject: str | None = None
     # Only triples with this object, in any spelling of it, as `subject`; ignored when
     # `entity` is set.

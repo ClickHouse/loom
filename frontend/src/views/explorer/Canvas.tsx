@@ -13,7 +13,15 @@ import type { PathResponse, TaxonomyEntry } from "../../api";
 import { EmptyState } from "../../components/EmptyState";
 import { Chip, LoadingSkeleton } from "../../components/ui";
 import { Skeleton } from "../../components/Skeleton";
-import { relationLabel, shorten, type Selection, type VisibleTree, type WalkModel, type XNode } from "./model";
+import {
+  edgeSource,
+  relationLabel,
+  shorten,
+  type Selection,
+  type VisibleTree,
+  type WalkModel,
+  type XNode,
+} from "./model";
 import { DirectionIcon, directionWord } from "./Direction";
 
 /**
@@ -522,7 +530,7 @@ export function Canvas({
         const py = (box.height - H * scale) / 2 + (isEdge ? (n.y + parent.y) / 2 : n.y) * scale;
         const above = py > 48;
         readout.textContent = isEdge
-          ? `${shorten(n.path.at(-2) ?? parent.entity, 24)} — ${shorten(n.entity, 24)} · ${edgeText(n, typed)}${window_(n) ? ` · ${window_(n)}` : ""}`
+          ? `${shorten(edgeSource(n) ?? parent.entity, 24)} — ${shorten(n.entity, 24)} · ${edgeText(n, typed)}${window_(n) ? ` · ${window_(n)}` : ""}`
           : `${n.entity} · hop ${n.hop} · ${edgeText(n, typed)}${hasCommunities ? ` · ${communityLabel(n.community_id)}` : ""}`;
         readout.style.left = `${Math.round(px)}px`;
         readout.style.top = `${Math.round(above ? py - (isEdge ? 0 : n.r * scale) - 8 : py + (isEdge ? 0 : n.r * scale) + 8)}px`;

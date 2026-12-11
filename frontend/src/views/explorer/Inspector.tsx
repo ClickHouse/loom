@@ -11,8 +11,8 @@ import { ListTime } from "../../components/ui/ListTime";
 import { useAbortableEffect } from "../../lib/hooks";
 import { colorFor, HOP_COLORS, HOP_EMPHASIS } from "./Canvas";
 import {
-  edgeSource,
   asOfInstant,
+  edgeSource,
   relationLabel,
   shorten,
   type Provenance,

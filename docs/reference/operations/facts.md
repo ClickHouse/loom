@@ -36,7 +36,7 @@ Subject-relation-object triples from the entity graph, filtered by subject / obj
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `subject` | `str \| None` | `None` | Only triples with this subject, in any spelling a stored node can have for it: canonicalised like a write, as given lowered, or in the other number (`repo` for `repos`, `toma` stored before for `Tomas`); subject/object/relation AND… |
+| `subject` | `str \| None` | `None` | Only triples with this subject, in any spelling a stored node can have for it (`repo` for `repos`); subject/object/relation AND together, and unfiltered returns top triples by co_occur. |
 | `object` | `str \| None` | `None` | Only triples with this object, in any spelling of it, as `subject`; ignored when `entity` is set. |
 | `relation` | `str \| None` | `None` | Only triples with this relation, normalised the way writes store it (`works_at` -> `work_at`). |
 | `entity` | `str \| None` | `None` | Triples with this subject or object, in any spelling of it, as `subject`. |

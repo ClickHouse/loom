@@ -193,7 +193,7 @@ async def test_ordinary_alias_backend_failure_retains_existing_raw_order() -> No
 
 async def test_a_spelling_the_namespace_holds_joins_the_filter_after_the_given_names() -> None:
     # The lexicon keeps "repos" (a word it does not know): rows can say "repo" or "repos",
-    # and "Tomas" can be a row an older version stored as "toma". Every write maps each
+    # and a row can hold "Tomas" as "toma". Every write maps each
     # entity it names, so the one alias read tells which spellings the namespace holds.
     held = {"repo": "repo", "repos": "repos", "toma": "toma", "noah": "noah", "noahs": "noah"}
 
@@ -213,7 +213,7 @@ async def test_a_spelling_the_namespace_holds_joins_the_filter_after_the_given_n
             out = await lookup_canonical_entities(ch, org="o", namespaces=["n"], entity_texts=given)
         assert out == effective, given
     assert ch.calls[2].params["mentions"] == ["toma", "tomas", "zed"]  # "zed" is a noun
-    assert len(ch.calls) == 6, "one read per lookup, as before"
+    assert len(ch.calls) == 6, "one read per lookup"
 
 
 @pytest.mark.parametrize(("aliases", "fits"), [(254, True), (255, False)])

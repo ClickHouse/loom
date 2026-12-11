@@ -5,6 +5,8 @@ from typing import Any
 
 import pytest
 
+from server.memory.domain.graph_quality import entity_spellings
+
 
 @pytest.fixture(autouse=True)
 def _fresh_walk_memo(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -370,8 +372,9 @@ async def test_traverse_seed_is_canonicalised_like_the_write_path(monkeypatch) -
             FactsTraverseInput(org="clickhouse", namespace="ns", seed_entity=raw)
         )
         assert out.seed == want
-        # The canonical form leads the seed's spellings (`entity_spellings`).
-        assert ch.query_all_calls and ch.query_all_calls[0][1]["frontier"][0] == want
+        # The first hop leaves from every spelling of the seed, the canonical form first.
+        assert ch.query_all_calls[0][1]["frontier"] == entity_spellings(raw)
+        assert entity_spellings(raw)[0] == want
 
 
 @pytest.mark.asyncio
@@ -619,7 +622,7 @@ async def test_traverse_names_no_edge_between_two_entities_that_share_a_spelling
 async def test_traverse_from_a_name_reaches_the_node_an_older_rule_stored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Before the noun lexicon "Tomas" was stored as "toma"; a walk from "Tomas" still
+    """A namespace can hold "Tomas" as "toma", without its final "s"; a walk from "Tomas"
     leaves from that node, and names it as the seed it walked."""
     from server.memory.api.models_facts import FactsTraverseInput
     from server.memory.app import facts as facts_handlers
@@ -1181,9 +1184,9 @@ class _TriplesCH(StubCH):
 @pytest.mark.parametrize(
     ("name", "stored"),
     [
-        ("repos", "repo"),  # the lexicon keeps "repos": an earlier write said "repo"
+        ("repos", "repo"),  # the lexicon keeps "repos": another write said "repo"
         ("Repo", "repos"),
-        ("Tomas", "toma"),  # the rule before the lexicon stored "toma"
+        ("Tomas", "toma"),  # a row can hold the name without its final "s"
     ],
 )
 async def test_facts_list_finds_a_name_stored_in_another_spelling(
@@ -1211,7 +1214,7 @@ async def test_facts_list_finds_a_name_stored_in_another_spelling(
     )
     lists = [p.get("subj") or p.get("obj") or p.get("ent") for _, p in ch.query_all_calls]
     assert all(stored in spellings for spellings in lists)
-    assert len(ch.query_all_calls) == 4, "one statement per call, as before"
+    assert len(ch.query_all_calls) == 4, "one statement per call"
     assert related.entity == lists[0][0]
     assert [(n.entity, n.role) for n in related.related] == [("ci", "both")]
 
