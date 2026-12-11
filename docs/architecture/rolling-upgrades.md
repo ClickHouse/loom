@@ -3483,7 +3483,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_sdk_knowledge_date_filters.py` check N's side; the mixed-version
      gate does not check this rule.
 
-187. **A namespace's review rule** (migration `185_namespace_review_policy.sql`, the
+187. **A namespace's review rule** (migration `186_namespace_review_policy.sql`, the
      column `loom.namespaces.review_policy`). N refuses new shared memory from a writer
      who is not a person in a namespace whose rule is on. N-1 ignores the column and
      stores such a write, so `namespace.register` turns the rule on only once every live
