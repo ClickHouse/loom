@@ -941,9 +941,11 @@ async def test_a_budget_break_inside_the_lag_saves_the_watermark(
 ) -> None:
     """A fold cut at its budget saves the watermark and comes back after the behind
     interval, also when a failed `acted` leg makes the pass partial."""
+    from server.settings import settings
     from server.workers import registry
     from server.workers.supervisor import next_interval_seconds
 
+    monkeypatch.setattr(settings, "usage_fold_behind_interval_seconds", 7)
     if acted_fails:
 
         async def _acted_fails(ch, result):
@@ -961,7 +963,7 @@ async def test_a_budget_break_inside_the_lag_saves_the_watermark(
         pass_context.clear()
     assert ctx.count == int(acted_fails)
     spec = registry.worker_spec("usage_fold")
-    assert next_interval_seconds(spec, ctx, partial=acted_fails) == spec.behind_interval_seconds
+    assert next_interval_seconds(spec, ctx, partial=acted_fails) == 7
     assert cursor == _watermark_form(T0 + 2 * SEC - LAG)
     await _cold_start_folds_m0(cursor)
 

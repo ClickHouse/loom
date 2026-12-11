@@ -18,6 +18,8 @@ from server.knowledge.app.mcp_worker_live import read_selected_live
 from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory, protected_live_read
 from server.knowledge.app.mcp_worker_read import (
     _CLOCK_SKEW_S,
+    WorkerAccountScope,
+    WorkerListing,
     WorkerReadChannel,
     WorkerReadRefused,
     WorkerReadScope,
@@ -754,6 +756,220 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         async with channel.selection_proof() as check:
             proof = await check(self.scope, require_current=self._authorized)
         self.assertIsNone(proof.document)
+
+    # ---- one page of a person's own account ----------------------------------------
+
+    def _account(self) -> WorkerAccountScope:
+        scope = self.scope
+        return WorkerAccountScope(
+            scope.worker_id, "org", "team", "alice", scope.connection_id, 2, "e" * 64, 4
+        )
+
+    def _listing_worker(self, seen: list, **fields) -> httpx.MockTransport:
+        """A source worker that answers one page of one resource; `fields` replace the
+        reply's own. `seen` takes each request with its verified grant."""
+
+        async def worker(request: httpx.Request) -> httpx.Response:
+            claims = jwt.decode(
+                request.headers["authorization"].removeprefix("Bearer "),
+                self.key.public_key(),
+                algorithms=["EdDSA"],
+                audience=f"urn:loom:source-worker:{self.scope.worker_id}",
+                issuer="loom",
+            )
+            seen.append((request, claims["grant"]))
+            body = {
+                "status": "ok",
+                "request_id": claims["grant"]["request_id"],
+                "items": [{"id": "doc:one", "title": "One"}],
+                "next_cursor": None,
+                "complete": True,
+            }
+            return _json_response(body | fields)
+
+        return httpx.MockTransport(worker)
+
+    async def _list(
+        self, channel: WorkerReadChannel, query: str = "", cursor: str | None = None, current=None
+    ) -> WorkerListing:
+        account = self._account()
+
+        async def same() -> WorkerAccountScope:
+            return account
+
+        return await channel.resources(
+            account, query=query, cursor=cursor, require_current=current or same
+        )
+
+    async def test_a_listing_grant_binds_the_account_the_query_and_the_cursor_and_no_resource(
+        self,
+    ) -> None:
+        seen: list = []
+        channel = self._channel(self._listing_worker(seen))
+        await self._list(channel)
+        await self._list(channel, query="tide tables", cursor="page-2")
+        binding = {
+            "worker_id": str(self.scope.worker_id),
+            "org": "org",
+            "namespace": "team",
+            "requester": "alice",
+            "connection_id": str(self.scope.connection_id),
+            "connection_generation": 2,
+            "profile_digest": "e" * 64,
+        }
+        listed, searched = (grant for _, grant in seen)
+        self.assertNotEqual(listed.pop("request_id"), searched.pop("request_id"))
+        # Exactly these fields: no source, selection or resource id, and no approval
+        # generation, which Loom rechecks itself.
+        self.assertEqual(
+            listed,
+            {"version": 1, "operation": "list", "binding": binding, "query": "", "cursor": None},
+        )
+        self.assertEqual(
+            searched,
+            {
+                "version": 1,
+                "operation": "search",
+                "binding": binding,
+                "query": "tide tables",
+                "cursor": "page-2",
+            },
+        )
+
+    async def test_a_listing_posts_no_body_to_its_own_path(self) -> None:
+        seen: list = []
+        page = await self._list(self._channel(self._listing_worker(seen)), query="tide")
+        [(request, _)] = seen
+        self.assertEqual((request.method, request.url.path), ("POST", "/v1/list"))
+        self.assertEqual(request.content, b"")
+        self.assertIsNone(request.headers.get("content-type"))
+        self.assertEqual([(item.id, item.title) for item in page.items], [("doc:one", "One")])
+        self.assertTrue(page.complete)
+        self.assertIsNone(page.next_cursor)
+
+    async def test_a_listing_reply_with_text_or_an_unknown_field_is_unsupported(self) -> None:
+        item = {"id": "doc:one", "title": "One"}
+        cases = (
+            {"items": [item | {"text": "the body of the document"}]},
+            {"items": [item | {"uri": "https://upstream.example.test/one"}]},
+            {"fetched_at": 1},
+            {"document": None},
+            {"items": [{"id": "doc:one"}]},
+            {"items": [item | {"title": 7}]},
+        )
+        for fields in cases:
+            with self.subTest(fields=fields):
+                channel = self._channel(self._listing_worker([], **fields))
+                with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+                    await self._list(channel)
+
+    async def test_a_listing_reply_for_another_request_is_denied(self) -> None:
+        channel = self._channel(self._listing_worker([], request_id=str(uuid4())))
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await self._list(channel)
+
+    async def test_a_complete_listing_with_a_next_cursor_is_unsupported(self) -> None:
+        channel = self._channel(self._listing_worker([], next_cursor="page-2"))
+        with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+            await self._list(channel)
+        # The same cursor on a page that is not the last is a page.
+        more = self._channel(self._listing_worker([], next_cursor="page-2", complete=False))
+        self.assertEqual((await self._list(more)).next_cursor, "page-2")
+
+    async def test_a_next_cursor_that_is_not_one_line_makes_the_page_unsupported(self) -> None:
+        # The CLI prints the cursor for a person to copy: one that broke its line would
+        # be copied in part.
+        for cursor in ("page\n2", "page\x1b[2J", "page\u20282", "page\u20292"):
+            with self.subTest(cursor=cursor):
+                worker = self._listing_worker([], next_cursor=cursor, complete=False)
+                with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+                    await self._list(self._channel(worker))
+
+    async def test_a_grant_over_the_byte_bound_is_not_sent(self) -> None:
+        seen: list = []
+        channel = self._channel(self._listing_worker(seen))
+        # The longest plain query and cursor fit.
+        await self._list(channel, query="q" * 1000, cursor="c" * 2048)
+        self.assertEqual(len(seen), 1)
+        # Each of these characters is twelve or six bytes of the grant's JSON.
+        query, cursor = "\U0001f600" * 1000, "\u00e9" * 1024
+        self.assertEqual(len(cursor.encode()), 2048)
+        with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+            await self._list(channel, query=query, cursor=cursor)
+        self.assertEqual(len(seen), 1)
+
+    async def test_an_id_a_selection_cannot_name_makes_the_page_unsupported(self) -> None:
+        good = {"id": "doc:one", "title": "One"}
+        for identity in ("", "   ", "doc\x85two", "doc\ntwo", "x" * 2049):
+            with self.subTest(identity=identity):
+                items = [good, {"id": identity, "title": "Two"}]
+                channel = self._channel(self._listing_worker([], items=items))
+                with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+                    await self._list(channel)
+
+    async def test_a_listing_over_the_item_or_byte_bound_is_unsupported(self) -> None:
+        def items(count: int) -> list[dict[str, str]]:
+            return [{"id": f"doc:{n}", "title": "T"} for n in range(count)]
+
+        roomy = self._channel(
+            self._listing_worker([], items=items(1000)), max_response_bytes=1_000_000
+        )
+        self.assertEqual(len((await self._list(roomy)).items), 1000)
+        over = self._channel(
+            self._listing_worker([], items=items(1001)), max_response_bytes=1_000_000
+        )
+        with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+            await self._list(over)
+        # 1,000 rows past the channel's response ceiling.
+        small = self._channel(self._listing_worker([], items=items(1000)), max_response_bytes=8192)
+        with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+            await self._list(small)
+        long_title = [{"id": "doc:one", "title": "t" * 4097}]
+        with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+            await self._list(self._channel(self._listing_worker([], items=long_title)))
+
+    async def test_a_fifth_listing_is_overloaded_and_takes_no_live_slot(self) -> None:
+        transport, arrived, paths = self._blocking()
+        channel = self._channel(transport, max_inflight=1)
+        held = [asyncio.create_task(self._list(channel)) for _ in range(4)]
+        try:
+            await self._until(arrived, paths, 4)
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await self._list(channel)
+            self.assertEqual(paths, ["/v1/list"] * 4)
+            # The one live slot is free: a live read reaches the worker meanwhile.
+            held.append(
+                asyncio.create_task(channel.run(self.scope, require_current=self._authorized))
+            )
+            await self._until(arrived, paths, 5)
+            self.assertEqual(paths[-1], "/v1/live")
+        finally:
+            for task in held:
+                task.cancel()
+            await asyncio.gather(*held, return_exceptions=True)
+        # A freed slot serves the next listing.
+        freed = asyncio.create_task(self._list(channel))
+        await self._until(arrived, paths, 6)
+        freed.cancel()
+        await asyncio.gather(freed, return_exceptions=True)
+
+    async def test_an_account_that_changed_during_the_listing_is_denied(self) -> None:
+        account = self._account()
+        for change in ({"connection_generation": 3}, {"approval_generation": 5}):
+            with self.subTest(change=change):
+                seen: list = []
+                checks = 0
+
+                async def changed(change=change) -> WorkerAccountScope:
+                    nonlocal checks
+                    checks += 1
+                    return replace(account, **change)
+
+                channel = self._channel(self._listing_worker(seen))
+                with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+                    await self._list(channel, current=changed)
+                # The worker answered; the check after its reply refused the page.
+                self.assertEqual((len(seen), checks), (1, 1))
 
     def test_cannot_disable_tls_peer_verification(self) -> None:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
