@@ -640,7 +640,7 @@ async def _heal_rounds(
             break
         out.rounds += 1
         out.attempted += len(batch)
-        found = dict(await asyncio.gather(*(_source(p) for p in batch)))
+        found = dict(await gather_or_cancel(*(_source(p) for p in batch)))
         sources = {p: src for p, src in found.items() if src is not None}
         no_source = [p for p in batch if p not in sources and p not in oversize]
         out.skipped_paths.extend(no_source)

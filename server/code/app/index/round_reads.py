@@ -146,7 +146,7 @@ class RoundReads:
         self.unwritten: dict[str, int] = {}
         # The hold that ended a flush (`GoRowsHeld`: a Go file row's fence was held). Its
         # rows are dropped and the round has not landed, whichever file's handler caught
-        # it, so the owner raises it as the round ends (`raise_held`).
+        # it, so every later flush, the round's last one too (`close`), raises it at once.
         self._held: GoRowsHeld | None = None
         # A flush in progress still counts as buffered: its paths are not yet
         # durable, so a concurrent reader (the dependents' tasks) waits on the
@@ -217,25 +217,32 @@ class RoundReads:
         return self
 
     async def __aexit__(self, exc_type: object, *exc: object) -> None:
-        """A round's owner writes what the round buffered, whether it finished or raised;
-        a round that finished then raises a hold one of its flushes met (`raise_held`)."""
-        await self.flush()
-        if exc_type is None:
-            self.raise_held()
+        """A round's owner writes what the round buffered, whether it finished or raised
+        (`close`)."""
+        await self.close(failed=exc_type is not None)
 
-    def raise_held(self) -> None:
-        """Raise the hold that ended a flush of this round, whose rows that flush dropped:
-        the round has not landed, and its owner holds the entry for the pass. Called as a
-        round ends without an error of its own, which, a cancellation included, goes on
-        through instead."""
-        if self._held is not None:
-            raise GoRowsHeld(f"a write of this round was held: {self._held}")
+    async def close(self, *, failed: bool) -> None:
+        """The round's last write. A round that finished raises a hold any of its writes
+        met: the round has not landed, and its owner holds the entry for the pass. A round
+        that raised keeps its own error, a cancellation included, and a hold its last
+        write meets is left in `unwritten`."""
+        try:
+            await self.flush()
+        except GoRowsHeld:
+            if not failed:
+                raise
 
     async def flush(self) -> None:
         """Write the buffered rows, one INSERT per table in first-write order;
         returns once every earlier flush is durable too. An INSERT that raises ends the
         flush: its rows and the tables behind it are dropped and counted in `unwritten`."""
         async with self._flush_lock:
+            if self._held is not None:  # the round is held: it writes nothing more
+                for table, rows in self._pending.items():
+                    self.unwritten[table] = self.unwritten.get(table, 0) + len(rows)
+                self._pending, self._pending_paths, self._pending_rows = {}, set(), 0
+                self._pending_keys = _BufferedKeys()
+                raise GoRowsHeld(f"a write of this round was held: {self._held}")
             pending, self._pending = self._pending, {}
             self._inflight_paths, self._pending_paths = self._pending_paths, set()
             self._inflight_keys, self._pending_keys = self._pending_keys, _BufferedKeys()

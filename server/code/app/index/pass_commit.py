@@ -247,9 +247,10 @@ async def _ingest_commit_files(
                 changed_symbols=changed_symbols,
                 file_stats=file_stats,
             )
-        finally:
-            await reads.flush()  # The round's buffered rows
-        reads.raise_held()
+        except BaseException:
+            await reads.close(failed=True)  # The round's buffered rows
+            raise
+        await reads.close(failed=False)
         result.read_hits += reads.hits
         result.read_misses += reads.misses
         done += len(round_entries)

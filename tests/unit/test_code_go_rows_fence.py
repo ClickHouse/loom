@@ -241,7 +241,8 @@ async def _a_later_file_takes_the_hold(reads: Any) -> None:
 @pytest.mark.asyncio
 async def test_a_round_whose_flush_was_held_does_not_land() -> None:
     """The round's end raises the hold again, so the commit does not land without the Go
-    file's row, though the fence was free again for the round's last write."""
+    file's row, though the fence was free again for the round's last write: a held round
+    writes nothing more."""
     from server.code.app.index.round_reads import RoundReads
 
     repo = _HeldRepo()
@@ -250,8 +251,8 @@ async def test_a_round_whose_flush_was_held_does_not_land() -> None:
             await _a_later_file_takes_the_hold(reads)
             repo.held = False  # the fence expired before the round ended
             await reads.insert_rows("code_files", [_row("lib/p.py")])
-    assert repo.written == ["lib/p.py"]
-    assert reads.unwritten == {"code_files": 1}
+    assert repo.written == []
+    assert reads.unwritten == {"code_files": 2}
 
 
 @pytest.mark.asyncio
@@ -326,3 +327,68 @@ async def test_an_oversize_go_file_whose_row_is_held_holds_the_entry(
             embedding_model="",
             denylist=None,
         )
+
+
+@pytest.mark.asyncio
+async def test_a_round_cancelled_with_a_go_row_pending_raises_its_cancellation() -> None:
+    """The round's last write meets the held fence while the round is cancelled: the
+    cancellation goes on through, and the row is counted unwritten."""
+    from server.code.app.index.round_reads import RoundReads
+
+    with pytest.raises(asyncio.CancelledError):
+        async with RoundReads(_HeldRepo(), "o", "n") as reads:
+            await reads.insert_rows("code_files", [_row("a/x.go")])
+            raise asyncio.CancelledError
+    assert reads.unwritten == {"code_files": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_commit_round_a_held_write_ended_does_not_land(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In the stream's commit, a file's handler takes the hold its read met: the round
+    ends raising it, before the slice cursor records the round as durable."""
+    from types import SimpleNamespace
+
+    from server.code.app.index import pass_commit, round_reads
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    async def nothing(*a: Any, **k: Any) -> None:
+        return None
+
+    async def round_files(reads: Any, *a: Any, **k: Any) -> None:
+        await _a_later_file_takes_the_hold(reads)
+
+    async def show_file(*a: Any, **k: Any) -> bytes:
+        return b"package a\n"
+
+    monkeypatch.setattr(round_reads, "round_size", lambda: 1)
+    monkeypatch.setattr(round_reads.RoundReads, "prefetch", nothing)
+    monkeypatch.setattr(pass_commit, "_prefetch_round_models", nothing)
+    monkeypatch.setattr(pass_commit, "_ingest_round_files", round_files)
+    saved: list[int] = []
+
+    async def on_round(done: int) -> None:
+        saved.append(done)
+
+    entries = [SimpleNamespace(path=p, status="M") for p in ("a/x.go", "lib/p.py")]
+    with pytest.raises(store_base.GoRowsHeld):
+        await pass_commit._ingest_commit_files(
+            _HeldRepo(),
+            "o",
+            "n",
+            "repo.git",
+            "a" * 40,
+            entries,
+            embedder=SimpleNamespace(model_name="m"),
+            llm=None,
+            describe=False,
+            embed_reuse_from="",
+            denylist=None,
+            result=CodeIngestResult(),
+            gitrepo=SimpleNamespace(show_file=show_file),
+            ingest_file=nothing,
+            tombstone_file=nothing,
+            on_round=on_round,
+        )
+    assert saved == []

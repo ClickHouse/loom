@@ -228,7 +228,9 @@ async def test_a_go_batch_stamps_the_watermark_with_the_second_before_its_fence(
     repo.paths_written_after = slow_read  # type: ignore[method-assign]
     assert not (await _run(monkeypatch, repo)).errors
     assert repo.writes[-1] == ("scip_commit_go", C)
-    assert repo.stamps == [datetime(2026, 12, 1, 12, 0, 7)]  # the fence taken at 12:00:08
+    # the fence taken in 12:00:08: a host whose clock is up to a second behind stamps a
+    # row it inserts after the fence 12:00:07 or later
+    assert repo.stamps == [datetime(2026, 12, 1, 12, 0, 6)]
     fenced = repo.calls.index(("clock", True))
     assert repo.calls[fenced + 1] == ("read since", True)
 
@@ -254,7 +256,8 @@ async def test_a_go_batch_marks_in_its_fence_a_row_that_landed_after_its_first_r
     started = datetime(2026, 12, 1, 12, 0, 5)
     monkeypatch.setattr(scip_apply, "naive_utc_now_seconds", lambda: started)
     assert not (await _run(monkeypatch, repo)).errors
-    assert since == [None, started - ttl - timedelta(seconds=1)]
+    assert since == [None, started - ttl - scip_apply.CLOCK_MARGIN]
+    assert scip_apply.CLOCK_MARGIN == timedelta(seconds=2)
     assert repo.writes == [
         ("marks", {"scip_stale:go:a/x.go": C}),
         ("marks", {"scip_stale:go:a/late.go": C}),

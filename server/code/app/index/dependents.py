@@ -381,8 +381,6 @@ async def reextract_paths(
         finally:
             if size > 0:
                 await reads.flush()
-        if size > 0:
-            reads.raise_held()
     return out
 
 

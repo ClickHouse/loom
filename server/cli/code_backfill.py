@@ -23,6 +23,7 @@ from server.cli._ch import connect_code_plane
 from server.cli.code_maintenance import _compact_after_bulk
 from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
 from server.code.app.index.pass_stream import INGEST_HOLDS
+from server.code.store.index.base import GoRowsHeld
 from server.core.background import gather_or_cancel
 from server.llm import customer
 
@@ -225,6 +226,8 @@ class _Run:
                 )
             except customer.HOLDS:
                 raise  # the org's model calls are held: the run stops, its cursor kept
+            except GoRowsHeld:
+                raise  # a Go file row's write is held: so is the round
             except Exception as e:  # noqa: BLE001 — per-file, keep going
                 counters["errors"] += 1
                 print(f"  ! {path}: {type(e).__name__}: {e}", file=sys.stderr)
@@ -972,7 +975,7 @@ async def _backfill_batch_rounds(
     size = round_size()
     with git_text_source(git_dir, head):
         for rnd in rounds(batch_paths, size):
-            found = dict(await asyncio.gather(*(source(p) for p in rnd)))
+            found = dict(await gather_or_cancel(*(source(p) for p in rnd)))
             sources = {p: src for p, src in found.items() if src is not None}
             reads = RoundReads(repo, org, ns)
             try:

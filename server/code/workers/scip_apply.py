@@ -33,6 +33,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("loom.workers.code_scip_apply")
 
+# How far a Go batch's bounds sit before its own clock's second: `created_at` keeps whole
+# seconds, and another host's clock may be up to a second behind this one.
+CLOCK_MARGIN = timedelta(seconds=2)
+
 
 @dataclass
 class CodeScipApplyResult:
@@ -161,9 +165,9 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
     """Record the applied batch and move its producer's watermark. A Go batch first marks
     the files it does not hold (`_mark_unlisted`), and then, inside its namespace's
     Go-rows fence (`go_rows_fence`), marks those whose row the first read could not see,
-    and stamps the watermark with the second before it took the fence: a Go row the
-    fast tier inserts after that is stamped after it (`insert_rows`). False, the batch
-    left pending, when it cannot take the fence."""
+    and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in: a Go
+    row the fast tier inserts after that is stamped after it (`insert_rows`). False, the
+    batch left pending, when it cannot take the fence."""
     from server.code.store.index.base import go_row_lands_within, go_rows_fence
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
@@ -173,14 +177,14 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
         if tier == "go":
             # a row the first read misses landed after it began, so within its fence's
             # TTL of its stamp: the read in the fence takes the rows stamped since then
-            since = naive_utc_now_seconds() - go_row_lands_within() - timedelta(seconds=1)
+            since = naive_utc_now_seconds() - go_row_lands_within() - CLOCK_MARGIN
             await _mark_unlisted(repo, org, ns, delta)
             try:
                 await stack.enter_async_context(go_rows_fence([(org, ns)]))
             except (FenceUnavailableError, LeaseUnavailable) as e:
                 logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
                 return False
-            holds_to = naive_utc_now_seconds() - timedelta(seconds=1)
+            holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
             await _mark_unlisted(repo, org, ns, delta, since=since)
         await repo.upsert_scip_batch(
             org,

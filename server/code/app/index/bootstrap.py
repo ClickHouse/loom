@@ -761,7 +761,7 @@ async def _slice_rounds(
             partial = True
             break
         attempted += len(batch)
-        found = dict(await asyncio.gather(*(source(p) for p in batch)))
+        found = dict(await gather_or_cancel(*(source(p) for p in batch)))
         sources = {p: src for p, src in found.items() if src is not None}
         async with RoundReads(repo, org, ns) as reads:
             if size > 0:

@@ -26,8 +26,9 @@ from server.workers.status import set_worker_identity
 logger = logging.getLogger("loom.workers.code_ingest")
 
 # What holds an entry for the pass without failing it, its watermark unmoved: a held
-# model call, or a Go file row's insert whose Go-rows fence is held.
+# model call, or a Go file row's insert whose Go-rows fence is held (`GoRowsHeld`).
 INGEST_HOLDS: tuple[type[Exception], ...] = (*customer.HOLDS, GoRowsHeld)
+
 
 # `<base>..<sha>:<files durable>` — how far a commit too big
 # for one pass has been ingested. One per entry: commits land in order.

@@ -1653,9 +1653,9 @@ inserts it inside the namespace's Go-rows fence, however long before that it bui
 row. After its first read of the files to mark, the batch takes the same fence, reads
 again the rows stamped since a fence's lifetime (142 seconds at the default write
 timeout) before the first read, which holds every row that landed after it, and writes
-the watermark before it gives the fence up, holding to the second before it took the
-fence. So a row the batch's reads miss reads newer than the watermark. This holds while
-the hosts' clocks agree within a second and no writer runs with a longer
+the watermark before it gives the fence up, holding to two seconds before the second it
+took the fence in. So a row the batch's reads miss reads newer than the watermark. This
+holds while the hosts' clocks agree within a second and no writer runs with a longer
 `LOOM_CH_TIMEOUT_WRITE_S` than the apply worker. A batch that cannot take the fence
 within 30 seconds stays pending, with the namespace's later Go batches, and the next
 pass applies them again (`batches_held` in the pass's outcome). An insert the server did

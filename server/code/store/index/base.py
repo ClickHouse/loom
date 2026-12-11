@@ -36,8 +36,9 @@ GO_ROWS_FENCE_WAIT_S = 30.0
 class GoRowsHeld(BackendUnavailableError):
     """A Go file row's insert could not take its namespace's Go-rows fence: an insert the
     server did not answer left it to expire (`lease_writes: fences left to expire` in the
-    log), or a Go upload's batch held it past `GO_ROWS_FENCE_WAIT_S`. The fast tier holds
-    the entry for the pass, with no failure, as it does for a held model call."""
+    log), a Go upload's batch held it past `GO_ROWS_FENCE_WAIT_S`, or the lease store did
+    not answer, as a Go batch then waits too. The fast tier holds the entry for the pass,
+    with no failure, as it does for a held model call."""
 
 
 def go_rows_fence(
@@ -120,12 +121,13 @@ class CodeRepoBase:
         or that never left, releases it."""
         from server.core import rmt_carry
         from server.core.lease_writes import FenceUnavailableError
+        from server.core.leases import LeaseUnavailable
 
         go = {(str(r["org"]), str(r["namespace"])) for r in rows if _is_live_go(r)}
         async with contextlib.AsyncExitStack() as stack:
             try:
                 uncertain = await stack.enter_async_context(go_rows_fence(sorted(go), ch=self._ch))
-            except FenceUnavailableError as e:
+            except (FenceUnavailableError, LeaseUnavailable) as e:
                 raise GoRowsHeld(f"the Go-rows fence of {sorted(go)} is held: {e}") from e
             now = _now()
             rows = [{**r, "created_at": now} if _is_live_go(r) else r for r in rows]
