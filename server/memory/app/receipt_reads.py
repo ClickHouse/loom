@@ -1,5 +1,5 @@
 """The reads of the served receipts that other modules call, each run by its statement
-of `server/memory/store/receipt_reads.py`: four of one item, which take the client, and
+of `server/memory/store/receipt_reads.py`: five of one item, which take the client, and
 the readers of every memory key of a namespace."""
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from server.memory.app.served_reads import RECALL_OPS
 from server.memory.domain.read_receipts import (
     ComparedRuns,
     RevisionCounts,
+    RunsCost,
     RunTally,
     ServedPair,
 )
@@ -115,6 +116,38 @@ async def run_comparison(
         run_namespaces=run_namespaces,
         task_set=task_set,
         listed=listed,
+    )
+
+
+async def runs_cost(
+    ch: Any,
+    org: str,
+    ns: str,
+    kind: str,
+    key: str,
+    *,
+    since: datetime,
+    until: datetime,
+    groups: Sequence[Sequence[tuple[int, str]]],
+    run_namespaces: Sequence[str],
+    task_set: Mapping[str, Sequence[str]],
+    now: datetime,
+) -> list[RunsCost]:
+    """The agent execution cost of the runs `run_comparison` counts on each side, read
+    with the same arguments: for each side, the runs whose cost is known, their turns
+    and what those cost. `now` ends a run row that has not ended."""
+    return await receipt_reads.runs_cost(
+        ch,
+        org,
+        ns,
+        kind,
+        key,
+        since=since,
+        until=until,
+        groups=groups,
+        run_namespaces=run_namespaces,
+        task_set=task_set,
+        now=now,
     )
 
 

@@ -14199,6 +14199,14 @@ type RunBeginOutput struct {
 	Next        *string            `json:"next,omitempty"`
 }
 
+// RunCompareRevisionsCost is a model used by Loom operations.
+type RunCompareRevisionsCost struct {
+	AgentExecutionUsd Optional[float64] `json:"agent_execution_usd,omitempty"`
+	Turns             *int64            `json:"turns,omitempty"`
+	RunsWithCost      *int64            `json:"runs_with_cost,omitempty"`
+	RunsCostUnknown   *int64            `json:"runs_cost_unknown,omitempty"`
+}
+
 // RunCompareRevisionsInput is the request to run.compare_revisions.
 type RunCompareRevisionsInput struct {
 	Org           string                      `json:"org"`
@@ -14221,24 +14229,29 @@ type RunCompareRevisionsInterval struct {
 
 // RunCompareRevisionsOutput is the response from run.compare_revisions.
 type RunCompareRevisionsOutput struct {
-	IgnoredArgs    *[]string                         `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string                `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                             `json:"mirrored,omitempty"`
-	Degraded       *[]string                         `json:"degraded,omitempty"`
-	Found          bool                              `json:"found"`
-	Kind           string                            `json:"kind"`
-	Key            string                            `json:"key"`
-	Since          string                            `json:"since"`
-	Until          string                            `json:"until"`
-	Baseline       Optional[RunCompareRevisionsSide] `json:"baseline,omitempty"`
-	Compared       Optional[RunCompareRevisionsSide] `json:"compared,omitempty"`
-	Missing        *[]string                         `json:"missing,omitempty"`
-	Truncated      *bool                             `json:"truncated,omitempty"`
-	ServedBoth     *int64                            `json:"served_both,omitempty"`
-	OutsideTaskSet *int64                            `json:"outside_task_set,omitempty"`
-	Differs        *[]string                         `json:"differs,omitempty"`
-	Statement      string                            `json:"statement"`
-	Note           *string                           `json:"note,omitempty"`
+	IgnoredArgs       *[]string                            `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string                   `json:"did_you_mean,omitempty"`
+	Mirrored          *bool                                `json:"mirrored,omitempty"`
+	Degraded          *[]string                            `json:"degraded,omitempty"`
+	Found             bool                                 `json:"found"`
+	Kind              string                               `json:"kind"`
+	Key               string                               `json:"key"`
+	Since             string                               `json:"since"`
+	Until             string                               `json:"until"`
+	Baseline          Optional[RunCompareRevisionsSide]    `json:"baseline,omitempty"`
+	Compared          Optional[RunCompareRevisionsSide]    `json:"compared,omitempty"`
+	Missing           *[]string                            `json:"missing,omitempty"`
+	Truncated         *bool                                `json:"truncated,omitempty"`
+	ServedBoth        *int64                               `json:"served_both,omitempty"`
+	OutsideTaskSet    *int64                               `json:"outside_task_set,omitempty"`
+	Differs           *[]string                            `json:"differs,omitempty"`
+	CostNotIncluded   []string                             `json:"cost_not_included"`
+	SharedPreparation string                               `json:"shared_preparation"`
+	Suites            Optional[[]RunCompareRevisionsSuite] `json:"suites,omitempty"`
+	SuitesNote        *string                              `json:"suites_note,omitempty"`
+	SuitesTruncated   *bool                                `json:"suites_truncated,omitempty"`
+	Statement         string                               `json:"statement"`
+	Note              *string                              `json:"note,omitempty"`
 }
 
 // RunCompareRevisionsSide is a model used by Loom operations.
@@ -14259,6 +14272,7 @@ type RunCompareRevisionsSide struct {
 	RunsElsewhere       *int64                                `json:"runs_elsewhere,omitempty"`
 	RunsAmbiguous       *int64                                `json:"runs_ambiguous,omitempty"`
 	SessionRuns         *int64                                `json:"session_runs,omitempty"`
+	Cost                RunCompareRevisionsCost               `json:"cost"`
 }
 
 // RunCompareRevisionsSideValues is a model used by Loom operations.
@@ -14267,6 +14281,22 @@ type RunCompareRevisionsSideValues struct {
 	Environment RunCompareRevisionsValues `json:"environment"`
 	Model       RunCompareRevisionsValues `json:"model"`
 	Consumer    RunCompareRevisionsValues `json:"consumer"`
+}
+
+// RunCompareRevisionsSuite is a model used by Loom operations.
+type RunCompareRevisionsSuite struct {
+	Suite    string                                   `json:"suite"`
+	Revision int64                                    `json:"revision"`
+	Baseline Optional[RunCompareRevisionsSuiteCounts] `json:"baseline,omitempty"`
+	Compared Optional[RunCompareRevisionsSuiteCounts] `json:"compared,omitempty"`
+}
+
+// RunCompareRevisionsSuiteCounts is a model used by Loom operations.
+type RunCompareRevisionsSuiteCounts struct {
+	Sets        int64 `json:"sets"`
+	Passed      int64 `json:"passed"`
+	Failed      int64 `json:"failed"`
+	Unavailable int64 `json:"unavailable"`
 }
 
 // RunCompareRevisionsTaskSet is a model used by Loom operations.
