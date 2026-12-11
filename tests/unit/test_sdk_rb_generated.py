@@ -43,9 +43,8 @@ def test_generated_table_covers_every_operation() -> None:
 def test_the_ruby_count_is_the_table_it_counts() -> None:
     """The table and its count are generated from one registry in one pass, and the count is
     the table's own size, so a merge that keeps both sides' entries cannot leave a count that
-    reads as a lie (a tested merge held 466 rows under `OP_COUNT = 465`). The rows are checked
-    against the registry and the count against the table, so neither can be hand-merged
-    apart from the other."""
+    disagrees with the table. The rows are checked against the registry and the count against
+    the table, so neither can be hand-merged apart from the other."""
     text = (sdk_rb_gen.OUT_DIR / "ops.rb").read_text(encoding="utf-8")
     rows = text.count("=> OpSpec.new(")
     assert rows == len(ALL_OPERATIONS)
