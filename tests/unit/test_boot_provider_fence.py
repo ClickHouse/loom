@@ -21,8 +21,9 @@ def setup(monkeypatch):
     events = []
 
     @asynccontextmanager
-    async def lock(*, wait_s=5):
+    async def lock(*, wait_s=5, on_wait=None):
         assert wait_s == boot.settings.boot_migrate_lease_wait_s
+        assert on_wait is boot._boot_waits_on
         events.append("lock")
         owned.append(True)
         try:

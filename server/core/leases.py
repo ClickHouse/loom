@@ -345,12 +345,15 @@ async def take(
     may_take_over: Callable[[str], Awaitable[bool]] | None = None,
     expect_free: bool = False,
     raise_busy: bool = False,
+    on_wait: Callable[[str], None] | None = None,
 ) -> Lease | None:
     """The lease on `name`, or None while another holder keeps it past `wait_s`
     (`raise_busy`: LeaseBusy naming the holder the last attempt read). `renew` keeps it
-    renewed until `release`. Raises LeaseUnavailable when the store cannot answer."""
+    renewed until `release`. `on_wait` hears each new holder this waits on, once; it
+    must not raise. Raises LeaseUnavailable when the store cannot answer."""
     until = time.monotonic() + wait_s
     lease: Lease | None = None
+    announced: str | None = None
     try:
         lease = Lease(
             name,
@@ -363,6 +366,9 @@ async def take(
         # No attempt starts after the wait, however late we woke; 0 is one attempt.
         won = await lease.attempt() if wait_s <= 0 or time.monotonic() < until else False
         while not won and (left := until - time.monotonic()) > 0:
+            if on_wait is not None and lease.blocker not in (None, announced):
+                announced = lease.blocker
+                on_wait(announced)
             await asyncio.sleep(min(poll_s, left))
             if time.monotonic() >= until:
                 break

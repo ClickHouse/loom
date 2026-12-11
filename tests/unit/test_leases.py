@@ -432,3 +432,36 @@ async def test_renewals_that_all_hang_still_lose_the_lease_at_half_its_ttl() -> 
             await asyncio.sleep(2)
     # at half the TTL, before another process may take the key over (at the TTL)
     assert 0.25 <= loop.time() - started < 0.6
+
+
+async def test_a_waiting_take_reports_each_new_holder_once() -> None:
+    """One line per holder a take waits on, never for a key that went free meanwhile."""
+    ch = FakeLockTable()
+    ch.seed("job", "first")
+    seen: list[str] = []
+    reads = 0
+    real_query_one = ch.query_one
+
+    async def query_one(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        if reads == 3:  # the first holder hands the key on
+            ch.seed("job", "second")
+        return await real_query_one(sql, params, **kw)
+
+    ch.query_one = query_one  # type: ignore[method-assign]
+    lease = await leases.take(
+        "job", ttl_s=60, ch=ch, wait_s=0.6, poll_s=0.05, poll_max_s=0.05, on_wait=seen.append
+    )
+    assert lease is None and seen == ["first", "second"]
+
+
+async def test_a_take_that_wins_at_once_or_never_waits_reports_no_holder() -> None:
+    ch = FakeLockTable()
+    seen: list[str] = []
+    lease = await leases.take("job", ttl_s=60, ch=ch, wait_s=1, on_wait=seen.append)
+    assert lease is not None
+    await lease.release()
+    ch.seed("job", "other")
+    assert await leases.take("job", ttl_s=60, ch=ch, wait_s=0, on_wait=seen.append) is None
+    assert seen == []
