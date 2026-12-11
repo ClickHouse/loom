@@ -1543,22 +1543,7 @@ class _Library:
 
     async def document_at(self, org: str, namespace: str, uri: str) -> dict[str, Any] | None:
         row = self.docs.get(uri)
-        if row is None:
-            return None
-        return {
-            "actor": row["actor"],
-            **self._shown(uri),
-            "chunks_of_revision": self._of_revision(uri),
-        }
-
-    def _of_revision(self, uri: str) -> bool:
-        """As `has_revision_chunks_sql` reads it: live chunks that record the row's
-        revision."""
-        revision = self.docs[uri]["revision"]
-        return any(
-            at == uri and self.chunk_revisions.get((at, version)) == revision
-            for at, version in self.chunked
-        )
+        return None if row is None else {"actor": row["actor"], **self._shown(uri)}
 
     def _shown(self, uri: str) -> dict[str, Any]:
         row = self.docs[uri]
@@ -1569,7 +1554,14 @@ class _Library:
             "content_sha256": row["content_sha256"],
             # As `has_live_chunks_sql` reads it: live chunks of the row's version or of
             # its revision, so a row written alone keeps its chunks.
-            "searchable": (uri, row["version"]) in self.chunked or self._of_revision(uri),
+            "searchable": any(
+                at == uri
+                and (
+                    version == row["version"]
+                    or self.chunk_revisions.get((at, version)) == row["revision"]
+                )
+                for at, version in self.chunked
+            ),
         }
 
 

@@ -534,8 +534,7 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await sources.assigned_stored_at(
         ORG, NS, item.source_id, [f"source-doc:{item.source_id}:" + "a" * 64], ch=ch
     )
-    # The copy at one address, as a put reads it: whether its chunks are live, and
-    # whether they record its document revision.
+    # The copy at one address, as a put reads it: whether its chunks are live.
     await sources.document_at(ORG, NS, f"source-doc:{item.source_id}:" + "a" * 64, ch=ch)
     # The copy age scan: every org's active assigned sources, from the start and from a
     # cursor.

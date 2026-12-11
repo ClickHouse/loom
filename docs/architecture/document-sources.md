@@ -420,12 +420,9 @@ takes the upload's `revision`, link and other metadata, and it keeps the
 embedding call is made, no chunk row is written and no chunk version is retired, so the
 chunks, which hold the same text and tags, stay live under the new row, and the next
 `stored` lists the copy as searchable at the upload's revision. With other tags the copy
-is written again whole, so the chunks a tag filter reads carry the tags of the row. The
-row alone is written only over live chunks that record the row's document revision,
-which a new version of the row keeps. Chunks that record none are the row's by its
-version alone, so that copy is written again whole and its new chunks record the
-revision. A listing that changes every revision and no text, such as a site deploy,
-therefore costs one document row a document.
+is written again whole, so the chunks a tag filter reads carry the tags of the row. A
+listing that changes every revision and no text, such as a site deploy, therefore costs
+one document row a document.
 
 The cap is one count of the source's live copies before the write,
 with no lock between the two: puts of new documents in flight together can each count
@@ -3212,10 +3209,9 @@ Each implementing pull request lists its own; these pin the model:
   text and tags writes one document row that names the upload's revision and link and
   keeps the copy's source date, with no embedding call and no chunk row; the next page
   of stored copies lists the copy as searchable at that revision; a changed text, title
-  or tag, a copy with no live chunks and a copy whose chunks record no document
-  revision are written whole; a turn that ended before the row is written writes
-  nothing; eight uploads of one unchanged document sent at once under two revisions
-  leave one live row over one chunk set.
+  or tag, and a copy with no live chunks, are written whole; a turn that ended before
+  the row is written writes nothing; eight uploads of one unchanged document sent at
+  once under two revisions leave one live row over one chunk set.
 - Unit and integration: `tests/unit/test_source_exclusions.py` and
   `tests/integration/test_source_exclusions.py`: an excluded document's copy is retired
   and its upload answers `unchanged` and writes nothing; a claim retires a held copy of
