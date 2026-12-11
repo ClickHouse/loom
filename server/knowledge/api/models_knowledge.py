@@ -835,6 +835,10 @@ class KnowledgeListInput(BaseModel):
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
     tags_every: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Leave out a document carrying any one of these tags, as written, at most 8; empty
+    # (the default) leaves none out. Not in the MCP listing: a repository's list of
+    # attached documents sets it to leave out the documents made from its files.
+    tags_none: list[str] = Field(default_factory=list, max_length=8, json_schema_extra=MCP_HIDDEN)
     # Documents dated at or after this time, ISO 8601 with an offset: a document's date
     # is its `source_modified_at`, or its write time when it has none. Unset = no lower
     # bound.

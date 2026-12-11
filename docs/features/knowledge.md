@@ -609,6 +609,38 @@ creates a new connection
 
 A probe's error names the HTTP status (`http_403`), never the store's response text.
 
+### Listing a worker account's resources
+
+Before a worker source is registered, its owner can see what their own account on an
+approved profile holds, or search it, and pick the ids the source will read. The listing
+imports nothing: Loom asks the source worker for one page of ids and titles and keeps
+none of it.
+
+```bash
+loom knowledge source worker-resources --namespace handbook \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account>
+loom knowledge source worker-resources --namespace handbook \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --query "tide tables"
+```
+
+Each line is a resource: its id, a tab and its title.
+
+```text
+doc:4f2a	Tide tables
+doc:91c0	Lamp room rota
+```
+
+Standard error says `more: --cursor <cursor>` when another page follows; give that
+cursor with the same `--query` to read it. "This list may not be everything." means the
+server offers no further page and may have left rows out. An id is what
+`worker-preview --resource <id>` takes. The worker, profile and account ids come from
+`loom knowledge source worker-accounts`. A server that does not list its resources
+answers `unsupported` without a query, and a profile with no search tool answers it with
+one. A caller in a declared session sends the same fields to
+`knowledge.source.worker_resources`; who may call it and what it keeps are in
+[listing and search](../architecture/mcp-source-worker-boundary.md#listing-and-search).
+
 ### Changing a source worker's selection
 
 The owner of a source worker's registration changes which resources it holds and keeps
@@ -1992,6 +2024,22 @@ loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
 The dashboard's Library offers the same filters: a date range on the documents list, and
 on **Find a passage** one row with the date range, every tag, the order by date, every
 word and an exact text ([the Library's filters](dashboard.md#the-pages)).
+
+### Leaving tagged documents out of a list
+
+`tags_none` on `knowledge.list` leaves out every document carrying any one of the tags
+it names, at most 8, each compared as written (`tags` matches in any case). It is a term
+of the list's statement and of the pass over a
+[mirrored source's](#who-reads-a-sources-copies) copies, so a page fills from the
+documents outside it and a cursor continues past the ones left out; sent with `tags`, a
+document must pass both. A repository's list of attached documents sends
+`["source-kind:repo_file"]` to leave out the documents made from the repository's
+[Markdown files](code-index/repositories.md#markdown-files-as-documents). The MCP tool
+does not list the field.
+
+```bash
+loom call knowledge.list namespace=code-widgets tags_none:='["source-kind:repo_file"]'
+```
 
 ### Listing by date
 

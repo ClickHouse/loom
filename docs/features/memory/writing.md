@@ -121,7 +121,10 @@ The first refusal ends the call.
    `BLACKLISTED`, see [refusal](./conflicts-and-refusal.md#refusal-the-blacklist)).
 4. **Content-hash precondition.** `if_match_sha256` (409 `PRECONDITION_FAILED`).
 5. **Conflict verdict** against active peers of the same type.
-6. **Required regression suite**, at the commit. New text under a key a
+6. **Independent review**, at the commit, in a namespace whose `review_policy` is
+   `independent` ([the review rule](#the-review-rule)): new shared text from a writer
+   who is not a person answers 403 `AUTH_INSUFFICIENT` with `reason: "review_required"`.
+7. **Required regression suite**, at the commit. New text under a key a
    [required suite](../regression-suites.md#require-passing-results) covers needs
    satisfied checks for that exact text (409 `CHECKS_REQUIRED`); a write that stores no
    new text (a pin of the same value, a tag, a delete) is not held. When the suites
@@ -139,6 +142,37 @@ message. There are two ways through:
 Every write that creates or changes memory leaves one hash-only row in the audit log (key,
 id, content hash, actor, source class, verdict; never the value). See
 [audit](../observability/audit.md).
+
+### The review rule
+
+A namespace whose `review_policy` is `independent`
+([registering a namespace](../namespaces-and-sharing.md#registering-a-namespace)) takes
+new shared memory only from a person. The rule is off by default, and with it off no
+write is refused by it.
+
+- **Who is covered.** The writer of the request: a service account, a pipeline, a
+  `loom` command and a call with no identity are not a person. A job a person's request
+  queued writes as that person; one a service account queued, and a worker's own pass,
+  are covered. The `actor` stored on a row never decides: it names the row's first
+  writer.
+- **What is covered.** A row the whole namespace is served: no `user_id`, no
+  `session_id`, status `active` or `conflicted`, not deleted. A write under a `user_id`
+  or a `session_id` is stored as before, and so is a proposal (`proposed: true`), which
+  serves nothing until a person accepts it.
+- **What is refused.** New served text: `memory.set` of a new key or a changed value,
+  `memory.bulk_set`, an extraction a service account started, `memory.update_by_id` that
+  changes the value, and `memory.restore`. The call answers 403 `AUTH_INSUFFICIENT` with
+  `reason: "review_required"` and this message, and stores nothing of its batch:
+  "This namespace requires independent review: a service account or a pipeline cannot
+  change shared memory here. Prepare a correction for an admin to accept, or have a
+  person make the change."
+- **What is not.** A rewrite that keeps the text its key serves: a pin, a usage count, an
+  expiry, a lock, a `conflicted` mark, a supersession, a delete.
+
+The rule is read at every commit by a writer who is not a person and is never cached, so
+a write that begins after the rule was turned on is refused through every replica. When
+the rule cannot be read, such a write answers 503 `OVERLOADED` with `retry_after_s: 1`
+and stores nothing, whether the rule is on or off; a person's write is stored.
 
 ## Racing writers: `if_match_sha256`
 
