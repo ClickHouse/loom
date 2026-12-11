@@ -38,8 +38,13 @@ def ch_connects_recorded() -> Iterator[Connected]:
     connect = CHClient.connect
 
     async def recorded(self: CHClient) -> None:
-        await connect(self)
-        connected[self] = (self._client, asyncio.get_running_loop())
+        before = getattr(self, "_client", None)
+        try:
+            await connect(self)
+        finally:
+            # A connect publishes its driver before its last step, which can still raise.
+            if self._client is not before:
+                connected[self] = (self._client, asyncio.get_running_loop())
 
     patch = pytest.MonkeyPatch()
     patch.setattr(CHClient, "connect", recorded)
@@ -83,10 +88,9 @@ def _forget_postgres(shared: asyncio.AbstractEventLoop) -> list[str]:
 
 
 def _forget_clickhouse(shared: asyncio.AbstractEventLoop, connected: Connected) -> list[str]:
-    ch = sys.modules.get("server.core.ch")
-    if ch is None:
-        return []
-    client = ch.get_client()
+    from server.core.ch import get_client
+
+    client = get_client()
     driver, loop = connected.get(client, (None, shared))
     if client._client is None or client._client is not driver or loop is shared:
         return []
