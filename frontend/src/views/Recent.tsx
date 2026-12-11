@@ -763,7 +763,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
           : `${rangeStart.toLocaleString()}–${rangeEnd.toLocaleString()} of ${listTotal.toLocaleString()}`;
   const lastCount = useRef("");
   // "Verified by another person" keeps no earlier count for its next search before its first
-  // answer, or after an answer whose rows are withheld (`reviewFilter`).
+  // answer or failure, or after an answer whose rows are withheld (`reviewFilter`).
   if (reviewedUnanswered || reviewFilter != null) lastCount.current = "";
   else if (countText && !(searching || refreshing)) lastCount.current = countText;
   const countShown = searching || refreshing ? lastCount.current : countText;
