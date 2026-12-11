@@ -926,20 +926,17 @@ def _settings_object(path: Path, key: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _claude_settings(home: Path, key: str) -> dict[str, Any]:
-    """One object of ~/.claude/settings.json (`env`, `enabledPlugins`)."""
-    return _settings_object(home / ".claude" / "settings.json", key)
-
-
 def _claude_settings_files(home: Path, project: Path | None) -> list[tuple[Path, str]]:
     """The settings files Claude Code applies in `project`, each with its label,
     a later file winning for a key: the user's, then the project's
     `.claude/settings.json`, then its `.claude/settings.local.json`. The project
     is the directory Claude Code starts in, not its git root."""
     files = [(home / ".claude" / "settings.json", "~/.claude/settings.json")]
-    if project is not None:
+    # Run from the home directory, the project's .claude is the user's own.
+    if project is not None and (project / ".claude").resolve() != (home / ".claude").resolve():
         for name in ("settings.json", "settings.local.json"):
-            files.append((project / ".claude" / name, f"{project}/.claude/{name}"))
+            path = project / ".claude" / name
+            files.append((path, str(path)))
     return files
 
 
@@ -955,7 +952,7 @@ def _claude_enabled(home: Path, project: Path | None) -> dict[str, Any]:
     return _claude_merged(home, project, "enabledPlugins")
 
 
-def _claude_settings_env(home: Path, project: Path | None = None) -> dict[str, str]:
+def _claude_settings_env(home: Path, project: Path | None) -> dict[str, str]:
     """The settings `env` Claude Code applies to its hooks in `project`."""
     return {k: v for k, v in _claude_merged(home, project, "env").items() if isinstance(v, str)}
 
@@ -1116,7 +1113,7 @@ def _hooks_run_node(install: Path) -> bool:
 
 
 def _claude_node_check(
-    home: Path, env: dict[str, str], install: Path, plugin_id: str, project: Path | None = None
+    home: Path, env: dict[str, str], install: Path, plugin_id: str, project: Path | None
 ) -> Check:
     """Claude Code runs hooks and the helper with the `node` on its own PATH,
     its settings `env` applied: this shell's, or a GUI launch's with no

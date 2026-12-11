@@ -235,7 +235,7 @@ def test_settings_env_keeps_only_strings(home: Path) -> None:
     (home / ".claude" / "settings.json").write_text(
         json.dumps({"env": {"LOOM_HOOK_TIMEOUT_MS": None, "LOOM_NODE": "/x", "N": 0}})
     )
-    assert dc._claude_settings_env(home) == {"LOOM_NODE": "/x"}
+    assert dc._claude_settings_env(home, None) == {"LOOM_NODE": "/x"}
     assert dc.hook_override_check(home, {}) == []
 
 

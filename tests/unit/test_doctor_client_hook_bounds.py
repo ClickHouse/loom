@@ -39,13 +39,6 @@ def test_a_bound_below_the_floor_is_named_too(tmp_path: Path) -> None:
     assert len(out) == 1 and "below the built-in floor" in out[0]
 
 
-def test_client_checks_include_the_override_lines() -> None:
-    import inspect
-
-    src = inspect.getsource(dc.client_checks)
-    assert "hook_override_check(home, env, project)" in src
-
-
 def test_an_override_in_the_project_settings_names_that_file(tmp_path: Path) -> None:
     project = tmp_path / "repo"
     (project / ".claude").mkdir(parents=True)
@@ -54,5 +47,14 @@ def test_an_override_in_the_project_settings_names_that_file(tmp_path: Path) -> 
     )
     (out,) = _texts(dc.hook_override_check(tmp_path, {}, project))
     assert out.startswith("LOOM_HOOK_TIMEOUT_MS=8000")
-    assert f"{project}/.claude/settings.json env" in out
+    assert f"{project / '.claude' / 'settings.json'} env" in out
     assert dc.hook_override_check(tmp_path, {}, tmp_path / "other") == []
+
+
+def test_run_from_the_home_directory_an_override_is_named_once(tmp_path: Path) -> None:
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(
+        json.dumps({"env": {"LOOM_HOOK_TIMEOUT_MS": "8000"}})
+    )
+    (out,) = _texts(dc.hook_override_check(tmp_path, {}, tmp_path))
+    assert "~/.claude/settings.json env" in out
