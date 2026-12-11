@@ -725,11 +725,11 @@ removed since. The restore ends both before any client reaches it:
    removed; the audit is a cross-check. When the current directory is lost, the writer's
    record is all there is.
 2. Stop Lite and check that no process holds the directory, as for a backup. With sign-in
-   on, record the token revocations and the signing keys too: `loom revoke-token --list
-   --json` prints every unexpired revocation and `loom signing-key list` every key with
-   its `retired_at`, run on the directory with the settings file Lite reads (a
-   `LOOM_ENV_FILE` you set in place of `loom.env`); neither needs the root secret. The
-   `loom` command comes with Lite, and uvx runs it as
+   on, record the token revocations and the signing keys too:
+   `loom revoke-token --list --json` prints every unexpired revocation and
+   `loom signing-key list` every key with its `retired_at`, run on the directory with
+   the settings file Lite reads (a `LOOM_ENV_FILE` you set in place of `loom.env`);
+   neither needs the root secret. The `loom` command comes with Lite, and uvx runs it as
    `uvx --python 3.13 --from clickhouse-loom-lite loom`:
 
    ```bash
@@ -769,21 +769,27 @@ removed since. The restore ends both before any client reaches it:
      it has one, and its `expires_at` unless that reads 2105-12-31, the date of a
      revocation for good, which takes no `--expires-at`.
    - `cutoff`: written by a bot disable or replace, an SSO adopt, or an admin revoke up
-     to an instant. Never issue it with `loom revoke-token`, which writes the subject's
-     own row and would replace it. A bot disabled since the backup is disabled again with
-     `loom bot disable --name <name>`; a platform admin sends every other cutoff again in
-     the next step.
-   - `scim`: the identity provider sends that user's deactivation again.
+     to an instant, as its `reason` says. Never issue it with `loom revoke-token`, which
+     writes the subject's own row and would replace it. The copy holds each bot as it was
+     at the backup, so for a `sa:<name>` row with reason `bot disabled`, run
+     `loom bot disable --name <name>`, and with reason `bot replaced`, run
+     `loom bot create --name <name> --replace` with the bot's current key or trust and
+     roles; otherwise the key or trust it replaced proves again. Each writes its own
+     cutoff. A bot created after the backup is not in the copy: register it again with
+     `loom bot create`. A platform admin sends every other cutoff again in the next step.
+   - `scim`: before clients reach the copy, an admin pushes that user from the identity
+     provider again, or reactivates and then deactivates the user there, so the provider
+     sends the deactivation again.
    - `org_admin`: an org admin removal, issued again in the next step.
 
-   Then, for each key whose `retired_at` is later than the backup, `default` included,
-   run `loom signing-key retire <kid>`, or every token it signed verifies again. It needs
-   the root secret: when the settings set no `LOOM_JWT_SECRET`, pass
-   `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`. A retire that would leave the copy
-   no key to sign with is refused: `loom signing-key rotate` first, and retire once the
-   new key signs (after `--activate-in`, five minutes by default). A key rotated in after
-   the backup is not in the copy: the tokens it signed stop verifying, and their holders
-   get new ones.
+   Then, for each key the copy holds whose `retired_at` is later than the backup,
+   `default` included, run `loom signing-key retire <kid>`, or every token it signed
+   verifies again. It needs the root secret: when the settings set no `LOOM_JWT_SECRET`,
+   pass `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`. A retire that would leave the
+   copy no key to sign with is refused: `loom signing-key rotate` first, and retire once
+   the new key signs (after `--activate-in`, five minutes by default). A key rotated in
+   after the backup is not in the copy: the tokens it signed stop verifying, and their
+   holders get new ones.
 
 4. Start the copy with its workers off, on a port no client is configured for, and issue
    again every delete, erasure, refusal and grant revocation recorded in step 1: the
@@ -791,8 +797,9 @@ removed since. The restore ends both before any client reaches it:
    pattern, a `grants.revoke`. A platform admin, a handle in `LOOM_PLATFORM_ADMINS` or a
    token from `loom mint-token --platform-admin` ([platform
    admins](sso.md#platform-admins)), sends each other `cutoff` row of step 2 again with
-   `POST /v1/admin/revoke_subject`, its subject and `issued_before`, and `org` an org the
-   subject signs in to, which writes the cutoff beside the subject's own row. For each
+   `POST /v1/admin/revoke_subject`, its subject, `org` an org the subject signs in to, and
+   `issued_before` six seconds before the recorded one: the route adds six seconds for
+   clock skew, so this writes the recorded cutoff beside the subject's own row. For each
    `org_admin` row it reads the org's `version` with `org.get`, then calls `org.update`
    with that `version` and the same `remove_org_admin`.
 
