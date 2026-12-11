@@ -253,6 +253,7 @@ OpName = Literal[
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
+    "knowledge.source.worker_capabilities",
     "knowledge.source.worker_disconnect",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_link",
@@ -729,6 +730,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
+    "knowledge.source.worker_capabilities",
     "knowledge.source.worker_disconnect",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_link",
@@ -3520,6 +3522,18 @@ OPS: dict[str, OpSpec] = {
         1000,
         True,
         False,
+    ),
+    "knowledge.source.worker_capabilities": OpSpec(
+        "knowledge.source.worker_capabilities",
+        "KnowledgeSourceWorkerCapabilitiesInput",
+        "KnowledgeSourceWorkerCapabilitiesBody",
+        "KnowledgeSourceWorkerCapabilitiesOutput",
+        True,
+        "viewer",
+        "experimental",
+        8000,
+        False,
+        True,
     ),
     "knowledge.source.worker_disconnect": OpSpec(
         "knowledge.source.worker_disconnect",
@@ -16432,6 +16446,40 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     source_id: Required[str]
     created: NotRequired[bool]
     changed: NotRequired[bool]
+
+
+class KnowledgeSourceWorkerCapabilitiesInput(TypedDict, total=False):
+    "Read what the server behind the caller's own worker account supports; nothing is stored."
+
+    org: Required[str]
+    namespace: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+
+
+class KnowledgeSourceWorkerCapabilitiesBody(TypedDict, total=False):
+    "Read what the server behind the caller's own worker account supports; nothing is stored."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+
+
+class KnowledgeSourceWorkerCapabilitiesOutput(TypedDict, total=False):
+    status: Required[
+        Literal["ok", "denied", "reconnect", "unsupported", "overloaded", "timeout", "unavailable"]
+    ]
+    listing: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+    search: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+    revisions: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+    removal_evidence: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+    subscriptions: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+    list_changes: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+    complete_enumeration: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+    document_permissions: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
 
 
 class KnowledgeSourceWorkerDisconnectInput(TypedDict, total=False):

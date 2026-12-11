@@ -17,8 +17,9 @@ sources on, and the preview and registration the bundled worker fixture
 (`LOOM_TEST_SOURCE_WORKER_HARNESS` names its `harness.json`); each skips otherwise.
 
 `knowledge.source.worker_resources` lists and searches a person's own account through
-that fixture and stores nothing; its cases need the fixture too, and the two that read
-the server's Postgres sessions need `LOOM_PG_DSN`.
+that fixture and stores nothing, and `knowledge.source.worker_capabilities` reads what
+the server behind it supports; their cases need the fixture too, and those that read the
+server's Postgres sessions need `LOOM_PG_DSN`.
 """
 
 from __future__ import annotations
@@ -59,6 +60,11 @@ _SOURCE = {
 }
 _BODIES = {
     "knowledge.source.worker_accounts": {},
+    "knowledge.source.worker_capabilities": {
+        "worker_id": str(uuid.uuid4()),
+        "profile_digest": "a" * 64,
+        "connection_id": str(uuid.uuid4()),
+    },
     "knowledge.source.worker_profiles": {},
     "knowledge.source.worker_approve": {
         "worker_id": str(uuid.uuid4()),
@@ -104,6 +110,14 @@ _ANSWER_FIELDS = (
     "items",
     "next_cursor",
     "complete",
+    "listing",
+    "search",
+    "revisions",
+    "removal_evidence",
+    "subscriptions",
+    "list_changes",
+    "complete_enumeration",
+    "document_permissions",
 )
 
 
@@ -548,6 +562,9 @@ class _Linked:
     def resources(self, kind: str = "resource", token: str | None = None, **fields: Any) -> Any:
         return self.call(token or self.member, _OP, {**self.setup[kind], **fields})
 
+    def capabilities(self, kind: str = "resource", token: str | None = None, **fields: Any) -> Any:
+        return self.call(token or self.member, _CAPABILITIES, {**self.setup[kind], **fields})
+
 
 @pytest.fixture
 def linked(
@@ -569,6 +586,7 @@ def linked(
         accounts = {
             a["kind"]: a for a in harness["accounts"] if (a["org"], a["collection"]) == (org, index)
         }
+        assert accounts, f"the fixture has no collection {index}: prepare it with more"
         owner, namespace = accounts["resource"]["owner"], collection_name(index)
         for subject in (admin_name(0), owner):
             _identity(ch_client, org, subject)
@@ -606,11 +624,12 @@ def linked(
 
 
 @contextmanager
-def _listing_fault(linked: _Linked, fault: str) -> Iterator[None]:
-    """The fixture's fault for every listing of the owner's resource account, written
-    for the block alone. One test at a time holds the faults file."""
+def _account_fault(linked: _Linked, fault: str, target: str = "listing") -> Iterator[None]:
+    """The fixture's fault for the owner's resource account, written for the block
+    alone: for every `listing`, or for the `opening` of every session, which is all a
+    capability read waits on. One test at a time holds the faults file."""
     path = Path(linked.harness["faults_file"])
-    key = "urn:capacity:listing:" + linked.setup["resource"]["connection_id"]
+    key = f"urn:capacity:{target}:" + linked.setup["resource"]["connection_id"]
     with open(path.with_suffix(".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         path.write_text(json.dumps({key: fault}), encoding="utf-8")
@@ -800,10 +819,10 @@ def test_a_failing_upstream_is_unavailable_and_a_slow_one_holds_no_postgres_conn
     waits on a slow upstream."""
     os.environ.get("LOOM_PG_DSN") or pytest.skip("needs LOOM_PG_DSN (the server's Postgres)")
     account = linked(1, ("resource",))
-    with _listing_fault(account, "unavailable"):
+    with _account_fault(account, "unavailable"):
         down = account.resources()
     assert (down["status"], down["items"]) == ("unavailable", []), down
-    with _listing_fault(account, "slow"), ThreadPoolExecutor(max_workers=1) as pool:
+    with _account_fault(account, "slow"), ThreadPoolExecutor(max_workers=1) as pool:
         waiting = pool.submit(account.resources)
         samples = _sampled_while(lambda: not waiting.done())
         answer = waiting.result()
@@ -813,20 +832,14 @@ def test_a_failing_upstream_is_unavailable_and_a_slow_one_holds_no_postgres_conn
     assert late and 0 in late, samples
 
 
-def test_fifty_listings_against_four_slots(linked: Callable[..., _Linked]) -> None:
-    """Fifty listings of one account at once, each held by a slow upstream. Fails when a
-    call is answered anything but `ok` or `overloaded`, when none is refused (the four
-    slots do not bound them) or none answered, when the median call outlasts the
-    operation's budget, when a live read sent while they wait is not answered (a listing
-    took a live read's slot), or when a Postgres session stays inside a transaction
-    while they wait. The worker admits a bounded number of an org's requests at once,
-    listings and reads alike, so the live read needs a fixture prepared with
-    `--concurrent-per-org` above the four listings in flight; one at four or less may
-    refuse it `overloaded` itself."""
+def _fifty_against_four_slots(
+    account: _Linked, read: Callable[[], Any], words: tuple[str, ...], target: str
+) -> None:
+    """Fifty calls of `read` on one account at once, each held by the fixture's `slow`
+    fault on `target`, with a live read of the same account sent while they wait. A
+    refused answer holds none of `words`."""
     from bench.source_worker_copies import resource_id
 
-    os.environ.get("LOOM_PG_DSN") or pytest.skip("needs LOOM_PG_DSN (the server's Postgres)")
-    account = linked(1, ("resource",))
     # A live source on the same account, for the read sent during the burst.
     name, document = f"burst{uuid.uuid4().hex[:8]}", resource_id("resource", 0, 0)
     source = account.setup["resource"] | {
@@ -842,15 +855,15 @@ def test_fifty_listings_against_four_slots(linked: Callable[..., _Linked]) -> No
 
     def timed() -> tuple[str, float]:
         began = time.monotonic()
-        answer = account.resources()
-        assert answer["items"] == [] or answer["status"] == "ok", answer
+        answer = read()
+        assert answer["status"] == "ok" or not any(answer.get(word) for word in words), answer
         return answer["status"], time.monotonic() - began
 
-    with _listing_fault(account, "slow"), ThreadPoolExecutor(max_workers=51) as pool:
+    with _account_fault(account, "slow", target), ThreadPoolExecutor(max_workers=51) as pool:
         calls: list[Future[tuple[str, float]]] = [pool.submit(timed) for _ in range(50)]
         waiting = not all(call.done() for call in calls)
-        read = {"name": name, "resource_id": document}
-        reading = pool.submit(account.call, account.member, "knowledge.source.live", read)
+        live_read = {"name": name, "resource_id": document}
+        reading = pool.submit(account.call, account.member, "knowledge.source.live", live_read)
         samples = _sampled_while(lambda: not all(call.done() for call in calls))
         answers, live = [call.result() for call in calls], reading.result()
     account.call(account.member, "knowledge.source.remove", {"name": name, "confirm": name})
@@ -863,4 +876,193 @@ def test_fifty_listings_against_four_slots(linked: Callable[..., _Linked]) -> No
     late = samples[len(samples) // 2 :]
     assert late and 0 in late, samples
     # The slots are free again once the burst has ended.
+    assert read()["status"] == "ok"
+
+
+def test_fifty_listings_against_four_slots(linked: Callable[..., _Linked]) -> None:
+    """Fifty listings of one account at once, each held by a slow upstream. Fails when a
+    call is answered anything but `ok` or `overloaded`, when none is refused (the four
+    slots do not bound them) or none answered, when the median call outlasts the
+    operation's budget, when a live read sent while they wait is not answered (a listing
+    took a live read's slot), or when a Postgres session stays inside a transaction
+    while they wait. The worker admits a bounded number of an org's requests at once,
+    listings and reads alike, so the live read needs a fixture prepared with
+    `--concurrent-per-org` above the four listings in flight; one at four or less may
+    refuse it `overloaded` itself."""
+    os.environ.get("LOOM_PG_DSN") or pytest.skip("needs LOOM_PG_DSN (the server's Postgres)")
+    account = linked(1, ("resource",))
+    _fifty_against_four_slots(account, account.resources, ("items",), "listing")
+
+
+# ---- what the server behind a person's own account supports --------------------------
+# The fixture's resource upstream advertises resources and their subscriptions, and its
+# mapped upstream lists the profile's read tool and search tool.
+
+_CAPABILITIES = "knowledge.source.worker_capabilities"
+_UNSUPPORTED = dict.fromkeys(
+    (
+        "listing",
+        "search",
+        "revisions",
+        "removal_evidence",
+        "subscriptions",
+        "list_changes",
+        "complete_enumeration",
+        "document_permissions",
+    ),
+    "unsupported",
+)
+_NO_WORDS: dict[str, Any] = dict.fromkeys(_UNSUPPORTED)
+
+
+def test_capabilities_of_the_callers_own_account(
+    linked: Callable[..., _Linked], mint_test_token: Any
+) -> None:
+    """Fails when either profile's eight words are not the ones its server and mapping
+    give, when a key is missing or added, when the answer is marked as text of a private
+    source, or when the same person's viewer token is refused."""
+    account = linked(0)
+    resource = _UNSUPPORTED | {
+        "listing": "supported",
+        "subscriptions": "supported",
+        "complete_enumeration": "unknown",
+    }
+    assert account.capabilities() == {"status": "ok"} | resource
+    mapped = account.capabilities("mapped")
+    assert mapped == {"status": "ok"} | _UNSUPPORTED | {"search": "supported"}
+    # The words agree with what a listing and a search of the same accounts answer.
     assert account.resources()["status"] == "ok"
+    assert account.resources("mapped")["status"] == "unsupported"
+    viewer = _person(mint_test_token, account.org, [account.namespace], "viewer", account.owner)
+    assert account.capabilities(token=viewer) == {"status": "ok"} | resource
+
+
+def test_capabilities_of_another_members_connection_are_denied(
+    linked: Callable[..., _Linked], mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when a second member of the collection reads through the first member's
+    connection, or when that refusal differs in any field from a connection that does
+    not exist."""
+    account = linked(0)
+    other = next(a["owner"] for a in account.harness["accounts"] if a["owner"] != account.owner)
+    _identity(ch_client, account.org, other)
+    account.call(account.admin, "grants.create", {"subject": other, "role": "writer"})
+    second = _person(mint_test_token, account.org, [account.namespace], "writer", other)
+    assert account.capabilities()["status"] == "ok"
+    theirs = account.capabilities(token=second)
+    missing = account.capabilities(token=second, connection_id=str(uuid.uuid4()))
+    assert theirs == missing == {"status": "denied"} | _NO_WORDS
+
+
+def test_a_capability_read_stores_nothing(linked: Callable[..., _Linked], ch_client: Any) -> None:
+    """Fails when a capability read adds a document, a source or an account to the
+    collection, or when the call's ledger row holds one of the eight words. A document
+    added first shows the lists read a collection that takes writes."""
+    account = linked(0)
+    account.call(
+        account.admin,
+        "knowledge.add",
+        {"source_uri": "doc://sentinel", "title": "Sentinel", "content": "A sentinel document."},
+    )
+
+    def stored() -> tuple[list[str], list[str], Any]:
+        documents = account.call(account.admin, "knowledge.list", {})["rows"]
+        sources = account.call(account.admin, "knowledge.source.list", {})["sources"]
+        accounts = account.call(account.member, "knowledge.source.worker_accounts", {})
+        return (
+            sorted(d["source_uri"] for d in documents),
+            sorted(s["name"] for s in sources),
+            accounts["profiles"],
+        )
+
+    before = stored()
+    assert "doc://sentinel" in before[0] and before[2], before
+    began = datetime.now(UTC)
+    answers = [account.capabilities(), account.capabilities("mapped")]
+    assert [answer["status"] for answer in answers] == ["ok", "ok"]
+    assert stored() == before
+
+    def events() -> list[dict[str, str]]:
+        found = []
+        for table in ("loom.agent_events", "loom.agent_events_private"):
+            rows = ch_client.query(
+                f"SELECT args FROM {table} WHERE org = {{org:String}} "
+                "AND namespace = {ns:String} AND operation = {op:String} "
+                "AND kind = 'request' AND ts >= {began:DateTime64(3)}",
+                parameters={
+                    "org": account.org,
+                    "ns": account.namespace,
+                    "op": _CAPABILITIES,
+                    "began": began,
+                },
+            ).result_rows
+            found += [dict(args) for (args,) in rows]
+        return found
+
+    deadline = time.monotonic() + 30
+    while len(rows := events()) < 2 and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert len(rows) >= 2, rows
+    for row in rows:
+        # Of the answer the row keeps its status and none of the eight words.
+        assert row.get("out_status") == "ok", row
+        assert not any(word in key for key in row for word in _UNSUPPORTED), row
+        assert not {"supported", "unsupported", "unknown"} & set(row.values()), row
+
+
+def test_capabilities_without_a_declaration_are_denied(linked: Callable[..., _Linked]) -> None:
+    """Fails when a call that declares no session protection is answered a word, or when
+    an answered call carries the mark of private source text."""
+    account = linked(0)
+    declared = account.capabilities()
+    assert declared["status"] == "ok" and "mirrored" not in declared, declared
+    undeclared = account.call(
+        account.member, _CAPABILITIES, account.setup["resource"], declared=False
+    )
+    assert undeclared == {"status": "denied"} | _NO_WORDS
+
+
+def test_capabilities_of_a_revoked_account_are_denied(linked: Callable[..., _Linked]) -> None:
+    """Fails when an account its owner disconnected still answers what its server
+    supports."""
+    account = linked(2, ("mapped",), once=True)
+    if account.live:
+        assert account.capabilities("mapped")["status"] == "ok"
+        profile = {k: v for k, v in account.setup["mapped"].items() if k != "connection_id"}
+        gone = account.call(account.member, "knowledge.source.worker_disconnect", profile)
+        assert gone["status"] == "ok", gone
+    assert account.capabilities("mapped") == {"status": "denied"} | _NO_WORDS
+
+
+def test_capabilities_of_a_failing_upstream_are_unavailable_and_a_slow_one_holds_no_postgres_connection(
+    linked: Callable[..., _Linked],
+) -> None:
+    """Fails when a server that answers 503 as a session opens reads as anything but
+    `unavailable` with no word, or when a Postgres session of Loom's server stays inside
+    a transaction while a capability read waits on a slow one."""
+    os.environ.get("LOOM_PG_DSN") or pytest.skip("needs LOOM_PG_DSN (the server's Postgres)")
+    account = linked(3, ("resource",))
+    with _account_fault(account, "unavailable", "opening"):
+        down = account.capabilities()
+    assert down == {"status": "unavailable"} | _NO_WORDS
+    with _account_fault(account, "slow", "opening"), ThreadPoolExecutor(max_workers=1) as pool:
+        waiting = pool.submit(account.capabilities)
+        samples = _sampled_while(lambda: not waiting.done())
+        answer = waiting.result()
+    assert answer["status"] == "ok", answer
+    # Taken while the worker held the request: a held transaction is in each of them.
+    late = samples[len(samples) // 2 :]
+    assert late and 0 in late, samples
+
+
+def test_fifty_capability_reads_against_four_slots(linked: Callable[..., _Linked]) -> None:
+    """Fifty capability reads of one account at once, each held by a server that is slow
+    to open a session. Fails when a call is answered anything but `ok` or `overloaded`,
+    when none is refused (the four account slots do not bound them) or none answered,
+    when the median call outlasts the operation's budget, when a live read sent while
+    they wait is not answered (a capability read took a live read's slot), or when a
+    Postgres session stays inside a transaction while they wait. As for the listings,
+    the live read needs a fixture prepared with `--concurrent-per-org` above four."""
+    os.environ.get("LOOM_PG_DSN") or pytest.skip("needs LOOM_PG_DSN (the server's Postgres)")
+    account = linked(3, ("resource",))
+    _fifty_against_four_slots(account, account.capabilities, tuple(_UNSUPPORTED), "opening")

@@ -68,8 +68,8 @@ class ReadGrant(Wire):
 
 
 class AccountBinding(Wire):
-    """The account a listing or a search reads. It names no source, selection or
-    resource."""
+    """The account a listing, a search or a capability report reads. It names no source,
+    selection or resource."""
 
     worker_id: UUID
     org: Principal
@@ -85,12 +85,13 @@ def _plain(value: str, maximum: int) -> bool:
 
 
 class AccountGrant(Wire):
-    """One page of an account's resources: `list` asks the upstream's own listing and
-    carries no query; `search` carries the query for the profile's search mapping."""
+    """One call on an account. `list` asks the upstream's own listing for a page and
+    carries no query; `search` carries the query for the profile's search mapping;
+    `capabilities` asks what the server offers and carries no query and no cursor."""
 
     version: Literal[1] = 1
     request_id: UUID
-    operation: Literal["list", "search"]
+    operation: Literal["list", "search", "capabilities"]
     binding: AccountBinding
     query: str
     cursor: str | None
@@ -101,8 +102,36 @@ class AccountGrant(Wire):
             self.query
         ):
             raise ValueError("invalid query")
-        if self.cursor is not None and not (self.cursor and _plain(self.cursor, MAX_CURSOR_BYTES)):
+        if self.cursor is not None and not (
+            self.operation != "capabilities"
+            and self.cursor
+            and _plain(self.cursor, MAX_CURSOR_BYTES)
+        ):
             raise ValueError("invalid cursor")
+        return self
+
+
+Offered = Literal["supported", "unsupported"]
+
+
+class CapabilityReport(Wire):
+    """What the server behind one account offers, a closed word a key. No server proves
+    that a resource is gone or says who may see a document, and no listing promises to
+    be everything, so those three keys never hold `supported`."""
+
+    listing: Offered
+    search: Offered
+    revisions: Offered
+    removal_evidence: Literal["unsupported"] = "unsupported"
+    subscriptions: Offered
+    list_changes: Offered
+    complete_enumeration: Literal["unknown", "unsupported"]
+    document_permissions: Literal["unsupported"] = "unsupported"
+
+    @model_validator(mode="after")
+    def _enumeration_follows_listing(self) -> CapabilityReport:
+        if (self.complete_enumeration == "unknown") != (self.listing == "supported"):
+            raise ValueError("invalid complete_enumeration")
         return self
 
 
@@ -230,8 +259,8 @@ def verify_read_grant(
 def issue_account_grant(
     grant: AccountGrant, *, issuer: str, key: Ed25519PrivateKey, lifetime_seconds: int
 ) -> str:
-    """A signed listing or search grant. A query and cursor whose signed form passes the
-    grant's byte bound are refused whole."""
+    """A signed listing, search or capabilities grant. A query and cursor whose signed
+    form passes the grant's byte bound are refused whole."""
     return _issue(_AccountClaims, grant, issuer=issuer, key=key, lifetime_seconds=lifetime_seconds)
 
 
