@@ -184,9 +184,9 @@ async def test_a_pass_stops_at_its_bound_of_runs_and_says_work_was_left(world: _
 
 
 async def test_a_pass_starts_no_run_after_its_seconds(world: _World) -> None:
-    """Each run takes 25 seconds of the pass's clock and the bound is MAX_SECONDS (60):
-    the third starts at 50 and the fourth, at 75, is not started. The run in flight at
-    the bound ends."""
+    """Each run takes 25 seconds of the pass's clock and the bound is MAX_SECONDS: the
+    third starts at 50 and the fourth, at 75, is not started. The run in flight at the
+    bound ends."""
     world.due = ["a", "b", "c", "d", "e"]
     world.run_seconds = 25.0
     done = await worker.run_pass()
