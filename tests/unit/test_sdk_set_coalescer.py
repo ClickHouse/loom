@@ -359,6 +359,9 @@ async def test_a_coalesced_set_stored_as_a_proposal_says_so(agent: Agent) -> Non
         "d": (None, None),
         "e": (None, None),
     }
+
+
+async def test_a_coalesced_set_a_required_suite_holds_raises_as_alone(agent: Agent) -> None:
     """Fails when a coalesced set whose text a required regression suite holds comes
     back as a result: alone, memory.set answers 409 CHECKS_REQUIRED, and a caller that
     read a result would take the value for written."""
