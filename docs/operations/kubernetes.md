@@ -298,14 +298,15 @@ the publish revision brings that strategy back too: follow it the same way. Then
 - **New root secret:** tokens the old root signed (kid `default`) stop verifying at once;
   mint new ones. Tokens signed with a keyring key (`loom signing-key rotate`) keep
   verifying. Set `secrets.jwtSecretPrevious` to the old root in the same upgrade, and what
-  it sealed keeps opening: after the rollout a `post-upgrade` Job runs `loom secrets
-reseal`, which seals the stored credentials, signing keys and rebuild recipes again under
-  the new root (the publish Job checks first that it can, so a failing one publishes
-  nothing). The reseal and that check refuse while a model change is pending, so the
-  upgrade stops before it publishes: let a rebuild finish, and retry or discard a failed
-  one in Admin › Models first. The previous root only opens sealed values; it never
-  verifies a token. Remove it in a later upgrade once
-  `kubectl exec deploy/loom -- loom secrets reseal --check` exits 0. Until then it also counts the SSO sign-ins in flight (a code, a device grant,
+  it sealed keeps opening: after the rollout a `post-upgrade` Job runs
+  `loom secrets reseal`, which seals the stored credentials, signing keys and rebuild
+  recipes again under the new root (the publish Job checks first that it can, so a
+  failing one publishes nothing). The reseal and that check refuse while a model change
+  is pending, so the upgrade stops before it publishes: let a rebuild finish, and retry
+  or discard a failed one in Admin › Models first. The previous root only opens sealed
+  values; it never verifies a token. Remove it in a later upgrade once
+  `kubectl exec deploy/loom -- loom secrets reseal --check` exits 0. Until then it also
+  counts the SSO sign-ins in flight (a code, a device grant,
   an approval or link awaiting its click) whose identity-provider token only the old root
   opens: they are not rewritten, and expire within minutes; the check names when the last
   one does. A value it lists as opening with neither root was lost before this rotation:

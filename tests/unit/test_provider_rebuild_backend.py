@@ -458,6 +458,8 @@ async def test_a_publish_already_under_way_resumes_without_comparing_views(setup
     effects["publication_started"].return_value = True
     effects["capture_rebuild_views"].return_value = (_view(),)
     await backend.publish(manifest.job_id, _prepared(manifest))
+    # A renamed table carries another identity: comparing it would refuse every resume.
+    effects["source_schema"].assert_not_awaited()
     effects["capture_rebuild_views"].assert_not_awaited()
     assert effects["publish_prepared_table"].await_count == len(REBUILD_TABLES)
 
