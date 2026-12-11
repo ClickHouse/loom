@@ -1116,6 +1116,10 @@
               "body",
               "options"
             ],
+            "source_exclude": [
+              "body",
+              "options"
+            ],
             "source_inspect": [
               "body",
               "options"

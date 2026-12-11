@@ -7279,6 +7279,7 @@ type KnowledgeSourceDocument struct {
 	Title          *string `json:"title,omitempty"`
 	SourceRevision *string `json:"source_revision,omitempty"`
 	IngestedAt     *string `json:"ingested_at,omitempty"`
+	DocumentID     *string `json:"document_id,omitempty"`
 }
 
 // KnowledgeSourceEntry is a model used by Loom operations.
@@ -7305,6 +7306,34 @@ type KnowledgeSourceEntry struct {
 	URIPrefix      *string                             `json:"uri_prefix,omitempty"`
 	MineDecisions  *bool                               `json:"mine_decisions,omitempty"`
 	Worker         Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
+	Excluded       *int64                              `json:"excluded,omitempty"`
+}
+
+// KnowledgeSourceExcludeInput is the request to knowledge.source.exclude.
+type KnowledgeSourceExcludeInput struct {
+	Org       string    `json:"org"`
+	Namespace string    `json:"namespace"`
+	Name      string    `json:"name"`
+	Add       *[]string `json:"add,omitempty"`
+	Remove    *[]string `json:"remove,omitempty"`
+}
+
+// KnowledgeSourceExcludeOutput is the response from knowledge.source.exclude.
+type KnowledgeSourceExcludeOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Name        string             `json:"name"`
+	Excluded    *int64             `json:"excluded,omitempty"`
+	Retired     *[]string          `json:"retired,omitempty"`
+}
+
+// KnowledgeSourceExclusion is a model used by Loom operations.
+type KnowledgeSourceExclusion struct {
+	SourceURI  string  `json:"source_uri"`
+	DocumentID *string `json:"document_id,omitempty"`
+	Title      *string `json:"title,omitempty"`
 }
 
 // KnowledgeSourceInspectInput is the request to knowledge.source.inspect.
@@ -7345,6 +7374,7 @@ type KnowledgeSourceInspectOutput struct {
 	MineDecisions      *bool                               `json:"mine_decisions,omitempty"`
 	Worker             Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
 	Assignment         Optional[KnowledgeSourceAssignment] `json:"assignment,omitempty"`
+	Exclusions         *[]KnowledgeSourceExclusion         `json:"exclusions,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.

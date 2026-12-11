@@ -1073,7 +1073,7 @@ Raised in `server/knowledge/app/writes.py`.
 
 #### `SOURCE_NOT_FOUND`
 
-Raised in `server/knowledge/app/sources.py`.
+Raised in `server/knowledge/app/source_exclusions.py`, `server/knowledge/app/sources.py`.
 
 #### `SOURCE_NOT_SERVED`
 
