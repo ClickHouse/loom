@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from datetime import datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -97,9 +98,15 @@ async def test_two_reviews_sent_at_once_leave_one_live_review(reviewed: Setup) -
     before = await reviewed.call("reviewer", "stewardship.get", **TARGET)
     first = before["item"]["last_review"]
     answers = await asyncio.gather(review(reviewed, sha256), review(reviewed, sha256))
-    later = max(answers, key=lambda found: found["reviewed_at"])
+
+    def at(found: dict[str, Any]) -> datetime:
+        # The date and not its text: a stamp on a whole second is written without a
+        # fraction, and as text it sorts after a later stamp of the same second.
+        return datetime.fromisoformat(found["reviewed_at"])
+
+    later = max(answers, key=at)
     assert all(found["result"] == "confirmed" for found in answers)
-    assert all(found["reviewed_at"] > first["reviewed_at"] for found in answers)
+    assert all(at(found) > at(first) for found in answers)
 
     def listed(got: dict[str, Any], review: dict[str, Any]) -> list[dict[str, Any]]:
         return [found for found in got["reviews"] if {**found, **review} == found]

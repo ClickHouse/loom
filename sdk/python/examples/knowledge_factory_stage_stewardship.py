@@ -45,8 +45,8 @@ NEEDS: dict[str, list[str]] = {
 REVIEWER, CURATOR, REPORTER = "reviewer", "curator", "reporter"
 # The stage of the loop whose entry holds the published revision.
 PUBLICATION = "publication"
-# The interval the steward is assigned, and the days between a review and the next one
-# that the stage accepts: both dates are the server's, a clock of its own apart.
+# The interval the steward is assigned, and the range of days from a review to the
+# next one that the stage accepts. Both dates are the server's.
 INTERVAL_DAYS = 90
 NEXT_REVIEW_DAYS = (89, 91)
 NEVER_REVIEWED, CURRENT, CONFIRMED = "never_reviewed", "current", "confirmed"

@@ -47,6 +47,8 @@ from tests.knowledge_factory_scripted import (
 MODULE = "knowledge_factory_stage_stewardship.py"
 STAGE = "stewardship"
 SELECTED = ("--stage", STAGE)
+# The stage in a run that also repeats the fresh run over MCP.
+OVER_MCP = ("--transport", "mcp", *SELECTED)
 ASSIGN, LIST, REVIEW, GET = (f"stewardship.{name}" for name in ("assign", "list", "review", "get"))
 MEMORY_GET, SEARCH = "memory.get", "memory.search"
 # The calls of one passing stage, in order, with the role that sends each.
@@ -191,6 +193,37 @@ async def test_a_default_run_reads_the_entry_not_exercised_and_names_the_flag(
     assert not staged(server) and loaded == [] and not server.state["stewardship"]
     # A run of another case reads it as a flag of the default loop.
     assert kf.coverage("two-source", [])[STAGE]["needs"] == "--case correction"
+
+
+async def test_the_stage_runs_after_the_mcp_stage_in_a_run_over_mcp(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    code, result = await run(kf, tmp_path / "result.json", flags=OVER_MCP)
+    assert code == 0 and result["status"] == "passed"
+    assert [entry["stage"] for entry in result["stages"]] == [*kf.STAGES, kf.MCP_STAGE, STAGE]
+    # The result is the default loop's under what each of the two flags adds.
+    expected = json.loads((kf.FIXTURE / "expected.json").read_text())["result"]
+    name = OVERLAYS[kf.DEFAULT_CASE]["--transport mcp"]
+    over_mcp = json.loads((kf.FIXTURE / name).read_text())["result"]
+    assert comparable(result) == overlaid(overlaid(expected, over_mcp), overlay(kf))
+
+
+async def test_a_run_over_mcp_with_the_stage_asks_for_the_ops_of_both_modules(
+    kf: ModuleType, module: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # One op that only the MCP stage calls and one that only this stage calls.
+    only_mcp, only_stage = "search.query", REVIEW
+    over = load_example(kf.MCP_MODULE).NEEDS
+    assert only_mcp in over and only_mcp not in {*kf.NEEDS, *module.NEEDS}
+    assert only_stage in module.NEEDS and only_stage not in {*kf.NEEDS, *over}
+    server.lacks_ops |= {only_mcp, only_stage}
+    code, result = await run(kf, tmp_path / "result.json", flags=OVER_MCP)
+    assert code == 4 and result["status"] == "unavailable"
+    assert misses(result) == {("op", only_mcp), ("op", only_stage)}
+    assert not [call["op"] for call in server.calls if call["op"] not in READS]
+    assert not server.posts and not staged(server)
+    for name in (kf.MCP_STAGE, STAGE):
+        assert stage(result, name)["status"] == "not_run"
 
 
 # ---- what the stage sends ---------------------------------------------------------------

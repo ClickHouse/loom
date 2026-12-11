@@ -122,7 +122,11 @@ def test_the_cases_page_lists_every_op_of_a_module_with_the_fields_it_sends() ->
     assert len(modules) > 1 and kf.MCP_MODULE not in modules
     needs: dict[str, list[str]] = {}
     for name in modules:
-        needs.update(load_example(name).NEEDS)
+        found = load_example(name).NEEDS
+        # One row per op on the page: two modules that send an op name the same fields.
+        for op, fields in found.items():
+            assert sorted(needs.get(op, fields)) == sorted(fields), (name, op)
+        needs.update(found)
     # `namespace` is the collection's name, which every call sends as its identity.
     sent = {op: sorted(fields) for op, fields in needs.items()}
     assert {op: [f for f in fields if f != "namespace"] for op, fields in listed.items()} == sent
