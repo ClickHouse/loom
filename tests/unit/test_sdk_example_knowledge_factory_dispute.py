@@ -614,6 +614,29 @@ async def test_the_mcp_read_of_the_dispute_equals_the_http_read_in_each_state(
     assert dispute.reduced({"compared": 4}) != dispute.reduced({"compared": 5})
 
 
+async def test_an_mcp_read_answered_503_is_read_again_in_its_session(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as patch:
+        passing = fresh(kf, patch)
+        code, _ = await run_case(kf, tmp_path / "passing.json", *OVER_MCP)
+        assert code == 0
+    for number, (name, state, _) in enumerate(MCP_READS):
+        # The stage's dispute reads in order: the one over MCP is the last.
+        reads = [call for call in passing.calls if (call["stage"], call["op"]) == (name, DISPUTES)]
+        over_mcp = next(at for at, call in enumerate(reads, 1) if call.get("tool"))
+        with monkeypatch.context() as patch:
+            loom = fresh(kf, patch)
+            # The read reaches a replica that cannot serve it yet, as an HTTP read can.
+            loom.script[(name, DISPUTES, over_mcp)] = coded(503, "PROJECTION_BEHIND")
+            code, result = await run_case(kf, tmp_path / f"behind-{number}.json", *OVER_MCP)
+        assert code == 0 and stage(result, name)["status"] == "passed", name
+        assert checks(result)[f"mcp_read_equals_http_{state}"] is True
+        sent = [call for call in loom.calls if call.get("tool") and call["stage"] == name]
+        assert [call["op"] for call in sent] == [DISPUTES] * 2
+        assert len({call["session"] for call in sent}) == 1
+
+
 async def test_an_operation_the_connection_does_not_route_ends_the_stage_unavailable(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path
 ) -> None:

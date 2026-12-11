@@ -232,9 +232,11 @@ def reduced(value: Any, name: str = "") -> Any:
 async def over_mcp(run: Any, term: str, http: dict[str, Any], state: str) -> None:
     """With `--transport mcp`: the reader's dispute read for `term` through `loom_op`,
     in one new session, against the HTTP answer `http`. The two are equal on the fields
-    of `COMPARED` once both are reduced; a key the transport adds is not compared. The
-    session stops the stage `unavailable` when the connection does not route the
-    operation, and `failed` on any other refusal. Without the flag nothing is sent."""
+    of `COMPARED` once both are reduced; a key the transport adds is not compared. An
+    answer of 503 is one that does not show the write yet, as over HTTP, and the read
+    is repeated within the visibility wait. The session stops the stage `unavailable`
+    when the connection does not route the operation, and `failed` on any other
+    refusal. Without the flag nothing is sent."""
     if run.mcp_session is None:
         return
     want = reduced({name: http.get(name) for name in COMPARED})
@@ -243,8 +245,13 @@ async def over_mcp(run: Any, term: str, http: dict[str, Any], state: str) -> Non
         return bool(reduced({name: got.get(name) for name in COMPARED}) == want)
 
     session = await run.mcp_session(READER, run.stage)
+
+    async def read() -> dict[str, Any]:
+        answer = await session.call(DISPUTES, term=term)
+        return {} if answer.status == 503 else dict(session.accepted(answer, DISPUTES))
+
     try:
-        got = await run.shown(lambda: session.must(DISPUTES, term=term), same)
+        got = await run.shown(read, same)
     finally:
         await session.close()
     run.check(f"mcp_read_equals_http_{state}", same(got))
