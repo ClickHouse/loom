@@ -1584,8 +1584,20 @@ applies the drafts a person selected. What the apply can reach is fixed:
   caller on the one namespace the call is authorized on, at the writer role both need,
   each with its own guard (the guide's expected revision, the category's `absent`
   precondition). No stored memory or document changes.
-- **No deployment setting.** Extraction instructions, the chunking settings and the
-  extractor routes keep their own route and are answered `not_applicable` without a read.
+- **No deployment setting.** Extraction instructions, the chunking settings, the
+  extractor routes and ontology entries (`namespace.ontology`) keep their own route and
+  are answered `not_applicable` without a read.
+
+Its ontology drafts (relation verbs, and entity types for an admin who asks with
+`draft_entity_types`) are applied by an admin's `namespace.register_ontology`, which the
+tune card calls on Accept or Reject. The entity types are the one draft a model writes:
+the server sends the namespace's untyped entity names and their relation profiles,
+framed as untrusted data, under the spend cap and the org's customer policy. It keeps a
+type only when its name is a plain name the server checks and no other entry holds it,
+blanks a definition that names a sampled entity (compared as entity names are folded),
+and cuts a definition to 160 characters. An accepted definition goes into extraction
+prompts as written while its type is among the namespace's first 20 accepted types, so
+reading the definition before Accept is the control for what the model wrote.
 
 It fails closed: an id that is no longer proposed, a guide at another revision, a section
 that could not be read and, under the Postgres memory authority, a projection that is

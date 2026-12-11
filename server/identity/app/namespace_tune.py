@@ -39,6 +39,7 @@ from functools import partial
 from typing import Any
 
 from server.auth.sharing import is_personal
+from server.core.ch_errors import error_code
 from server.core.datetimes import naive_utc_now
 from server.identity.api.models_findings import FindingEvidence
 from server.identity.api.models_namespace_catalog import (
@@ -180,12 +181,18 @@ class TuneRun:
         self._writers: list[dict[str, Any]] | None = None
 
     async def guarded[T](self, section: str, read: Callable[[], Awaitable[T]], default: T) -> T:
-        """One section's read; a failure lands in `skipped` and the default stands."""
+        """One section's read; a failure lands in `skipped`, naming the row cap when the
+        read passed it, and the default stands."""
         try:
             return await read()
         except Exception as exc:  # noqa: BLE001 — a read-only draft; one section must not sink the rest
             log.warning("namespace.tune %s skipped: %s", section, exc)
-            self.failed[section] = f"{section}: {type(exc).__name__}"
+            why = (
+                f"the read passed its {store.GRAPH_ROWS_READ:,}-row cap"
+                if error_code(exc) == store.TOO_MANY_ROWS
+                else type(exc).__name__
+            )
+            self.failed[section] = f"{section}: {why}"
             self.skipped.append(self.failed[section])
             return default
 

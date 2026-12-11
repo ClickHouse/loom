@@ -973,8 +973,12 @@ async def test_the_ontology_drafts_follow_the_guide_under_the_callers_policy(
     async def untyped(*_a: Any, **_k: Any) -> list[str]:
         return []
 
+    async def under_cap(*_a: Any, **_k: Any) -> bool:
+        return False
+
     monkeypatch.setattr(tune.store, "relation_verbs", verbs)
     monkeypatch.setattr(onto.store, "untyped_entities", untyped)
+    monkeypatch.setattr(onto, "operation_over_share", under_cap)
     out = await tune.handle_namespace_tune(_inp(draft_entity_types=True))
     targets = [p.target for p in out.proposals]
     assert targets.index("namespace.ontology") > targets.index("namespace.guide")

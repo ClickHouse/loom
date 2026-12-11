@@ -51,6 +51,7 @@ from server.memory.app.finding_evidence import IDENTITY
 from server.memory.domain.graph_quality import (
     SELF_SUBJECT,
     canonical_relation,
+    fold_case,
     identifier_kind,
     lemma_relation,
 )
@@ -287,16 +288,17 @@ async def _type_drafts(
         # A type is kept with min_rows members, and the reply lists at most MAX_MEMBERS.
         run.skipped.append(f"ontology.entity_types: min_rows is above {MAX_MEMBERS} members")
         return []
+    # A spend that cannot be read raises: the section's guard names it, and no model call.
+    # A point read, so it comes before the sample's capped graph read.
+    if await operation_over_share(i.org, i.namespace):
+        run.skipped.append("ontology.entity_types: the namespace reached its daily spend cap")
+        return []
     # ponytail: an identifier-heavy namespace can leave fewer than SAMPLE_ENTITIES after the
     # filter; read further pages if that ever starves the drafts.
     read = await store.untyped_entities(i.org, i.namespace, accepted, limit=2 * SAMPLE_ENTITIES)
     entities = [e for e in read if not identifier_kind(e)][:SAMPLE_ENTITIES]
     if len(entities) < i.min_rows:
         run.skipped.append(f"ontology.entity_types: {len(entities)} untyped entities")
-        return []
-    # A spend that cannot be read raises: the section's guard names it, and no model call.
-    if await operation_over_share(i.org, i.namespace):
-        run.skipped.append("ontology.entity_types: the namespace reached its daily spend cap")
         return []
     profiles: dict[str, list[str]] = {}
     for p in await store.relation_profiles(i.org, i.namespace, entities):
@@ -343,10 +345,11 @@ _UNSPACED_RUN = re.compile(_UNSPACED.pattern + "+")
 
 
 def _words(text: str) -> str:
-    """`text` as its lower-case letters and digits, one space between runs: `Billing-API`
-    and `billing api` are both `billing api`. A run in a script `_UNSPACED` covers is a
-    run of its own, so `Jira에서` is `jira 에서`."""
-    spaced = _UNSPACED_RUN.sub(lambda m: f" {m.group()} ", text.lower())
+    """`text` folded as entity names are (`fold_case`), as its letters and digits, one
+    space between runs: `Billing-API`, `billing api` and `ＢＩＬＬＩＮＧ api` are all
+    `billing api`. A run in a script `_UNSPACED` covers is a run of its own, so
+    `Jira에서` is `jira 에서`."""
+    spaced = _UNSPACED_RUN.sub(lambda m: f" {m.group()} ", fold_case(text))
     return " ".join(re.findall(r"[^\W_]+", spaced))
 
 

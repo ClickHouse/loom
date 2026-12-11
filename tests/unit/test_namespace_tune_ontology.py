@@ -300,6 +300,7 @@ async def test_an_over_cap_namespace_calls_no_model(
     world.over_cap = over_cap
     drafts, out, run = await _drafts(draft_entity_types=True)
     assert drafts == [] and world.calls == [] and out.model_used is False
+    assert world.typed_with is None, "the spend is checked before the sample is read"
     assert run.skipped == [f"ontology.entity_types: {skipped}"]
 
 
@@ -336,7 +337,8 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
     world.entries = [
         _entry("entity_type", "service"),
         _entry("entity_type", "owner", "tombstoned"),
-        _entry("entity_type", "Billing Service", "tombstoned"),
+        # Folded as names are: the fullwidth spelling is `billing service`.
+        _entry("entity_type", "Ｂｉｌｌｉｎｇ Service", "tombstoned"),
         _entry("relation_verb", "person"),
     ]
     world.reply = {
@@ -428,26 +430,31 @@ async def test_a_name_in_a_script_without_spaces_blanks_a_definition_holding_it(
     world: World,
 ) -> None:
     people = ["alice", "bob", "carol", "dave", "erin"]
-    world.sample = [*SAMPLE, "北京", "서울", "stripe", "jira"]
+    world.sample = [*SAMPLE, "北京", "서울", "stripe", "jira", "aws", "istanbul", "fiber"]
     world.reply = {
         "types": [
             {"name": "client", "definition": "总部位于北京的客户", "members": people},
             {"name": "office", "definition": "서울에서 운영하는 사무실", "members": people},
             # A Latin name joined to such a script, or to a particle, is a word of its own.
             {"name": "buyer", "definition": "使用Stripe的客户", "members": people},
-            {"name": "payment", "definition": "Stripeを使う決済", "members": people},
             {"name": "ticket", "definition": "Jira에서 관리하는 작업", "members": people},
+            # As stored entity names are folded: compatibility forms and the dotted capital I.
+            {"name": "workload", "definition": "ＡＷＳ上で動くサービス", "members": people},
+            {"name": "site", "definition": "İstanbul'daki ofis", "members": people},
+            {"name": "link", "definition": "A ﬁber line.", "members": people},
             # A name in a spaced script still counts only as whole words.
             {"name": "store", "definition": "Keeps ledgers.", "members": people},
         ]
     }
-    drafts, _, _ = await _drafts(draft_entity_types=True, max_ontology_proposals=6)
+    drafts, _, _ = await _drafts(draft_entity_types=True, max_ontology_proposals=8)
     assert [(d.proposed, d.apply.args["description"]) for d in drafts] == [
         ("client", ""),
         ("office", ""),
         ("buyer", ""),
-        ("payment", ""),
         ("ticket", ""),
+        ("workload", ""),
+        ("site", ""),
+        ("link", ""),
         ("store", "Keeps ledgers."),
     ]
 
@@ -677,3 +684,7 @@ async def test_each_graph_read_stops_at_its_row_cap(
     for read in reads:
         with pytest.raises(AssertionError, match="TOO_MANY_ROWS"):
             await read()
+    # Its section names the cap, not a failure class an outage would also give.
+    run = tune.TuneRun(NamespaceTuneInput(org="o", namespace="ns"))
+    assert await run.guarded("ontology.verbs", reads[0], None) is None
+    assert run.skipped == ["ontology.verbs: the read passed its 5,000,000-row cap"]

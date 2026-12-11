@@ -24,22 +24,18 @@ _LIVE = (
     "AND tombstoned_at IS NULL"
 )
 _IDENTITY = "agent, user_id, session_id, memory_key"
-# The rows that may hold graph facts (`GRAPH_HOLDER_SQL`), the test the facts reads count
-# a row's triples by.
-_GRAPH_HOLDERS = (
-    "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} AND "
-    + GRAPH_HOLDER_SQL
-)
 
 
-def _held_value(rows: str, holder: str = GRAPH_HOLDER_SQL) -> str:
+def _held_value(rows: str, holder: str = GRAPH_HOLDER_SQL, scope: str = "") -> str:
     """A link row whose `(memory_id, content_sha256)` a row passing `holder` holds now: a
-    graph holder, or for a type row `TYPE_HOLDER_SQL`, the test the type read counts by.
-    The read of `loom.memory` is narrowed to the rows `rows` selects (`memory_id`s)."""
+    graph holder (`GRAPH_HOLDER_SQL`, the test the facts reads count a row's triples by),
+    or for a type row `TYPE_HOLDER_SQL`, the test the type read counts by. The read of
+    `loom.memory` is narrowed to the rows `rows` selects (`memory_id`s) and `scope`, a
+    `scope_and` clause."""
     return (
         "(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory "
         f"FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {holder} "
-        f"AND memory_id IN ({rows}))"
+        f"AND memory_id IN ({rows}){scope})"
     )
 
 
@@ -62,10 +58,14 @@ MAX_SPELLINGS = 20  # not a setting: bounds one draft's text
 # Each scans the namespace's live `loom.memory` rows (the type sample twice) and its triple
 # rows twice: `memory_id` is outside `loom.memory`'s sort key, and its bloom filter passes
 # nearly every granule once one row in a hundred states a triple. Where one row in ten
-# does, the type sample stops near 2,000,000 live rows and the verb count near 3,500,000.
-# ponytail: a triple row carries no memory identity; with it, as a type row has, these
-# reads would follow the rows that state a triple instead of the namespace.
+# does, the type sample stops near 2,000,000 live rows and the verb count near 3,500,000;
+# where every row states two, near 700,000 and 1,000,000.
+# ponytail: a triple row carries `memory_id` and `user_id` but not the rest of
+# `loom.memory`'s sort key (agent, session_id, memory_key); with them, as a type row
+# has, these reads would follow the rows that state a triple instead of the namespace.
 GRAPH_ROWS_READ = 5_000_000
+# The error a read past `max_rows_to_read` throws (TOO_MANY_ROWS).
+TOO_MANY_ROWS = 158
 _CAPPED = {"max_rows_to_read": GRAPH_ROWS_READ, "read_overflow_mode": "throw"}
 
 
@@ -306,9 +306,7 @@ async def relation_verbs(
                groupUniqArray({{per:UInt32}})(memory_id) AS sample_ids
         FROM loom.entity_triple_rows
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
-          AND (memory_id, content_sha256) IN (
-              SELECT memory_id, content_sha256 {_GRAPH_HOLDERS}
-              AND memory_id IN ({_STATED}) {scope_and(scope, params)})
+          AND {_held_value(_STATED, scope=scope_and(scope, params))}
         GROUP BY relation
         HAVING memories >= {{min:UInt32}} AND triples >= {{min:UInt32}}
            AND match(relation, {{pattern:String}})

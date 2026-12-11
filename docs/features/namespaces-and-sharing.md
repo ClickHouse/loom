@@ -1367,7 +1367,8 @@ and it is not `high`; a row whose validity has ended still counts for its types,
 its triples. Each graph read scans the namespace's live rows and its triple rows, and
 stops at 5,000,000 rows read: where one row in ten states a triple, the type sample (which
 scans the live rows twice) stops near 2,000,000 live rows and the verb count near
-3,500,000. Past it the section is named in `skipped`. Once a namespace accepts any verb, extraction answers
+3,500,000, and where every row states two, near 700,000 and 1,000,000. Past it the
+section is named in `skipped` with the cap. Once a namespace accepts any verb, extraction answers
 its writers with an `ontology_warnings` entry for each verb it uses that is not
 accepted. The built-in assistant's `namespace.tune` call drafts no ontology entries; the
 tune card shows them with Accept and Reject.
