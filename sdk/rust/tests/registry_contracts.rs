@@ -8148,6 +8148,31 @@ fn namespace_worklist() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "namespace.worklist:unknown_kinds"
     );
+    assert_eq!(
+        encoded["served_total"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.worklist:served_total"
+    );
+    assert_eq!(
+        encoded["runs_evidence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.worklist:runs_evidence"
+    );
+    assert_eq!(
+        encoded["graded_covers"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "namespace.worklist:graded_covers"
+    );
+    assert_eq!(
+        encoded["fallback_steward"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "namespace.worklist:fallback_steward"
+    );
+    assert_eq!(
+        encoded["fallback_problem"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "namespace.worklist:fallback_problem"
+    );
 }
 #[test]
 fn namespace_findings_history() {
@@ -15928,6 +15953,16 @@ fn knowledge_suites_get() {
         encoded["memory_key_prefixes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.suites.get:memory_key_prefixes"
+    );
+    assert_eq!(
+        encoded["source_uris"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.get:source_uris"
+    );
+    assert_eq!(
+        encoded["source_uri_prefixes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.get:source_uri_prefixes"
     );
     assert_eq!(
         encoded["cases"],

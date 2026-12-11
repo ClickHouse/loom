@@ -16,6 +16,10 @@ reports into the weights: the seconds of each file the reports name, the recorde
 seconds of the rest, and no entry for a file that no longer exists. A run of one
 suite, or one with a part that wrote no report, therefore keeps the other files'
 weights.
+
+`LOOM_TEST_SHARD_WEIGHTS` names another weights file, relative to the checkout, for
+parts whose files take other seconds than the integration parts': the Postgres storage
+parts read and merge `tests/shard_weights_postgres.json`.
 """
 
 from __future__ import annotations
@@ -46,6 +50,13 @@ def parse(spec: str) -> tuple[int, int]:
     if not 1 <= k <= n:
         raise ValueError(f"LOOM_TEST_SHARD={spec!r}: k must be between 1 and n")
     return k, n
+
+
+def weights_file() -> Path:
+    """The weights a split reads and a merge rewrites: the file LOOM_TEST_SHARD_WEIGHTS
+    names, else `WEIGHTS`."""
+    name = os.environ.get("LOOM_TEST_SHARD_WEIGHTS", "")
+    return ROOT / name if name else WEIGHTS
 
 
 def assign(weights: Mapping[str, float], parts: int) -> dict[str, int]:
@@ -93,7 +104,7 @@ class Split:
     def __init__(self, k: int, n: int, args: list[Path]) -> None:
         files = test_files(args)
         sources = {_name(f): f.read_text(encoding="utf-8", errors="replace") for f in files}
-        recorded = json.loads(WEIGHTS.read_text())
+        recorded = json.loads(weights_file().read_text())
         part = assign(weigh(sources, recorded), n)
         self.walked = set(part)
         self.kept = {name for name, p in part.items() if p == k}
@@ -193,8 +204,9 @@ def merge(recorded: Mapping[str, float], measured: Mapping[str, float]) -> dict[
     return {name: merged[name] for name in sorted(merged) if (ROOT / name).is_file()}
 
 
-def rewrite(reports: list[Path], weights: Path = WEIGHTS) -> None:
-    """Merge the seconds of JUnit `reports` into the `weights` file."""
+def rewrite(reports: list[Path]) -> None:
+    """Merge the seconds of JUnit `reports` into the weights file (`weights_file()`)."""
+    weights = weights_file()
     merged = merge(json.loads(weights.read_text()), record(reports))
     weights.write_text(json.dumps(merged, indent=2) + "\n")
 

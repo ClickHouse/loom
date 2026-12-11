@@ -16152,6 +16152,7 @@ class KnowledgeSourceWorkerTurn(TypedDict, total=False):
     full: Required[bool]
     checkpoint: NotRequired[str]
     remaining_documents: NotRequired[int]
+    excluded: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerItem(TypedDict, total=False):
@@ -16775,6 +16776,8 @@ class KnowledgeSuitesGetOutput(TypedDict, total=False):
     revision: NotRequired[int]
     memory_keys: NotRequired[list[str]]
     memory_key_prefixes: NotRequired[list[str]]
+    source_uris: NotRequired[list[str]]
+    source_uri_prefixes: NotRequired[list[str]]
     cases: NotRequired[list["SuiteCase"]]
     written_by: NotRequired[str]
     written_at: NotRequired[Optional[str]]
@@ -16817,6 +16820,8 @@ class SuiteHead(TypedDict, total=False):
     revision: Required[int]
     memory_keys: Required[list[str]]
     memory_key_prefixes: Required[list[str]]
+    source_uris: NotRequired[list[str]]
+    source_uri_prefixes: NotRequired[list[str]]
     case_counts: Required[dict[str, int]]
     written_by: Required[str]
     written_at: Required[str]  # date-time as ISO-8601 text
@@ -16825,7 +16830,7 @@ class SuiteHead(TypedDict, total=False):
 
 
 class KnowledgeSuitesPublishInput(TypedDict, total=False):
-    "Publish one frozen revision of a namespace's regression suite: the memory keys"
+    "Publish one frozen revision of a namespace's regression suite: the memory keys,"
 
     org: Required[str]
     namespace: Required[str]
@@ -16833,12 +16838,14 @@ class KnowledgeSuitesPublishInput(TypedDict, total=False):
     expected_revision: Required[int]
     memory_keys: Required[list[str]]
     memory_key_prefixes: Required[list[str]]
+    source_uris: NotRequired[Optional[list[str]]]
+    source_uri_prefixes: NotRequired[Optional[list[str]]]
     cases: Required[list["SuiteCase"]]
     required: NotRequired[Optional[bool]]
 
 
 class KnowledgeSuitesPublishBody(TypedDict, total=False):
-    "Publish one frozen revision of a namespace's regression suite: the memory keys"
+    "Publish one frozen revision of a namespace's regression suite: the memory keys,"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -16846,6 +16853,8 @@ class KnowledgeSuitesPublishBody(TypedDict, total=False):
     expected_revision: Required[int]
     memory_keys: Required[list[str]]
     memory_key_prefixes: Required[list[str]]
+    source_uris: NotRequired[Optional[list[str]]]
+    source_uri_prefixes: NotRequired[Optional[list[str]]]
     cases: Required[list["SuiteCase"]]
     required: NotRequired[Optional[bool]]
 
@@ -23898,6 +23907,11 @@ class NamespaceWorklistOutput(TypedDict, total=False):
     unknown_kinds: NotRequired[list[str]]
     served_recorded: Required[bool]
     served_covers: Required[str]
+    served_total: NotRequired[Optional[int]]
+    runs_evidence: NotRequired[Optional[Literal["recorded", "not_recorded", "unavailable"]]]
+    graded_covers: NotRequired[str]
+    fallback_steward: NotRequired[Optional[str]]
+    fallback_problem: NotRequired[Optional[str]]
 
 
 class WorklistKind(TypedDict, total=False):
@@ -23931,6 +23945,14 @@ class WorklistItem(TypedDict, total=False):
     harm_count: Required[int]
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
+    steward: NotRequired[Optional[str]]
+    responsible: NotRequired[Optional[str]]
+    steward_problem: NotRequired[Optional[str]]
+    runs: NotRequired[Optional[int]]
+    runs_examined: NotRequired[Optional[int]]
+    runs_readable: NotRequired[Optional[int]]
+    grades: NotRequired[Optional[dict[str, int]]]
+    runs_sampled: NotRequired[Optional[bool]]
 
 
 class WorklistEntry(TypedDict, total=False):
@@ -23945,6 +23967,9 @@ class WorklistEntry(TypedDict, total=False):
     state: Required[str]
     label: Required[str]
     waiting_since: Required[str]  # date-time as ISO-8601 text
+    steward: NotRequired[Optional[str]]
+    responsible: NotRequired[Optional[str]]
+    steward_problem: NotRequired[Optional[str]]
 
 
 class WorklistNotListed(TypedDict, total=False):
