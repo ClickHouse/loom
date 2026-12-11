@@ -2630,7 +2630,9 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "nearest passage, not an answer: when no hit states the fact, say it is not in the "
         'documents. For the newest documents that mention a word, send `order: "recent"` '
         'with `search_mode: "lexical"`: one hit per document, newest first, unscored; '
-        "send the answer's `next_cursor` back as `cursor` for the next page. "
+        "send the answer's `next_cursor` back as `cursor` for the next page. For an exact "
+        "string (an error code, an id, a quoted line) send it as `contains`; to require "
+        'every word of the query send `match: "all"`. '
         "Memories are searched with memory.search."
     ),
     "knowledge.list": (

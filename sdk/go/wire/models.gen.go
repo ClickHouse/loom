@@ -7130,6 +7130,8 @@ type KnowledgeSearchInput struct {
 	SearchMode       *string          `json:"search_mode,omitempty"`
 	Order            *string          `json:"order,omitempty"`
 	Cursor           Optional[string] `json:"cursor,omitempty"`
+	Match            *string          `json:"match,omitempty"`
+	Contains         Optional[string] `json:"contains,omitempty"`
 	LexicalWeight    *float64         `json:"lexical_weight,omitempty"`
 	NarrowSpans      *bool            `json:"narrow_spans,omitempty"`
 	CollapseSections *bool            `json:"collapse_sections,omitempty"`

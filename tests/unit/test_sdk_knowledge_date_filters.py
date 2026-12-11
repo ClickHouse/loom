@@ -1,7 +1,8 @@
 """The Python SDK's `knowledge.search` and `knowledge.list` send `since`, `until` and
-`tags_every`, and `knowledge.search` its `order` and `cursor`, when they are given and no
-key for one that is not, so a server that predates a field is not sent it by a call that
-does not use it. `search_page` returns a page with the cursor of the next."""
+`tags_every`, and `knowledge.search` its `order`, `cursor`, `match` and `contains`, when
+they are given and no key for one that is not, so a server that predates a field is not
+sent it by a call that does not use it. `search_page` returns a page with the cursor of
+the next."""
 
 from __future__ import annotations
 
@@ -121,4 +122,28 @@ def test_a_server_that_ignores_the_cursor_is_not_read_as_the_next_page() -> None
         _answered(stale, "deploy", cursor="abc")
     # Without a cursor nothing was ignored that the page depends on.
     page, _sent_body = _answered({**stale, "ignored_args": ["order"]}, "deploy")
+    assert len(page.hits) == 1
+
+
+def test_search_sends_match_and_contains_only_when_they_are_given() -> None:
+    """Fails when `search` or `search_page` drops either field, or sends its default
+    to a server that predates it."""
+    payload = _sent("search", "deploy window", match="all", contains="max-insert-threads")
+    assert payload["match"] == "all" and payload["contains"] == "max-insert-threads"
+    assert not {"match", "contains"} & set(_sent("search", "deploy"))
+    assert not {"match", "contains"} & set(_sent("search", "deploy", match="any"))
+    _page, sent = _answered({"results": []}, "", contains="error-42")
+    assert sent["contains"] == "error-42" and sent["order"] == "recent" and "match" not in sent
+
+
+@pytest.mark.parametrize("field", ["match", "contains"])
+def test_a_server_that_ignores_a_match_is_not_read_as_filtered(field: str) -> None:
+    """A server that predates the field names it in `ignored_args` and answers without
+    the filter: fails when the client hands back chunks the request left out."""
+    asked = {"match": "all", "contains": "error-42"}[field]
+    stale = {"results": [{**_HIT, "similarity": 0.0}], "ignored_args": [field]}
+    with pytest.raises(LoomError, match=f"does not filter knowledge.search by {field}"):
+        _answered(stale, "deploy", **{field: asked})
+    # A call that did not send the field depends on nothing the server ignored.
+    page, _sent_body = _answered(stale, "deploy")
     assert len(page.hits) == 1

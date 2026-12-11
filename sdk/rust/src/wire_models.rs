@@ -3925,6 +3925,15 @@ pub enum KnowledgeSearchInputOrder {
     Recent,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchInputMatch {
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "all")]
+    All,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSearchInputLiveSourceRef {
@@ -4023,6 +4032,19 @@ pub struct KnowledgeSearchInput {
     )]
     pub cursor: Option<Option<String>>,
     #[serde(
+        rename = "match",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub r#match: Option<KnowledgeSearchInputMatch>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub contains: Option<Option<String>>,
+    #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
@@ -4112,6 +4134,8 @@ impl KnowledgeSearchInput {
             search_mode: None,
             order: None,
             cursor: None,
+            r#match: None,
+            contains: None,
             lexical_weight: None,
             narrow_spans: None,
             collapse_sections: None,
@@ -4192,6 +4216,18 @@ impl KnowledgeSearchInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn r#match(mut self, r#match: KnowledgeSearchInputMatch) -> Self {
+        self.r#match = Some(r#match);
+        self
+    }
+    pub fn contains(mut self, contains: impl Into<String>) -> Self {
+        self.contains = Some(Some(contains.into()));
+        self
+    }
+    pub fn contains_null(mut self) -> Self {
+        self.contains = Some(None);
         self
     }
     pub fn lexical_weight(mut self, lexical_weight: f64) -> Self {
