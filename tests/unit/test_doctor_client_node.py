@@ -238,7 +238,7 @@ def test_the_renamed_claude_plugin_is_the_install(home: Path) -> None:
     launcher = _install(home, ".claude", "1.2.228")
     record = home / ".claude" / "plugins" / "installed_plugins.json"
     record.write_text(record.read_text().replace('"loom@loom"', '"clickhouse-loom@loom"'))
-    assert dc.claude_plugin_install(home) == launcher.parent.parent
+    assert dc._claude_plugin_record(home) == ("clickhouse-loom@loom", launcher.parent.parent)
 
 
 def test_a_renamed_install_is_told_its_own_commands(home: Path) -> None:
@@ -278,7 +278,7 @@ def test_the_installed_version_is_checked_not_the_newest_cached(home: Path) -> N
     kept = record.read_text()
     _install(home, ".claude", "9.9.9")  # a newer cache with a real launcher
     record.write_text(kept)
-    assert dc.claude_plugin_install(home) == installed.parent.parent
+    assert dc._claude_plugin_record(home) == ("loom@loom", installed.parent.parent)
 
 
 def test_only_the_user_scope_install_is_checked(home: Path) -> None:
@@ -294,9 +294,9 @@ def test_only_the_user_scope_install_is_checked(home: Path) -> None:
     record = home / ".claude" / "plugins" / "installed_plugins.json"
     record.parent.mkdir(parents=True)
     record.write_text(json.dumps({"version": 2, "plugins": {"loom@loom": installs}}))
-    assert dc.claude_plugin_install(home) == cache / "1.2.6"
+    assert dc._claude_plugin_record(home) == ("loom@loom", cache / "1.2.6")
     record.write_text(json.dumps({"version": 2, "plugins": {"loom@loom": installs[:1]}}))
-    assert dc.claude_plugin_install(home) is None
+    assert dc._claude_plugin_record(home) is None
 
 
 @pytest.mark.parametrize("installs", [[{"scope": "user"}], {"scope": "user"}, [], "loom"], ids=str)

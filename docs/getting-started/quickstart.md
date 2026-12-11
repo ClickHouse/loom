@@ -499,6 +499,7 @@ capture at the end) and skills on top of the MCP tools:
 
 ```bash
 claude plugin marketplace add ClickHouse/loom
+claude plugin marketplace update loom
 claude plugin install clickhouse-loom@loom
 ```
 

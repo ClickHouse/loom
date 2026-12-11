@@ -1,14 +1,325 @@
 # Alerts
 
-The Helm chart ships alert rules for the Prometheus Operator (a `PrometheusRule`) when
-`alerts.prometheusRule.enabled` is set, for a deployment that exports Loom's metrics over
-OTLP into Prometheus. Each section below is one rule's runbook: what it means, the first
-step, and where to look next. The [telemetry](../features/observability/telemetry.md) page
-lists the metrics they read.
+The Helm chart ships alert rules for the Prometheus Operator, one `PrometheusRule` named
+`<release>-alerts`, when `alerts.prometheusRule.enabled` is set, for a deployment that
+exports Loom's metrics over OTLP into Prometheus ([kubernetes](kubernetes.md#alert-rules)).
+Each section below is one rule's runbook: what it means, the first step, and where to look
+next. The [telemetry](../features/observability/telemetry.md) page lists the metrics they
+read, and [monitoring](monitoring.md#what-to-alert-on) the signals no rule covers.
 
-The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
-command exports no metrics: its lost meter increments are in its own ERROR line
-([billing](billing.md#what-can-be-lost)).
+## How the rules read Loom's metrics
+
+- **Series names.** The rules use the names Prometheus's OTLP receiver gives by default
+  (`UnderscoreEscapingWithSuffixes`): dots become underscores, a unit adds its suffix (`s`
+  gives `_seconds`, `ms` `_milliseconds`, `By` `_bytes`, a braced unit such as `{entry}`
+  nothing), a gauge of unit `1` ends in `_ratio`, a counter in `_total`, and a histogram
+  gives `_bucket`, `_count` and `_sum`. So `loom.process.open_fds` is
+  `loom_process_open_fds_ratio` and `loom.pg.oldest_pending_age_s` is
+  `loom_pg_oldest_pending_age_s_seconds`. A receiver set to another translation stores
+  other names, and the rules then match nothing.
+- **One release, one job.** The receiver sets `job` to `loom/<service.name>`. The chart
+  sets each pod's `LOOM_OTEL_SERVICE_NAME` to `otelServiceName`, by default
+  `<fullname>.<namespace>`, and every selector and every alert carries that job, so
+  releases that share a Prometheus never mix their series or their alerts. A deployment
+  outside the chart exports `service.name` `loom` unless `LOOM_OTEL_SERVICE_NAME` says
+  otherwise; rules copied from the chart then select the job `loom/<that name>`.
+- **No tenant label.** No rule groups or matches by an org, a namespace or any other
+  caller's value: one shared cause pages once, not once per tenant. The per-tenant
+  drill-down each section names is where a tenant's share shows.
+- **Readings every process exports alike** (fleet counts, backlogs, sweep and database
+  readings) are read with `max`, never `sum`; per-process readings (pools, descriptors)
+  are read by `instance`, the process's `service.instance.id` (`host:pid`).
+- **A booting release stays quiet.** A process exports `loom.process.open_fds` within one
+  export period of starting, before its startup probe passes, so LoomTelemetryAbsent holds
+  15 minutes for a new release's pods to be scheduled, pull their image and export once. A
+  rule that fires on a missing reading fires only while the release exports
+  `loom.process.open_fds` and also exported it a startup probe's budget ago
+  (`probes.startup.periodSeconds` times `failureThreshold`, 15 minutes by default), so a
+  release that exports nothing pages once, as LoomTelemetryAbsent.
+- **Groups.** `requests`, `clickhouse`, `process`, `workers`, `code-tiers`, `retention`,
+  `org-usage` and `meter` always render; `postgres` and `delivery` render with
+  `postgres.host`, under the Postgres memory authority. The thresholds are starting
+  values: the ones the chart takes from `alerts.prometheusRule` state their formula in
+  `values.yaml`.
+- The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
+  command exports no metrics: its lost meter increments are in its own ERROR line
+  ([billing](billing.md#what-can-be-lost)).
+- The HyperDX and ClickStack alerts in `deploy/dashboards` are separate from these.
+
+## LoomServerFaultRatio
+
+More than 5% of requests failed on the server over 10 minutes, with at least 5 such
+failures in the window: the server-fault ratio of
+[monitoring](monitoring.md#server-fault-slo), which counts server-class requests,
+bearers refused because the revocation list is not loaded, and requests a process refused
+before any route ran. A pod whose ClickHouse fails stays in rotation and answers 503
+`BACKEND_UNAVAILABLE`, so a ClickHouse outage shows here.
+
+First step: `GET /v1/health` on a pod names the failing dependency. Then the server-class
+codes, with the alert's job:
+
+```promql
+sum by (loom_error_code) (
+  rate(loom_request_errors_total{job="loom/<name>", loom_status_class="server"}[10m]))
+```
+
+and `loom_process_refusals_total` by `loom_error_code` for a process that refuses
+everything (`CONFIG_DRIFT`, `AUTH_UNAVAILABLE`). A planned model change refuses with
+`MODEL_CHANGE_IN_PROGRESS`: silence the alert for it.
+
+## LoomInstanceBackendUnavailable
+
+One pod answers more than 20% of its requests with 503 `BACKEND_UNAVAILABLE`, at least 5
+in 10 minutes, and four times the share of the other pods: its own path to ClickHouse is
+broken (its node, its DNS), not ClickHouse. The rule takes the pod from the host part of
+`instance` (`host:pid`) and adds up its web workers, which share that path and fail
+together. A ClickHouse outage raises every pod's share together, so this rule stays quiet
+and LoomServerFaultRatio fires instead; with one replica it never fires.
+
+First step: the alert's `pod`, its log for the ClickHouse error, and `GET /v1/health` on
+that pod. Restarting it moves it off the broken path; if the next one fails the same way,
+look at the node.
+
+## LoomClickHousePoolSaturated
+
+A process has had statements waiting for a ClickHouse pool slot for 10 minutes and refused
+some with 503 `OVERLOADED`: it runs out of connections.
+
+First step: the process's `loom_ch_pool_in_use_ratio` against its pool size, and
+`system.processes` on ClickHouse for slow statements tagged with its workers or ops
+([query attribution](monitoring.md#logs-traces-and-query-attribution)). Slow statements
+hold the slots; otherwise the traffic is past the pool, and more web replicas spread it.
+
+## LoomTelemetryAbsent
+
+No process of this release has exported `loom.process.open_fds` for 10 minutes, and the
+rule holds 15 minutes. Every process exports it each period whatever its traffic, so the
+release is down, its OTLP export fails, or its pods export under another `service.name` than
+the rules select. A new release, or one whose job changed with `otelServiceName`, exports
+nothing until its pods are scheduled, pull their image and export once.
+
+First step: the pods' state, then a pod's log for the OTLP exporter's errors and its
+`LOOM_OTEL_EXPORTER_OTLP_ENDPOINT`, and the job the receiver shows for its series.
+
+## LoomFileDescriptorsHigh
+
+A process holds more than half its soft file-descriptor limit for 10 minutes. A count that
+keeps rising is a leak; at the limit every new connection and file open fails with
+`EMFILE`.
+
+First step: the process's `loom_process_open_fds_ratio` over a day. A steady rise points
+at a leak: `ls -l /proc/<pid>/fd` in the pod shows what is open. A level count near the
+limit needs a higher limit for the container.
+
+## LoomWorkerFailing
+
+A supervised worker failed three passes in a row; the supervisor logs
+`<worker>: DEGRADED`. A streak counts passes, so an hourly worker fires on its third failed
+pass. A process that loses the workers lease exports a streak of 0 from then on, so the
+new holder's passes decide.
+
+First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
+pass, the process that ran it and its error
+([worker status](monitoring.md#worker-status),
+[troubleshooting](troubleshooting.md#a-worker-fails-every-pass)).
+
+## LoomWorkerFailingOften
+
+A worker failed at least 5 passes in 30 minutes, over half of its passes, without three
+in a row: a frequent worker failing on and off, whose streak keeps resetting.
+
+First step: the worker's passes in `/v1/admin/workers.status` and its log lines, which
+name the errors; an intermittent failure is often a timeout against ClickHouse or
+Postgres at a busy hour.
+
+## LoomAuditVerifyBehind
+
+Audit rows older than four hours are not verified yet, for 30 minutes. The runbook is in
+[monitoring](monitoring.md#audit-verifier-behind).
+
+## LoomCodeTiersFailing
+
+Many entries of one code-index tier fail for a cause the operator owns or may own, across
+several orgs: a host, the egress path, a git proxy credential or an indexer image. The
+ratio and floors are the chart's `codeTier*` values
+([when a tier fails](code-index-operations.md#when-a-tier-fails)).
+
+First step: the code plane dashboard's failing-tiers tile splits the entries by kind and
+owner. Per tenant, `/v1/health` (`code_tier_failing`) and `code.repos` `tier_health` give
+each entry's fix.
+
+## LoomCodeTiersFailingRose
+
+More entries of a tier fail for an operator-side or shared cause than an hour ago, by at
+least the chart's rise ratio of the tier's entries, across several orgs: a new correlated
+failure.
+
+First step: as for LoomCodeTiersFailing; the kind that rose names the cause.
+
+## LoomCodeTiersFailingFarBehind
+
+Many entries of a tier fail and are also at least `LOOM_CODE_TIER_FAILING_ERROR_LAG_COMMITS`
+behind their fetched tip, so what the tier answers is far from the branch.
+
+First step: as for LoomCodeTiersFailing.
+
+## LoomCodeTiersBehind
+
+Many measured entries of a tier trail their branch by more than
+`LOOM_CODE_STALE_AFTER_COMMITS`, with no failure recorded: the tier's worker stopped or
+falls behind its entries.
+
+First step: the tier's worker in `/v1/admin/workers.status`; `code.status` gives one
+entry's lag.
+
+## LoomCodeTierLagsUnmeasured
+
+Many entries of a tier have no known lag: the ingest pass has not fetched them within two
+of its passes. It falls behind its entries, their fetches fail, or nothing runs it.
+
+First step: the `code_ingest` worker in `/v1/admin/workers.status`.
+
+## LoomMemoryCodeLinksBehindRose
+
+More repositories' memory links trail their indexed head than an hour ago: the memory link
+pass fails, is cut or is skipped, so memories keep the link states of older commits.
+
+First step: `/v1/health` (`memory_links_behind`) names the cause, and the
+`memory_code_links` worker's partial failures name the repositories.
+
+## LoomRetentionRestampBehind
+
+A table's oldest retention change is not on the rows written before it after two days.
+The runbook is in [monitoring](monitoring.md#retention-restamp-behind).
+
+## LoomRetentionHoldUnapplied
+
+A lengthened namespace or org default has been missing from a table's installed TTL for
+10 minutes, so its rows can expire by the shorter value they carry. The runbook is in
+[monitoring](monitoring.md#retention-restamp-behind).
+
+## LoomRetentionTtlUnapplied
+
+The reconcile pass has not installed a table's planned TTL for 30 minutes. The runbook is
+in [monitoring](monitoring.md#retention-restamp-behind).
+
+## LoomOrgUsageStale
+
+The org limits count from a measure older than 30 minutes, for 15 minutes. The runbook is
+in [monitoring](monitoring.md#org-usage-measure-behind).
+
+## LoomPostgresPoolSaturated
+
+A process uses 90% or more of its pooled Postgres connections for 10 minutes. Requests
+that find no free connection wait, then answer 503 `OVERLOADED`.
+
+First step: `GET /v1/health?include=postgres` on the pod, and `pg_stat_activity` for long
+transactions from its host. Slow statements hold the connections; otherwise the pool is
+too small for the traffic ([connection budget](postgres.md#connection-budget)).
+
+## LoomPostgresOverloaded
+
+Waits for a pooled Postgres connection or a dedicated session of one `kind` ran out for 5
+minutes running, and the requests answered 503 `OVERLOADED`.
+
+First step: as for LoomPostgresPoolSaturated, for the pool or session class `kind` names.
+
+## LoomSweepBehind
+
+A retention sweep's backlog has been older than `sweepBehindSeconds` (900 s) for 15
+minutes: caught up it reads about one pass and its interval. The runbook is in
+[monitoring](monitoring.md#retention-sweeps).
+
+## LoomSweepRescanStale
+
+A retention sweep has not completed a walk from the head of its index in twice
+`LOOM_PG_SWEEP_RESCAN_SECONDS`: rows below its cursor go uncollected, usually because the
+rescans fail under a held vacuum horizon.
+
+First step: `rescans_failed` and the noted failures on the worker's passes in
+`/v1/admin/workers.status`, then LoomXminHorizonHeld.
+
+## LoomSweepReadingsStopped
+
+No process has read a table's sweep backlog in twice `LOOM_PG_SWEEP_RESCAN_SECONDS`, or
+none exports the reading while the release exports its telemetry: the backlog reads
+fail, or no retention pass runs.
+
+First step: the `backlog of ... not read` warning in the `pg_retention_sweep` and
+`knowledge_pg_retention_sweep` workers' logs, then their status.
+
+## LoomPostgresStatsReadingsStopped
+
+No process has read the vacuum statistics for 5 minutes, or none exports the reading
+while the release exports its telemetry: the read fails, or no retention pass starts.
+
+First step: the `vacuum statistics not read` warning in the retention workers' logs, then
+their status.
+
+## LoomTableBloat
+
+A swept table has had more than 10,000 dead rows, over a fifth of its rows, for 30
+minutes: vacuum is not keeping up with it.
+
+First step: `pg_stat_progress_vacuum`, LoomXminHorizonHeld, then the autovacuum cost
+parameters ([Postgres operations](postgres.md#vacuum-and-wraparound)).
+
+## LoomTransactionIdWraparound
+
+The database's, or a swept table's, oldest unfrozen transaction or multixact id is a
+billion old: freezing is falling behind toward the 2^31 limit at which Postgres stops
+taking writes.
+
+First step: [Postgres operations](postgres.md#vacuum-and-wraparound).
+
+## LoomXminHorizonHeld
+
+A `holder` has kept the database's vacuum horizon more than 10 million transactions back
+for 5 minutes; while it does, vacuum removes no dead row in any table.
+
+First step, by `holder`: `pg_stat_activity` (`backend_xmin`, `xact_start`, `state`) for
+`backend`, `pg_replication_slots` (`xmin`, `active`) for `replication_slot`, or
+`pg_prepared_xacts` for `prepared_xact`.
+
+## LoomSearchWaitDeadline
+
+Reads that found earlier writes not yet in ClickHouse waited past
+`LOOM_PG_PROJECTION_WAIT_MS` and answered 503 `PROJECTION_BEHIND`, for 5 minutes running
+([pipeline SLOs](monitoring.md#pipeline-slos)).
+
+First step: ClickHouse reachability, then `loom.pg.backlog` and the `pg_delivery` worker's
+passes. The ops that waited, with the alert's job:
+
+```promql
+sum by (loom_operation) (increase(
+  loom_pg_search_wait_ms_milliseconds_count{job="loom/<name>", outcome="deadline"}[5m]))
+```
+
+## LoomDeliveryBehind
+
+The oldest pending memory delivery has been older than `deliveryOldestPendingSeconds` for
+10 minutes: the delivery worker is not keeping up, or ClickHouse refuses.
+
+First step: `GET /v1/health?include=postgres` (`postgres.backlog`) and the `pg_delivery`
+worker's status.
+
+## LoomDeliveryParked
+
+A delivery is parked for 5 minutes: ClickHouse kept refusing it, or a restore reconcile
+holds it.
+
+First step: the delivery's `last_error`, which says which
+([storage authority](../architecture/storage-authority.md#delivery)), and
+`parked_deliveries` in `GET /v1/health?include=postgres`.
+
+## LoomBacklogNotRead
+
+No process has exported a delivery backlog reading for `backlogNotReadSeconds`, three
+export periods, while the release exports its telemetry: the backlog read fails, no
+delivery pass starts, or two passes start further apart than two export periods.
+
+First step: the `backlog not read` warning in the `pg_delivery` and
+`knowledge_pg_delivery` workers' logs.
 
 ## LoomMeterUnlanded
 
@@ -68,4 +379,5 @@ does.
 
 - [Billing](billing.md)
 - [Monitoring](monitoring.md)
+- [Kubernetes](kubernetes.md#alert-rules)
 - [Telemetry](../features/observability/telemetry.md)

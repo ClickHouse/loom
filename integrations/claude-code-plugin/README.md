@@ -458,6 +458,7 @@ both ship a skill named `loom-code`, and this plugin already carries it.
 
 ```bash
 claude plugin marketplace add ClickHouse/loom   # or a local clone path
+claude plugin marketplace update loom
 claude plugin install clickhouse-loom@loom --config "server_url=https://<loom>/mcp?toolset=coding&schema_profile=plugin" --config token=<writer JWT>
 ```
 

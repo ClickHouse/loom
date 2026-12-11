@@ -242,6 +242,10 @@ class WorkerSupervisor:
                 drain_timeout_s,
                 still_running,
             )
+        # A process that lost the lease runs no more passes, so it stops exporting a
+        # streak the new holder's passes would never clear.
+        for spec in self._workers:
+            _publish_streak(spec.name, 0)
         # The last pass of a stopping colour reaches the store.
         await status_store.drain()
         # One that did not drain stays tracked: a restart must not run it twice.

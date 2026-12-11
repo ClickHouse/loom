@@ -603,6 +603,20 @@ def test_an_end_user_token_revokes_nothing_here(_world, monkeypatch) -> None:
     assert r.status_code == 200 and _world["revoked"] == []
 
 
+def test_an_end_user_issuer_cannot_claim_a_captured_plugin_origin(monkeypatch) -> None:
+    from server.auth.jwt import TokenError, verify_token
+    from server.settings import settings
+    from tests import end_user_issuer
+
+    private, public = end_user_issuer.new_key()
+    monkeypatch.setattr(
+        settings, "jwt_end_user_issuers_json", end_user_issuer.issuers_setting(public)
+    )
+    token = end_user_issuer.mint("acme", "u-1", private_pem=private, capture_origin="claude-code")
+    with pytest.raises(TokenError, match="capture_origin"):
+        verify_token(token)
+
+
 def test_revoking_garbage_is_a_quiet_200(_world) -> None:
     r = _client().post("/oauth/revoke", data={"token": "nonsense", "client_id": "loom-cli"})
     assert r.status_code == 200 and _world["revoked"] == []

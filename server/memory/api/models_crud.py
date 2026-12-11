@@ -737,6 +737,10 @@ class MemoryAutoRetirement(BaseModel):
     judge_confidence: float | None = None
     judge_model: str = ""
     judge_prompt_version: str = ""
+    # Captured-memory settlement metadata; empty on other automatic paths.
+    applied_policy: str = ""
+    winner_capture_origin: str = ""
+    retired_capture_origin: str = ""
 
 
 class MemoryAutoRetirementsOutput(BaseModel):
