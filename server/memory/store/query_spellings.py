@@ -11,12 +11,13 @@ checked against each key's latest version instead."""
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from typing import Any
 
 from server.core.ch_errors import error_code
 from server.memory.domain.query_spelling import (
-    CASED_READ_S,
+    CASED_READ_SHARE,
     COUNT_CAP,
     KEY_ROWS_BOUND,
     LEAD,
@@ -27,6 +28,7 @@ from server.memory.domain.query_spelling import (
 )
 from server.memory.domain.search_sql import _build_where
 from server.memory.domain.search_types import SearchQuery
+from server.settings import settings
 
 # TOO_MANY_ROWS: a read refused at its max_rows_to_read.
 _ROW_BOUND_CODE = 158
@@ -34,11 +36,6 @@ _KEY = ("agent", "user_id", "session_id", "scope", "embedding_model", "memory_ke
 Row = dict[str, Any]
 Key = tuple[str, ...]
 _KEYS_TYPE = "Array(Tuple(String, String, String, String, String, String))"
-# The identifier read stops at its time bound and answers what it found: a
-# lower bound on each count, which can only keep a word as typed. A row bound
-# cannot do that here: Loom's ClickHouse profile pins read_overflow_mode to
-# 'throw', which refuses a word common in identifier case before it reads.
-_CASED_BOUND = f"max_execution_time = {CASED_READ_S}, timeout_overflow_mode = 'break'"
 
 
 def _excerpt_settings(bound: str) -> str:
@@ -63,9 +60,10 @@ async def spelling_rows(ch: Any, q: SearchQuery, tokens: list[str]) -> dict[str,
 
     - Identifier spellings: at most COUNT_CAP rows per word, at their latest
       version under FINAL, and fewer when the read stops at its time bound.
-      When the best spelling reaches MIN_ROWS, only it is kept, counted over
-      the keys checked to have no newer version (as many as the decision
-      needs). Below MIN_ROWS a stale vote can stay; it rewrites nothing.
+      When the best spelling reaches MIN_ROWS, the rows of every spelling
+      that could lead are checked to have no newer version, so the best of
+      the checked counts is the one the full counts pick. Below MIN_ROWS a
+      stale vote can stay; it rewrites nothing.
     - Plain spellings (the word in lowercase or with a leading capital), for a
       word whose best spelling reaches MIN_ROWS: at most plain_cap(n) uses,
       unchecked, since a stale plain vote can only keep the word as typed.
@@ -75,43 +73,110 @@ async def spelling_rows(ch: Any, q: SearchQuery, tokens: list[str]) -> dict[str,
     identifier spellings. Any other error is raised."""
     if not tokens:
         return {}
-    cased = await _cased_rows(ch, q, tokens)
+    cased = await _cased_rows(ch, q, tokens, _cased_read_s())
     out: dict[str, int] = {}
-    best: dict[str, tuple[str, int]] = {}
+    candidates = []
     for tok in tokens:
-        counts = Counter(s for row in cased.get(tok, []) for s in row["spellings"])
-        if not counts:
-            continue
-        spelling, n = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
-        if n < MIN_ROWS:
-            out.update(counts)
+        counts = _counts(cased.get(tok, []))
+        if counts and max(counts.values()) >= MIN_ROWS:
+            candidates.append(tok)
         else:
-            best[tok] = (spelling, n)
-    if not best:
+            out.update(counts)
+    if not candidates:
         return out
-    # One statement per word, sharing one bound, so a word whose plain read
-    # is refused keeps only itself as typed.
-    plain_bound = READ_ROWS_BOUND // len(best)
-    key_bound = KEY_ROWS_BOUND // len(best)
-    for tok, (spelling, n) in best.items():
-        cap = plain_cap(n)
-        plain = await _plain_counts(ch, q, tok, cap, plain_bound)
-        out.update(plain)
-        used = sum(plain.values())
-        if used >= cap:
-            out[spelling] = n  # the plain uses keep the word as typed whatever n is
-            continue
-        rows = [r for r in cased[tok] if spelling in r["spellings"]]
-        current = await _current_votes(ch, q, rows, max(MIN_ROWS, LEAD * used), key_bound)
-        if current:
-            out[spelling] = current
+    # One plain read and its version checks per word, the words side by side.
+    # The words share each bound, so a word whose read is refused keeps only
+    # itself as typed.
+    plain_bound = READ_ROWS_BOUND // len(candidates)
+    key_bound = KEY_ROWS_BOUND // len(candidates)
+    for counts in await asyncio.gather(
+        *(_word_counts(ch, q, tok, cased[tok], plain_bound, key_bound) for tok in candidates)
+    ):
+        out.update(counts)
     return out
 
 
-async def _cased_rows(ch: Any, q: SearchQuery, tokens: list[str]) -> dict[str, list[Row]]:
+def _cased_read_s() -> float:
+    """The identifier read's share of the lookup's deadline, so the plain
+    reads and version checks after it still fit when an operator lowers it."""
+    return round(settings.memory_search_spelling_lookup_timeout_s * CASED_READ_SHARE, 3)
+
+
+async def _word_counts(
+    ch: Any, q: SearchQuery, tok: str, rows: list[Row], plain_bound: int, key_bound: int
+) -> dict[str, int]:
+    """The counts of one word whose best identifier spelling in `rows` reaches
+    MIN_ROWS: its plain uses, then its identifier spellings checked as far as
+    the decision needs."""
+    counts = _counts(rows)
+    spelling, n = max(counts.items(), key=_rank)
+    cap = plain_cap(n)
+    out = await _plain_counts(ch, q, tok, cap, plain_bound)
+    used = sum(out.values())
+    if used >= cap:
+        out[spelling] = n  # the plain uses keep the word as typed whatever n is
+        return out
+    current = await _current_counts(ch, q, rows, max(MIN_ROWS, LEAD * used), key_bound)
+    if current is not None:
+        out.update(current)
+    return out
+
+
+async def _current_counts(
+    ch: Any, q: SearchQuery, rows: list[Row], need: int, bound: int
+) -> dict[str, int] | None:
+    """spelling -> how many of `rows` that use it are their key's latest
+    version. The best spelling's first `need` rows are checked; when that does
+    not settle which spelling leads with `need` or more, so are the other rows
+    of the leader and of every spelling that could still overtake it. The
+    answer's best is then the full checked counts' best, whenever either
+    reaches `need`. None when a check is refused at `bound`: the votes stay
+    unchecked and rewrite nothing."""
+    spelling, _ = max(_counts(rows).items(), key=_rank)
+    mine = [r for r in rows if spelling in r["spellings"]]
+    batch = mine[:need]
+    left = mine[need:] + [r for r in rows if spelling not in r["spellings"]]
+    current: list[Row] = []
+    while batch:
+        try:
+            newest = await _newest_versions(ch, q, batch, bound)
+        except Exception as e:
+            if error_code(e) != _ROW_BOUND_CODE:
+                raise
+            return None
+        current += [r for r in batch if newest.get(_key(r), 0) <= int(r["version"])]
+        counts = _counts(current)
+        lead, n = max(counts.items(), key=_rank, default=("", 0))
+        # The spellings whose unchecked rows could take them to the leader's
+        # count, or to `need` while the leader is short of it.
+        floor = max(need, n)
+        reach = {s for s, more in _counts(left).items() if counts.get(s, 0) + more >= floor}
+        if not reach - {lead} and (n >= need or lead not in reach):
+            break
+        reach.add(lead)  # a rival is checked against the leader's full count
+        batch = [r for r in left if reach.intersection(r["spellings"])]
+        left = [r for r in left if not reach.intersection(r["spellings"])]
+    return _counts(current)
+
+
+def _counts(rows: list[Row]) -> dict[str, int]:
+    return dict(Counter(s for row in rows for s in row["spellings"]))
+
+
+def _rank(item: tuple[str, int]) -> tuple[int, str]:
+    """pick_spellings' order: the most rows, then the greatest spelling."""
+    return item[1], item[0]
+
+
+async def _cased_rows(
+    ch: Any, q: SearchQuery, tokens: list[str], seconds: float
+) -> dict[str, list[Row]]:
     """token -> up to COUNT_CAP rows holding an identifier spelling of it:
-    each row's key, version and those spellings. The read stops at its time
-    bound and answers what it found by then."""
+    each row's key, version and those spellings. The read stops after
+    `seconds` and answers what it found by then: a lower bound on each count.
+    A row bound cannot do that here: Loom's ClickHouse profile pins
+    read_overflow_mode to 'throw', which refuses a word common in identifier
+    case before it reads."""
     where, params = _build_where(q)
     params["word_re"] = WORD_PATTERN
     parts = []
@@ -137,7 +202,7 @@ async def _cased_rows(ch: Any, q: SearchQuery, tokens: list[str]) -> dict[str, l
     rows = await ch.query_all(
         f"""
         SELECT * FROM ({" UNION ALL ".join(parts)})
-        {_excerpt_settings(_CASED_BOUND)}
+        {_excerpt_settings(f"max_execution_time = {seconds}, timeout_overflow_mode = 'break'")}
         """,
         params=params,
     )

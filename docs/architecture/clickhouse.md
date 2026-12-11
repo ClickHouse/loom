@@ -547,10 +547,10 @@ Loom keeps such indexes out of merges with `exclude_materialize_skip_indexes_on_
 (the text indexes `content_text` and `context_text` on `chunks`): inserted parts still
 build the index, merged parts do without it. The text indexes of `code_chunks` and
 `memory_embeddings` build in merges: on a `ReplacingMergeTree` read with `FINAL`, an
-index only unmerged parts carry would serve almost nothing. The `clickhouse_parts` check
-of `ops.health` (`_clickhouse_parts_check`) reads `system.part_log` for failed `MergeParts` events in the
-last quarter hour and reports the error code and this repair; the exception's text
-stays in `system.part_log`. For the same reason
+index only unmerged parts carry would serve almost nothing. The `clickhouse_parts`
+check of `ops.health` (`_clickhouse_parts_check`) reads `system.part_log` for failed
+`MergeParts` events in the last quarter hour and reports the error code and this
+repair; the exception's text stays in `system.part_log`. For the same reason
 memory-content tables carry no rows TTL. The runbook is in
 [troubleshooting](../operations/troubleshooting.md).
 
@@ -1539,11 +1539,14 @@ words written with a capital past the first letter (`DataLakeCatalog`, `JSON`), 
 spellings the lookup may pick, and `content_excerpt_plain` the rest, written in lowercase
 or with a leading capital. An identifier part such as `DATA` in `DATA_DIR` is no word of
 its own, so a posting list holds exactly the rows the lookup counts for a word. The lookup
-reads at most 64 rows of a word's identifier spellings, stopping at 0.15 s, and at most
-one past half that many of its plain uses, refused above 65,536 rows; a stopped or
-refused read keeps the word as typed. Exact mode is off on these reads: a key's newer
-version may sit in a skipped granule, so the votes that can rewrite a word are checked
-against each key's newest version in a read of key columns only. The substring test is
+reads at most 64 rows of a word's identifier spellings, stopping at three eighths of
+`memory_search_spelling_lookup_timeout_s`, and at most one past half that many of its
+plain uses, refused above 65,536 rows. A refused read keeps the word as typed. A stopped
+read can too, and a rewrite it still makes is one the full counts make, though to a
+spelling that can differ from theirs when two identifier spellings of the word compete.
+Exact mode is off on these reads: a key's newer version may sit in a skipped granule,
+so the rows of every spelling that could lead are checked against each key's newest
+version in a read of key columns only, before the best spelling is chosen. The substring test is
 the only `PREWHERE` condition, so a part written before the columns existed computes
 them only for rows that hold the word.
 

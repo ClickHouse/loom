@@ -1667,7 +1667,7 @@ memory.search: legs, fusion, ranking and gates.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_MEMORY_SEARCH_SPELLING_LOOKUP_TIMEOUT_S` | `float` | `0.4` | live | Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss. Its reads are bounded in rows and time whatever the namespace's size, and its identifier read stops at 0.15 s. |
+| `LOOM_MEMORY_SEARCH_SPELLING_LOOKUP_TIMEOUT_S` | `float` | `0.4` | live | Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss. Its reads are bounded in rows and time whatever the namespace's size, and its identifier read stops at three eighths of this bound. |
 
 ## MemoryWebhook
 

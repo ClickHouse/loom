@@ -4470,7 +4470,7 @@ class MemorySearchSettings(BaseModel):
     # ---- timeouts, budgets and caches ----
     # Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss.
     # Its reads are bounded in rows and time whatever the namespace's size, and its
-    # identifier read stops at 0.15 s.
+    # identifier read stops at three eighths of this bound.
     memory_search_spelling_lookup_timeout_s: Annotated[float, LIVE] = Field(default=0.4, gt=0)
 
 

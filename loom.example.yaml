@@ -5250,7 +5250,7 @@ settings:
 
   # Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss.
   # Its reads are bounded in rows and time whatever the namespace's size, and its
-  # identifier read stops at 0.15 s. [live]
+  # identifier read stops at three eighths of this bound. [live]
   # memory_search_spelling_lookup_timeout_s: 0.4
 
   # ===== Memory webhooks: their delivery worker and the URLs they may reach =====

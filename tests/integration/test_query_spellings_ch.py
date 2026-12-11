@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import random
 import uuid
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -195,7 +196,16 @@ def test_only_the_latest_version_votes(ch_client, ns):
     _insert(ch_client, ns, [("k2", "other words", "u", "s", 2)])
     assert _counts(ch_client, q, ["datalakecatalog"]).get("DataLakeCatalog", 0) < MIN_ROWS
     assert _same_picks(ch_client, q, ["datalakecatalog"]) == {}
-    assert _same_picks(ch_client, q, ["datalakecatalog"]) == {}
+
+
+def test_stale_rows_of_one_spelling_leave_the_pick_to_another(ch_client, ns):
+    # The unchecked rows lead DataLake 4 to 3. Two of its keys have a newer
+    # version without the word in a granule the index skips, so the current
+    # rows lead DATALAKE 3 to 2.
+    _insert(ch_client, ns, [(f"a{i}", "DataLake notes", "u", "s", 1) for i in range(1, 5)])
+    _insert(ch_client, ns, [(f"b{i}", "DATALAKE notes", "u", "s", 1) for i in range(1, 4)])
+    _insert(ch_client, ns, [(f"a{i}", "other words", "u", "s", 2) for i in (1, 2)])
+    assert _same_picks(ch_client, _q(ns), ["datalake"]) == {"datalake": "DATALAKE"}
 
 
 def test_a_newer_identifier_spelling_votes(ch_client, ns):
@@ -359,7 +369,7 @@ def test_a_newer_version_in_a_skipped_granule_does_not_vote(ch_client, ns, newer
             ch_client,
             ns,
             [("k1", "the DataLakeCatalog engine", "u", "s", 1)],
-            created_at=__import__("datetime").datetime(2020, 1, 15),
+            created_at=datetime(2020, 1, 15),
         )
     else:
         _insert(ch_client, ns, [("k1", "the DataLakeCatalog engine", "u", "s", 1)])

@@ -5827,7 +5827,7 @@
           "default": 0.4,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss. Its reads are bounded in rows and time whatever the namespace's size, and its identifier read stops at 0.15 s."
+          "description": "Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss. Its reads are bounded in rows and time whatever the namespace's size, and its identifier read stops at three eighths of this bound."
         },
         "memory_search_tier_stop_similarity": {
           "default": 0.4,

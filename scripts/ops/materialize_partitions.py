@@ -68,7 +68,7 @@ class Refused(Exception):
 
 class Build:
     def __init__(self, ch: Any, args: argparse.Namespace) -> None:
-        self.ch, self.a = ch, args
+        self.ch, self.args = ch, args
         self.table = args.table
         self.columns: list[str] = args.column or []
         self.indexes: dict[str, str] = {}
@@ -94,9 +94,12 @@ class Build:
     def q(self, sql: str, **params: Any) -> list[Any]:
         return list(self.ch.query(sql, parameters=params, settings=CONSISTENT).result_rows)
 
-    def missing(self) -> dict[str, list[str]]:
-        """partition -> the columns and indexes some of its active parts lack."""
+    def missing(self, only: str | None = None) -> dict[str, list[str]]:
+        """partition -> the columns and indexes some of its active parts lack,
+        over every partition or `only` that one."""
         parts = {str(p): int(n) for p, n in self.q(bc.PARTS_SQL, table=self.table)}
+        if only is not None:
+            parts = {p: n for p, n in parts.items() if p == only}
         rows = self.q(bc.COLUMN_PARTS_SQL, table=self.table, columns=self.columns)
         out = bc.columns_missing(
             parts, [(str(p), str(c), int(n)) for p, c, n in rows], self.columns
@@ -135,7 +138,7 @@ class Build:
             failed = [str(why) for _, why in pending if why]
             if failed:
                 return failed[0]
-            time.sleep(self.a.poll_s)
+            time.sleep(self.args.poll_s)
 
     def mutation_ids(self) -> list[str]:
         return [
@@ -154,7 +157,7 @@ class Build:
             return OK
         for partition in sorted(todo):
             log(f"  partition {partition}: missing {', '.join(todo[partition])}")
-        if not self.a.yes:
+        if not self.args.yes:
             log(f"{len(todo)} partitions to build; rerun with --yes to build them")
             return UNCONFIRMED
         for partition in sorted(todo):
@@ -166,9 +169,9 @@ class Build:
                 if why:
                     log(f"FAILED: the mutation on partition {partition} reports: {why}")
                     return MUTATION_FAILED
-                names = self.missing().get(partition, [])
-                log(f"partition {partition}: done in {time.monotonic() - started:.0f} s")
+                names = self.missing(partition).get(partition, [])
                 if not names:
+                    log(f"partition {partition}: done in {time.monotonic() - started:.0f} s")
                     break
             if names:
                 log(f"FAILED: partition {partition} still misses {', '.join(names)}")

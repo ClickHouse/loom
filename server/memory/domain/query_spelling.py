@@ -21,10 +21,11 @@ LEAD = 2
 # word is rewritten or kept as typed as pick_spellings decides on the capped
 # counts (`server.memory.store.query_spellings`).
 COUNT_CAP = 64
-# Seconds the identifier read may run, rows the plain reads may read (256
+# The share of memory_search_spelling_lookup_timeout_s the identifier read may
+# run (0.15 s of the default 0.4 s), rows the plain reads may read (256
 # granules) and rows of key columns one version check may read, whatever the
 # size of the namespace or the table.
-CASED_READ_S = 0.15
+CASED_READ_SHARE = 0.375
 READ_ROWS_BOUND = 65_536
 KEY_ROWS_BOUND = 262_144
 
@@ -57,13 +58,16 @@ def pick_spellings(tokens: Iterable[str], rows: Mapping[str, int]) -> dict[str, 
     spellings and plain_cap(n) plain uses, n the best spelling's count.
     Under the cap the decision is the one full counts give. At the cap a
     plain count under plain_cap(n) still leads 2:1, so the word is
-    rewritten; one that reaches it keeps the word as typed. A count lowered
-    by a dropped stale row or a stopped read, or a plain count raised to
-    plain_cap(n) by a refused read, can only keep a word as typed."""
+    rewritten; one that reaches it keeps the word as typed. A plain count
+    raised to plain_cap(n) by a refused read can only keep a word as typed.
+    A stopped identifier read lowers the counts. That can keep a word as
+    typed, and a rewrite it still makes the full counts make too, though to
+    a spelling that can differ from theirs when two identifier spellings of
+    the word compete."""
     out: dict[str, str] = {}
     for tok in tokens:
         plain = rows.get(tok, 0) + rows.get(tok.capitalize(), 0)
-        cased = {s: n for s, n in rows.items() if s.lower() == tok and is_identifier_case(s)}
+        cased = {s: n for s, n in rows.items() if s.lower() == tok and _is_identifier_case(s)}
         if not cased:
             continue
         best, n = max(cased.items(), key=lambda kv: (kv[1], kv[0]))
@@ -78,7 +82,7 @@ def plain_cap(n: int) -> int:
     return n // LEAD + 1
 
 
-def is_identifier_case(spelling: str) -> bool:
+def _is_identifier_case(spelling: str) -> bool:
     return any(c.isupper() for c in spelling[1:])
 
 

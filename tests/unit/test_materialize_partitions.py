@@ -26,6 +26,7 @@ class FakeCH:
         self.built, self.deaf = built, deaf or set()
         self.alters: list[str] = []
         self.mutations: list[str] = []
+        self.probes: list[str] = []
 
     class _Result:
         def __init__(self, rows: list[tuple[Any, ...]]) -> None:
@@ -53,6 +54,7 @@ class FakeCH:
             )
         if sql.startswith("EXPLAIN"):
             p = parameters["partition"]
+            self.probes.append(p)
             kept = 0 if "content_excerpt_cased_text" in self.built[p] else 1
             return self._Result([(_plan("content_excerpt_cased_text", kept),)])
         if "NOT is_done" in sql:
@@ -106,6 +108,14 @@ def test_partitions_are_built_oldest_first_one_mutation_each():
     # A partition that stores the column gets only the index.
     assert "COLUMN" not in ch.alters[1]
     assert all(names == BOTH for names in ch.built.values())
+    # The plan probes every partition; each build re-probes only its own.
+    assert ch.probes == ["202403", "202401", "202402", "202401", "202402", "202403"]
+
+
+def test_patch_parts_are_not_counted():
+    # A patch part stores only the columns its UPDATE wrote.
+    for sql in (bc.PARTS_SQL, bc.COLUMN_PARTS_SQL):
+        assert "NOT startsWith(name, 'patch')" in sql
 
 
 def test_a_finished_partition_is_skipped_on_a_rerun():
@@ -124,7 +134,7 @@ def test_a_build_that_writes_nothing_is_issued_once_more_then_fails():
 
 def test_an_unknown_column_is_refused():
     ch = FakeCH({"202401": set()})
-    assert mp.main(["--table", "memory_embeddings", "--column", "content_excerpt_lc"], ch=ch) == 3
+    assert mp.main(["--table", "memory_embeddings", "--column", "no_such_column"], ch=ch) == 3
     assert ch.alters == []
 
 

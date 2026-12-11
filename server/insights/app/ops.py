@@ -417,11 +417,9 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
 SPELLING_COLUMNS = ["content_excerpt_cased", "content_excerpt_plain"]
 SPELLING_INDEXES = {f"{c}_text": c for c in SPELLING_COLUMNS}
 SPELLING_BUILD_COMMAND = (
-    "python -P -m scripts.ops.materialize_partitions --table memory_embeddings "
-    + " ".join(f"--column {c}" for c in SPELLING_COLUMNS)
-    + " "
-    + " ".join(f"--index {i}" for i in SPELLING_INDEXES)
-    + " --yes"
+    "python -P -m scripts.ops.materialize_partitions --table memory_embeddings"
+    " --column content_excerpt_cased --column content_excerpt_plain"
+    " --index content_excerpt_cased_text --index content_excerpt_plain_text --yes"
 )
 
 

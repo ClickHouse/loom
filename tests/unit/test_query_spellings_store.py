@@ -204,3 +204,61 @@ def test_any_other_error_still_raises(failing):
     ch = FakeCH(rows, **{failing: boom})
     with pytest.raises(Exception, match="MEMORY_LIMIT_EXCEEDED"):
         _run(ch, ["datalakecatalog"])
+
+
+def test_a_rival_spelling_is_counted_when_the_best_ones_rows_are_stale():
+    # The unchecked counts lead DataLake 4 to 3; two of its rows are stale, so
+    # the current counts lead DATALAKE 3 to 2.
+    rows = [_row(f"a{i}", ["DataLake"]) for i in range(1, 5)]
+    rows += [_row(f"b{i}", ["DATALAKE"]) for i in range(1, 4)]
+    ch = FakeCH(rows, newer={"a1": 2, "a2": 2})
+    got = _run(ch, ["datalake"])
+    assert got == {"DataLake": 2, "DATALAKE": 3}
+    assert pick_spellings(["datalake"], got) == {"datalake": "DATALAKE"}
+    checks = [[k[-1] for k in p["keys"]] for s, p in ch.statements if "max(version)" in s]
+    assert checks == [["a1", "a2"], ["a3", "a4", "b1", "b2", "b3"]]
+
+
+def test_a_rival_is_checked_against_the_leaders_full_count():
+    rows = [_row(f"a{i}", ["DataLake"]) for i in range(1, 5)]
+    rows += [_row(f"b{i}", ["DATALAKE"]) for i in range(1, 4)]
+    got = _run(FakeCH(rows), ["datalake"])
+    assert got == {"DataLake": 4, "DATALAKE": 3}
+    assert pick_spellings(["datalake"], got) == {"datalake": "DataLake"}
+
+
+def test_a_rival_that_cannot_overtake_costs_no_second_check():
+    rows = [_row(f"a{i}", ["DataLake"]) for i in range(1, 5)] + [_row("b1", ["DATALAKE"])]
+    ch = FakeCH(rows)
+    assert pick_spellings(["datalake"], _run(ch, ["datalake"])) == {"datalake": "DataLake"}
+    assert sum("max(version)" in s for s, _ in ch.statements) == 1
+
+
+def test_the_identifier_read_takes_its_share_of_the_lookup_deadline(monkeypatch):
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_search_spelling_lookup_timeout_s", 0.2)
+    ch = FakeCH([])
+    _run(ch, ["datalake"])
+    assert "max_execution_time = 0.075, timeout_overflow_mode = 'break'" in _flat(
+        ch.statements[0][0]
+    )
+
+
+def test_the_words_follow_up_reads_run_side_by_side():
+    rows = [_row(f"k{i}", ["DataLakeCatalog"]) for i in range(3)]
+    rows += [_row(f"j{i}", ["JSON"], tok=1) for i in range(3)]
+    started: list[str] = []
+
+    class Gate(FakeCH):
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            if "content_excerpt_plain" in sql:
+                started.append(params["t"])
+                await asyncio.sleep(0)
+                # Both words' plain reads have started before either returns.
+                assert len(started) == 2
+            return await super().query_all(sql, params)
+
+    assert pick_spellings(
+        ["datalakecatalog", "json"], _run(Gate(rows), ["datalakecatalog", "json"])
+    )

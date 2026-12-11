@@ -17,10 +17,13 @@ from typing import Any
 # Alphabetic, so every tokenizer keeps it whole, and no word anyone writes.
 PROBE_TOKEN = "qzxjvqzxjvnotaword"
 
+# A patch part stores only the columns its UPDATE wrote, so it never stores a
+# MATERIALIZED column and is left out.
 PARTS_SQL = """
     SELECT partition_id, count() AS parts
     FROM system.parts
     WHERE active AND database = currentDatabase() AND table = {table:String}
+      AND NOT startsWith(name, 'patch')
     GROUP BY partition_id
 """
 
@@ -28,6 +31,7 @@ COLUMN_PARTS_SQL = """
     SELECT partition_id, column, count() AS parts
     FROM system.parts_columns
     WHERE active AND database = currentDatabase() AND table = {table:String}
+      AND NOT startsWith(name, 'patch')
       AND column IN {columns:Array(String)}
     GROUP BY partition_id, column
 """
@@ -42,7 +46,7 @@ TEXT_INDEXES_SQL = """
 def index_probe_sql(table: str, expr: str, *, in_partition: bool) -> str:
     """EXPLAIN of a lookup no row matches through the text index on `expr`,
     over the whole table or, with `in_partition`, over `{partition:String}`.
-    `table` and `expr` come from system tables, never from a caller."""
+    `table` and `expr` are never request input."""
     where = "_partition_id = {partition:String} AND " if in_partition else ""
     return (
         f"EXPLAIN json = 1, indexes = 1 SELECT 1 FROM {table} "
