@@ -1003,3 +1003,78 @@ async def test_record_stores_the_call_fields_of_a_self_referential_tool_when_no_
     value = json.loads(rows[0]["value"])
     for key, expected in _CALL_FIELDS.items():
         assert value[key] == expected
+
+
+def _the_key_a_build_without_call_fields_gives(session_id: str, value: dict[str, Any]) -> str:
+    """The key of the build before the call fields, from the value it hashed, with its own
+    hash written out here so the test does not lean on the code under test."""
+    digest = hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    return f"obs:{session_id}:{digest[:8]}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["tool_use_id", "agent_id", "agent_type"])
+@pytest.mark.parametrize("error", ["", "boom"])
+async def test_record_keys_a_replay_whose_only_refusal_is_a_call_id_as_the_build_before_did(
+    install_ch, monkeypatch, key, error
+):
+    ch = install_ch(StubCH())
+    hits = _blacklist_on(monkeypatch, "blocked-label")
+    out = await observe_handlers.handle_observe_record(
+        ObserveRecordInput(
+            org="o",
+            namespace="ns",
+            agent="a",
+            session_id="s1",
+            tool_name="Bash",
+            tool_input="ls /tmp/x.txt",
+            error=error,
+            metadata={key: "blocked-label", "duration_ms": 9},
+        )
+    )
+    kind = "error" if error else "command_run"
+    # The row keeps the step only, and the hit is counted once.
+    row = ch.insert_calls[-1][1][0]
+    stored = json.loads(row["value"])
+    assert out.skipped_reason == "blacklisted" and hits == ["p-1"]
+    assert stored["narrative"] == f"[{kind}] tool=Bash" and stored["file_paths"] == []
+    assert "error" not in stored and "duration_ms" not in stored and key not in stored
+    assert out.content_sha256 == sha256_value(stored)
+    # The build before read no metadata: it hashed the whole narrative and its paths.
+    full = {
+        "kind": kind,
+        "tool_name": "Bash",
+        "narrative": f"[{kind}] tool=Bash\ninput: ls /tmp/x.txt"
+        + (f"\nerror: {error}" if error else ""),
+        "file_paths": ["/tmp/x.txt"],
+    }
+    if error:
+        full["error"] = error
+    assert out.memory_key == _the_key_a_build_without_call_fields_gives("s1", full)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["tool_use_id", "agent_id", "agent_type"])
+async def test_record_keys_a_refused_narrative_or_self_referential_tool_as_the_build_before_did(
+    install_ch, monkeypatch, key
+):
+    install_ch(StubCH())
+    _blacklist_on(monkeypatch, "blocked-label")
+
+    async def record(**extra: Any) -> str:
+        out = await observe_handlers.handle_observe_record(
+            ObserveRecordInput(
+                org="o", namespace="ns", agent="a", session_id="s1", error="boom", **extra
+            )
+        )
+        return out.memory_key
+
+    for request in (
+        {"tool_name": "Bash", "tool_input": {"command": "echo blocked-label"}},
+        {"tool_name": "loom_memory_get", "tool_input": {"key": "k"}},
+    ):
+        plain = await record(**request)
+        assert await record(**request, metadata={key: "blocked-label"}) == plain
+        assert await record(**request, metadata={key: "fine", "duration_ms": 3}) == plain
