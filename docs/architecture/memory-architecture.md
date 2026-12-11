@@ -1180,8 +1180,9 @@ The extraction also writes its inputs:
 
 These are projections. A failure is recorded in `loom.memory_projection_failures` and
 replayed by `projection_repair`; it never reaches the caller. The entity types the reply
-gave (`loom.entity_type_rows`) are the exception: a replay does not have the reply, so a
-failed type write is answered as the `entity_types_dropped` degradation and not replayed.
+gave (`loom.entity_type_rows`) are the exception: a failed type write loses that write's
+votes only, and an entity keeps its type while another live row gives it, so it is not
+recorded or replayed; the reply names it as the `entity_types_dropped` degradation.
 
 ### Deferred and ambient extraction
 

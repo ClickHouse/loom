@@ -225,7 +225,7 @@ async def _coverage_sweep(
     *,
     base_prompt: str,
     operator_policy: str,
-    types_block: str = "",
+    types_block: str,
     observation_date: str | None,
     last_messages: list[dict[str, object]] | None,
     max_tokens: int,

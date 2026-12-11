@@ -139,15 +139,16 @@ row the write stores becomes a `loom.entity_type_rows` row, under the entity's n
   not: a type belongs to the entity, not to the dated fact. A type that is no longer accepted is no longer read.
 - Only a write that stores a row types it: an extraction that restates a stored fact unchanged stores nothing, so a
   row stored before its namespace accepted a type gets one only when a write changes it.
-- `memory.consolidate` writes its summary as a new value with no type rows and retires the cluster's rows, so the
-  triples it carries to the summary read untyped until a later write types their entities again.
-- A failed type write answers `entity_types_dropped` in the reply's degradations and is neither logged to
-  `loom.memory_projection_failures` nor retried, since the types come from the model's reply, which a replay does not
-  have: the row reads untyped until a later write types its entities.
+- `memory.consolidate` writes its summary as a new value with no type rows and retires the cluster's rows, so their
+  votes stop: an entity only they typed reads untyped until a later write types it again.
+- A failed type write is neither logged to `loom.memory_projection_failures` nor replayed: it loses that write's votes
+  only, and an entity keeps its type while another live row gives it. `memory.set_from_messages` names it
+  `entity_types_dropped` in the reply's degradations; a deferred extraction (`defer=true`) logs it.
 - The read takes the type rows of the page's entities and checks each against its `loom.memory` row under `FINAL`,
   found by the row's identity, which the type row carries and which is that table's sort key. Both tables keep
   128-row granules, so its cost follows the page's entities and the rows that type them, about one `loom.memory`
-  granule each, not the namespace's size. The most connected entities, which an unfiltered `facts.list` returns
+  granule each in every monthly partition (by `created_at`) that holds the namespace's rows, not the namespace's
+  size. The most connected entities, which an unfiltered `facts.list` returns
   first, are the ones most rows type. Each statement of the read stops at 2,000,000 rows scanned (a page whose names
   fill more than one 64 KiB parameter takes more than one): past it the page is answered without types and the
   reply's degradations name `entity_types_unread`.

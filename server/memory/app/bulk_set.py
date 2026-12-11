@@ -1303,8 +1303,8 @@ async def _write_types(
 ) -> None:
     """The entity types leg, on the triples leg's input: a type is read from a row's
     text, so a 'high' row gets none; a row made 'high' later keeps its type rows, which
-    the read skips as it skips the row's triples. No replay record: the types come from
-    the model's reply, which a replay does not have."""
+    the read skips as it skips the row's triples. No replay record: a failure loses that
+    write's votes only, and an entity keeps its type while another live row gives it."""
     try:
         await write_entity_types(
             input, results, state.entity_types, ch=ch, entity_map=entity_resolution

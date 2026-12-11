@@ -33,7 +33,9 @@ async def entity_types(
     back; the end of the row's validity window does not. The type rows are read by key
     range from 128-row granules, and each one's memory row by its identity, `loom.memory`'s
     sort key: two reads of each entity's key range and one `loom.memory` granule per type
-    row, whatever the namespace's size. Raises past `MAX_ROWS_READ`."""
+    row in each monthly partition that holds the namespace's rows, whatever the namespace's
+    size. A type row of a type no longer accepted is read and skipped. Raises past
+    `MAX_ROWS_READ`."""
     if not entities or not accepted:
         return {}
     best: dict[str, tuple[int, str]] = {}
@@ -44,28 +46,29 @@ async def entity_types(
             FROM loom.entity_type_rows
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND entity IN {{entities:Array(String)}}
-              AND entity_type IN {{accepted:Array(String)}}
               AND (memory_id, content_sha256) IN (
                   SELECT memory_id, content_sha256 FROM loom.memory FINAL
                   WHERE (org, namespace, agent, user_id, session_id, memory_key) IN (
                         SELECT org, namespace, agent, user_id, session_id, memory_key
                         FROM loom.entity_type_rows
                         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                          AND entity IN {{entities:Array(String)}}
-                          AND entity_type IN {{accepted:Array(String)}})
+                          AND entity IN {{entities:Array(String)}})
                     AND {TYPE_HOLDER_SQL})
             GROUP BY entity, entity_type
             """,
-            params={
-                "org": org,
-                "ns": namespace,
-                "entities": part,
-                "accepted": sorted(set(accepted)),
+            params={"org": org, "ns": namespace, "entities": part},
+            # Skip indexes off: a primary-key read, which the n-gram index on `memory_key`
+            # only slows.
+            settings={
+                "max_rows_to_read": MAX_ROWS_READ,
+                "read_overflow_mode": "throw",
+                "use_skip_indexes": 0,
             },
-            settings={"max_rows_to_read": MAX_ROWS_READ, "read_overflow_mode": "throw"},
         )
         for r in rows:
             entity, entity_type, n = str(r["entity"]), str(r["entity_type"]), int(r["rows"])
+            if entity_type not in accepted:
+                continue
             held = best.get(entity)
             if held is None or n > held[0] or (n == held[0] and entity_type < held[1]):
                 best[entity] = (n, entity_type)

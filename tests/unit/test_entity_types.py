@@ -390,6 +390,8 @@ async def test_an_entitys_type_is_the_one_the_most_rows_gave_it() -> None:
             {"entity": "billing api", "entity_type": "service", "rows": 2},
             {"entity": "maria", "entity_type": "person", "rows": 1},
             {"entity": "maria", "entity_type": "team", "rows": 3},
+            # A type no longer accepted is read, and skipped however many rows gave it.
+            {"entity": "maria", "entity_type": "squad", "rows": 9},
         ],
     )
     got = await entity_type_rows.entity_types(
@@ -397,12 +399,7 @@ async def test_an_entitys_type_is_the_one_the_most_rows_gave_it() -> None:
     )
     assert got == {"billing api": "service", "maria": "team"}
     (read,) = ch.statements("FROM loom.entity_type_rows")
-    assert read.params == {
-        "org": "o",
-        "ns": "n",
-        "entities": ["billing api", "maria"],
-        "accepted": ["service", "team"],
-    }
+    assert read.params == {"org": "o", "ns": "n", "entities": ["billing api", "maria"]}
     assert (
         await entity_type_rows.entity_types(ch, org="o", namespace="n", entities=["x"], accepted=[])
         == {}

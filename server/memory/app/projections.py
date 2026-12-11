@@ -7,8 +7,8 @@ entity edges, entity triples (with their interval repairs and supersession
 closes), entity vectors and entity types. They are best-effort:
 a projection that fails is logged to loom.memory_projection_failures and retried
 from server.memory.app.projection_failures, which calls these same writers. Entity
-types are the exception: `write_entity_types` records no replay, since the types come
-from the model's reply, which a replay does not have.
+types are the exception: `write_entity_types` records no replay, since a failure loses
+that write's votes only and an entity keeps its type while another live row gives it.
 """
 
 from __future__ import annotations
