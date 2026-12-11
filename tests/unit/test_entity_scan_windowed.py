@@ -174,11 +174,18 @@ async def test_an_empty_slice_moves_the_walk_and_reads_nothing_else(
 
 
 async def _passes_failing(
-    monkeypatch: pytest.MonkeyPatch, repo: _Repo, fails: Any, passes: int, window: int = 0
+    monkeypatch: pytest.MonkeyPatch,
+    repo: _Repo,
+    fails: Any,
+    passes: int,
+    window: int = 0,
+    *,
+    unparseable: bool = False,
 ) -> list[Any]:
     """`passes` entity passes over `repo`, where the model call raises for a value that
-    `fails(value, attempt)` names (a slice key's value is its key, a fresh row's is "v");
-    the slice each backlog read took."""
+    `fails(value, attempt)` names (a slice key's value is its key, a fresh row's is "v"), or
+    answers a reply that does not parse when `unparseable`; the slice each backlog read
+    took."""
     import server.memory.store as memory_repo
 
     _patch(monkeypatch, repo)
@@ -189,9 +196,11 @@ async def _passes_failing(
         row = {"memory_type": "semantic", "version": 1, "content_sha256": ""}
         return [{**k, **row, "value": k["memory_key"]} for k in keys]
 
-    async def extract(value: str) -> list[str]:
+    async def extract(value: str) -> list[str] | None:
         attempts[value] = attempts.get(value, 0) + 1
         if fails(value, attempts[value]):
+            if unparseable:
+                return None
             raise RuntimeError("provider unavailable")
         return ["entity"]
 
@@ -214,11 +223,17 @@ async def _passes_failing(
 
 
 @pytest.mark.asyncio
-async def test_a_key_left_after_an_llm_error_has_its_slice_read_again(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("unparseable", [False, True])
+async def test_a_key_left_for_another_attempt_has_its_slice_read_again(
+    monkeypatch: pytest.MonkeyPatch, unparseable: bool
 ) -> None:
+    # a streak an earlier test left for k1, or a lower cap, would stamp it on the first reply
+    monkeypatch.setattr(settings, "memory_entity_extract_parse_fail_max", 3)
+    monkeypatch.setattr(w, "_parse_fail_streaks", {})
     repo = _Repo(fresh=[], slices=[[_key(1), _key(2)], [_key(9)]])
-    read = await _passes_failing(monkeypatch, repo, lambda key, n: key == "k1" and n == 1, 3)
+    read = await _passes_failing(
+        monkeypatch, repo, lambda key, n: key == "k1" and n == 1, 3, unparseable=unparseable
+    )
     first, second = KeySlice("o", None, ("n", "a", "u", "s", "end1")), repo.ends[-1]
     # pass 1 reads the slice and k1 fails; pass 2 reads it again; pass 3 moves on
     assert read == [first, first, KeySlice("o", second, None)]

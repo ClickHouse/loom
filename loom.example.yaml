@@ -155,14 +155,14 @@ settings:
 
   # --- caller-shaped read ceilings ---
   # Ceilings for the reads a caller shapes (code.grep, code.search with a pattern or
-  # globs, memory.aggregate, memory.record.query, run.reliance, run.revision_runs). A
-  # ceiling only lowers the statement's own value, so no request can widen it; 0 = none.
-  # The shipped loom_reader profile (nlp_user_settings.xml) caps these three at their
-  # defaults, with a floor no statement can go under (time: 0.05 s, code.grep's
-  # statement floor), so none can be set to 0 even in the SQL. Raising a setting above
-  # its cap needs the profile raised too; a 0 sends no ceiling, so the profile's cap
-  # applies (code.grep's deadline is then clamped to ch_timeout_read_s, which the
-  # profile's cap matches).
+  # globs, memory.aggregate, memory.record.query, run.reliance, run.revision_runs,
+  # run.compare_revisions). A ceiling only lowers the statement's own value, so no
+  # request can widen it; 0 = none. The shipped loom_reader profile
+  # (nlp_user_settings.xml) caps these three at their defaults, with a floor no
+  # statement can go under (time: 0.05 s, code.grep's statement floor), so none can be
+  # set to 0 even in the SQL. Raising a setting above its cap needs the profile raised
+  # too; a 0 sends no ceiling, so the profile's cap applies (code.grep's deadline is
+  # then clamped to ch_timeout_read_s, which the profile's cap matches).
 
   # Seconds one caller-shaped read may run (the read class default); 0 = no ceiling, so
   # the loom_reader profile's cap applies. [restart]
@@ -825,9 +825,13 @@ settings:
   # [live]
   # org_registry_required: false
 
-  # Comma-separated org names, beside the built-in list (www, api, admin, ...) and the
-  # cells' own host labels, that only a platform admin's org.create may take; read by
-  # the router. "" = the built-in list alone. [live]
+  # Comma-separated org names reserved beside the built-in list (www, api, admin, ...),
+  # with a router or without one. Sign-up and a cell's newly configured orgs refuse one;
+  # a platform admin's org.create may take one, and an org that comes any other way,
+  # such as a first sign-in, `loom cell place` or a token's claim, keeps its name. A
+  # reserved name has no org host under LOOM_ORG_HOST_SUFFIX, so adding one takes that
+  # org's host away (docs/architecture/cells.md, "The name rule"). "" = the built-in
+  # list alone. [live]
   # org_reserved_names: ""
 
   # The parent host of org hosts (`orgs.example.com`): a request to
@@ -5081,8 +5085,8 @@ settings:
 
   # A query of at most this many words embeds each all-lowercase word of 4+ letters in
   # the identifier spelling the caller's rows in the addressed namespace use most
-  # ("datalakecatalog" -> "DataLakeCatalog"; never "what" -> "What"). One read of the
-  # namespace beside the embed (100-300 ms for 40k rows), reused for a minute;
+  # ("datalakecatalog" -> "DataLakeCatalog"; never "what" -> "What"). A bounded read of
+  # each word's rows through two text indexes, beside the embed, reused for a minute;
   # fail-open. 0 = off. [live]
   # memory_search_query_spelling_max_words: 6
 
@@ -5248,9 +5252,9 @@ settings:
 
   # --- timeouts, budgets and caches ---
 
-  # Seconds the query-spelling lookup may take; it reads every row of the namespace it
-  # may read (100-300 ms server-side for 40k rows) and overlaps the embed on a cache
-  # miss. [live]
+  # Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss.
+  # Its reads are bounded in rows and time whatever the namespace's size, and its
+  # identifier read stops at three eighths of this bound. [live]
   # memory_search_spelling_lookup_timeout_s: 0.4
 
   # ===== Memory webhooks: their delivery worker and the URLs they may reach =====

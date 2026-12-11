@@ -62,6 +62,8 @@ class Setup:
     keys: dict[str, str] = field(default_factory=dict)
     code: int = -1
     result: dict[str, Any] = field(default_factory=dict)
+    # The case `run` names with `--case`; '' runs the default one.
+    case: str = ""
 
     def __post_init__(self) -> None:
         self.org = self.org or unique_org("kf")
@@ -80,7 +82,8 @@ class Setup:
 
     async def run(self, example: ModuleType) -> Setup:
         names = ["--org", self.org, "--team-namespace", TEAM, "--reporter-namespace", OWN]
-        self.code = await example.main(["run", *self.flags(*SUBJECTS), *names])
+        chosen = ["--case", self.case] if self.case else []
+        self.code = await example.main(["run", *self.flags(*SUBJECTS), *names, *chosen])
         self.result = read(self.path)
         return self
 

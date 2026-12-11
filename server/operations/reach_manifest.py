@@ -1287,6 +1287,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "plugin_hook",
     ),
+    "run.compare_revisions": ("sdk_method",),
     "run.complete": (
         "sdk_method",
         "sdk_example",

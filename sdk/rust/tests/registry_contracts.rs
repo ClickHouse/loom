@@ -609,6 +609,11 @@ fn memory_for_file() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.for_file:stale_dropped"
     );
+    assert_eq!(
+        encoded["namespaces_skipped"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.for_file:namespaces_skipped"
+    );
 }
 #[test]
 fn memory_search() {
@@ -10252,6 +10257,51 @@ fn run_revision_runs() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "run.revision_runs:reports_truncated"
     );
+}
+#[test]
+fn run_compare_revisions() {
+    let value: clickhouse_loom::RunCompareRevisionsInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"key\":\"sample\",\"baseline\":\"sample\",\"compared\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::RunCompareRevisionsOutput = serde_json::from_str("{\"found\":false,\"kind\":\"sample\",\"key\":\"sample\",\"since\":\"sample\",\"until\":\"sample\",\"statement\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["baseline"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.compare_revisions:baseline"
+    );
+    assert_eq!(
+        encoded["compared"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.compare_revisions:compared"
+    );
+    assert_eq!(
+        encoded["missing"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.compare_revisions:missing"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "run.compare_revisions:truncated"
+    );
+    assert_eq!(
+        encoded["served_both"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.compare_revisions:served_both"
+    );
+    assert_eq!(
+        encoded["outside_task_set"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.compare_revisions:outside_task_set"
+    );
+    assert_eq!(
+        encoded["differs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.compare_revisions:differs"
+    );
+    assert_eq!(encoded["note"], serde_json::from_str::<serde_json::Value>("\"The counts describe the runs listed. A difference between the two sides is an association, not a cause: the runs differ in more than the revision they were served.\"").unwrap(), "run.compare_revisions:note");
 }
 #[test]
 fn calibration_get() {
