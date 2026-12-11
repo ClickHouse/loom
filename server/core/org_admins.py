@@ -186,8 +186,8 @@ async def _admin_lease(org: str) -> AsyncIterator[None]:
             raise LeaseRefused(f"the lease of org {org!r} was not taken; retry") from e
         if not held:
             raise LeaseRefused(f"another change of org {org!r} is running; retry")
-        # A LeaseUnavailable from here on was raised after the insert was sent: the row
-        # may have landed, so it is not a refusal.
+        # Raised inside the block, a LeaseUnavailable may follow a sent insert that can
+        # still land, so it is not a refusal.
         yield
 
 

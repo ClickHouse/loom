@@ -230,14 +230,15 @@ async def roles_at_issue(
     a mint that saves its roles for later refreshes must not save a demotion."""
     issued_at = int(time.time())
     if "org_admin" in roles:
-        read = _org_admin_row if read_must_answer else _org_admin
+        read = _holds_org_admin if read_must_answer else _org_admin
         roles = ["org_admin"] if await read(subject, org) else ["writer"]
     return roles, issued_at
 
 
-async def _org_admin_row(subject: str, org: str) -> bool:
+async def _holds_org_admin(subject: str, org: str) -> bool:
     """Whether `subject` holds a live org admin row of `org` (an owner claim it redeemed,
-    docs/architecture/cells.md "Owner claims"), read as of every removal that returned."""
+    docs/architecture/cells.md "Owner claims"), read as of every removal that returned.
+    A failed read raises."""
     from server.core import org_admins
 
     with own_write_reads():
@@ -245,10 +246,10 @@ async def _org_admin_row(subject: str, org: str) -> bool:
 
 
 async def _org_admin(subject: str, org: str) -> bool:
-    """`_org_admin_row`, with a failed read answering no: the sign-in goes on with writer,
+    """`_holds_org_admin`, with a failed read answering no: the sign-in goes on with writer,
     the lesser role."""
     try:
-        return await _org_admin_row(subject, org)
+        return await _holds_org_admin(subject, org)
     except Exception:  # noqa: BLE001 — a sign-in never fails on this read; writer is the lesser role
         log.warning("login: org admin read failed for %r in %r; signing in as writer", subject, org)
         return False
