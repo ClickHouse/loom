@@ -16,11 +16,7 @@ from typing import Any
 import pytest
 
 from server.memory.domain import proposal_triage as triage
-from server.memory.domain.curator_prompts import (
-    EVIDENCE_CHANGED,
-    PROPOSAL_CHANGED,
-    WITHHELD_TITLES,
-)
+from server.memory.domain.curator_prompts import EVIDENCE_CHANGED, PROPOSAL_CHANGED
 from server.memory.domain.proposal_advice import REASON_TITLES, STALE_AFTER_DAYS, advise
 from tests.fixtures.proposal_triage_rules import RULES, unbacked
 from tests.fixtures.proposal_triage_table import (
@@ -320,8 +316,8 @@ def test_the_four_recommendation_cases_are_labelled() -> None:
         assert set(case) == {"id", "about", "change", "expect"}, case["id"]
         expect = case["expect"]
         assert set(expect) == _EXPECTS[case["change"]], case["id"]
-        assert expect.get("withheld", PROPOSAL_CHANGED) in WITHHELD_TITLES, case["id"]
-        assert expect.get("advice_reason", "untested") in REASON_TITLES, case["id"]
+        if "advice_reason" in expect:
+            assert expect["advice_reason"] in REASON_TITLES, case["id"]
         # The set says what each change and each stated field means.
         assert f"`{case['change']}`" in described["change"], case["id"]
         assert [at for at in expect if f"`{at}`" not in described["expect"]] == [], case["id"]

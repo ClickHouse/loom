@@ -34,7 +34,7 @@ import os
 import time
 import uuid
 from collections import Counter
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -718,7 +718,7 @@ def _ticks_in_process() -> None:
 @pytest.fixture
 async def followed(
     control_plane_url: str, mint_test_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[Callable[[str], Any]]:
+) -> AsyncIterator[Callable[[str], Awaitable[_Followed]]]:
     """Starts the recommendation case of a `change`, in a fresh org over HTTP. The
     in-process ClickHouse client is connected, as the fixture of the pass tests connects
     it: the tick and the model step read through it."""
@@ -744,13 +744,14 @@ async def followed(
 
 @pytest.mark.asyncio
 async def test_an_edit_removes_the_recommendation_with_proposal_changed(
-    followed: Callable[[str], Any],
+    followed: Callable[[str], Awaitable[_Followed]],
 ) -> None:
     """Fails when a verdict is served for the edited proposal, when the withheld entry is
     missing or carries another reason, when the advice still reads `accept`, when the
-    runs of the earlier text are still counted, or when the edit costs a model call."""
+    runs of the earlier text are still counted, or when a pass row is written after the
+    edit."""
     _ticks_in_process()
-    case: _Followed = await followed("edit")
+    case = await followed("edit")
     expect, key, scope = case.expect, "release-freeze", {"namespace": case.team}
     filed, _ = await case.opinion(key, "Releases freeze on Thursday at noon.")
     # Graded runs that relied on the text the model read.
@@ -786,13 +787,13 @@ async def test_an_edit_removes_the_recommendation_with_proposal_changed(
 
 @pytest.mark.asyncio
 async def test_a_new_evidence_revision_removes_it_with_evidence_changed(
-    followed: Callable[[str], Any],
+    followed: Callable[[str], Awaitable[_Followed]],
 ) -> None:
     """Fails when the verdict given under the earlier revision of the guide is still
     served, when the entry reads `proposal_changed`, when the proposal's text, hash or
-    advice moved with the guide, or when withholding costs a model call."""
+    advice moved with the guide, or when a pass row is written after the new revision."""
     _ticks_in_process()
-    case: _Followed = await followed("guide")
+    case = await followed("guide")
     key = "rollback-first"
     filed, opinion = await case.opinion(key, "Roll back before you debug a failed release.")
     assert opinion["guide_revision"] == 1
@@ -814,13 +815,13 @@ async def test_a_new_evidence_revision_removes_it_with_evidence_changed(
 
 @pytest.mark.asyncio
 async def test_unchanged_inputs_return_the_stored_recommendation_with_no_call(
-    followed: Callable[[str], Any],
+    followed: Callable[[str], Awaitable[_Followed]],
 ) -> None:
     """Fails when the model step asks again about a proposal whose text and guide are
     the ones it holds an opinion on, when it stores a second opinion, or when the served
     verdict, reason or guide revision differs from the stored one."""
     _ticks_in_process()
-    case: _Followed = await followed("none")
+    case = await followed("none")
     key = "review-before-merge"
     _, opinion = await case.opinion(key, "A release waits for a second review.")
 
@@ -836,12 +837,12 @@ async def test_unchanged_inputs_return_the_stored_recommendation_with_no_call(
 
 @pytest.mark.asyncio
 async def test_a_reader_without_the_source_is_served_only_that_it_is_unavailable(
-    followed: Callable[[str], Any], mint_test_token: Callable[..., str]
+    followed: Callable[[str], Awaitable[_Followed]], mint_test_token: Callable[..., str]
 ) -> None:
     """Fails when the narrowed reader's answer holds the thread's id or the mark of the
     conversation's text, when its `source` differs from a deleted source's, or when the
     reason is missing."""
-    case: _Followed = await followed("reader")
+    case = await followed("reader")
     expect, key, scope = case.expect, "ship-day", {"namespace": case.team}
     who = SET["people"]["narrowed"]
     reader = mint_test_token(
@@ -862,8 +863,10 @@ async def test_a_reader_without_the_source_is_served_only_that_it_is_unavailable
     await case.propose(key, "Releases ship on Tuesday mornings.", **stated)
 
     async def source_state(state: str) -> dict[str, Any] | None:
-        source: dict[str, Any] = (await case.listed(key))["source"]
-        return source if source["state"] == state else None
+        # Under the Postgres authority a write reaches the list after it answers.
+        answer = await case.org.call("memory.proposals", **scope, memory_keys=[key])
+        found = [p["source"] for p in answer["proposals"] if p["source"]["state"] == state]
+        return found[0] if found else None
 
     whole = await eventually(
         lambda: source_state("readable"), description="the conversation read as the source"
@@ -895,5 +898,5 @@ async def test_a_reader_without_the_source_is_served_only_that_it_is_unavailable
     )
     assert deleted == served["source"]
     assert expect["advice_reason"] in _codes(await case.listed(key))
-    # No model is asked about a proposal filed under a user, and none was.
+    # The case runs no pass: the scripted model was sent nothing about the proposal.
     assert case.asked() == expect["calls"]

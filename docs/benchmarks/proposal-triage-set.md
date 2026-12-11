@@ -100,8 +100,8 @@ authority and are skipped under the Postgres one.
   takes to read a proposal.
 - **Whether a decision was right.** A label says which code a call answers, not which
   decision is correct.
-- **A model's opinion.** No model is called, so the page says nothing about how often
-  one agrees with a label.
+- **A model's opinion.** No model provider is called: the recommendation cases ask a
+  scripted model, so the page says nothing about how often a model agrees with a label.
 - **Latency.** No call is timed.
 
 ## A server that leaves a case out
