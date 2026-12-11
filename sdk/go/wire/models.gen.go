@@ -14179,7 +14179,7 @@ type RunCompareRevisionsOutput struct {
 	OutsideTaskSet    *int64                               `json:"outside_task_set,omitempty"`
 	Differs           *[]string                            `json:"differs,omitempty"`
 	CostNotIncluded   []string                             `json:"cost_not_included"`
-	SharedPreparation *string                              `json:"shared_preparation,omitempty"`
+	SharedPreparation string                               `json:"shared_preparation"`
 	Suites            Optional[[]RunCompareRevisionsSuite] `json:"suites,omitempty"`
 	SuitesNote        *string                              `json:"suites_note,omitempty"`
 	SuitesTruncated   *bool                                `json:"suites_truncated,omitempty"`

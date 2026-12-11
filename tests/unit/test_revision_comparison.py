@@ -971,6 +971,19 @@ def test_a_failed_cost_read_fails_the_call(env) -> None:
     h.sets_for_contents.assert_not_awaited()
 
 
+def test_a_failed_read_of_the_result_sets_fails_the_call(env) -> None:
+    """Fails on any answer, and on one that says nothing of suites in particular."""
+    fake, h = env
+    fake.all.append([_pair(V2, H2, at=20), _pair(V1, H1, at=10)])
+    fake.all.append([_revision(1, runs=0), _revision(2, runs=0)])
+    h.sets_for_contents.side_effect = BackendUnavailableError("ClickHouse refused the read; retry")
+
+    with pytest.raises(BackendUnavailableError) as refused:
+        _call(h)
+
+    assert refused.value.status_code == 503
+
+
 def test_sides_with_no_run_read_no_turn(env) -> None:
     """Fails when the cost statement runs for a comparison whose labels are all in no
     side: served both revisions, or with no readable row."""
@@ -995,7 +1008,8 @@ def test_sides_with_no_run_read_no_turn(env) -> None:
 
 def test_the_components_left_out_are_named(env) -> None:
     """Fails when `cost_not_included` or `shared_preparation` differs from the values
-    below, on a found and on a not-found answer."""
+    below, on a found and on a not-found answer, or when the wire declares either one
+    optional: a client would then fill it in for an answer that lacks it."""
     fake, h = env
     fake.all.append([_pair(V2, H2, at=20), _pair(V1, H1, at=10)])
     fake.all.append([_revision(1), _revision(2)])
@@ -1017,6 +1031,8 @@ def test_the_components_left_out_are_named(env) -> None:
         assert out.shared_preparation == "not attributed"
     # Two answers never share one list.
     assert found.cost_not_included is not missing.cost_not_included
+    required = set(RunCompareRevisionsOutput.model_json_schema()["required"])
+    assert {"cost_not_included", "shared_preparation"} <= required
 
 
 def test_suites_are_answered_for_a_memory_to_an_administrator_alone(env) -> None:

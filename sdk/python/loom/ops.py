@@ -25032,7 +25032,7 @@ class RunCompareRevisionsOutput(TypedDict, total=False):
     outside_task_set: NotRequired[int]
     differs: NotRequired[list[str]]
     cost_not_included: Required[list[str]]
-    shared_preparation: NotRequired[str]
+    shared_preparation: Required[str]
     suites: NotRequired[Optional[list["RunCompareRevisionsSuite"]]]
     suites_note: NotRequired[str]
     suites_truncated: NotRequired[bool]

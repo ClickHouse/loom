@@ -29,6 +29,7 @@ from server.tasks.domain.revision_comparison import (
     BASELINE,
     COMPARED,
     COST_NOT_INCLUDED,
+    SHARED_PREPARATION,
     SUITES_NOTE,
     TASK_SET_FIELDS,
     VALUES_LISTED,
@@ -111,6 +112,7 @@ def _not_found(
         missing=[name for name, _ in missing],
         truncated=cut,
         cost_not_included=list(COST_NOT_INCLUDED),
+        shared_preparation=SHARED_PREPARATION,
         statement=missing_statement([int(version) for _, version in missing], cut),
     )
 
@@ -218,6 +220,7 @@ async def handle_run_compare_revisions(
         outside_task_set=answer.outside_task_set,
         differs=list(answer.differs),
         cost_not_included=list(COST_NOT_INCLUDED),
+        shared_preparation=SHARED_PREPARATION,
         suites=None if suites is None else [_suite(entry) for entry in suites.listed],
         suites_note=SUITES_NOTE if suites is not None else "",
         suites_truncated=suites is not None and suites.truncated,

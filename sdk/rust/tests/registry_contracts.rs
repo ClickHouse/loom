@@ -10296,7 +10296,7 @@ fn run_compare_revisions() {
     let value: clickhouse_loom::RunCompareRevisionsInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"key\":\"sample\",\"baseline\":\"sample\",\"compared\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::RunCompareRevisionsOutput = serde_json::from_str("{\"found\":false,\"kind\":\"sample\",\"key\":\"sample\",\"since\":\"sample\",\"until\":\"sample\",\"cost_not_included\":[],\"statement\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::RunCompareRevisionsOutput = serde_json::from_str("{\"found\":false,\"kind\":\"sample\",\"key\":\"sample\",\"since\":\"sample\",\"until\":\"sample\",\"cost_not_included\":[],\"shared_preparation\":\"sample\",\"statement\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
@@ -10333,11 +10333,6 @@ fn run_compare_revisions() {
         encoded["differs"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "run.compare_revisions:differs"
-    );
-    assert_eq!(
-        encoded["shared_preparation"],
-        serde_json::from_str::<serde_json::Value>("\"not attributed\"").unwrap(),
-        "run.compare_revisions:shared_preparation"
     );
     assert_eq!(
         encoded["suites"],

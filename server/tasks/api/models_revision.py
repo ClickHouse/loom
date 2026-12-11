@@ -9,11 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from server.knowledge.api.models_knowledge import NamedNamespaces
-from server.tasks.domain.revision_comparison import (
-    NOTE,
-    SHARED_PREPARATION,
-    TASK_SET_VALUES,
-)
+from server.tasks.domain.revision_comparison import NOTE, TASK_SET_VALUES
 
 
 class RunRevisionRunsInput(BaseModel):
@@ -433,7 +429,7 @@ class RunCompareRevisionsOutput(BaseModel):
     # The work a side's `cost` leaves out: the figure is agent execution only.
     cost_not_included: list[str]
     # How work done once for both revisions is charged: `not attributed`, to neither.
-    shared_preparation: str = SHARED_PREPARATION
+    shared_preparation: str
     # For a memory, to an administrator of its namespace, each regression suite revision
     # that holds a result set recorded for either content, by suite name then newest
     # revision first, at most 50; empty when none holds one, and null for any other

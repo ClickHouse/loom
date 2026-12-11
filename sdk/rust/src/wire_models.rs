@@ -67008,7 +67008,6 @@ pub struct RunCompareRevisionsOutput {
     #[serde(default = "default_run_compare_revisions_output_differs")]
     pub differs: Vec<String>,
     pub cost_not_included: Vec<String>,
-    #[serde(default = "default_run_compare_revisions_output_shared_preparation")]
     pub shared_preparation: String,
     #[serde(default = "default_run_compare_revisions_output_suites")]
     pub suites: Option<Vec<RunCompareRevisionsSuite>>,
@@ -86832,9 +86831,6 @@ fn default_run_compare_revisions_output_outside_task_set() -> Integer {
 }
 fn default_run_compare_revisions_output_differs() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_run_compare_revisions_output_shared_preparation() -> String {
-    serde_json::from_str("\"not attributed\"").expect("schema default")
 }
 fn default_run_compare_revisions_suite_baseline() -> Option<RunCompareRevisionsSuiteCounts> {
     serde_json::from_str("null").expect("schema default")

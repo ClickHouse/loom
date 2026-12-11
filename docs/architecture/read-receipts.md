@@ -1018,11 +1018,11 @@ groups by the set of the two revisions each label was served.
   `model` and `consumer` an empty list takes every row and a listed value is compared
   exactly, so a run that recorded none matches the empty string. A label with one row
   the task set leaves out counts under `outside_task_set`.
-- **Every count of a side comes from the one statement**: the grades, the reliance,
-  the runs without a duration, the two `quantilesExact` of the durations above 0, and
-  for each field the runs of every value (`sumMap`), of which the answer lists the ten
-  most frequent. The values are counted whole, so the listed counts are exact and
-  `differs` compares the two sides' sets of values.
+- **Every count of a side but its cost comes from the one statement**: the grades, the
+  reliance, the runs without a duration, the two `quantilesExact` of the durations
+  above 0, and for each field the runs of every value (`sumMap`), of which the answer
+  lists the ten most frequent. The values are counted whole, so the listed counts are
+  exact and `differs` compares the two sides' sets of values.
 - **Python adds what a count needs to be read.** `comparison`
   (`server/tasks/domain/revision_comparison.py`) computes the pass share, its 95% Wilson
   interval (`wilson_interval` in `server/tracker/domain/test_signal.py`, the computation
@@ -1050,9 +1050,12 @@ groups by the set of the two revisions each label was served.
   the run rows twice, once for the sessions and once for the windows. For 2,000 runs,
   each in its own session of 256 characters, with 100,000 turns of those sessions among
   1.1 million in the ledger, it reads about 112,000 rows
-  (`test_cost_over_two_thousand_sessions_of_256_characters_is_read`). Past the
-  caller-shaped ceilings it answers 422, which says to send a shorter window or a
-  narrower task set.
+  (`test_cost_over_two_thousand_sessions_of_256_characters_is_read`). The read takes
+  those sessions' turns of every month the ledger holds: `turn_at` is not in the
+  ledger's key, so ClickHouse applies a bound on it after `FINAL`
+  (`defer_partition_pruning_after_final`, on by default) and skips no part for it.
+  Past the caller-shaped ceilings it answers 422, which says to send a shorter window
+  or a narrower task set.
 - **Suite result sets are another plane's read.** For a memory, `sets_for_contents`
   (`server/knowledge/app/suite_results.py`) answers the result-set groups of the key
   under the two stored content hashes to an administrator of the namespace, the role

@@ -12920,7 +12920,7 @@ export interface RunCompareRevisionsOutput {
   outside_task_set?: number;
   differs?: string[];
   cost_not_included: string[];
-  shared_preparation?: string;
+  shared_preparation: string;
   suites?: RunCompareRevisionsSuite[] | null;
   suites_note?: string;
   suites_truncated?: boolean;

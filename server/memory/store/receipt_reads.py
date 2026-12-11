@@ -127,10 +127,10 @@ _IN_TASK_SET = _each_field(
 
 # The run labels of two revisions' receipts by the set of them each label was served,
 # joined to the run rows that hold them in the namespaces read as `_RUN_TALLY_SQL` joins
-# them. A side is the labels one row holds
-# inside the task set: an empty list of a field takes every value, and an empty string in
-# one takes the rows that hold none. Each field's values are counted whole, so the listed
-# counts are exact and two sides' sets of values compare as sets.
+# them. A side is the labels one row holds inside the task set: an empty list of a field
+# takes every value, and an empty string in one takes the rows that hold none. Each
+# field's values are counted whole, so the listed counts are exact and two sides' sets
+# of values compare as sets.
 _RUN_COMPARISON_SQL = (
     """
     SELECT served, labels, elsewhere, ambiguous, outside, runs, passed, failed, ungraded,
@@ -202,7 +202,10 @@ _RUN_COMPARISON_SQL = (
 # share a window, so the last of them to start at or before a turn is the one run that
 # can hold it: no turn is counted under two runs. The sessions are a prefix of the
 # ledger's key, so the turns read are those sessions' alone, and `FINAL` counts a turn
-# stored twice once.
+# stored twice once. The read takes those sessions' turns of every month: `turn_at` is
+# not in the key, so ClickHouse applies a bound on it after `FINAL`
+# (`defer_partition_pruning_after_final`) and skips no part for it, and the span of the
+# runs costs one more read of the run rows.
 _RUNS_COST_SQL = (
     """
     WITH costed AS (
