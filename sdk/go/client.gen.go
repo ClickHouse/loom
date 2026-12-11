@@ -1886,6 +1886,15 @@ type KnowledgeSourceDocument = wire.KnowledgeSourceDocument
 // KnowledgeSourceEntry is a model used by Loom operations.
 type KnowledgeSourceEntry = wire.KnowledgeSourceEntry
 
+// KnowledgeSourceExcludeInput is the request to knowledge.source.exclude.
+type KnowledgeSourceExcludeInput = wire.KnowledgeSourceExcludeInput
+
+// KnowledgeSourceExcludeOutput is the response from knowledge.source.exclude.
+type KnowledgeSourceExcludeOutput = wire.KnowledgeSourceExcludeOutput
+
+// KnowledgeSourceExclusion is a model used by Loom operations.
+type KnowledgeSourceExclusion = wire.KnowledgeSourceExclusion
+
 // KnowledgeSourceInspectInput is the request to knowledge.source.inspect.
 type KnowledgeSourceInspectInput = wire.KnowledgeSourceInspectInput
 
@@ -2050,6 +2059,12 @@ type KnowledgeSourceWorkerRegisterInput = wire.KnowledgeSourceWorkerRegisterInpu
 
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = wire.KnowledgeSourceWorkerRegisterOutput
+
+// KnowledgeSourceWorkerResourcesInput is the request to knowledge.source.worker_resources.
+type KnowledgeSourceWorkerResourcesInput = wire.KnowledgeSourceWorkerResourcesInput
+
+// KnowledgeSourceWorkerResourcesOutput is the response from knowledge.source.worker_resources.
+type KnowledgeSourceWorkerResourcesOutput = wire.KnowledgeSourceWorkerResourcesOutput
 
 // KnowledgeSourceWorkerStoredInput is the request to knowledge.source.worker.stored.
 type KnowledgeSourceWorkerStoredInput = wire.KnowledgeSourceWorkerStoredInput
@@ -3548,6 +3563,9 @@ type RunBeginInput = wire.RunBeginInput
 // RunBeginOutput is the response from run.begin.
 type RunBeginOutput = wire.RunBeginOutput
 
+// RunCompareRevisionsCost is a model used by Loom operations.
+type RunCompareRevisionsCost = wire.RunCompareRevisionsCost
+
 // RunCompareRevisionsInput is the request to run.compare_revisions.
 type RunCompareRevisionsInput = wire.RunCompareRevisionsInput
 
@@ -3562,6 +3580,12 @@ type RunCompareRevisionsSide = wire.RunCompareRevisionsSide
 
 // RunCompareRevisionsSideValues is a model used by Loom operations.
 type RunCompareRevisionsSideValues = wire.RunCompareRevisionsSideValues
+
+// RunCompareRevisionsSuite is a model used by Loom operations.
+type RunCompareRevisionsSuite = wire.RunCompareRevisionsSuite
+
+// RunCompareRevisionsSuiteCounts is a model used by Loom operations.
+type RunCompareRevisionsSuiteCounts = wire.RunCompareRevisionsSuiteCounts
 
 // RunCompareRevisionsTaskSet is a model used by Loom operations.
 type RunCompareRevisionsTaskSet = wire.RunCompareRevisionsTaskSet
@@ -4408,6 +4432,15 @@ type WorkerRegisterInput = wire.WorkerRegisterInput
 
 // WorkerRegisterOutput is a model used by Loom operations.
 type WorkerRegisterOutput = wire.WorkerRegisterOutput
+
+// WorkerResourceChoice is a model used by Loom operations.
+type WorkerResourceChoice = wire.WorkerResourceChoice
+
+// WorkerResourcesInput is a model used by Loom operations.
+type WorkerResourcesInput = wire.WorkerResourcesInput
+
+// WorkerResourcesOutput is a model used by Loom operations.
+type WorkerResourcesOutput = wire.WorkerResourcesOutput
 
 // WorkerUnlinkInput is a model used by Loom operations.
 type WorkerUnlinkInput = wire.WorkerUnlinkInput
@@ -7349,6 +7382,20 @@ func (s KnowledgeService) SourceCheck(ctx context.Context, name string, opts ...
 	return callOperation[KnowledgeSourceCheckOutput](s.client, ctx, "knowledge.source.check", in)
 }
 
+// SourceExclude calls knowledge.source.exclude.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceExclude(ctx context.Context, name string, opts ...Option[KnowledgeSourceExcludeInput]) (*KnowledgeSourceExcludeOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceExcludeOutput](s.client, ctx, "knowledge.source.exclude", in)
+}
+
 // SourceInspect calls knowledge.source.inspect.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) SourceInspect(ctx context.Context, name string, opts ...Option[KnowledgeSourceInspectInput]) (*KnowledgeSourceInspectOutput, error) {
@@ -7632,6 +7679,17 @@ func (s KnowledgeService) SourceWorkerRegister(ctx context.Context, in Knowledge
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerRegisterOutput](s.client, ctx, "knowledge.source.worker_register", in)
+}
+
+// SourceWorkerResources calls knowledge.source.worker_resources.
+func (s KnowledgeService) SourceWorkerResources(ctx context.Context, in KnowledgeSourceWorkerResourcesInput) (*KnowledgeSourceWorkerResourcesOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerResourcesOutput](s.client, ctx, "knowledge.source.worker_resources", in)
 }
 
 // SourceWorkerUnlink calls knowledge.source.worker_unlink.
@@ -11333,6 +11391,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.search":                   {idempotent: true, readOnly: true},
 	"knowledge.source.add":               {idempotent: false, readOnly: false},
 	"knowledge.source.check":             {idempotent: true, readOnly: false},
+	"knowledge.source.exclude":           {idempotent: false, readOnly: false},
 	"knowledge.source.inspect":           {idempotent: true, readOnly: true},
 	"knowledge.source.list":              {idempotent: true, readOnly: true},
 	"knowledge.source.live":              {idempotent: true, readOnly: true},
@@ -11357,6 +11416,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.worker_preview":    {idempotent: false, readOnly: false},
 	"knowledge.source.worker_profiles":   {idempotent: true, readOnly: false},
 	"knowledge.source.worker_register":   {idempotent: false, readOnly: false},
+	"knowledge.source.worker_resources":  {idempotent: true, readOnly: false},
 	"knowledge.source.worker_unlink":     {idempotent: true, readOnly: false},
 	"knowledge.suites.add_draft":         {idempotent: true, readOnly: false},
 	"knowledge.suites.dismiss_drafts":    {idempotent: true, readOnly: false},

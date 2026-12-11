@@ -259,7 +259,7 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 | --- | --- | --- | --- | --- |
 | `LOOM_BOOT_MIGRATE` | `bool` | `True` |  | Apply pending migrations at boot. Set False for any server started from a branch against a shared service, or it applies unmerged migrations. |
 | `LOOM_BOOT_MIGRATE_LEASE_TTL_S` | `int` | `300` |  | Seconds after which the boot migration lease's holder, once it stops renewing, is replaced. |
-| `LOOM_BOOT_MIGRATE_LEASE_WAIT_S` | `float` | `900.0` |  | Seconds a contender waits for the holder before boot fails (exit 1, the container restarts); also how long a booting process waits for the provider configuration lock (a sibling's rebuild step may hold it). |
+| `LOOM_BOOT_MIGRATE_LEASE_WAIT_S` | `float` | `900.0` |  | Seconds a contender waits for the holder before boot fails (exit 1, the container restarts); also how long a booting process or `loom migrate` waits for the provider configuration lock (a rebuild step may hold it). |
 | `LOOM_MIGRATE_MUTATION_WAIT_S` | `int` | `600` |  | Seconds a migration file waits for the mutations it started (MATERIALIZE, UPDATE, a column type change) to finish on every replica; past it the file fails unrecorded. |
 | `LOOM_MIGRATE_VIEW_DRAIN_TIMEOUT_S` | `int` | `900` |  | Seconds a migration that changes a refreshable view's query waits, with the view stopped, for a refresh still running on any replica; past it the file fails unrecorded and the view stays stopped until a retry. |
 
@@ -498,7 +498,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SCIP_DELTA_FILE_MAX_MB` | `int` | `180` | live | Largest compiler-tier delta file the server reads, in MiB; a larger one fails the entry's pass. It bounds the work of an entry's pass and the path text kept (code-index-operations.md). |
 | `LOOM_CODE_SCIP_DELTA_MAX_NODES` | `int` | `6000000` | live | Most `{`, `[` and `,` bytes a compiler-tier delta may hold, counted before it is parsed; more fails the entry's pass (sizing: code-index-operations.md). |
 | `LOOM_CODE_SCIP_DELTA_ROUND_MAX_NODES` | `int` | `3000000` | live | Most `{`, `[` and `,` bytes one apply round of a compiler-tier delta parses: its memory bound; one value over it fails the pass (code-index-operations.md). |
-| `LOOM_CODE_SCIP_STOP_ON_FAILED_DOCUMENT` | `bool` | `False` |  | True fails the compiler-tier pass on a document that fails to parse or convert; false skips and logs it, and its file's compiler rows stay, marked stale. |
+| `LOOM_CODE_SCIP_STOP_ON_FAILED_DOCUMENT` | `bool` | `False` |  | True fails the compiler-tier pass on a document that fails to parse or convert; false skips and logs it, and its file's compiler rows stay, marked stale. Either way a document whose path is not UTF-8 is dropped with a warning. |
 | `LOOM_CODE_SCIP_FULL_ENABLED` | `bool` | `True` |  | C++ full re-index: seeds an entry the delta has no watermark for, and re-indexes each entry every `code_scip_full_every_hours` (heals deltas that hit the TU cap). One entry per pass, under its entry lock. |
 | `LOOM_CODE_SCIP_FULL_INTERVAL_SECONDS` | `int` | `900` |  | Seconds between the C++ full re-index's checks for an entry that is due. |
 | `LOOM_CODE_SCIP_FULL_EVERY_HOURS` | `int` | `168` |  | Hours between full re-indexes of one entry. |

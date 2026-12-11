@@ -144,6 +144,24 @@ def test_an_old_node_on_the_gui_path_warns_for_claude_code(home: Path) -> None:
     assert "finds no Node.js 18+ as `node`" in line
 
 
+def test_a_path_in_the_project_settings_counts_in_that_project(home: Path) -> None:
+    _install(home, ".claude", "1.2.7")
+    node = _node(home / "project-node", "v24.0.0")
+    project = home / "repo"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.local.json").write_text(
+        json.dumps({"env": {"PATH": str(node.parent)}})
+    )
+    base = {"HOME": str(home), "PATH": "/nowhere", "LOOM_NODE_SYSTEM_DIRS": ""}
+    there = {n: (g, d) for n, g, d in dc.node_checks(home, base, project)}
+    assert there["client:claude-code:node"] == (
+        dc.PASS,
+        f"Loom hook runtime ready: {node} (v24.0.0)",
+    )
+    elsewhere = {n: g for n, g, _ in dc.node_checks(home, base, home / "other")}
+    assert elsewhere["client:claude-code:node"] == dc.FAIL
+
+
 def test_a_path_in_claude_settings_counts_for_claude_code_only(home: Path) -> None:
     _install(home, ".claude", "1.2.7")
     _install(home, ".codex", "1.2.8")
@@ -217,8 +235,8 @@ def test_settings_env_keeps_only_strings(home: Path) -> None:
     (home / ".claude" / "settings.json").write_text(
         json.dumps({"env": {"LOOM_HOOK_TIMEOUT_MS": None, "LOOM_NODE": "/x", "N": 0}})
     )
-    assert dc._claude_settings_env(home) == {"LOOM_NODE": "/x"}
-    assert dc.hook_override_check(home, {}) == []
+    assert dc._claude_settings_env(home, None) == {"LOOM_NODE": "/x"}
+    assert dc.hook_override_check(home, {}, None) == []
 
 
 def test_a_cache_left_after_uninstalling_or_disabling_gets_no_line(home: Path) -> None:
@@ -270,6 +288,23 @@ def test_a_disabled_claude_code_plugin_gets_no_line(home: Path) -> None:
         json.dumps({"enabledPlugins": {"loom@loom": False}})
     )
     assert _checks(home) == {}
+
+
+def test_a_project_that_enables_the_plugin_gets_the_line(home: Path) -> None:
+    _install(home, ".claude", "1.3.0")
+    (home / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"loom@loom": False}})
+    )
+    project = home / "repo"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"loom@loom": True}})
+    )
+    base = {"HOME": str(home), "PATH": "/nowhere", "LOOM_NODE_SYSTEM_DIRS": ""}
+    names = {name for name, _, _ in dc.node_checks(home, base, project)}
+    assert "client:claude-code:node" in names
+    elsewhere = dc.node_checks(home, base, home / "other")
+    assert not any(name == "client:claude-code:node" for name, _, _ in elsewhere)
 
 
 def test_the_installed_version_is_checked_not_the_newest_cached(home: Path) -> None:

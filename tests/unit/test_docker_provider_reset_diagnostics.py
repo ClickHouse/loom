@@ -127,6 +127,7 @@ def _provider_flow(monkeypatch, tmp_path, *, diagnostic_failure=None, healthy=Fa
     monkeypatch.setattr(smoke, "wait_admission", lambda *_: None)
     monkeypatch.setattr(smoke, "control", lambda *_: None)
     monkeypatch.setattr(smoke, "run", lambda *_: None)
+    monkeypatch.setattr(smoke, "recover_replaced_container", lambda *_: None)
     return events, failure
 
 

@@ -159,11 +159,11 @@ def merge_indexes(
     # The plan names a member as argv text, where a directory whose name is not UTF-8
     # arrives surrogate-escaped; a document's raw bytes decoded with `surrogateescape`
     # are the same spelling. Ownership compares the two in that key, so two members that
-    # differ by one undecodable byte stay two owners — `owner_key` folds both to one
-    # U+FFFD text, and a member selected alone would then keep, or lose, the other's
-    # documents with its own. The returned set holds those raw bytes: a caller that
-    # compares a path decodes it under `surrogateescape` or encodes it back, and no
-    # second decoding (the store's `replace` key) sits between the two sides.
+    # differ by one undecodable byte stay two owners — `replace` folds both to one U+FFFD
+    # text, and a member selected alone would then keep, or lose, the other's documents
+    # with its own. The returned set holds those raw bytes: a caller that compares a path
+    # decodes it under `surrogateescape` or encodes it back, and no second decoding sits
+    # between the two sides.
     owners = list(known_projects if known_projects is not None else (projects or []))
     metadata: list[Any] = []
     documents: dict[bytes, Any] = {}

@@ -30,6 +30,13 @@ TOKEN = _jwt(
 )
 
 
+@pytest.fixture(autouse=True)
+def _outside_any_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """client_checks reads Claude Code settings from the directory it runs in;
+    a call without PWD reads none of the developer's own."""
+    monkeypatch.chdir(tmp_path)
+
+
 def _args(**kw: Any) -> argparse.Namespace:
     base = {"server_url": None, "token": None, "client": True, "json": False}
     base.update(kw)
@@ -430,6 +437,63 @@ def test_a_loom_at_loom_install_is_told_to_reinstall(tmp_path: Path, ids: list[s
     assert (
         _grades(dc.claude_code_checks(tmp_path, "https://loom.test"))["client:claude-code:plugin"]
         == "PASS"
+    )
+
+
+def test_the_project_settings_decide_whether_the_plugin_loads(tmp_path: Path) -> None:
+    """Claude Code applies the user's enabledPlugins, then the project's
+    settings.json, then its settings.local.json."""
+    home, project = tmp_path / "home", tmp_path / "repo"
+    record = home / ".claude" / "plugins" / "installed_plugins.json"
+    record.parent.mkdir(parents=True)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
+    off = {"enabledPlugins": {"clickhouse-loom@loom": False}}
+    on = {"enabledPlugins": {"clickhouse-loom@loom": True}}
+    (home / ".claude" / "settings.json").write_text(json.dumps(off))
+    (project / ".claude").mkdir(parents=True)
+
+    def grade() -> str:
+        checks = dc.claude_code_checks(home, "https://loom.test", project=project)
+        return _grades(checks)["client:claude-code:plugin"]
+
+    assert grade() == "WARN"  # disabled for the user, nothing in the project
+    (project / ".claude" / "settings.json").write_text(json.dumps(on))
+    assert grade() == "PASS"
+    (project / ".claude" / "settings.local.json").write_text(json.dumps(off))
+    assert grade() == "WARN"
+    # another directory does not see this project's settings
+    elsewhere = dc.claude_code_checks(home, "https://loom.test", project=tmp_path / "other")
+    assert _grades(elsewhere)["client:claude-code:plugin"] == "WARN"
+    # `loom doctor` passes the directory it runs in (PWD)
+    (project / ".claude" / "settings.local.json").unlink()
+    get_json, post_json, _ = _http()
+    env = {"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": TOKEN, "PWD": str(project)}
+    checks = dc.client_checks(
+        _args(), get_json=get_json, post_json=post_json, home=home, env=env, tmp=tmp_path, now=NOW
+    )
+    assert _grades(checks)["client:claude-code:plugin"] == "PASS"
+
+
+def test_client_checks_name_an_override_in_the_directory_they_run_in(tmp_path: Path) -> None:
+    project = tmp_path / "repo"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.local.json").write_text(
+        json.dumps({"env": {"LOOM_HOOK_TIMEOUT_MS": "8000"}})
+    )
+    get_json, post_json, _ = _http()
+    env = {"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": TOKEN, "PWD": str(project)}
+    checks = dc.client_checks(
+        _args(),
+        get_json=get_json,
+        post_json=post_json,
+        home=tmp_path,
+        env=env,
+        tmp=tmp_path,
+        now=NOW,
+    )
+    assert str(project / ".claude" / "settings.local.json") in _detail(
+        checks, "client:hook-override"
     )
 
 

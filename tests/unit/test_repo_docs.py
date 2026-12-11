@@ -372,3 +372,78 @@ async def test_a_reranked_page_admits_repository_hits_by_score_and_keeps_its_ord
     out = await rd.knowledge_with_repo_docs(page, repo_namespace="code-kj")
     # only the strong repository hit beats a base hit; the reranked head keeps its order
     assert [h.source_uri for h in out.results] == ["n://x", "n://y", "n://z", "doc://strong"]
+
+
+@pytest.mark.asyncio
+async def test_the_repositorys_document_list_leaves_file_documents_out(monkeypatch) -> None:
+    """The repository's listing asks `knowledge.list` to leave out the documents the
+    ingest pass made from the repository's files, so the orientation pack names the
+    attached documents only. Fails when the listing sends no `tags_none`, or another
+    tag than the one the pass writes."""
+    from server.code.domain.index.repo_documents import KIND_TAG
+    from server.knowledge.app import document_reads, source_access
+
+    stored = [
+        SimpleNamespace(source_uri="doc://runbook", title="Runbook", description="", tags=[]),
+        SimpleNamespace(
+            source_uri="repo-doc:r1:README.md",
+            title="Readme",
+            description="",
+            tags=[KIND_TAG, "repo:r1"],
+        ),
+    ]
+    asked: list[list[str]] = []
+
+    async def resolve(inp):
+        return document_reads.ListRequest(inp, (inp.namespace,), None)
+
+    async def prepare(org, namespaces):
+        return source_access.ReadPlan(org)
+
+    async def run(request, plan):
+        left_out = set(request.input.tags_none)
+        asked.append(list(request.input.tags_none))
+        rows = [doc for doc in stored if left_out.isdisjoint(doc.tags)]
+        return SimpleNamespace(
+            output=SimpleNamespace(rows=rows), marked=False, lost=False, proofs=None
+        )
+
+    monkeypatch.setattr(document_reads, "resolve_list", resolve)
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(document_reads, "run_checked_list", run)
+    monkeypatch.setattr("server.code.app.repo_scope.row_reach", _gate({"code-kj"}))
+    listing = await rd.list_repo_docs(ORG, "code-kj-26-7")
+    assert asked == [["source-kind:repo_file"]]
+    assert (listing.namespace, [doc["source_uri"] for doc in listing.docs]) == (
+        "code-kj",
+        ["doc://runbook"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_search_under_the_repository_still_finds_a_file_document(monkeypatch) -> None:
+    """The search under a repository's scope carries no tag filter, so a document made
+    from one of the repository's files is found beside the base hits. Fails when the
+    repository leg is narrowed as the repository's listing is."""
+    from server.code.domain.index.repo_documents import KIND_TAG
+
+    file_hit = _hit("repo-doc:r1:docs/runbook.md", 0.9).model_copy(
+        update={"tags": [KIND_TAG, "repo:r1"]}
+    )
+    legs: dict[str, KnowledgeSearchInput] = {}
+
+    async def handle_knowledge_search(inp: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+        legs[inp.namespace] = inp
+        hits = [file_hit] if inp.namespace == "code-kj" else [_hit("notes://a", 0.5, "me")]
+        return KnowledgeSearchOutput(results=hits, embedding_model="fake")
+
+    monkeypatch.setattr(
+        "server.knowledge.app.knowledge_search.handle_knowledge_search", handle_knowledge_search
+    )
+    out = await rd.knowledge_with_repo_docs(BASE, repo_namespace="code-kj")
+    assert [(h.source_uri, h.namespace) for h in out.results] == [
+        ("repo-doc:r1:docs/runbook.md", "code-kj"),
+        ("notes://a", "me"),
+    ]
+    assert out.results[0].tags == [KIND_TAG, "repo:r1"]
+    assert (legs["code-kj"].tags, legs["code-kj"].tags_every) == ([], False)

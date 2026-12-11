@@ -916,7 +916,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(
                 f"WARNING: {target_label()} lacks {len(pending)} migration(s) ({pending[0]} … {pending[-1]}); "
                 "rejections naming their tables or columns are the target, not the statement — "
-                "python -m server.core.schema.migrate"
+                "python -m server.cli migrate"
             )
         verdicts = check(shapes, client)
     if args.write:

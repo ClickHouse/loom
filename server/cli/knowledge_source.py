@@ -1,18 +1,21 @@
-"""`loom knowledge source list|add|update|sync-now|assign|remove|worker-*`: a namespace's
-document sources over a running server's `knowledge.source.*` ops, as the token's
+"""`loom knowledge source list|add|update|sync-now|assign|exclude|remove|worker-*`: a
+namespace's document sources over a running server's `knowledge.source.*` ops, as the token's
 principal. Items are given as pasted links (`--link`) or as JSON objects (`--item-json`);
 a credential is read from a file, never from the command line. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
 prints when its turn starts. `assign` names the worker subject that syncs a source and
-takes no credential. `remove` retires a source of any kind and sends nothing unless the
-name is typed again. A pause, a resume, a refresh and a removal of a worker source say
-what becomes of its stored copies (`_copies_sentence`). The `worker-*` commands call the
-source worker setup ops: a selection is given as `--resource` flags or a JSON file, and
-`worker-preview --save` writes the answer `worker-register --preview-file` reads. `live`
-reads one resource of a worker source and stores nothing. Those ops answer only a call
-that declares session protection (`server.cli._client.declares`). `search` names up to
-three connected sources in one `knowledge.search` and prints each source's hits and
-outcome, never the stored passages."""
+takes no credential. `exclude` keeps documents out of a source by their addresses, and
+with `--remove` lets them back in. `remove` retires a source of any kind and sends
+nothing unless the name is typed again. A pause, a resume, a refresh and a removal of a
+worker source say what becomes of its stored copies (`_copies_sentence`). The `worker-*`
+commands call the source worker setup ops: a selection is given as `--resource` flags or
+a JSON file, and `worker-preview --save` writes the answer `worker-register
+--preview-file` reads. `worker-resources` prints one page of the ids and titles of the
+caller's own worker account, which `--resource` takes. `live` reads one resource of a
+worker source and stores nothing. Those ops answer only a call that declares session
+protection (`server.cli._client.declares`). `search` names up to three connected sources
+in one `knowledge.search` and prints each source's hits and outcome, never the stored
+passages."""
 
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ import argparse
 import json
 import shlex
 import sys
+import unicodedata
 from collections.abc import Callable
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -150,10 +154,36 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         help="Also retire the documents a namespace source wrote; they stay by default",
     )
     p_remove.set_defaults(func=_cmd_remove)
+    _register_exclude(ssub)
     _register_worker_setup(ssub)
+    _register_worker_resources(ssub)
     _register_worker_links(ssub)
     _register_live(ssub)
     _register_search(ssub)
+
+
+def _register_exclude(ssub: Any) -> None:
+    text = (
+        "Keep documents of this source out of search: each copy is retired, and the source's "
+        "turns store the document no more. --id is a "
+        "document's address, its source_uri as knowledge.source.inspect and a search hit "
+        "show it. With --remove the documents return at the next full turn "
+        "(knowledge.source.exclude)."
+    )
+    p_exclude = ssub.add_parser("exclude", help=text, description=text)
+    _common(p_exclude)
+    p_exclude.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_exclude.add_argument(
+        "--id",
+        action="append",
+        required=True,
+        metavar="ADDRESS",
+        help="A document's address; repeat for more, 100 at most",
+    )
+    p_exclude.add_argument(
+        "--remove", action="store_true", help="Let the named documents back into the source"
+    )
+    p_exclude.set_defaults(func=_cmd_exclude)
 
 
 def _register_update(ssub: Any) -> None:
@@ -272,6 +302,25 @@ def _register_worker_setup(ssub: Any) -> None:
         help="The file worker-preview --save wrote; - reads the answer from stdin",
     )
     p_register.set_defaults(func=_cmd_worker_register)
+
+
+def _register_worker_resources(ssub: Any) -> None:
+    p_resources = _worker_parser(
+        ssub,
+        "worker-resources",
+        "List or search the resources of your own worker account; nothing is imported",
+    )
+    _common(p_resources, _COLLECTION)
+    _profile(p_resources)
+    p_resources.add_argument("--connection-id", required=True, help="Your worker account's ID")
+    p_resources.add_argument(
+        "--query", default=None, help="Search the account for this text; default: list it"
+    )
+    p_resources.add_argument(
+        "--cursor", default=None, help="The previous page's cursor, with the same --query"
+    )
+    p_resources.add_argument("--json", action="store_true", help="Print the answer as JSON")
+    p_resources.set_defaults(func=_cmd_worker_resources)
 
 
 def _register_worker_links(ssub: Any) -> None:
@@ -704,6 +753,13 @@ def _cmd_remove(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.remove", body, show=_show_removed)
 
 
+def _cmd_exclude(args: argparse.Namespace) -> int:
+    # The answer printed carries `excluded`, the list's size, and `retired`, the
+    # addresses of the copies the call retired.
+    body = {"name": args.name, "remove" if args.remove else "add": args.id}
+    return _call(args, "knowledge.source.exclude", body)
+
+
 def _show_removed(out: dict[str, Any]) -> None:
     """A removal's answer as JSON on standard output, which a script parses, and what
     becomes of a worker source's stored copies on standard error."""
@@ -799,6 +855,43 @@ def _cmd_worker_enroll(args: argparse.Namespace) -> int:
         "connection_generation": args.connection_generation,
     }
     return _call(args, "knowledge.source.worker_enroll", body, has_status=True)
+
+
+def _one_line(text: str) -> str:
+    """`text` with each control character and each Unicode line or paragraph separator a
+    space, so it cannot break its line or move the cursor."""
+    return "".join(
+        " " if unicodedata.category(char) in ("Cc", "Zl", "Zp") else char for char in text
+    )
+
+
+def _show_resources(out: dict[str, Any]) -> None:
+    """One page of an account's resources in words: on standard output a line a resource,
+    its id, a tab and its title, each kept on its line (`_one_line`); then, on standard
+    error, how to read on. `--json` prints an id exactly as sent."""
+    if out.get("status") != "ok":
+        return
+    items = [item for item in out.get("items") or [] if isinstance(item, dict)]
+    for item in items:
+        print(f"{_one_line(str(item.get('id')))}\t{_one_line(str(item.get('title')))}")
+    if not items:
+        print("No resource matches.", file=sys.stderr)
+    if out.get("next_cursor"):
+        print(f"more: --cursor {shlex.quote(str(out['next_cursor']))}", file=sys.stderr)
+    elif not out.get("complete"):
+        print("This list may not be everything.", file=sys.stderr)
+
+
+def _cmd_worker_resources(args: argparse.Namespace) -> int:
+    body = {
+        "worker_id": args.worker_id,
+        "profile_digest": args.profile_digest,
+        "connection_id": args.connection_id,
+        **({} if args.query is None else {"query": args.query}),
+        **({} if args.cursor is None else {"cursor": args.cursor}),
+    }
+    show = None if args.json else _show_resources
+    return _call(args, "knowledge.source.worker_resources", body, has_status=True, show=show)
 
 
 def _cmd_worker_link(args: argparse.Namespace) -> int:

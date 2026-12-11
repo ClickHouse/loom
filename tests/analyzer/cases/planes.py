@@ -441,7 +441,8 @@ _HANDLER_ROWS = rows_by_substring(
         "AS msg_count": [{"thread_id": "t1", "msg_count": 1, "first_seen": _DT, "last_seen": _DT}],
         "{tids:Array(String)}": [{"thread_id": "t1", "n": 1, "last_turn": ("a", "user", "x")}],
         # namespace.worklist: one waiting row no read served, so the usage totals of the
-        # listed ids and the served probe render after the ranking read.
+        # listed ids, the namespace's served sum and the runs behind the listed key render
+        # after the ranking read.
         "LIMIT {lim:UInt32} BY kind": [
             {
                 "kind": "conflict",
@@ -719,6 +720,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # The list without the copies of a withheld source and of an unread namespace.
     await D.list_with_chunk_counts(ORG, [NS, "n2"], exclude=_WITHHELD.sql, ch=ch)
+    # A repository's list of attached documents: the documents made from its files left out.
+    await D.list_with_chunk_counts(ORG, [NS], tags_none=["source-kind:repo_file"], ch=ch)
 
 
 async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1285,6 +1288,18 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
         run_namespaces=[NS, "team"],
         task_set={"agent": [], "environment": ["ci"], "model": ["m-large", ""], "consumer": []},
         listed=10,
+    )
+    # Its read of what the two sides' runs cost, which it makes only when a side holds
+    # a run.
+    await receipt_reads.runs_cost(
+        ch,
+        *item,
+        since=_DT,
+        until=_DT,
+        groups=groups[:2],
+        run_namespaces=[NS, "team"],
+        task_set={"agent": [], "environment": ["ci"], "model": ["m-large", ""], "consumer": []},
+        now=_DT,
     )
     # The pin section's count of the readers of every memory key of a namespace.
     await receipt_reads.broad_readers(

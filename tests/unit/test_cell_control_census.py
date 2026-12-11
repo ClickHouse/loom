@@ -185,6 +185,11 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/cli/cell_prepare.py": {("write_nonces", "INSERT INTO", "{leases.LOCK_TABLE}"): 1},
     "server/code/store/index/prefix_twin.py": {("fill_sql", "INSERT INTO", "{table}"): 1},
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
+    # Session-local external data and the embedded adapter's guarded data insert.
+    "server/core/chdb.py": {
+        ("AsyncChdbClient._command_with", "INSERT INTO", "{table}"): 1,
+        ("AsyncChdbClient._fenced_insert", "INSERT INTO", "{table}"): 1,
+    },
     "server/core/leases.py": {
         ("", "INSERT INTO", "{LOCK_TABLE}"): 2,
         ("", "ALTER TABLE", "{LOCK_TABLE}"): 5,
@@ -202,6 +207,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("redeclare_statements", "ALTER TABLE", "loom.{table}"): 2
     },
     "server/core/vectors/index/state.py": {("sql", "INSERT INTO", "{t}"): 6},
+    # Each namespace's Postgres write stamp, only ever raised.
+    "server/core/write_stamps.py": {("", "INSERT INTO", "{TABLE}"): 1},
     # Each index table, emptied when a re-embedding publishes.
     "server/insights/store/provider_index.py": {("truncate", "TRUNCATE TABLE", "loom.{table}"): 1},
     "server/core/schema/table_rebuild.py": {
@@ -251,8 +258,11 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/insights/store/provider_cache.py": {
         ("invalidate_staged_cache", "TRUNCATE TABLE", "loom.{names.target}"): 1
     },
+    # A provider rebuild's private copies, by journaled UUID after a publish and by the
+    # job's id in name and comment when a failed change is discarded.
     "server/insights/store/provider_cleanup.py": {
-        ("cleanup_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1
+        ("cleanup_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
+        ("discard_rebuild_copies", "DROP TABLE IF EXISTS", "{db}"): 1,
     },
     "server/insights/store/provider_participants.py": {("", "ALTER TABLE", "{TABLE}"): 1},
     "server/insights/store/provider_prefix.py": {

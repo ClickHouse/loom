@@ -451,25 +451,27 @@ async def test_the_older_build_is_read_from_the_client_it_is_given(
     assert reads == [(client, usage_counts.GATE_MIGRATION)]
 
 
-def _run_recount_command(monkeypatch: pytest.MonkeyPatch, age_s: float) -> tuple[int, list[str]]:
-    import argparse
+def _run_recount_command(
+    monkeypatch: pytest.MonkeyPatch, age_s: float
+) -> tuple[int, list[tuple[str, str, float]]]:
+    """`loom org-usage recount --org o`, with the recount itself recorded."""
     import asyncio
 
-    from server.cli import org_usage
+    from server.cli import app, org_usage
 
-    recounted: list[str] = []
+    recounted: list[tuple[str, str, float]] = []
 
     async def _age(_ch: Any) -> float:
         return age_s
 
     async def _recount(org: str, unit: str, *, timeout_s: float) -> int:
-        recounted.append(unit)
+        recounted.append((org, unit, timeout_s))
         return 0
 
     monkeypatch.setattr(usage_counts, "older_build", _age)
     monkeypatch.setattr(usage_counts, "recount", _recount)
     monkeypatch.setattr(org_usage, "run_connected", lambda run, orgs: asyncio.run(run(None)))
-    return org_usage._cmd_recount(argparse.Namespace(org="o")), recounted
+    return app.main(["org-usage", "recount", "--org", "o"]), recounted
 
 
 # 1 s: the older build is live. Past the live window: it may still be draining.
@@ -488,7 +490,9 @@ def test_the_recount_command_counts_once_the_older_build_is_past_its_drains(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     age_s = usage_counts.older_build_margin_s() + 1
-    assert _run_recount_command(monkeypatch, age_s) == (0, list(org_quota.COUNTED_UNITS))
+    # Each unit of the named org, with no time bound.
+    counted = [("o", unit, 0) for unit in org_quota.COUNTED_UNITS]
+    assert _run_recount_command(monkeypatch, age_s) == (0, counted)
 
 
 @pytest.mark.asyncio

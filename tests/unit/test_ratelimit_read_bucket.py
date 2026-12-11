@@ -184,6 +184,7 @@ _FLOORED_READS = frozenset(
     {
         "knowledge.corrections.get",
         "knowledge.corrections.list",
+        "knowledge.source.worker_resources",
         "knowledge.suites.get",
         "knowledge.suites.list",
         "knowledge.suites.results",
@@ -195,8 +196,9 @@ def test_knowledge_reads_draw_from_their_own_bucket() -> None:
     """Every read-only knowledge op but search, query and the citation check (their own
     buckets, as a worker subject's claim and commit have theirs) and the two that read
     the whole namespace (inspect and schema_checks.list, kept in the tight bucket) draws
-    on knowledge.read, and so do the suites reads (admin floor) and the corrections reads
-    (writer floor), which their floor alone keeps from being `read_only`. Every other
+    on knowledge.read, and so do the suites reads (admin floor), and the corrections reads
+    and a worker account's listing (writer floor), which their floor alone keeps from
+    being `read_only`. Every other
     knowledge op stays in knowledge.add: a new read the set does not name fails here, not
     in production as a read that spends the write bucket."""
     for op in ALL_OPERATIONS:

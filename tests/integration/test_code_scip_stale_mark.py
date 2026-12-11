@@ -462,6 +462,69 @@ async def test_a_first_caller_in_another_skipped_file_is_not_exact(
 
 
 @pytest.mark.asyncio
+async def test_a_callee_in_a_skipped_file_a_deeper_walk_expands_is_not_exact(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The compiler tier covers `caller` in `OTHER`, which calls `callee` in `BAD`, which
+    calls nothing. The next revision adds `callee`'s first call, and the delta skips
+    `BAD`'s document, or the fast tier rewrites `BAD` after the compiler run. A depth-two
+    callees walk lists `callee`'s calls, and its one edge is from `OTHER`: only the file of
+    the symbol it expanded can say a call may be missing."""
+    from server.code.api.models_symbol import CodeCallersInput
+    from server.code.app.symbol import handle_code_callees
+    from server.settings import settings
+
+    org, ns = unique_org("scip-stale-expanded"), "code-stale-expanded"
+    monkeypatch.setattr(settings, "code_org", org)
+    monkeypatch.setattr(settings, "code_namespace", ns)
+    repo = await _repo(ch_client, org, ns, [OTHER, BAD])
+    callee = ScipFile(
+        path=BAD, symbols=[ScipSymbol(qualified_name="callee", line_start=1, line_end=3)]
+    )
+    caller = ScipFile(
+        path=OTHER,
+        symbols=[ScipSymbol(qualified_name="caller", line_start=1, line_end=3)],
+        edges=[ScipEdge(from_qualified_name="caller", to_qualified_name="callee", line=2)],
+    )
+    await apply_delta(
+        repo, org, ns, ScipDelta(commit="a" * 40, files=[caller, callee]), tier="clang"
+    )
+    await repo.set_state(org, ns, "scip_commit", "a" * 40)
+
+    async def answer(depth: int) -> tuple[str, list[str]]:
+        out = await handle_code_callees(
+            CodeCallersInput(
+                org=org, namespace=ns, name="caller", depth=depth, include_ambiguous=False
+            )
+        )
+        assert [(e.to_symbol, e.path) for e in out.edges] == [("callee", OTHER)]
+        if out.epistemic != "exact":
+            assert BAD in (out.note or "")
+        return out.epistemic, out.causes
+
+    assert await answer(2) == ("exact", [])
+
+    await _skip(repo, org, ns)
+    assert await answer(1) == ("exact", [])
+    assert await answer(2) == ("lower_bound", ["scip_stale_files"])
+
+    await apply_delta(repo, org, ns, ScipDelta(commit="c" * 40, files=[callee]), tier="clang")
+    await repo.set_state(org, ns, "scip_commit", "c" * 40)
+    assert await answer(2) == ("exact", [])
+
+    # the fast tier rewrites the file after the compiler run: no mark, the same answer
+    rewritten = datetime.now(UTC).replace(tzinfo=None, microsecond=0) + timedelta(hours=1)
+    ch_client.insert(
+        "loom.code_files",
+        [[org, ns, BAD, rewritten]],
+        column_names=["org", "namespace", "path", "created_at"],
+    )
+    assert await repo.scip_stale_marks(org, ns) == set()
+    assert await answer(1) == ("exact", [])
+    assert await answer(2) == ("lower_bound", ["scip_stale_files"])
+
+
+@pytest.mark.asyncio
 async def test_the_bounded_mark_read_stops_at_its_limit_and_skips_a_cleared_mark(
     ch_client: Any,
 ) -> None:
