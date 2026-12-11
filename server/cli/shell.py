@@ -314,6 +314,12 @@ def _check_export_append_support(base: str, headers: dict[str, str]) -> int:
     return 0
 
 
+def _recording_off(namespace: str, written: int) -> int:
+    """Say the namespace records no transcripts and stop there, successfully."""
+    print(f"recording is disabled on {namespace}; stopped after {written} turn(s)")
+    return 0
+
+
 def _post_conversation_turn(
     base: str,
     headers: dict[str, str],
@@ -484,8 +490,7 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
         if code != 0:
             return code
         if tally.logging_disabled:
-            print(f"recording is disabled on {namespace}; stopped after {tally.written} turn(s)")
-            return 0
+            return _recording_off(namespace, tally.written)
 
     print(
         f"✓ ingested {tally.written} turns across {len(picked)} {fmt} conversation(s) "
@@ -839,16 +844,17 @@ def _store_head(
     state: _ThreadState,
     write: Callable[[Sequence[ExportTurn]], int],
     head: Sequence[ExportTurn],
-    window: Sequence[ExportTurn],
+    extractable: Sequence[ExportTurn],
 ) -> int:
-    """Store a window's turns but its closing one, then learn which of the window's
-    turns were deleted meanwhile: the closing turn is not written until the window is
-    queued, so a turn deleted in between would otherwise be extracted."""
+    """Store a window's turns but its closing one, then learn which of the turns to
+    extract were deleted meanwhile (one more `conversation.get` per window): the
+    closing turn is not written until the window is queued, so a turn deleted in
+    between would otherwise be extracted."""
     code = write(head)
     state.own.update(t.msg_id for t in head)  # a carried window does not send them again
     if code != 0 or run.tally.logging_disabled:
         return code
-    code, gone = _deleted_turns(run, thread_id, [t.msg_id for t in window])
+    code, gone = _deleted_turns(run, thread_id, [t.msg_id for t in extractable])
     state.deleted |= gone
     return code
 
@@ -1081,11 +1087,7 @@ def _ingest_local_sessions(args: argparse.Namespace, token: str) -> int:
         if code != 0:
             return code
         if run.tally.logging_disabled:
-            print(
-                f"recording is disabled on {args.namespace}; "
-                f"stopped after {run.tally.written} turn(s)"
-            )
-            return 0
+            return _recording_off(args.namespace, run.tally.written)
 
     print(
         f"✓ ingested {run.tally.written} turns from {run.sessions_written} session(s) "
@@ -1171,8 +1173,7 @@ def _import_session_file(
     if code != 0:
         return code
     if tally.logging_disabled:
-        print(f"recording is disabled on {args.namespace}; stopped after {tally.written} turn(s)")
-        return 0
+        return _recording_off(args.namespace, tally.written)
     print(
         f"✓ ingested {tally.written} turns into thread {thread_id} on {args.namespace} "
         f"({tally.skipped} skipped)"
@@ -1214,8 +1215,7 @@ def _append_turns(
             return code
         reason = str(resp.get("reason") or "")
         if reason == "logging_disabled":
-            print(f"recording is disabled on {namespace}; stopped after {written} turn(s)")
-            return 0
+            return _recording_off(namespace, written)
         if reason == "duplicate" or resp.get("stored") is False:
             skipped += 1  # already stored, or removed meanwhile: not a new turn
         else:

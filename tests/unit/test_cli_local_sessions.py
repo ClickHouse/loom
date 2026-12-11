@@ -1129,7 +1129,9 @@ def test_deleted_turns_of_a_long_thread_are_all_found(
     _long_session(tmp_path, 2100)
     server.tombstoned = {"t001", "t1500", "t2098"}
     assert _run(monkeypatch, "--yes") == 0
-    assert server.asked[:3] == [1000, 1000, 100]  # then each window is asked again once
+    # The first check names every turn in chunks; each of the eleven windows is then
+    # asked once for the turns it would extract, a deleted turn left out.
+    assert server.asked == [1000, 1000, 100, 199, *[200] * 6, 199, 200, 200, 99]
     sent = [m["content"] for b in server.extracts for m in b["messages"]]
     assert len(sent) == 2097
     for gone in (1, 1500, 2098):

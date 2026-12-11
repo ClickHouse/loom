@@ -38,11 +38,14 @@ class _Server:
 
     def __init__(self) -> None:
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
+        self.recording = True
 
     def urlopen(self, req: Any, timeout: float = 0) -> _Resp:
         if req.full_url.endswith("/v1/ops.capabilities"):
             return _Resp({"ops": [{"name": "conversation.import"}]})
         body = json.loads(req.data)
+        if not self.recording:
+            return _Resp({"stored": False, "reason": "logging_disabled"})
         key = (body["thread_id"], body["msg_id"])
         duplicate = key in self.rows
         self.rows.setdefault(key, body)
@@ -98,6 +101,36 @@ def test_reingesting_an_edited_file_adds_only_the_new_turns(
     assert len(server.rows) == 5
     assert len({thread for thread, _ in server.rows}) == 1
     assert {b["content"] for b in server.rows.values()} == {"hi", "wait", "ok", "bye"}
+
+
+def test_an_edited_file_reports_its_new_turns_apart_from_the_stored_ones(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _Server()
+    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    src = tmp_path / "chat.json"
+    _write(src, [("user", "hi"), ("assistant", "ok")])
+    assert shell._cmd_ingest_transcript(_args(src)) == 0
+    capsys.readouterr()
+    _write(src, [("user", "hi"), ("assistant", "ok"), ("user", "more")])
+    assert shell._cmd_ingest_transcript(_args(src)) == 0
+    assert "ingested 1 turns" in capsys.readouterr().out
+    assert len(server.rows) == 3
+
+
+def test_a_namespace_that_records_nothing_stops_the_file_import(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _Server()
+    server.recording = False
+    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    src = tmp_path / "chat.json"
+    _write(src, [("user", "hi"), ("assistant", "ok")])
+    assert shell._cmd_ingest_transcript(_args(src)) == 0
+    out = capsys.readouterr().out
+    assert "recording is disabled on n; stopped after 0 turn(s)" in out
+    assert "ingested" not in out
+    assert server.rows == {}
 
 
 def test_the_default_thread_is_the_resolved_path_and_the_flag_wins(
