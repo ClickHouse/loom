@@ -738,8 +738,11 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // matches for a search or a filter, the last one while a read is in flight, nothing on an
   // error or before the first read.
   const matches = (n: number) => `${n.toLocaleString()} match${n === 1 ? "" : "es"}`;
+  // "Verified by another person" before its search has answered (none typed, or one on its
+  // way): no row is shown, so no count is, neither the browse range nor an earlier search's.
+  const reviewedUnanswered = reviewedUnsearched || (reviewedOnly && !searchActive);
   const countText =
-    entries === null || failed || reviewedUnsearched || reviewFilter != null
+    entries === null || failed || reviewedUnanswered || reviewFilter != null
       ? ""
       : searchActive
         ? // What a search covers: the newest rows holding the word, when there are more.
@@ -760,7 +763,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
           : `${rangeStart.toLocaleString()}–${rangeEnd.toLocaleString()} of ${listTotal.toLocaleString()}`;
   const lastCount = useRef("");
   if (countText && !(searching || refreshing)) lastCount.current = countText;
-  const countShown = searching || refreshing ? lastCount.current : countText;
+  const countShown = (searching || refreshing) && !reviewedUnanswered ? lastCount.current : countText;
   const busyList = refreshing || searching || ranking;
 
   // Opens the time fields. The toolbar draws it from the `sm` width up, and a phone in

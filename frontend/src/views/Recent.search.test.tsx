@@ -1680,6 +1680,27 @@ describe("Recent search under Verified by another person", () => {
     expect(screen.getByText("Keyword matches are hidden while this filter is on")).toBeInTheDocument();
   });
 
+  it("shows no count while the filtered search is on its way", async () => {
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+    await waitFor(() => expect(toolbar()).toHaveTextContent("match"), { timeout: 3000 });
+    // The filtered search is held: neither the unfiltered search's count nor the browse
+    // range stands for a list that shows no row yet.
+    let release: (value: never) => void = () => {};
+    vi.mocked(searchMemory).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    await pickStatus("reviewed");
+    await waitFor(() => expect(lastSearch()).toMatchObject({ reviewed_only: true }), { timeout: 3000 });
+    expect(toolbar()).not.toHaveTextContent(/match| of \d/);
+    release(answer());
+    await waitFor(() => expect(toolbar()).toHaveTextContent("1 match"));
+  });
+
   it("says the filter was not applied when the server ignored it and shows no row", async () => {
     vi.mocked(searchMemory).mockImplementation(async () => answer({ ignored_args: ["reviewed_only"] }));
     render(<Recent />);
