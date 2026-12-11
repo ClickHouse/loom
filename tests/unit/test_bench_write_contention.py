@@ -768,9 +768,15 @@ def test_a_stale_probe_file_of_another_port_is_refused_by_its_port(
 ) -> None:
     # A probe file left by an earlier 3-process run on another head, given with the run's.
     stale = [(T0 - 500, {**OTHER, "port": 7963})]
-    with pytest.raises(SystemExit, match="is of the server on port 7963") as refused:
+    with pytest.raises(SystemExit, match=r"ports \[7961, 7962, 7963\]"):
         _report(tmp_path, capsys, QUIET, {}, server_sources=[[(T0 - 10, SOURCE)]] * 2 + [stale])
-    assert "the servers ran" not in str(refused.value)
+
+
+def test_a_server_start_stamped_without_its_port_is_refused() -> None:
+    # Written by a harness that did not record the server's port.
+    records = [{"t": T0 - 10, "kind": "source", **SOURCE}]
+    with pytest.raises(SystemExit, match="names no server port"):
+        wc._server_source("probe.jsonl", records, {"window": WINDOW})
 
 
 def test_the_source_stamp_reads_fixed_git_commands(
@@ -849,7 +855,15 @@ def test_the_source_stamp_hashes_only_the_served_code(
     stamps.add(wc._source()["diff_sha256"])
     (tmp_path / "server/new.py").write_text("two\n")
     stamps.add(wc._source()["diff_sha256"])
-    assert len(stamps) == 5
+    # An editor's lock link points at no file: it is hashed by its target.
+    (tmp_path / "server/.#x.py").symlink_to("user@host.1")
+    stamps.add(wc._source()["diff_sha256"])
+    assert len(stamps) == 6
+    # A checkout inside the stamped code is listed as a directory: refused by name.
+    (tmp_path / "server/inner").mkdir()
+    _git(tmp_path / "server/inner", "init", "-q")
+    with pytest.raises(SystemExit, match="server/inner/ is a git checkout inside this one"):
+        wc._source()
 
 
 def test_a_server_package_from_another_checkout_is_refused(

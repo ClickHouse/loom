@@ -305,7 +305,18 @@ def _source() -> dict[str, Any]:
     new = _git("ls-files", "--others", "--exclude-standard", "-z", "--", *STAMPED_PATHS)
     root = _root()
     for name in sorted(filter(None, new.split(b"\0"))):
-        diff += b"\0" + name + b"\0" + (root / os.fsdecode(name)).read_bytes()
+        path = root / os.fsdecode(name)
+        # As git stores it: a symlink, such as an editor's lock link, by its target.
+        if path.is_symlink():
+            content = os.fsencode(os.readlink(path))
+        elif name.endswith(b"/"):
+            raise SystemExit(
+                f"{os.fsdecode(name)} is a git checkout inside this one: move it out of "
+                f"{', '.join(STAMPED_PATHS)}"
+            )
+        else:
+            content = path.read_bytes()
+        diff += b"\0" + name + b"\0" + content
     return {
         "head": head,
         "dirty": bool(diff),
@@ -873,17 +884,9 @@ def _server_source(path: str, records: list[dict[str, Any]], run: dict[str, Any]
         raise SystemExit(
             f"{path} names no server start before the run: start `serve` on this build"
         )
-    source = sources[-1]
-    if source.get("port") not in run["ports"]:
-        raise SystemExit(
-            f"{path} is of the server on port {source.get('port')}, the run sent to "
-            f"{run['ports']}: pass one probe file per port of the run"
-        )
-    if _stamp(source) != _stamp(run["source"]):
-        raise SystemExit(
-            f"the servers ran {_stamp(source)}, the run {_stamp(run['source'])} ({path})"
-        )
-    return source
+    if "port" not in sources[-1]:
+        raise SystemExit(f"{path} names no server port: start `serve` on this build")
+    return sources[-1]
 
 
 def _pinned_conflicts(op: str, o: dict[str, Any]) -> int:
@@ -912,12 +915,18 @@ def report(args: argparse.Namespace) -> None:
         records = [json.loads(line) for line in Path(p).read_text().splitlines()]
         server_sources[str(p)] = _server_source(str(p), records, run)
         probes += [r for r in records if start <= r["t"] <= end]
+    # Ports before stamps: a stale file of another run is refused for what it is.
     served = sorted(s["port"] for s in server_sources.values())
     if served != sorted(run["ports"]):
         raise SystemExit(
             f"the probe files are of the servers on ports {served}, the run sent to "
             f"{sorted(run['ports'])}: pass one probe file per port of the run"
         )
+    for path, source in server_sources.items():
+        if _stamp(source) != _stamp(run["source"]):
+            raise SystemExit(
+                f"the servers ran {_stamp(source)}, the run {_stamp(run['source'])} ({path})"
+            )
     postgres = run["authority"] == "postgres"
     # `run` labels the authority from its own environment: the probes show the servers'.
     if postgres != any(p["kind"] in PG_PROBES for p in probes):
