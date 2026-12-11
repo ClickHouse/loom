@@ -104,6 +104,18 @@ class KnowledgeSourceSync(BaseModel):
         "source that is not withheld, for one past its deletion time, and for every other "
         "kind of source.",
     )
+    verified_gap_seconds: int = Field(
+        default=0,
+        description="Seconds between the last two turns of an assigned source that ended "
+        "without an error; until the first turn of its second pass over the source, the "
+        "seconds between turns its schedule gives. 0 for every other source.",
+    )
+    outside_bound: str = Field(
+        default="",
+        description="`withhold` when the source's turns arrive less often than the bound "
+        "past which its copies are withheld, `delete` when less often than the bound past "
+        "which they are deleted; empty when neither, and for every other source.",
+    )
     # When an assigned source's next turn is due, ISO UTC; '' while it waits for a
     # person or is paused, and for every other source.
     next_due_at: str = ""

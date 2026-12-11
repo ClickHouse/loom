@@ -830,8 +830,9 @@ def test_a_setting_change_without_a_token_names_the_single_user(
     serve(monkeypatch, **({} if local else {"public_base_url": "https://loom.example"}))
     changed: list[str] = []
 
-    async def change(name: str, value: Any, **kw: Any) -> None:
+    async def change(name: str, value: Any, **kw: Any) -> tuple[None, list[Any]]:
         changed.append(kw["actor"])
+        return None, []
 
     monkeypatch.setattr(settings_changes, "change", change)
     request = SimpleNamespace(

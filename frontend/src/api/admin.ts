@@ -1181,17 +1181,48 @@ export async function adminSettingsList(opts: RequestOpts = {}): Promise<Setting
   return out.settings;
 }
 
+/** Mirrors `SettingWarningSource`: a source a warning names. */
+export interface SettingWarningSource {
+  org: string;
+  namespace: string;
+  name: string;
+  /** Seconds between the source's last two turns that ended without an error. */
+  gap_seconds: number;
+}
+
+/** Mirrors `SettingWarning`: what a stored change means for sources already there. */
+export interface SettingWarning {
+  /** bound_shorter_than_turns · interval_reaches_bound · advice_unavailable. */
+  code: string;
+  setting: string;
+  previous?: unknown;
+  // As on `SettingChange`; absent or null on a warning that carries no value before.
+  previous_source?: string | null;
+  sources?: SettingWarningSource[];
+  /** Sources outside the bound beyond the ones named. */
+  more?: number;
+}
+
+/** A stored change: the setting's row after it (null after the reset of a setting the
+ *  answering replica does not have), and its warnings (none from an older server). */
+export interface SettingChanged {
+  setting: SettingRow | null;
+  warnings: SettingWarning[];
+}
+
+type SettingSetAnswer = { setting: SettingRow | null; warnings?: SettingWarning[] };
+
 /** POST /v1/admin/settings.set — override a live setting, refused (409) unless `expected`
  *  is still the value in force. */
-export async function adminSettingSet(name: string, value: unknown, expected: unknown): Promise<SettingRow> {
-  const out = await post<{ setting: SettingRow }>("/v1/admin/settings.set", { name, value, expected });
-  return out.setting;
+export async function adminSettingSet(name: string, value: unknown, expected: unknown): Promise<SettingChanged> {
+  const out = await post<SettingSetAnswer>("/v1/admin/settings.set", { name, value, expected });
+  return { setting: out.setting, warnings: out.warnings ?? [] };
 }
 
 /** POST /v1/admin/settings.set with `clear` — back to the environment's value or the default. */
-export async function adminSettingReset(name: string, expected: unknown): Promise<SettingRow> {
-  const out = await post<{ setting: SettingRow }>("/v1/admin/settings.set", { name, clear: true, expected });
-  return out.setting;
+export async function adminSettingReset(name: string, expected: unknown): Promise<SettingChanged> {
+  const out = await post<SettingSetAnswer>("/v1/admin/settings.set", { name, clear: true, expected });
+  return { setting: out.setting, warnings: out.warnings ?? [] };
 }
 
 /** POST /v1/admin/settings.history — recorded changes, newest first. */

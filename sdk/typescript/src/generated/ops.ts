@@ -6118,6 +6118,10 @@ export interface KnowledgeSourceSync {
   copies_delete_at?: string;
   /** How many live copies of an assigned source are withheld now, as a count of documents: present while `copies_withheld_at` has passed and `copies_delete_at` has n */
   copies_withheld?: number | null;
+  /** Seconds between the last two turns of an assigned source that ended without an error; until the first turn of its second pass over the source, the seconds betwe */
+  verified_gap_seconds?: number;
+  /** `withhold` when the source's turns arrive less often than the bound past which its copies are withheld, `delete` when less often than the bound past which they  */
+  outside_bound?: string;
   next_due_at?: string;
   documents_seen?: number;
   changed?: number;

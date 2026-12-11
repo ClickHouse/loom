@@ -27,6 +27,7 @@ import {
   isAssignedSource,
   isWorkerSource,
   kindLabel,
+  outsideBound,
   workerModeWords,
   silentLine,
   SYNC_OFF,
@@ -116,6 +117,8 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
   // Its copies are still served: the line says for how long nobody verified them. The
   // withheld line says the same and more.
   const silent = assigned && !withheld ? silentLine(s.sync, s.created_at) : "";
+  // Its own rhythm is slower than a copy bound: every copy goes between two turns.
+  const outside = assigned ? outsideBound(s.sync) : "";
   const privateSync = detailsHidden(s) || worker;
   // How a source worker's registration reads: its mode is its freshness statement.
   const mode = workerModeWords(s);
@@ -186,6 +189,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
         {waits && <div className="text-xs text-text-muted break-words">{waits}</div>}
         {expired && <div className="text-xs text-text-muted break-words">{expired}</div>}
         {withheld && <div className="text-xs text-text-muted break-words">{withheld}</div>}
+        {outside && <div className="text-xs text-text-muted break-words">{outside}</div>}
         {silent && <div className="text-xs text-text-muted break-words">{silent}</div>}
         {s.sync.error && s.sync.status !== "ok" && (
           <div className="text-xs text-text-muted break-words">{s.sync.error}</div>
