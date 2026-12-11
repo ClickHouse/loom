@@ -453,6 +453,63 @@ def run_connected[T](
     return run_interruptible(_go())
 
 
+def run_fenced_migrations(apply: Callable[[], int], *, wait_s: float) -> int:
+    """`apply` (the migration files) on a thread, under `boot.migrations_fence` on a
+    client of its own: no model change is pending, and none can start or advance until
+    the files end. Not a participant: a run killed midway leaves only the lock, which
+    `loom provider-lock clear` frees from any host. Ctrl-C waits for the files to end,
+    with the lock held: a thread cannot be stopped between two statements."""
+    from server import boot
+    from server.core.ch import get_client
+    from server.core.leases import LeaseLost
+    from server.insights.store.provider_lock import ConfigurationLockUnavailable
+
+    async def _go() -> int:
+        ch = get_client()
+        try:
+            await ch.connect()
+        except Exception as e:  # noqa: BLE001 — any connect failure exits with a message
+            print(f"  ✗ could not connect to ClickHouse: {e}", file=sys.stderr)
+            return 1
+        try:
+            async with boot.migrations_fence(ch, wait_s=wait_s):
+                return await _to_the_end(asyncio.ensure_future(asyncio.to_thread(apply)))
+        finally:
+            await ch.disconnect()
+
+    try:
+        return run_interruptible(_go())
+    except ConfigurationLockUnavailable:
+        print(
+            "  ✗ the provider configuration lock is held by a model change step or another "
+            "migration; run again once it is free (a holder that died: "
+            "`loom provider-lock clear`)",
+            file=sys.stderr,
+        )
+    except LeaseLost:
+        print(
+            "  ✗ the provider configuration lock was lost while the migrations ran; "
+            "check `loom migrate --status`",
+            file=sys.stderr,
+        )
+    except RuntimeError as e:
+        print(f"  ✗ {e}", file=sys.stderr)
+    return 1
+
+
+async def _to_the_end(run: asyncio.Future[int]) -> int:
+    """`run`'s result, awaited through every cancellation, which is raised once it ends."""
+    cancelled = False
+    while not run.done():
+        try:
+            await asyncio.shield(run)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+    return run.result()
+
+
 def run_control_connected[T](run: Callable[[CHClient], Awaitable[T]], *, org_free: OrgFree) -> T:
     """Connect an operator-only coordinator without admitting model or org work.
 

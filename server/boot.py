@@ -9,7 +9,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 from server.core.background import register_deferred_task
@@ -468,28 +469,53 @@ async def _fenced_boot_migrations(
         # In particular, never turn an advisory/fail-open ledger probe into
         # permission to invoke a migration runner that could apply changes.
         return 0
+    from server.insights.app.provider_barrier import enroll_before_migrations
+
+    # Enrolled, a reconfiguration activated after the check waits for this process;
+    # the migrations then run under the migrate lease alone. Enrolled only after the
+    # check passed: a refused boot leaves no participant row behind to block the drain
+    # its refusal asks for. A boot waits for the lock as long as for that lease: one
+    # web worker failing to start stops the whole server (uvicorn).
+    async with migrations_fence(ch, wait_s=settings.boot_migrate_lease_wait_s) as fenced:
+        if fenced:
+            await enroll_before_migrations(ch)
+    return run_boot_migrations_if_enabled(migrate, enabled=True, pending=pending)
+
+
+MIGRATIONS_REFUSED = (
+    "A model change is pending: finish or discard it in Admin > Models on the build "
+    "that started it, then apply the schema migrations"
+)
+
+
+@asynccontextmanager
+async def migrations_fence(ch: Any, *, wait_s: float) -> AsyncIterator[bool]:
+    """Hold the provider configuration lock with no model change pending, so none can
+    start or advance until the block ends; refuse while one is pending, failed included.
+    A migration under a rebuild would change tables it is copying or has replaced, and a
+    retry would publish a copy without the rows the migration wrote. Yields False,
+    holding nothing, on a database that predates provider configuration."""
     exists = await ch.query_one(
         "SELECT count() AS n FROM system.tables "
         "WHERE database=currentDatabase() AND name='provider_configuration'"
     )
     if exists is None or type(exists.get("n")) is not int or exists["n"] not in (0, 1):
-        raise RuntimeError("Cannot establish provider configuration schema before boot DDL")
+        raise RuntimeError("Cannot establish provider configuration schema before migrations")
     if exists["n"] == 0:
-        return run_boot_migrations_if_enabled(migrate, enabled=True, pending=pending)
-    from server.insights.app.provider_barrier import enroll_before_migrations
+        yield False
+        return
+    from server.core.ch import sequential_reads
     from server.insights.domain.provider_setup import pending_configuration
     from server.insights.store.provider_configuration import configurations
     from server.insights.store.provider_lock import configuration_lock
 
-    # Enrolled, a reconfiguration activated after the check waits for this
-    # process; the migrations then run under the migrate lease alone. A boot
-    # waits for the lock as long as for that lease: one web worker failing to
-    # start stops the whole server (uvicorn).
-    await enroll_before_migrations(ch)
-    async with configuration_lock(wait_s=settings.boot_migrate_lease_wait_s):
-        if pending_configuration(await configurations(ch=ch)) is not None:
-            raise RuntimeError("Finish the provider rebuild before applying schema migrations")
-    return run_boot_migrations_if_enabled(migrate, enabled=True, pending=pending)
+    async with configuration_lock(wait_s=wait_s):
+        # In order: a replica that has not seen the pending row would let the DDL through.
+        with sequential_reads():
+            pending = pending_configuration(await configurations(ch=ch))
+        if pending is not None:
+            raise RuntimeError(MIGRATIONS_REFUSED)
+        yield True
 
 
 # Boot tasks and loops nobody awaits. The loop holds only a weak reference to

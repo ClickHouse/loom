@@ -318,7 +318,10 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
    `loom cell restore --cell <cell>` with its configuration and the router operator
    credential, keeping every process stopped. It repairs cell metadata and pending cell
    Postgres schema before reconciliation
-   ([cell restore](../architecture/cells.md#restoring-a-cell)).
+   ([cell restore](../architecture/cells.md#restoring-a-cell)). With files pending,
+   `loom migrate` refuses a restored database that holds a pending model change: start
+   the deployment on the backup's build, finish or discard the change in Admin › Models,
+   stop it again, then migrate.
 4. Run `loom reconcile --restored clickhouse --point <time>` (or `--restored postgres`),
    which prints what it would run again; then the same with `--apply`.
 5. Start the deployment. For a cell step 3 closed, reopen it with

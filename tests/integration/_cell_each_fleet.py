@@ -285,7 +285,7 @@ def fleet(home: Path) -> Iterator[dict[str, Any]]:
             pg_name, dsn = asyncio.run(create_database(admin))
             stack.callback(lambda n=pg_name: asyncio.run(drop_database(admin, n)))
             env = _cell_env(name, dsn, database, router, certificate[0])
-            child(["server.core.schema.migrate"], env)
+            child(["server.cli", "migrate"], env)
             result = home / f"{name}.json"
             org = unique_org("each-" + name)
             child(["tests.integration.fixtures.cell_each_seed", str(result), org], env)

@@ -1,6 +1,6 @@
 """`loom serve` (boot the control plane under uvicorn), `loom lite` (the same on
 embedded chDB) and `loom migrate` (apply schema migrations through
-`server.core.schema.migrate`).
+`server.core.schema.migrate`, under the provider fence).
 """
 
 from __future__ import annotations
@@ -95,9 +95,15 @@ def _migrate_argv(args: argparse.Namespace) -> list[str]:
 
 
 def _cmd_migrate(args: argparse.Namespace) -> int:
+    """Pending files apply under the provider fence (`run_fenced_migrations`)."""
+    from server.cli._ch import run_fenced_migrations
     from server.core.schema.migrate import main as migrate_main
+    from server.settings import settings
 
-    return migrate_main(_migrate_argv(args))
+    return migrate_main(
+        _migrate_argv(args),
+        fence=lambda apply: run_fenced_migrations(apply, wait_s=settings.boot_migrate_lease_wait_s),
+    )
 
 
 def _add_serve_and_migrate_parsers(sub: Any) -> None:

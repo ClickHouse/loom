@@ -17,28 +17,26 @@ The journal, numbering, runner directives and the rules for writing a migration 
   workers (`LOOM_BOOT_MIGRATE=true`, the default). Every process, in any container, takes
   the `KeeperMap` lock in `loom._migration_lock`, so each file applies once. A server
   without a Keeper is refused.
-- **Provider rebuilds.** A boot with files pending first enrolls as a provider
-  participant, then checks under the provider configuration lock (one Keeper key, held for
-  that check only) that no provider rebuild is unfinished, and refuses to migrate if one
-  is: `Finish the provider rebuild before applying schema migrations`. The files then
-  apply under the migration lock alone. A reconfiguration started meanwhile waits until
-  the booting process acknowledges it, so a rebuild never runs beside a migration.
-- **A failed model change** counts as unfinished until it is retried to the end or
-  discarded, so settle it before upgrading. On a build without Discard change, read the
-  step it stopped at in Admin › Models. One that stopped at publish or later is retried
-  to the end on that build first: after the files, a retry would publish against its
-  frozen recipe, which predates them, and Discard refuses it once publication replaced
-  a table, which that build cannot show. One that stopped earlier can stay pending:
-  apply the files with `loom migrate`, start the new build and discard the change,
-  never retry it.
+- **Provider rebuilds.** No file applies while a model change is pending. A boot or
+  `loom migrate` with files pending takes the provider configuration lock (one Keeper
+  key) and refuses while a change is pending, a failed one included: `A model change is
+pending: finish or discard it in Admin > Models on the build that started it, then
+apply the schema migrations`. A boot holds the lock for that check only and enrolls as
+  a provider participant under it; the files then apply under the migration lock alone,
+  and a reconfiguration started meanwhile waits until the booting process acknowledges
+  it. `loom migrate` is not a participant: it holds the lock until its files end, so no
+  change starts or advances beside them, and Ctrl-C waits for the files to end.
+- **A failed model change** counts as pending until it is retried to the end or
+  discarded, so settle it on the running build before upgrading. A build without
+  Discard change retries it to the end.
 - **A container killed while it migrates or reconfigures** blocks the others only for a
   while. The migration lock is taken over once its holder stops renewing it (`ttl_s`).
   The provider lock (TTL 60 s, renewed every 20 s) is taken over once it expired and its
   holder's participant row expired too: no heartbeat for 60 s (one every 10 s) and no
   query tagged with its id in `system.processes` on any node. Containers booting together
   wait up to 120 s for the provider lock instead of failing. A lock whose holder has
-  no participant row is freed with `loom provider-lock clear --holder <holder>` once
-  that process is confirmed stopped; the command refuses while the holder renews,
+  no participant row, such as a killed `loom migrate`, is freed with `loom provider-lock
+clear --holder <holder>` once that process is confirmed stopped; the command refuses while the holder renews,
   heartbeats or has a query running.
 - **Mutations.** A file is recorded only once its mutations are done. A failed mutation,
   or one running past `LOOM_MIGRATE_MUTATION_WAIT_S` (default 600), fails the file and

@@ -451,12 +451,12 @@ jobs:
       - name: Start ClickHouse (loom config + lemmagen dictionary)
         run: bash dev/ci_start_clickhouse.sh
       - name: Apply every migration to fresh ClickHouse
-        run: python -m server.core.schema.migrate
+        run: python -m server.cli migrate
       # The ledger reader the deploy preflight relies on:
       # after applying everything, ledger ⊆ repo files, no checksum drift,
       # nothing pending — or the strict dry-run exits 1.
       - name: Ledger is a subset of the repo (strict dry-run)
-        run: python -m server.core.schema.migrate --dry-run --strict
+        run: python -m server.cli migrate --dry-run --strict
       - name: Verify schemas/schema.sql matches what migrations produce
         id: schema_current
         run: make schema-check
@@ -976,7 +976,7 @@ jobs:
         run: bash dev/ci_start_clickhouse.sh
       - name: Apply migrations
         id: migrate
-        run: python -m server.core.schema.migrate
+        run: python -m server.cli migrate
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: matrix.part == '1'
         with:
@@ -1401,7 +1401,7 @@ jobs:
           LOOM_PGCH_POSTGRES: ${{ matrix.postgres }}
         run: bash dev/ci_start_pg_clickhouse.sh
       - name: Apply migrations
-        run: python -m server.core.schema.migrate
+        run: python -m server.cli migrate
       # The service in front of Loom that signs a token per end user, so the isolation
       # gates' end-user cases run against the Postgres read paths too.
       - name: Test end-user issuer
