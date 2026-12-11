@@ -94,6 +94,8 @@ async def _search(store: Store, place: Place, facts: dict[str, Any]) -> World:
         assert not {ORPHAN, CUT} & {hit["memory_key"] for hit in behind["hits"]}, behind
         assert LOUDER not in str(behind) and GAUGE not in str(behind), behind
         assert "pending" in gap_reasons(behind) and not covered(behind)["complete"], behind
+    counted = covered(await store.search(place, HORN, None, facts["k_orphan"]))["gaps"]
+    assert {gap["reason"]: gap["count"] for gap in counted} == {"pending": 2}, counted
     await store.found(place, HELD, [facts["k"]])
     return {}
 

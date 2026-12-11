@@ -169,7 +169,10 @@ class Store:
         self.settle_s = 0.0
 
     def token_for(self, subject: str, **claims: Any) -> str:
-        """An hour-long token: the reads start one settle window after the writes."""
+        """An hour-long token: the reads start one settle window after the writes.
+        Minted with `server.auth.jwt.mint_token`, since the `mint_test_token` fixture is
+        function-scoped and its tokens last ten minutes, and a module fixture builds
+        the store."""
         claims.setdefault("namespaces", ["*"])
         claims.setdefault("roles", ["org_admin", "admin", "writer"])
         from server.auth.jwt import mint_token

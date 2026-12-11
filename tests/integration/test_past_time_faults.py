@@ -297,6 +297,8 @@ async def _crash_in_write(rig: Rig) -> None:
         assert [hit["memory_key"] for hit in found["results"]] in ([], ["kept"]), found
         assert text not in str(found) and fresh not in str(found), found
         assert "pending" in gap_reasons(found) and not covered(found)["complete"], found
+    found = await rig.search("crash", text, at)
+    assert {g["reason"]: g["count"] for g in covered(found)["gaps"]} == {"pending": len(cut)}, found
 
 
 async def _replica_behind(rig: Rig) -> None:
