@@ -2184,9 +2184,13 @@ async def _suite_results(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await suites.heads_with_ids(ORG, NS, ch=ch)
     await suites.heads_with_ids(ORG, NS, "billing", ch=ch)
-    await suite_results.sets_for(ORG, NS, "billing/refunds", "billing", "a" * 64, 2, ch=ch)
+    await suite_results.sets_for(
+        ORG, NS, "billing/refunds", "billing", "a" * 64, 2, target_kind="memory", ch=ch
+    )
     await suites.selections(ORG, NS, ch=ch)
-    await suite_results.newest_counts(ORG, NS, ["billing/refunds", "billing/plans/pro"], ch=ch)
+    await suite_results.newest_counts(
+        ORG, NS, ["billing/refunds", "billing/plans/pro"], target_kind="memory", ch=ch
+    )
 
 
 async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:

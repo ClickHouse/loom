@@ -16878,14 +16878,16 @@ class KnowledgeSuitesPublishOutput(TypedDict, total=False):
 class KnowledgeSuitesResultsInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
-    memory_key: Required[str]
+    memory_key: NotRequired[Optional[str]]
+    source_uri: NotRequired[Optional[str]]
     content_sha256: Required[str]
 
 
 class KnowledgeSuitesResultsBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
-    memory_key: Required[str]
+    memory_key: NotRequired[Optional[str]]
+    source_uri: NotRequired[Optional[str]]
     content_sha256: Required[str]
 
 
@@ -16922,7 +16924,8 @@ class KnowledgeSuitesSubmitResultsInput(TypedDict, total=False):
     namespace: Required[str]
     suite: Required[str]
     revision: Required[int]
-    memory_key: Required[str]
+    memory_key: NotRequired[Optional[str]]
+    source_uri: NotRequired[Optional[str]]
     content_sha256: Required[str]
     outcomes: Required[list["SuiteCaseOutcome"]]
     config: Required[dict[str, str]]
@@ -16941,7 +16944,8 @@ class KnowledgeSuitesSubmitResultsBody(TypedDict, total=False):
     namespace: NotRequired[str]
     suite: Required[str]
     revision: Required[int]
-    memory_key: Required[str]
+    memory_key: NotRequired[Optional[str]]
+    source_uri: NotRequired[Optional[str]]
     content_sha256: Required[str]
     outcomes: Required[list["SuiteCaseOutcome"]]
     config: Required[dict[str, str]]
@@ -18923,6 +18927,7 @@ class DefinitionClaim(TypedDict, total=False):
     aliases: NotRequired[list[str]]
     body: NotRequired[Optional[str]]
     applies_to: NotRequired[dict[str, str]]
+    applies_to_invalid: NotRequired[bool]
     actor: NotRequired[str]
     source_class: NotRequired[str]
     source_resource_id: NotRequired[str]

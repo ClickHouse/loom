@@ -1023,8 +1023,8 @@ The `definition_dispute` kind lists the names that two or more of the namespace'
 definitions hold while their texts differ, as
 [`memory.definitions.disputes`](../concepts/identities-and-namespaces.md#definitions-that-differ)
 derives them, and in its order. A dispute is listed in every state except the two that
-record that its definitions both stand: `alternatives` (each declares another team or
-product) and `allowed` (an admin recorded that both apply). A `suspected` dispute is
+record that its definitions both stand: `alternatives` (each declares another team,
+product or period) and `allowed` (an admin recorded that both apply). A `suspected` dispute is
 listed, as is a `confirmed` one (an admin recorded that its definitions disagree) and
 one in a state a later server answers.
 
@@ -1043,7 +1043,7 @@ for every call, also when the kind is only counted. A read that fails puts the k
 `not_listed` with `cause: unavailable`, and the other kinds answer.
 
 A name leaves the kind when a writer revises one of its definitions so that their texts
-agree or each declares another team or product (`settle_op: memory.update_by_id`,
+agree or each declares another team, product or period (`settle_op: memory.update_by_id`,
 `settle_role: writer`), when an admin records that both apply, or when a definition is
 deleted or expires. An edit to either definition of a pair recorded as both applying
 lists the name again. A name held only by a definition labelled `high` is never compared,

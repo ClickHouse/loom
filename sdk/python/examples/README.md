@@ -80,6 +80,11 @@ receipts; `cleanup` deletes the collections. The
 [cases page](../../../docs/guides/knowledge-factory-cases.md) has the commands and what
 the result holds.
 
+`run --stage NAME` adds an opt-in stage after the stages of the default loop, each in a
+module of its own. `run --stage stewardship` runs `knowledge_factory_stage_stewardship.py`:
+the corrected definition gets a steward and a dated review that names the hash of the
+text that was read.
+
 ## software_factory_memory.py
 
 A software-factory memory reference for an implementation agent handing source evidence

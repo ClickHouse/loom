@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,6 +32,13 @@ MAX_PENDING_DRAFTS = 200  # not a setting: `get` serves every pending draft in o
 # A report an origin names is stored in the run id's place, under this prefix: a build
 # that knows only runs keeps the entry through its own publish. No run id takes it.
 REPORT_PREFIX = "report:"
+# The two columns of a suite's head that select what the suite covers, by the kind a
+# result set is about (`target_kind` of loom.knowledge_suite_results): memory keys, or
+# documents by address.
+_SELECTION_COLUMNS = {
+    "memory": ("memory_keys", "memory_key_prefixes"),
+    "document": ("source_uris", "source_uri_prefixes"),
+}
 
 
 def selection(values: Iterable[str]) -> list[str]:
@@ -250,6 +257,13 @@ def coverage(heads: Iterable[tuple[str, Sequence[str], Sequence[str]]]) -> Cover
         keys.update(dict.fromkeys(memory_keys, suite))
         prefixes.update(dict.fromkeys(memory_key_prefixes, suite))
     return Coverage(keys, prefixes, tuple(sorted({len(p) for p in prefixes})))
+
+
+def coverage_of(heads: Iterable[Mapping[str, Any]], kind: str) -> Coverage:
+    """The coverage of suite heads as the store reads them, over the selection of
+    `kind`: `memory` for keys, `document` for addresses."""
+    exact, prefixes = _SELECTION_COLUMNS[kind]
+    return coverage((h["suite"], h[exact], h[prefixes]) for h in heads)
 
 
 def overlap(

@@ -4855,6 +4855,7 @@ type DefinitionClaim struct {
 	Aliases           *[]string                `json:"aliases,omitempty"`
 	Body              Optional[string]         `json:"body,omitempty"`
 	AppliesTo         *map[string]string       `json:"applies_to,omitempty"`
+	AppliesToInvalid  *bool                    `json:"applies_to_invalid,omitempty"`
 	Actor             *string                  `json:"actor,omitempty"`
 	SourceClass       *string                  `json:"source_class,omitempty"`
 	SourceResourceID  *string                  `json:"source_resource_id,omitempty"`
@@ -8075,10 +8076,11 @@ type KnowledgeSuitesPublishOutput struct {
 
 // KnowledgeSuitesResultsInput is the request to knowledge.suites.results.
 type KnowledgeSuitesResultsInput struct {
-	Org           string `json:"org"`
-	Namespace     string `json:"namespace"`
-	MemoryKey     string `json:"memory_key"`
-	ContentSHA256 string `json:"content_sha256"`
+	Org           string           `json:"org"`
+	Namespace     string           `json:"namespace"`
+	MemoryKey     Optional[string] `json:"memory_key,omitempty"`
+	SourceURI     Optional[string] `json:"source_uri,omitempty"`
+	ContentSHA256 string           `json:"content_sha256"`
 }
 
 // KnowledgeSuitesResultsOutput is the response from knowledge.suites.results.
@@ -8110,7 +8112,8 @@ type KnowledgeSuitesSubmitResultsInput struct {
 	Namespace     string             `json:"namespace"`
 	Suite         string             `json:"suite"`
 	Revision      int64              `json:"revision"`
-	MemoryKey     string             `json:"memory_key"`
+	MemoryKey     Optional[string]   `json:"memory_key,omitempty"`
+	SourceURI     Optional[string]   `json:"source_uri,omitempty"`
 	ContentSHA256 string             `json:"content_sha256"`
 	Outcomes      []SuiteCaseOutcome `json:"outcomes"`
 	Config        map[string]string  `json:"config"`

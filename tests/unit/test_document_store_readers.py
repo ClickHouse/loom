@@ -305,6 +305,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_sync_mirror._refresh_lists": "retirement and sync",
     "knowledge.app.source_sync_mirror._write_lists": "retirement and sync",
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
+    "knowledge.app.source_worker_turns._keeps_chunks": "worker",
     "knowledge.app.tune.document_drafts": "count",
     "knowledge.app.writes._bulk_delete": "writer",
     "knowledge.app.writes._delete": "writer",

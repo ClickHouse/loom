@@ -104,8 +104,9 @@ from server.knowledge.domain.assigned_source import (
     assigned_uri,
     decode_assigned_source,
 )
-from server.knowledge.domain.source_fields import stored_date, stored_link
+from server.knowledge.domain.source_fields import DATE_KEY, stored_date, stored_link
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as store
 from server.observability.budget_shape import note_budget_shape
@@ -824,8 +825,8 @@ async def _still_current(turn: Turn) -> None:
 
 @contextlib.asynccontextmanager
 async def _commit_guard(turn: Turn) -> AsyncIterator[None]:
-    """The upsert's guard: the turn proved again immediately before the storage writes
-    it wraps. A statement already sent can still land after the lease moves; the next
+    """A put's guard: the turn proved again immediately before the storage writes it
+    wraps. A statement already sent can still land after the lease moves; the next
     turn's `stored` lists that copy and a pending retirement retires it."""
     await _still_current(turn)
     yield
@@ -915,6 +916,41 @@ def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str, str
     return link, date, observations.clean_title(input.title)
 
 
+async def _keeps_chunks(
+    turn: Turn, uri: str, digest: str, tags: list[str], metadata: dict[str, Any]
+) -> bool:
+    """Write the copy at `uri` as its document row alone when it holds the upload's
+    title and text (`digest`, the hash the row builder writes) and its `tags`, and say
+    whether it did. The copy's chunks hold what the upload would embed, so they stay,
+    with their embeddings, and no version is retired; the row takes the upload's
+    `metadata` and keeps the source date the copy holds, since its text did not change.
+
+    The row is written over the version read, under the turn's commit guard, as the
+    upsert's writes are. A copy another write changed since the put read it is left to
+    the upsert."""
+    src = turn.src
+    live = await documents_repo.get_one(src.org, src.namespace, uri)
+    if (
+        live is None
+        or live.actor != SYNC_WORKER_ACTOR
+        or live.content_sha256 != digest
+        or live.tags != tags
+    ):
+        return False
+    kept = {key: value for key, value in metadata.items() if key != DATE_KEY}
+    if date := domain.json_object(live.metadata).get(DATE_KEY):
+        kept[DATE_KEY] = date
+    row = documents_repo.build_document_row(
+        live,
+        version=documents_repo.version_past(live.version),
+        metadata=json.dumps(kept, sort_keys=True),
+    )
+    async with _commit_guard(turn):
+        with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
+            await documents_repo.insert_one(row, over=live.version, sources_added=0)
+    return True
+
+
 async def handle_knowledge_source_worker_put(
     input: KnowledgeSourceWorkerPutInput,
 ) -> KnowledgeSourceWorkerPutOutput:
@@ -935,26 +971,12 @@ async def handle_knowledge_source_worker_put(
     if await _excluded(turn, uri):
         # No status of its own: a worker that does not know one fails its turn on it.
         return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
-    with sequential_reads():  # a replica behind a person's write would say free
-        held = await store.document_at(src.org, src.namespace, uri)
-        if held is not None and held["actor"] != SYNC_WORKER_ACTOR:
-            raise SourceAddressTakenError(
-                "a document the source does not own is at this document's address"
-            )
-        # `unchanged` is the server's call: the revision, and the hash the row builder
-        # would write, equal those of a copy that can be searched.
-        if (
-            held is not None
-            and held["searchable"]
-            and held["source_revision"] == input.revision
-            and held["content_sha256"] == sha256_document_text(f"{title}\n{text}")
-        ):
-            return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
-        if held is None and (
-            await store.count_assigned_copies(src.org, src.namespace, src.source_id)
-            >= turn.config.max_documents
-        ):
-            return KnowledgeSourceWorkerPutOutput(status="over_cap")
+    tags = [
+        "source-kind:design_doc",
+        domain.source_tag(src.name),
+        domain.source_id_tag(src.source_id),
+        *input.tags,
+    ]
     metadata = {
         "source_kind": src.kind,
         "source_reader": turn.config.reader,
@@ -966,7 +988,27 @@ async def handle_knowledge_source_worker_put(
         "ingested_format": observations.MIME_TYPES[input.mime_type],
     }
     if modified_at:
-        metadata["source_modified_at"] = modified_at
+        metadata[DATE_KEY] = modified_at
+    with sequential_reads():  # a replica behind a person's write would say free
+        held = await store.document_at(src.org, src.namespace, uri)
+        if held is not None and held["actor"] != SYNC_WORKER_ACTOR:
+            raise SourceAddressTakenError(
+                "a document the source does not own is at this document's address"
+            )
+        # `unchanged` is the server's call: the hash the row builder would write equals
+        # that of a copy that can be searched, and either the revision is the copy's
+        # too, and nothing is written, or the tags are, and the row alone is.
+        digest = sha256_document_text(f"{title}\n{text}")
+        if held is not None and held["searchable"] and held["content_sha256"] == digest:
+            if held["source_revision"] == input.revision or await _keeps_chunks(
+                turn, uri, digest, tags, {**metadata, "source_worker_subject": src.worker_subject}
+            ):
+                return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
+        if held is None and (
+            await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+            >= turn.config.max_documents
+        ):
+            return KnowledgeSourceWorkerPutOutput(status="over_cap")
     request = KnowledgeUpsertInput(
         org=src.org,
         namespace=src.namespace,
@@ -974,12 +1016,7 @@ async def handle_knowledge_source_worker_put(
         content=text,
         title=title,
         description=convert.description_of(text),
-        tags=[
-            "source-kind:design_doc",
-            domain.source_tag(src.name),
-            domain.source_id_tag(src.source_id),
-            *input.tags,
-        ],
+        tags=tags,
         metadata=metadata,
         source_class="imported",
     )

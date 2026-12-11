@@ -624,6 +624,7 @@ def test_an_entry_names_a_flag_only_when_the_registry_has_that_case_or_stage(
     kf: ModuleType,
 ) -> None:
     flags = {f"--case {name}" for name in kf.CASES} | {f"--transport {kf.MCP}"}
+    flags |= {f"--stage {stage}" for case in kf.CASES.values() for stage, _, _ in case.opt_in}
     assert kf.MCP in kf.TRANSPORTS and kf.COVERAGE["mcp_path"]["by"] == "--transport mcp"
     for name, entry in kf.COVERAGE.items():
         # One of the two: the flag that runs its checks, or the word for what is not built.
