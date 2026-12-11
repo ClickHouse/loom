@@ -90,6 +90,22 @@ async def test_discard_drops_the_copies_then_commits_the_failed_id_as_its_parent
 
 
 @pytest.mark.asyncio
+async def test_discard_reads_the_transition_in_order(rows, monkeypatch):
+    """A replica that has not seen a newer row would let a stale transition be discarded."""
+    from server.core.ch import sequential_reads_active
+
+    ordered: list[bool] = []
+
+    async def configurations():
+        ordered.append(sequential_reads_active())
+        return list(rows.current)
+
+    monkeypatch.setattr(discard, "configurations", configurations)
+    await _discard(rows.failed["config_id"])
+    assert ordered == [True]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("progress", ["{}", '{"phase":"snapshot"}', '{"phase":"publish"}'])
 async def test_discard_accepts_every_step_before_publish_finished(rows, progress):
     rows.failed["progress"] = progress
