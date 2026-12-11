@@ -170,10 +170,12 @@ async def _mark_unlisted(repo: CodeRepo, org: str, ns: str, delta: ScipDelta) ->
     mark stale (`SCIP_STALE_PREFIX`, at the batch's commit) each Go file that reads stale
     against it by age (`paths_written_after`), holds compiler rows and is not in the
     batch: a file of a module the producer could not build, or of one whose batch has not
-    applied yet. A batch then never makes a file it did not apply read current. A file
-    the fast tier wrote again after an earlier batch applied it (a heal, or the fast
-    tier's first index of the batch's commit) reads stale by age as well and is marked
-    too, so it reads stale, not current, until its module's next batch. A delta that
+    applied yet. A batch then makes no file it did not apply read current, except one
+    whose row the fast tier writes between this read and the watermark's write: the
+    window the age test leaves every tier's watermark. A file the fast tier wrote again
+    after an earlier batch applied it (a heal, or the fast tier's first index of the
+    batch's commit) reads stale by age as well and is marked too, so it reads stale, not
+    current, until its module's next batch. A delta that
     applies the file ends the mark (`apply_delta`), and a mark in force stands. The reads
     see the watermark and marks the batches before this one have just written: an older
     watermark would mark the files they applied."""
