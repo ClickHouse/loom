@@ -3577,11 +3577,20 @@ CREATE TABLE IF NOT EXISTS loom.memory_usage_totals
     `used_count` Int64,
     `harm_count` Int64,
     `last_recalled_at` SimpleAggregateFunction(max, DateTime),
-    `bumped_at` SimpleAggregateFunction(max, DateTime)
+    `bumped_at` SimpleAggregateFunction(max, DateTime),
+    PROJECTION by_bumped
+    (
+        SELECT
+            org,
+            namespace,
+            memory_id,
+            bumped_at
+        ORDER BY bumped_at
+    )
 )
 ENGINE = SummingMergeTree
 ORDER BY (org, namespace, memory_id)
-SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000;
+SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.memory_vector_state
 CREATE TABLE IF NOT EXISTS loom.memory_vector_state

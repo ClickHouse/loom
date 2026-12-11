@@ -299,7 +299,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `memory_served_daily` | `SummingMergeTree` | `(org, namespace, memory_id, agent, day)` | `toYYYYMM(day)` |  |  |
 | `memory_term_freq` | `AggregatingMergeTree` | `(org, namespace, term)` | `toYYYYMM(df_added_at)` |  |  |
 | `memory_usage_events` | `MergeTree` | `(org, namespace, memory_id, ts)` | `toYYYYMM(ts)` |  | 3 skip index (bloom_filter, minmax) |
-| `memory_usage_totals` | `SummingMergeTree` | `(org, namespace, memory_id)` |  |  |  |
+| `memory_usage_totals` | `SummingMergeTree` | `(org, namespace, memory_id)` |  |  | 1 projection |
 | `memory_vector_state` | `ReplacingMergeTree(written_at)` | `(org, namespace, slot)` |  |  |  |
 | `memory_vectors` | `MergeTree` | `(org, namespace, embedding_model, scope, agent, user_id, session_id, memory_key, version)` | `(org, namespace, embedding_model, scope)` |  | 1 skip index (vector_similarity) |
 | `memory_versions` | `ReplacingMergeTree` | `(org, namespace, agent, user_id, session_id, memory_key, version)` | `toYYYYMM(created_at)` |  | 2 skip index (bloom_filter); 1 projection |

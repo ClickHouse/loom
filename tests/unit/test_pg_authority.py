@@ -2125,9 +2125,14 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
     assert set(PG_CENSUS) <= set(census_tables("namespace"))
     # Source worker rows name a sign-in owner, never an end user: namespace scope only.
     assert set(PG_CENSUS) - set(census_tables("user_id")) == PG_NAMESPACE_ONLY
+    # Under Postgres the copy is the authority, so only the pre-copy's step is left out.
+    for steps in (USER_STEPS, NAMESPACE_STEPS):
+        names = [name for name, _ in authority_steps(steps)]
+        assert names == [name for name, _ in steps if name != "authority_copy.forget"]
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     for steps in (USER_STEPS, NAMESPACE_STEPS):
         names = [name for name, _ in authority_steps(steps)]
+        assert "authority_copy.forget" in names
         assert all(not name.startswith("pg_") for name in names)
         assert "memory.refusals.delivered" not in names
         assert "worker_credentials.revoke" not in names

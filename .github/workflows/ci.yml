@@ -1498,6 +1498,7 @@ jobs:
           tests/integration/test_pg_delivery_barrier.py
           tests/integration/test_pg_owned_cleanup.py
           tests/integration/test_pg_refusal_hints.py
+          tests/integration/test_pg_usage_reconcile.py
           tests/integration/test_cell_unset_gate_pg.py
           tests/integration/test_cell_cli_unset_pg.py
           tests/integration/test_cell_probe_stores.py
