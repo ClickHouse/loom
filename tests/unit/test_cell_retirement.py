@@ -621,7 +621,7 @@ async def test_pod_object_death_never_retires_work_that_can_resume(
     monkeypatch.setattr(barrier, "_STALE", None)
     monkeypatch.setattr(barrier, "_last_sweep", -float("inf"))
     monkeypatch.setattr(barrier, "_sweep_after", None)
-    monkeypatch.setattr(barrier, "_sweep_stale", [])
+    monkeypatch.setattr(barrier, "_sweep_stale", {})
     resume, admitted = asyncio.Event(), asyncio.Event()
     effects = []
 
