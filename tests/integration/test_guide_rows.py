@@ -6,7 +6,10 @@ A row that names no namespace lands in the token's first namespace, and `<ns>` i
 namespace. It holds the seed: one fact, one run that read it and reports it, and one
 problem report about it. A row that exits non-zero, holds a placeholder the seed has no
 value for or answers `found: false` fails, and so does an op of `OPS` with no row on
-the page. A change that adds a `loom call` row for another read adds its op to `OPS`.
+the page. A change that adds a `loom call` row for another read adds its op to `OPS`,
+or runs the row in the op's own test file when it needs a seed of its own: the row of
+`run.compare_revisions`, which needs two revisions, runs in
+`tests/integration/test_run_compare_revisions.py`.
 """
 
 from __future__ import annotations

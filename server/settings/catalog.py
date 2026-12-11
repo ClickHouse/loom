@@ -423,9 +423,12 @@ class AuthSettings(BaseModel):
     # the router's org directory holds every org placed here, an org with no registry row
     # answers 404 ORG_NOT_FOUND. Needs LOOM_CELL; never undone once set on the cell.
     org_registry_required: Annotated[bool, LIVE] = False
-    # Comma-separated org names, beside the built-in list (www, api, admin, ...) and the
-    # cells' own host labels, that only a platform admin's org.create may take; read by
-    # the router. "" = the built-in list alone.
+    # Comma-separated org names reserved beside the built-in list (www, api, admin, ...),
+    # with a router or without one. Sign-up and a cell's newly configured orgs refuse one; a
+    # platform admin's org.create may take one, and an org that comes any other way, such as
+    # a first sign-in, `loom cell place` or a token's claim, keeps its name. A reserved name
+    # has no org host under LOOM_ORG_HOST_SUFFIX, so adding one takes that org's host away
+    # (docs/architecture/cells.md, "The name rule"). "" = the built-in list alone.
     org_reserved_names: Annotated[str, LIVE] = ""
     # The parent host of org hosts (`orgs.example.com`): a request to `<org>.orgs.example.com`
     # acts in that org alone. The router sends it to the cell the org is placed on, once that
@@ -910,8 +913,8 @@ class ClickHouseSettings(BaseModel):
     ch_replica_bound_retries: int = Field(default=2, ge=1, le=5)
     # Ceilings for the reads a caller shapes (code.grep, code.search with a
     # pattern or globs, memory.aggregate, memory.record.query, run.reliance,
-    # run.revision_runs). A ceiling only lowers the statement's own value, so no
-    # request can widen it; 0 = none.
+    # run.revision_runs, run.compare_revisions). A ceiling only lowers the statement's
+    # own value, so no request can widen it; 0 = none.
     # The shipped loom_reader profile (nlp_user_settings.xml) caps these three at
     # their defaults, with a floor no statement can go under (time: 0.05 s,
     # code.grep's statement floor), so none can be set to 0 even in the SQL.
@@ -3154,6 +3157,9 @@ class MemorySettings(BaseModel):
     # ---- scratchpad ----
     # Characters each injected working-memory block renders before it is cut with "(truncated)".
     memory_scratchpad_max_chars: int = Field(default=2000, ge=1)
+    # Seconds a working_memory.set, append, replace or delete waits for another write to the
+    # same block to finish; past it the write answers 503 and writes nothing.
+    working_memory_lease_wait_s: Annotated[float, LIVE] = Field(default=1.0, gt=0)
 
     # ---- pre-edit block ----
     # Tokens (4 characters each) memory.for_file gives its decision and constraint rows, which
@@ -7579,6 +7585,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One synchronous insert.
     "profile_schema.set": 100,
     "run.begin": 150,
+    # Two grouped reads of one item's range of the receipts, pruned by the window, then
+    # one join of the two revisions' run labels to the run rows of the namespaces read.
+    "run.compare_revisions": 800,
     "run.complete": 800,
     "run.get": 300,
     "run.grade": 800,
@@ -7704,12 +7713,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "webhook.register": 800,
     # A registry read of the namespace and one insert.
     "webhook.remove": 400,
-    "working_memory.append": 80,
-    "working_memory.delete": 40,
+    # A working-memory write (set, append, replace, delete): the block's lease (three Keeper
+    # statements), a sequential head read, a clock read and one guarded insert; uncontended
+    # p99 115-125 ms on a local server.
+    "working_memory.append": 160,
+    "working_memory.delete": 160,
     "working_memory.get": 40,
     "working_memory.render": 60,
-    "working_memory.replace": 80,
-    "working_memory.set": 40,
+    "working_memory.replace": 160,
+    "working_memory.set": 160,
 }
 
 # Budgets for the request shapes an op prices separately: a handler that notes a

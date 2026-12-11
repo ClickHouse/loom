@@ -1204,10 +1204,11 @@ def wire_code(error: BaseException | str | None, row_code: str) -> str:
 def handler_failure_detail(detail: Any, status: int, idempotent: bool) -> Any:
     """A handler's 5xx on an op that is not idempotent may follow a write the call
     made, so resending it unchanged is not safe: `retryable` false. A 4xx, an idempotent
-    op and a detail with no code (which carries no class at all) are left as they are."""
+    op, a detail with no code (which carries no class at all) and an error that names
+    `retryable` itself (a refusal raised before any write) are left as they are."""
     if idempotent or status < 500 or not isinstance(detail, dict) or not detail.get("code"):
         return detail
-    return {**detail, "retryable": False}
+    return {**detail, "retryable": detail.get("retryable", False)}
 
 
 # Each code's entry in the error catalogue; an HTTP error names it in a `Link` header.

@@ -14,8 +14,9 @@ no attempt: the row waits the same backoff. On a deployment whose
 replay cancelled mid-way (the pass deadline, a shutdown), spend one: the
 machine is too slow for that row, and a long capture would otherwise be
 claimed again forever. A held call (the org switched off, the enqueuer's
-identity refused, asked to wait or unread) marks the row `held` until the
-hold ends, no attempt spent.
+identity refused, asked to wait or unread) or an org found with no room for a
+memory before the model call marks the row `held` until the hold ends, no
+attempt spent.
 
 On by default: `defer` is opt-in per call, so an enabled worker with an
 empty queue costs one indexed SELECT per interval and no LLM call. Turning
@@ -75,8 +76,9 @@ class ExtractionQueueResult:
     done: list[dict[str, Any]] = field(default_factory=list)
     written_memories: int = 0
     failures: list[str] = field(default_factory=list)
-    # Claimed rows marked `held`, no attempt spent: their org's model calls were
-    # switched off, or the enqueuer's identity was refused, asked to wait or unread.
+    # Claimed rows marked `held`, no attempt spent: their org's model calls were switched
+    # off, the enqueuer's identity was refused, asked to wait or unread, or the org was
+    # found with no room for a memory before the model call.
     skipped: int = 0
     # Claimed rows put back with no attempt spent: the model provider or gateway
     # could not be reached.

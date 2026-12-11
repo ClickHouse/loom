@@ -460,5 +460,6 @@
  "usage_reconcile_slice_rows",
  "worker_backoff_base_s",
  "worker_backoff_cap_s",
- "worker_partial_retry_s"
+ "worker_partial_retry_s",
+ "working_memory_lease_wait_s"
 ]

@@ -287,6 +287,10 @@ def unreachable_error(
     return err
 
 
+# The request header that declares session protection; the server reads exactly `v1`.
+SESSION_PROTECTION_HEADER = "X-Loom-Session-Protection"
+
+
 class Transport:
     """One Transport per Agent. Owns an httpx AsyncClient with HTTP/2 + pool.
 
@@ -299,6 +303,11 @@ class Transport:
     `RateLimited`. A client that fires bursts without reading the hint sees
     a large share of its calls rejected. `pacing=False` restores the
     immediate `RateLimited` for callers that schedule retries themselves.
+
+    `declare_session_protection=True` sends `X-Loom-Session-Protection: v1` with every
+    request: the promise that text of a private source reaches nothing this client
+    sends later on its own. It needs the `session_protection` capsule that keeps the
+    promise; a capsule without the option sends no declaration.
     """
 
     # Cap a single pre-flight sleep so a long Reset can't stall a caller forever.
@@ -318,11 +327,19 @@ class Transport:
         consumer: str = "",
         auth: StoredLogin | MachineLogin | None = None,
         session_protection: SessionProtection | None = None,
+        declare_session_protection: bool = False,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         if not _sendable(self._base_url):
             # Refused when built, not on the first call.
             bad = LoomError("Transport: base_url must be an http(s) URL with a host")
+            _set_sdk_class(bad, "input", False)
+            raise bad
+        if declare_session_protection and session_protection is None:
+            # The declaration promises what only a capsule enforces.
+            bad = LoomError(
+                "Transport: declare_session_protection needs a session_protection capsule"
+            )
             _set_sdk_class(bad, "input", False)
             raise bad
         #: The consumer this process speaks for. Stamped into every body that
@@ -353,12 +370,17 @@ class Transport:
         # answer.
         self._timeout_set = timeout_s is not None
         self._timeout_s = _DEFAULT_TIMEOUT_S if timeout_s is None else float(timeout_s)
+        defaults = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        if declare_session_protection:
+            # A client default, so operation posts, raw requests, uploads and streams all
+            # carry the declaration.
+            defaults[SESSION_PROTECTION_HEADER] = "v1"
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
             timeout=self._timeout_s,
             http2=True,
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=50),
-            headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+            headers=defaults,
             auth=auth,
             event_hooks={"request": [self._before_dispatch], "response": [self._before_response]},
         )

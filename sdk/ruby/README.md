@@ -87,6 +87,11 @@ first segment and the method is the rest with `.` turned into `_`, as in the Pyt
 every Ruby object has takes a trailing underscore (`memory.inspect` is
 `client.memory.inspect_`). Each method returns the decoded JSON answer as a Hash.
 
+The client carries `knowledge.source.live` and the `knowledge.source.worker_*` methods and
+sends no session protection declaration. A deployment with mirrored sources on answers
+those methods `denied` and refuses a session-content operation such as `memory.set` with
+409 `SESSION_PROTECTION_REQUIRED`.
+
 - The fields are keywords. The bound `org`, `namespace` and `agent` are sent with every
   call, and a keyword of the same name overrides one for that call:
   `client.memory.set(memory_key: "k", value: "v", namespace: "user-42")`.

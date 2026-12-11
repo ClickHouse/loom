@@ -131,8 +131,9 @@ async def find_embedding_stubs(
     extra_where += org_registry.ch_refused_sql("org", sorted(exclude_orgs), params, "exclude_orgs")
     # Two phases. Under FINAL the WHERE is applied after the merge, so a
     # single query would read every selected column of every row (3.1 GB and
-    # 488k rows per pass) to find an empty queue. Phase 1 has no FINAL:
-    # PREWHERE on the UInt16 `embedding_dim` alone touches ~30 MB and yields
+    # 488k rows per pass) to find an empty queue. Phase 1 has no FINAL: its
+    # PREWHERE on the UInt16 `embedding_dim` skips every granule without a
+    # stub through the column's minmax index (migration 173) and yields
     # candidate KEYS (some may be stale pre-merge versions, which is fine:
     # they only narrow phase 2). Phase 2 is the FINAL read, restricted by the
     # full sort key of the candidates so the primary index prunes to their
