@@ -2100,57 +2100,56 @@ fixtures.
 over pairs keep a pair only while a live row names it
 ([entity graph](../features/entity-graph.md)). Each hop and each path frontier reads the
 links of the pairs it reached, by pair, and the current rows of the keys that name those
-pairs: the keys by pair, the identities that hold them by key, and the rows by identity.
-With `as_of` it reads them once for each of its two tests. The table holds the two small
-fixtures, after the relink worker's first sweep has gone past them, against a server on
-`main` beside the server under test on the same ClickHouse. Each read was sent 50 times to
-one server and then 50 times to the other: three such turns for the three reads over
-pairs, whose medians are shown, and one turn for the reads the rule leaves alone.
+pairs: the keys by pair, the identities of the links' users that hold them by key, and
+the rows by identity. With `as_of` it reads them once for each of its two tests. A call
+reads the namespace's retention window once. The table holds the two small fixtures,
+after the relink worker's first sweep has gone past them, against a server on `main`
+beside the server under test on the same ClickHouse. Each read was sent 50 times to one
+server and then 50 times to the other: three such turns for the three reads over pairs,
+whose medians are shown, and one turn for the reads the rule leaves alone.
 
-| Read                                  | Fixture           | `read_rows` on `main` | `read_rows` | `read_bytes` | p50 on `main` |       p50 | p50 ratio | p95 on `main` |       p95 | p95 ratio | Bar    |
-| ------------------------------------- | ----------------- | --------------------: | ----------: | -----------: | ------------: | --------: | --------: | ------------: | --------: | --------: | ------ |
-| `facts.list`                          | `hub-small`       |               114,688 |     114,688 |    2,729,613 |      279.1 ms |  242.7 ms |      0.87 |      929.4 ms |  507.8 ms |      0.55 | inside |
-| `facts.list`                          | `relations-small` |             1,107,788 |   1,107,794 |   24,001,876 |      554.2 ms |  638.2 ms |      1.15 |     1133.2 ms | 1214.7 ms |      1.07 | inside |
-| `facts.list by subject`               | `hub-small`       |                 8,192 |       8,192 |      123,373 |       94.8 ms |   93.3 ms |      0.98 |      473.9 ms |  553.3 ms |      1.17 | inside |
-| `facts.list by subject`               | `relations-small` |                 8,356 |       8,356 |      132,227 |      108.3 ms |   73.3 ms |      0.68 |      343.9 ms |  369.4 ms |      1.07 | inside |
-| `facts.related`                       | `hub-small`       |               122,880 |     122,880 |    1,159,684 |      121.1 ms |   94.9 ms |      0.78 |      736.5 ms |  874.8 ms |      1.19 | inside |
-| `facts.related`                       | `relations-small` |             1,111,860 |   1,111,860 |    3,001,032 |       99.3 ms |  143.2 ms |      1.44 |      466.5 ms |  608.6 ms |      1.30 | over   |
-| `facts.traverse from the hub`         | `hub-small`       |               292,545 |     355,658 |    6,475,572 |      374.1 ms |  686.7 ms |      1.84 |      926.0 ms | 1266.6 ms |      1.37 | over   |
-| `facts.traverse from the hub`         | `relations-small` |               302,325 |     351,387 |    6,069,439 |      323.3 ms |  534.5 ms |      1.65 |     1118.0 ms | 1245.1 ms |      1.11 | over   |
-| `facts.traverse`                      | `hub-small`       |               285,537 |     323,672 |    4,592,286 |      294.1 ms |  574.7 ms |      1.95 |     1141.2 ms | 1305.8 ms |      1.14 | over   |
-| `facts.traverse`                      | `relations-small` |               307,016 |     346,441 |    4,766,547 |      286.8 ms |  453.7 ms |      1.58 |      732.2 ms | 1054.8 ms |      1.44 | over   |
-| `facts.traverse labeled from the hub` | `hub-small`       |               303,105 |     303,108 |    4,364,992 |      402.3 ms |  416.5 ms |      1.04 |      927.7 ms | 1271.0 ms |      1.37 | inside |
-| `facts.traverse labeled from the hub` | `relations-small` |             2,166,549 |   2,166,549 |   11,763,380 |      792.0 ms |  817.2 ms |      1.03 |     1529.2 ms | 1829.6 ms |      1.20 | inside |
-| `facts.traverse labeled`              | `hub-small`       |               294,913 |     294,913 |    4,013,508 |      400.6 ms |  324.9 ms |      0.81 |      851.9 ms |  848.9 ms |      1.00 | inside |
-| `facts.traverse labeled`              | `relations-small` |             2,274,234 |   2,274,234 |   11,662,553 |      961.5 ms |  825.5 ms |      0.86 |     2257.8 ms | 1959.2 ms |      0.87 | inside |
-| `facts.path`                          | `hub-small`       |               236,385 |     274,169 |    5,716,384 |      175.8 ms |  350.5 ms |      1.99 |      418.3 ms |  726.7 ms |      1.74 | over   |
-| `facts.path`                          | `relations-small` |               259,777 |     298,193 |    6,097,854 |      216.9 ms |  400.1 ms |      1.84 |      514.6 ms | 1196.3 ms |      2.32 | over   |
-| `memory.search in graph mode`         | `hub-small`       |               240,157 |     240,154 |   38,079,372 |     1136.1 ms | 1464.1 ms |      1.29 |     2704.4 ms | 4062.8 ms |      1.50 | over   |
-| `memory.search in graph mode`         | `relations-small` |               252,178 |     252,181 |   40,345,449 |     1293.6 ms | 1861.3 ms |      1.44 |     3514.3 ms | 4442.2 ms |      1.26 | over   |
+| Read                                  | Fixture           | `read_rows` on `main` | `read_rows` | `read_bytes` | p50 on `main` |      p50 | p50 ratio | p95 on `main` |       p95 | p95 ratio | Bar    |
+| ------------------------------------- | ----------------- | --------------------: | ----------: | -----------: | ------------: | -------: | --------: | ------------: | --------: | --------: | ------ |
+| `facts.list`                          | `hub-small`       |               119,202 |     119,273 |    2,993,105 |      123.6 ms | 143.7 ms |      1.16 |      145.5 ms |  281.5 ms |      1.93 | over   |
+| `facts.list`                          | `relations-small` |             1,086,279 |   1,108,358 |   24,116,306 |      758.7 ms | 770.9 ms |      1.02 |     1395.4 ms | 1485.4 ms |      1.06 | inside |
+| `facts.list by subject`               | `hub-small`       |                 8,192 |       8,192 |      123,372 |       41.8 ms |  30.9 ms |      0.74 |      165.6 ms |   66.0 ms |      0.40 | inside |
+| `facts.list by subject`               | `relations-small` |                 8,356 |       8,356 |      132,227 |       51.0 ms |  48.0 ms |      0.94 |      107.0 ms |  324.8 ms |      3.04 | over   |
+| `facts.related`                       | `hub-small`       |               122,880 |     122,880 |    1,159,686 |       59.1 ms |  49.7 ms |      0.84 |      133.3 ms |   80.2 ms |      0.60 | inside |
+| `facts.related`                       | `relations-small` |             1,111,860 |   1,111,860 |    3,001,032 |      111.2 ms |  89.1 ms |      0.80 |      252.3 ms |  230.5 ms |      0.91 | inside |
+| `facts.traverse from the hub`         | `hub-small`       |               292,545 |     372,450 |    6,879,534 |      218.0 ms | 567.8 ms |      2.60 |      332.0 ms |  734.5 ms |      2.21 | over   |
+| `facts.traverse from the hub`         | `relations-small` |               302,325 |     367,071 |    6,444,682 |      357.9 ms | 745.6 ms |      2.08 |     1006.6 ms | 1228.0 ms |      1.22 | over   |
+| `facts.traverse`                      | `hub-small`       |               285,537 |     340,846 |    4,743,219 |      215.6 ms | 446.7 ms |      2.07 |      385.6 ms |  628.2 ms |      1.63 | over   |
+| `facts.traverse`                      | `relations-small` |               307,013 |     364,765 |    4,940,487 |      255.8 ms | 552.2 ms |      2.16 |      479.8 ms | 1388.6 ms |      2.89 | over   |
+| `facts.traverse labeled from the hub` | `hub-small`       |               303,105 |     303,105 |    4,364,903 |      305.3 ms | 276.0 ms |      0.90 |      581.5 ms |  711.8 ms |      1.22 | inside |
+| `facts.traverse labeled from the hub` | `relations-small` |             2,166,549 |   2,166,549 |   11,763,380 |      899.7 ms | 862.9 ms |      0.96 |     2192.1 ms | 2008.8 ms |      0.92 | inside |
+| `facts.traverse labeled`              | `hub-small`       |               294,913 |     294,913 |    4,013,507 |      268.1 ms | 291.8 ms |      1.09 |      382.1 ms |  575.8 ms |      1.51 | over   |
+| `facts.traverse labeled`              | `relations-small` |             2,274,234 |   2,274,234 |   11,662,553 |      751.8 ms | 751.3 ms |      1.00 |     1441.4 ms | 1645.5 ms |      1.14 | inside |
+| `facts.path`                          | `hub-small`       |               236,385 |     291,300 |    5,864,680 |      168.7 ms | 367.6 ms |      2.18 |      353.3 ms |  538.0 ms |      1.52 | over   |
+| `facts.path`                          | `relations-small` |               259,777 |     315,983 |    6,260,600 |      210.2 ms | 438.4 ms |      2.09 |      711.0 ms | 1066.4 ms |      1.50 | over   |
+| `memory.search in graph mode`         | `hub-small`       |               240,605 |     240,602 |   38,896,113 |      536.5 ms | 622.3 ms |      1.16 |      779.5 ms |  945.2 ms |      1.21 | inside |
+| `memory.search in graph mode`         | `relations-small` |               252,495 |     252,495 |   41,157,149 |      991.7 ms | 862.4 ms |      0.87 |     1550.4 ms | 1780.4 ms |      1.15 | inside |
 
-The three reads over pairs are over the bar on p50 on both fixtures: between 1.58 and
-1.99 times on the medians and past 1.25 in each of their three turns. `facts.path` is
-over it on p95 too. A call takes 167 to 313 ms longer than on `main`, which is 95 to
-219 ms past the bar.
+The three reads over pairs are over the bar on p50 on both fixtures: between 2.07 and
+2.60 times on the medians and past 1.25 in each of their three turns. A walk is over it
+on p95 on both fixtures, and a walk from the hub and `facts.path` on `hub-small`. A call
+takes 199 to 388 ms longer than on `main`, which is 157 to 298 ms past the bar.
 
-The rows follow the key names of the pairs. A walk reads 38,135 rows a call more than
-on `main` on `hub-small` and 39,425 on `relations-small`, a path 37,784 and 38,416, and
-a walk from the hub, whose first hop reaches 10,000 pairs, 63,113 and 49,062. Most of
-them are the index granules of the two link tables, 8,192 rows each, which a read cannot
-read less of. Each key name of these fixtures is held by one identity. Where many
-identities hold a key name of a pair, the test reads each of them
-(`test_a_walk_reads_every_identity_under_the_key_names_of_its_pairs`).
+The rows follow the links of the pairs. A walk reads 55,309 rows a call more than on
+`main` on `hub-small` and 57,752 on `relations-small`, a path 54,915 and 56,206, and a
+walk from the hub, whose first hop reaches 10,000 pairs, 79,905 and 64,746. Most of them
+are the index granules of the two link tables, 8,192 rows each, which a read cannot read
+less of, and the links are read twice, for the pairs and for their users. Each key name
+of these fixtures is held by one identity; a test holds the row read level as a key name
+gains holders (`test_a_walk_reads_no_more_memory_rows_as_a_key_name_gains_holders`).
 
-The time is the reads, not their rows. The test adds four keyed reads to a statement
-that reads one table on `main`: one path frontier takes 33 to 38 ms on `main` and 103 to
-126 ms with the test, and for the 18 pairs one hop from an entity of `hub-small` that is
-not the hub reaches, the reads of the links, of the key links, of the identities and of
-the rows take 15, 12, 17 and 20 ms alone. These are medians of 15 runs of the statement's
-text against the fixture, read from `system.query_log`. The reads the rule leaves alone send the
-statements `main` sends, and moved between 0.68 and 1.44 times on p50 in their one turn,
-three of their rows past the bar, so a ratio in that range is not a finding. The large fixtures were not run, so the rows rule
-of the bar is not applied here; two tests hold the link read and the row read level as
-a namespace grows under other pairs and other key names
+The time is the reads, not their rows. The test adds five keyed reads to a statement
+that reads one table on `main`: the links for the pairs and for their users, the key
+links, the identities and the rows. The reads the rule leaves alone send the statements
+`main` sends, and moved between 0.74 and 1.16 times on p50 in their one turn, with three
+of their rows past the bar on p95, so a p95 ratio from one turn is not a finding. The
+large fixtures were not run, so the rows rule of the bar is not applied here; two more
+tests hold the link read and the row read level as a namespace grows under other pairs
+and other key names
 (`test_a_walk_from_a_hub_reads_no_more_link_rows_as_the_namespace_grows`,
 `test_a_walk_reads_no_more_memory_rows_as_the_namespace_grows`).
 
