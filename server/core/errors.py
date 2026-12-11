@@ -817,16 +817,18 @@ class ModelCallDeferred(ModelCallRefused):
 class BackendUnavailableError(LoomServerError):
     """503 — ClickHouse, the document bucket, a cell's tenancy read or placement, the
     router's directory or git failed, an `at_commit` read's mirror is not ready, or a
-    session-protection proof was not read. The router's lookup and operator API send the
-    code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
-    one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
-    60 s either way), or a credit retraction's mutation check or a session-protection
-    proof that was not read asks for 5 s. A knowledge report or a correction answers it
-    when the directory that names the token's person could not be read, or when its
-    write fence stayed contended: resend the same call. A list at another time answers
-    it when each of its three readings of a page met an erasure the reading before it
-    lacked: resend once the erasures have landed. `cost.summary` answers it when the
-    cost rollup refreshed between its two reads three times running: resend the call.
+    session-protection proof was not read. A memory write whose embedder timed out or
+    failed in a way its retries could not clear answers it as `EmbedderUnreachableError`.
+    The router's lookup and operator API send the code for their directory.
+    `retry_after_s` is the wait: 1 s, unless the router named one, the mirror read asks
+    for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most 60 s either way), or a
+    credit retraction's mutation check or a session-protection proof that was not read
+    asks for 5 s. A knowledge report or a correction answers it when the directory that
+    names the token's person could not be read, or when its write fence stayed contended:
+    resend the same call. A list at another time answers it when each of its three
+    readings of a page met an erasure the reading before it lacked: resend once the
+    erasures have landed. `cost.summary` answers it when the cost rollup refreshed between
+    its two reads three times running: resend the call.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of
@@ -993,6 +995,11 @@ def stored_caller_text(text: str) -> str:
     if kind[0].isupper() and kind.endswith(("Error", "Exception")):
         return kind
     return ""
+
+
+class EmbedderUnreachableError(BackendUnavailableError):
+    """503 — the embedder failed or did not answer a write's embedding: the provider was
+    unreachable, timed out or answered a status its retries could not clear."""
 
 
 class AnalysisUnavailableError(LoomServerError):

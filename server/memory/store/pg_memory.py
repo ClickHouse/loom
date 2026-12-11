@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import org_quota, org_registry, pg, pg_lease, usage_counts, write_stamps
@@ -297,6 +297,11 @@ class AdmissionContendedError(LoomServerError):
 
     def __init__(self, message: str = "") -> None:
         super().__init__(message, retry_after_s=1)
+
+
+class AdmissionDeadlineError(AdmissionContendedError):
+    """The 503 a `memory.set` answers when commits in its namespace kept changing its
+    verdict past `pg_admission_deadline_ms`: the one contention a write is held on."""
 
 
 class MemoryErased(NotFoundError):
@@ -651,6 +656,84 @@ def _key_arrays(keys: Sequence[IdentityKey]) -> list[list[str]]:
     return [[k[i] for k in keys] for i in range(6)]
 
 
+# Each statement built on this one supersedes the held writes `o` selects and locks, clears
+# their requests, and returns their key and value (`v`), whose text the delete refuses as a
+# committed row's (`refusals.held_text_rows`).
+_SUPERSEDE = """
+UPDATE loom.memory_held_writes h SET verdict = 'superseded', verdict_at = now(),
+  detail = 'deleted', request = '{}', principal = '{}'
+FROM o WHERE (h.org, h.held_id) = (o.org, o.held_id)
+RETURNING o.org, o.namespace, o.agent, o.user_id, o.session_id, o.memory_key, o.v
+"""
+# A forget (`pg_held.forget`) and a redaction share no earlier lock, so both take held
+# writes in this order. The other lockers are serialised before they reach them: a commit
+# and a redaction by the namespace's generation row, an erasure by its scope locks.
+_HELD_ORDER = "ORDER BY h.org, h.held_id"
+_HELD = (
+    "SELECT h.org, h.held_id, h.namespace, h.agent, h.user_id, h.session_id, h.memory_key, "
+    "h.request->'value' AS v FROM loom.memory_held_writes h"
+)
+
+# A memory.delete's commit (`HeldForget.head`): the writes held to the key of the head it
+# tombstones ($1-$6), by the actor $7 when it is not NULL (a code namespace's member deletes
+# only what it wrote).
+SUPERSEDE_HELD = f"""
+WITH o AS ({_HELD}
+  WHERE (h.org, h.namespace, h.agent, h.user_id, h.session_id, h.memory_key)
+    = ($1, $2, $3, $4, $5, $6) AND h.verdict = 'held'
+    AND ($7::text IS NULL OR h.actor = $7) {_HELD_ORDER} FOR UPDATE OF h)
+{_SUPERSEDE}"""
+
+# A memory.delete of a key as such (`HeldForget.key` in its commit, `pg_held.forget` for a
+# key with no head): the key's writes held under the user ($4) and session ($5, NULL for
+# every session), by the actor $6 when it is not NULL, by any agent but one holding over its
+# own live head.
+FORGET_HELD = f"""
+WITH o AS ({_HELD}
+  WHERE h.org = $1 AND h.namespace = $2 AND h.memory_key = $3 AND h.user_id = $4
+    AND ($5::text IS NULL OR h.session_id = $5) AND h.verdict = 'held'
+    AND ($6::text IS NULL OR h.actor = $6)
+    AND NOT EXISTS (SELECT 1 FROM loom.memory_current c
+      WHERE (c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key)
+        = (h.org, h.namespace, h.agent, h.user_id, h.session_id, h.memory_key)
+        AND c.row->>'tombstoned_at' IS NULL)
+  {_HELD_ORDER} FOR UPDATE OF h)
+{_SUPERSEDE}"""
+
+# A redaction (`redact`): the key's ($1-$6) writes still held whose text is the redacted
+# version's ($7), refused and their requests cleared.
+REFUSE_REDACTED_HELD = f"""
+WITH o AS (SELECT h.org, h.held_id FROM loom.memory_held_writes h
+  WHERE (h.org, h.namespace, h.user_id, h.agent, h.session_id, h.memory_key)
+    = ($1, $2, $3, $4, $5, $6) AND h.verdict = 'held' AND h.content_sha256 = $7
+  {_HELD_ORDER} FOR UPDATE OF h)
+UPDATE loom.memory_held_writes h SET verdict = 'refused', verdict_at = now(),
+  detail = 'redacted', request = '{{}}', principal = '{{}}'
+FROM o WHERE (h.org, h.held_id) = (o.org, o.held_id)
+"""
+
+
+class HeldKey(NamedTuple):
+    """A key a memory.delete deletes as such, in `FORGET_HELD`'s order ($1-$5)."""
+
+    org: str
+    namespace: str
+    memory_key: str
+    user_id: str
+    session_id: str | None  # None: every session
+
+
+@dataclass(frozen=True)
+class HeldForget:
+    """The writes held a memory.delete supersedes in its commit: those to the key of the
+    head it tombstones, and for a delete of the key as such, `key`'s (`FORGET_HELD`); only
+    `actor`'s when it is set (a code namespace's member)."""
+
+    head: IdentityKey
+    key: HeldKey | None = None
+    actor: str | None = None
+
+
 # Every locker of heads takes them in this order, so no two of them deadlock (the
 # erasure step, which cannot import this module, repeats it as `steps_pg._KEY_ORDER`).
 _KEY_ORDER = "ORDER BY c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key"
@@ -884,6 +967,23 @@ def _batch_indexes(
     return per_scope, scopes, heads, keys
 
 
+async def _forget_values(
+    conn: Any, stored: Sequence[Mapping[str, Any]], held: HeldForget | None
+) -> None:
+    """Record the refusals of `stored`'s text, then supersede the held writes `held` names
+    and refuse their text. Runs before the heads are written, so `FORGET_HELD` spares a
+    write held over the head being tombstoned, and `SUPERSEDE_HELD` takes it by its key."""
+    from server.memory.store import refusals
+
+    await refusals.record_postgres(conn, stored)
+    if held is None:
+        return
+    gone = list(await conn.fetch(SUPERSEDE_HELD, *held.head, held.actor))
+    if held.key is not None:
+        gone += await conn.fetch(FORGET_HELD, *held.key, held.actor)
+    await refusals.record_postgres(conn, refusals.held_text_rows(gone))
+
+
 async def commit_versions(
     rows: Sequence[Mapping[str, Any]],
     audits: Sequence[Mapping[str, Any]],
@@ -894,6 +994,7 @@ async def commit_versions(
     idempotency: tuple[str, str, int] | None = None,
     publisher_lease: bool = True,
     refuse_values: bool = False,
+    forget_held: HeldForget | None = None,
 ) -> Committed:
     """Commit `rows` (full loom.memory version rows): heads, revisions with
     `audits[i]` (row i's hash-only loom.audit_log row), deliveries (`targets`: one
@@ -959,7 +1060,7 @@ async def commit_versions(
             if _replaces_vectors(stored[heads[k]], head):
                 per_row[heads[k]] |= OLD_VECTORS
         if refuse_values:
-            await refusals.record_postgres(conn, stored)
+            await _forget_values(conn, stored, forget_held)
         live_change = _live_change(stored, heads, keys, current)
         seqs: list[tuple[str, str, int]] = []
         next_seq = {s: last[s] - per_scope[s] for s in scopes}
@@ -3041,6 +3142,20 @@ async def redact(
             f"redaction_reason = $11 WHERE {_REDACTED}",
             *args,
         )
+        # A write of the redacted text to the key, still held for its admission, would bring
+        # it back: refused, and its request cleared.
+        redacted_sha = next((r["content_sha256"] for r in history if r["version"] == version), "")
+        if redacted_sha:
+            await conn.execute(
+                REFUSE_REDACTED_HELD,
+                org,
+                namespace,
+                user_id,
+                agent,
+                session_id,
+                memory_key,
+                redacted_sha,
+            )
     return [float(r["left_s"]) for r in leases], copies
 
 

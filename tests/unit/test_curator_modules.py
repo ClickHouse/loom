@@ -28,9 +28,18 @@ ALLOWED = "handle_memory_set"
 REPORTS = {"finding_counts.py": {"handle_namespace_audit", "handle_namespace_validate"}}
 
 
+# The write paths an op's handler wraps (it holds what it can, `held_writes`): named
+# in-process, each is that op's handler.
+_WRAPPED = {
+    "handle_memory_set_op": "handle_memory_set",
+    "handle_memory_update_by_id_op": "handle_memory_update_by_id",
+}
+
+
 def _handlers() -> set[str]:
-    """The name of every operation's handler function."""
-    return {op.handler.__name__ for op in ALL_OPERATIONS}
+    """The name of every operation's handler function, and of the write path it wraps."""
+    names = {op.handler.__name__ for op in ALL_OPERATIONS}
+    return names | {_WRAPPED[n] for n in names & _WRAPPED.keys()}
 
 
 def _named(tree: ast.AST) -> set[str]:
@@ -84,7 +93,7 @@ def test_the_curator_calls_memory_set_only_as_a_dry_run() -> None:
     but `memory.set`, or calls that one without `dry_run=True`: either would let a pass
     change a fact, which only a person's review may."""
     handlers = _handlers()
-    assert ALLOWED in handlers and len(handlers) > 300
+    assert set(_WRAPPED.values()) <= handlers and len(handlers) > 300
     assert {path.name for path in MODULES} >= {
         "curator.py",
         "curator_drafts.py",

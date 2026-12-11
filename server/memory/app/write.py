@@ -26,7 +26,7 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
-from server.memory.app import blacklist_guard, pg_admission, scan_ceiling
+from server.memory.app import blacklist_guard, held_writes, pg_admission, scan_ceiling
 from server.memory.app import provenance as app_provenance
 from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import (
@@ -46,15 +46,18 @@ from server.memory.app.set_commit import (
     settled,
 )
 from server.memory.domain import lock as _lock
-from server.memory.domain import provenance as _prov
 from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.value_shape import value_shape_advisories
-from server.memory.store import key_write_lock, pg_memory
+from server.memory.store import key_write_lock, pg_memory, pg_publish
 from server.memory.store.lifecycle import finish_followups
-from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
+from server.memory.store.pg_memory import (
+    AdmissionContendedError,
+    AdmissionDeadlineError,
+    HeadMoved,
+)
 from server.memory.store.rows import next_version, version_over
 from server.observability import degradations
 from server.settings import settings
@@ -159,8 +162,35 @@ def _pinned_dry_run_output(
     )
 
 
+def _failure_outcome(error: Exception) -> str:
+    """The write outcome a failure counts as: a mapped code's own, else on the HTTP status,
+    not the code string. A 4xx `HTTPException` is still a caller/policy refusal even when
+    its code is not one of those mapped, so a policy problem never points the operator at
+    infrastructure; a 5xx one counts as `error`, as does an error that is not an
+    `HTTPException`, as the write path's own do."""
+    if not isinstance(error, HTTPException):
+        return _WRITE_OUTCOME_UNMAPPED
+    code = error.detail.get("code", "") if isinstance(error.detail, dict) else ""
+    status = error.status_code
+    outcome = _WRITE_OUTCOME_BY_ERROR_CODE.get(str(code))
+    if outcome is None:
+        outcome = "rejected" if 400 <= status < 500 else _WRITE_OUTCOME_UNMAPPED
+    return outcome
+
+
+async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
+    """The `memory.set` op: memory.set, holding a write that can be held
+    (`held_writes`) and did not commit."""
+    with pg_publish.watching():
+        return await handle_memory_set(input, holds=True)
+
+
 async def handle_memory_set(
-    input: MemorySetInput, *, op: str = "memory.set", retry_what: str = "the write"
+    input: MemorySetInput,
+    *,
+    op: str = "memory.set",
+    retry_what: str = "the write",
+    holds: bool = False,
 ) -> MemorySetOutput:
     """Count the write outcome for every terminal shape, then delegate; a write that stored
     a row flags its namespace's scan ceiling (`scan_ceiling.flag_write`).
@@ -170,20 +200,23 @@ async def handle_memory_set(
     silently stop being counted: mapped codes get their specific outcome, an
     unmapped 4xx and a required suite's refusal are a `rejected` refusal, and
     anything else — including the non-HTTPException failures a ClickHouse outage
-    actually raises — is `error`.
+    actually raises — is `error`. With `holds`, a write `held_writes` can hold is held
+    instead of failing, and counted `held`.
     """
     try:
         out = await _handle_memory_set(input, op=op, retry_what=retry_what)
+    except held_writes.HOLDABLE as e:
+        if not holds:
+            count_write(_failure_outcome(e))
+            raise
+        try:
+            out = await held_writes.hold_set(input, e)
+        except Exception as hold_error:  # counted, then re-raised: an accounting hook
+            count_write(_failure_outcome(hold_error))
+            raise
+        count_write("held")
     except HTTPException as e:
-        code = e.detail.get("code", "") if isinstance(e.detail, dict) else ""
-        outcome = _WRITE_OUTCOME_BY_ERROR_CODE.get(str(code))
-        if outcome is None:
-            # Classify an UNMAPPED shape on the HTTP status, not the code string. A 4xx is
-            # still a caller/policy refusal even when its code is not one of the four we map;
-            # only 5xx is infrastructure, so a policy problem never points the operator at
-            # infrastructure.
-            outcome = "rejected" if 400 <= e.status_code < 500 else _WRITE_OUTCOME_UNMAPPED
-        count_write(outcome)
+        count_write(_failure_outcome(e))
         raise
     except ChecksRequiredError as e:
         # A required suite's refusal is the namespace's rule, not a failure of the store.
@@ -201,9 +234,9 @@ async def handle_memory_set(
     # A base64, double-encoded or over-cap value is stored as given (a value is a value) and
     # the response says so once per shape, so the agent can fix its side.
     advisories = value_shape_advisories(input.value, input.memory_type)
-    if advisories:
+    if advisories and out.admission != "held":  # a held answer carries its own
         out.advisories = [*out.advisories, *advisories]
-    if not out.noop:  # a merge or a dry run stores nothing
+    if not out.noop and out.admission != "held":  # a merge, a dry run or a hold adds no row
         scan_ceiling.flag_write(input.org, input.namespace)
     return out
 
@@ -561,12 +594,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     # source_trace convention; the body may only downgrade to external / imported.
     writer_actor = app_provenance.writer_actor()
     # The server's own trace (`MemorySetInput._trace`) stands in for the caller's.
-    source_trace = getattr(input, "_trace", "") or input.source_trace
-    source_class = _prov.source_class_for(
-        default="asserted",
-        requested=getattr(input, "source_class", None),
-        source_trace=source_trace,
-    )
+    source_trace = input._trace or input.source_trace
+    source_class = app_provenance.set_source_class(input)
 
     memory_row = {
         "org": input.org,
@@ -808,7 +837,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             # Writes that are each other's peers commit one at a time; past the
             # deadline the namespace is busier than its admissions can follow.
             if time.monotonic() >= deadline:
-                raise AdmissionContendedError(
+                raise AdmissionDeadlineError(
                     f"commits to {input.namespace!r} kept changing this write's verdict"
                 ) from None
             _set_build_memory_row(w)  # the next verdict stamps a fresh row

@@ -18,13 +18,17 @@ from server.code.app.member_writes import assert_own_row
 from server.core import pg, pg_lease
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ChecksRequiredError, PreconditionFailedError
+from server.core.errors import (
+    ChecksRequiredError,
+    EmbedderUnreachableError,
+    PreconditionFailedError,
+)
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.naming import named
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
-from server.embedding.documents import document_vector, document_vectors
+from server.embedding.documents import document_vector, document_vectors, embedder_outage
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import (
@@ -35,7 +39,7 @@ from server.memory.api.models_crud import (
     MemoryUpdateInput,
     MemoryUpdateOutput,
 )
-from server.memory.app import after_write, webhooks
+from server.memory.app import after_write, held_writes, webhooks
 from server.memory.app import provenance as app_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.conflicts import same_key_mark
@@ -78,9 +82,10 @@ async def _embed_value_and_key(
     embedder: Any, embed_text: str, key_text: str
 ) -> tuple[list[float], list[float]]:
     """Document vectors for the value and optional key in one provider request."""
-    if not key_text:
-        return await document_vector(embedder, embed_text), []
-    vectors = await document_vectors(embedder, [embed_text, key_text])
+    with embedder_outage():
+        if not key_text:
+            return await document_vector(embedder, embed_text), []
+        vectors = await document_vectors(embedder, [embed_text, key_text])
     return vectors[0], vectors[1]
 
 
@@ -148,14 +153,26 @@ async def _revision_supersession(
     )
 
 
-async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
+async def handle_memory_update_by_id_op(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
+    """The `memory.update_by_id` op: the update, holding a revision that can be held
+    (`held_writes`)."""
+    from server.memory.store import pg_publish
+
+    with pg_publish.watching():
+        return await handle_memory_update_by_id(input, holds=True)
+
+
+async def handle_memory_update_by_id(
+    input: MemoryUpdateByIdInput, *, holds: bool = False
+) -> MemoryUpdateByIdOutput:
     """Update a memory's `value` by memory_id. Re-uses the existing
     memory_key + identity tuple; writes a new ReplacingMergeTree row
     with a bumped version so FINAL collapses to the updated content.
 
     Embedding row is also rewritten when the memory_type is searchable,
     so memory.search picks up the new content. Returns updated=False
-    when memory_id doesn't resolve to a live row.
+    when memory_id doesn't resolve to a live row. With `holds` (the op's), a revision
+    `held_writes` can hold is held instead of failing.
     """
     import server.memory.store as memory_repo
     from server.memory.app.id_namespace import namespace_for_id
@@ -178,8 +195,13 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
     )
     if existing is None:
         return MemoryUpdateByIdOutput(updated=False)
-    with _value_carried(input.value is not None):
-        return await _update_live_row(input, existing, ch, op="memory.update_by_id")
+    try:
+        with _value_carried(input.value is not None):
+            return await _update_live_row(input, existing, ch, op="memory.update_by_id")
+    except EmbedderUnreachableError as e:  # an update reaches no admission deadline
+        if not holds:
+            raise
+        return await held_writes.hold_update_by_id(input, existing, e)
 
 
 @contextmanager
@@ -214,7 +236,8 @@ async def revise_as_pipeline(
     row alone: it is refused (409) where a caller's would mark the row a duplicate, flag
     or retire a peer, or queue the pair for the conflict resolver (`_refuse_unsettled`),
     and it retires no same-key row. The version stays its writer's row and is never
-    promoted (`_authorship`); the audit row names the enclosing `pipeline_actor`."""
+    promoted (`app_provenance.revision_authorship`); the audit row names the enclosing
+    `pipeline_actor`."""
     import server.memory.store as memory_repo
 
     existing = await memory_repo.get_by_id(
@@ -657,20 +680,6 @@ def _status_columns(conflict_result: Any) -> tuple[str, dict[str, Any]]:
             # exactly as memory.set does; start from a clean row.
             status_cols = {"status": "active", "duplicate_of": "", "conflict_with": []}
     return duplicate_of_id, status_cols
-
-
-def _authorship(existing: MemoryRow, pipeline: bool) -> dict[str, str]:
-    """The `actor` of a revision of `existing`, and the `source_class` of a pipeline's.
-
-    A caller's version is the reviser's, not the original writer's, and keeps the row's
-    class. A pipeline's stays its writer's row (a member still revises and deletes the
-    rule they wrote) and is never promoted: what its writer asserted becomes `derived`,
-    since the text is no longer what they stated, and every other class is kept, so an
-    `external` row stays on probation."""
-    if not pipeline:
-        return {"actor": app_provenance.writer_actor(fallback=existing.actor)}
-    source_class = "derived" if existing.source_class == "asserted" else existing.source_class
-    return {"actor": str(existing.actor or ""), "source_class": str(source_class or "")}
 
 
 def _revised_trace(existing: MemoryRow, new_value: Any) -> dict[str, str]:
@@ -1165,7 +1174,7 @@ async def _write_revision(
         version=new_version,
         updated_at=memory_repo.written_now(),
         run_id=revision_run_id,
-        **_authorship(existing, pipeline),
+        **app_provenance.revision_authorship(existing, pipeline),
         **_revised_trace(existing, new_value),
         **_saved_support(input, existing, pipeline),
         tombstoned_at=None,

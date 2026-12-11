@@ -6193,6 +6193,14 @@ settings:
   # [restart]
   # pg_admission_deadline_ms: 3000
 
+  # Writes a namespace may hold for a later admission at once; 0 holds none, the only
+  # value this build accepts. [live]
+  # pg_held_writes_per_namespace: 0
+
+  # Writes an org may hold at once, across its namespaces; 0 holds none, the only value
+  # this build accepts. [live]
+  # pg_held_writes_per_org: 0
+
   # Revisions committed in a write's namespace during its check that its commit reads to
   # clear them; a longer gap sends the write back to its check. [restart]
   # pg_admission_gap_rows: 200
