@@ -1449,7 +1449,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "in `conflict_with` records that two definitions of one name both "
         "apply, on their content hashes (`approved_sha256`, "
         "`peer_approved_sha256`) and a `reason`, and changes no memory; "
-        "`confirm` records the same way that the two disagree."
+        "`confirm` records the same way that the two disagree. Where the namespace "
+        "requires independent review, a person settles a conflict between shared rows."
     ),
     "conflicts.allowlist_list": (
         "List (memory_key, memory_key) pairs marked as known-non-"
@@ -2097,7 +2098,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Save a new revision of the namespace's guide after you change one of its "
         "conventions: the whole text, a `note`, and `expected_revision` = the revision "
         "you read. `conflict: true` returns the current guide to merge into and resend. "
-        "Audited by revision and hash, not text."
+        "Audited by revision and hash, not text. Where the namespace requires "
+        "independent review, a person saves the guide: a service account's save is "
+        "refused."
     ),
     "namespace.guide_history": (
         "The guide's revisions, newest first, with summary, note, writer and length."

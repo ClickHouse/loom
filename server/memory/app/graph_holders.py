@@ -260,8 +260,8 @@ class Holder(NamedTuple):
 class LiveHolders(NamedTuple):
     """What `live_holders` answers. `owed`: the links its caller may write, one at the
     row's current value for each triple a row carries from a value it was revised from
-    and does not link at that value, with the writer and kind (`inferred`) of the link
-    it carries."""
+    and does not link at that value, with the row's sort key and the kind (`inferred`)
+    of the link it carries."""
 
     holders: dict[tfr.Triple, set[Holder]]
     owed: list[tfr.RowLink]
@@ -301,7 +301,7 @@ async def live_holders(
         ch,
         f"""
         WITH links AS (
-            SELECT memory_id, user_id, content_sha256, subject, relation, object, inferred
+            SELECT memory_id, content_sha256, subject, relation, object, inferred
             FROM loom.entity_triple_rows
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND (subject, relation, object) IN {{triples:Array(Tuple(String, String, String))}}
@@ -309,11 +309,14 @@ async def live_holders(
         )
         SELECT toString(l.memory_id) AS id, toString(m.content_sha256) AS current,
                toString(l.content_sha256) AS sha, m.value AS value,
-               m.updated_at AS updated_at, l.user_id AS user_id, l.inferred AS inferred,
+               m.updated_at AS updated_at, l.inferred AS inferred,
+               m.agent AS agent, m.user_id AS user_id, m.session_id AS session_id,
+               m.memory_key AS memory_key,
                l.subject AS subject, l.relation AS relation, l.object AS object
         FROM links AS l
         INNER JOIN (
-            SELECT memory_id, content_sha256, value, updated_at
+            SELECT memory_id, content_sha256, value, updated_at,
+                   agent, user_id, session_id, memory_key
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND memory_id IN (SELECT memory_id FROM links)
@@ -381,7 +384,7 @@ def _carried_links(
             older.append((link, f))
     return sorted(
         {
-            tfr.RowLink(mid, str(f["current"]), str(f["user_id"]), triple, bool(f["inferred"]))
+            tfr.RowLink(mid, str(f["current"]), tfr.SortKey.of(f), triple, bool(f["inferred"]))
             for (mid, triple), f in older
             if triple in holds.get(mid, ()) and (mid, triple) not in linked_now
         }

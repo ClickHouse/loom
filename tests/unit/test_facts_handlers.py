@@ -917,7 +917,7 @@ def test_hop_sql_rank_by_co_occur_is_the_plain_statement_and_specificity_joins_d
     return `degree` so the hub policy needs no second read."""
     from server.memory.store.fact_graph import _traverse_hop_sql
 
-    plain = {"relation_predicate": "", "validity_predicate": "", "windowed": False}
+    plain = {"relation_predicate": "", "validity_predicate": ""}
     base = _traverse_hop_sql(typed=False, **plain)
     same = _traverse_hop_sql(typed=False, **plain, rank_by="co_occur")
     assert base == same and "JOIN" not in base and "ORDER BY src, pair_co_occur DESC, dst" in base
@@ -1128,8 +1128,8 @@ async def test_a_walk_and_a_path_over_pairs_test_support_once_the_sweep_has_pass
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Fails when a walk or a path over pairs sends no support test in a namespace the
-    # relink worker's cursor says its first sweep has gone past, or sends one in a
-    # namespace the sweep has not reached.
+    # relink worker's cursor says a sweep that keys links has gone past, or sends one
+    # in a namespace the sweep has not reached.
     from server.memory.api.models_facts import FactsPathInput, FactsTraverseInput
     from server.memory.app import facts as facts_handlers
     from server.memory.domain.graph_relink import WORKER, Cursor
@@ -1137,15 +1137,11 @@ async def test_a_walk_and_a_path_over_pairs_test_support_once_the_sweep_has_pass
 
     cursor_reads: list[str] = []
 
-    async def cursor_row(worker: str, **_: Any) -> str:
+    async def cursor_rows(worker: str, **_: Any) -> list[str]:
         cursor_reads.append(worker)
-        return Cursor(0, "o", "p").text()  # the first sweep is in namespace p
+        return [Cursor(0, "o", "p").text()]  # the first sweep is in namespace p
 
-    async def no_window(org: str, namespace: str) -> dict[str, int]:
-        return {}
-
-    monkeypatch.setattr(status_store, "read_resume_cursor", cursor_row)
-    monkeypatch.setattr(facts_handlers, "_support_window", no_window)
+    monkeypatch.setattr(status_store, "read_resume_cursors", cursor_rows)
 
     async def graph_reads(namespace: str) -> list[str]:
         ch = StubCH()

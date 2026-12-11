@@ -15,14 +15,15 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from server.core.naming import SENTINEL
+from server.memory.api.models_common import IdentityName
 
 
 class ObserveRecordInput(BaseModel):
     org: str
     namespace: str
     agent: str
-    user_id: str = Field(default=SENTINEL)
-    session_id: str = Field(default=SENTINEL)
+    user_id: IdentityName = Field(default=SENTINEL)
+    session_id: IdentityName = Field(default=SENTINEL)
     run_id: str = Field(default=SENTINEL)
 
     # Name of the tool that ran; it picks the observation `kind` by substring match.
@@ -83,8 +84,8 @@ class ObserveCrystallizeInput(BaseModel):
     org: str
     namespace: str
     agent: str
-    user_id: str = Field(default=SENTINEL)
-    session_id: str = Field(default=SENTINEL)
+    user_id: IdentityName = Field(default=SENTINEL)
+    session_id: IdentityName = Field(default=SENTINEL)
 
     # At most this many pending observations of the session are marked ready, oldest first.
     max_observations: int = Field(default=500, ge=1, le=2000)
