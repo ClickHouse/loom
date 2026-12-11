@@ -72,8 +72,8 @@ into one place.
 
 A memory is linked to a definition only when a name matches one. On a later
 indexed commit the link follows that definition when one successor is clearly
-it: the same name after a file move, or a rename, including one with a close
-edit. Unchanged tokens read `moved`, and a read whose text still uses the old
+it: the same name after a file move, or a rename whose text is the same or
+close. Unchanged tokens read `moved`, and a read whose text still uses the old
 name says where the code is now. If it cannot be placed, the link reads
 `unresolved` when the worker is unsure and `missing` when it is not found.
 The old name or path is rewritten in the text only in the repository's code
@@ -91,9 +91,9 @@ claim stays as written. `retire_removed` (the default) leaves a memory whose
 code is all gone out of search; `flag` only flags; `revise` re-anchors a claim
 that still holds and stores a `suggestion` when it does not. Search usually
 ranks a `changed`, `unresolved` or `missing` memory below the next three
-results on the first page. A pinned, locked or verified memory stays, and
-`namespace.validate` lists the rest as `code_links_stale`. The check runs
-after the commit is indexed.
+results on the first page. A pinned, locked or verified memory stays in
+search. `namespace.validate` lists `changed`, `unresolved` and `missing`
+links as `code_links_stale`. The check runs after the commit is indexed.
 [Policies](./docs/use-cases/memory-linked-to-code.md#what-you-get)
 
 A fact that names no indexed definition is not rechecked when the repository
