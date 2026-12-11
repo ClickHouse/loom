@@ -932,6 +932,58 @@ the caller whose ClickHouse quota they count against. A read that fails is `unav
 in each call it answers, and a read is cancelled once every call it answers was
 cancelled. Nothing is kept once the calls are answered.
 
+#### Who looks after an item
+
+Every item, and every entry whose target is a memory or a document, names its steward
+in three fields, copied from the [stewardship](../architecture/stewardship.md) read the
+call makes for the `review` kind: `steward` (an account's subject or `group:<id>`),
+`responsible` (the account that should act: the steward, or the namespace's fallback
+steward when the steward cannot) and `steward_problem` (`unassigned`, `steward_revoked`,
+`steward_no_grant` or `group_inactive`). The answer carries the namespace's
+`fallback_steward` and `fallback_problem`. One convention holds for the five fields: `""`
+is "none" and `null` is "not known". A row that is a user's or a session's, a target with
+no assignment, a target whose stewardship was ended and an entry of another target kind
+name nobody: all three fields are `""`. An item of a memory is matched by its key and its
+agent, a document by its address alone. A report names a memory by its key alone: its
+entry names the steward of that key's rows, and `null` when rows of the key under
+different agents have different stewards. When the `review` kind is in `not_listed`, the
+stewards were not read: the fields are `null` on every item that is not a user's or a
+session's row and on every entry whose target is a memory or a document, and the two
+fallback fields are `null`. A user's or a session's row keeps `""`: stewardship never
+addresses it.
+
+#### What each number on an item proves
+
+An item carries numbers from three records, each with its own denominator, and none of
+them is derived from another:
+
+| Number                                            | What it proves                                                                                                     | What it does not                                                               | A share of                                                        |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| `served_count`, `served_agents`, `last_served_at` | A retrieval read returned a live copy of the key in the window (the daily served rows).                            | That any reader relied on it.                                                  | `served_total`: every served read of the namespace in the window. |
+| `runs`                                            | That many distinct runs were served the key in the window (the [read receipts](../architecture/read-receipts.md)). | That a run used the key.                                                       | The runs that read the key under a run label; `runs` is exact.    |
+| `grades` (`pass`, `fail`, `ungraded`)             | The grade of each readable run, as stored when the call is made.                                                   | That the key caused a pass or a failure: a grade is its run's, not the item's. | `runs_readable`, which the three grades sum to.                   |
+| `used_count`                                      | A client reported relying on this row.                                                                             | That the row was right.                                                        | The row's own reports over all time, not the window, not the key. |
+| `harm_count`                                      | A client reported harm from this row.                                                                              | That the report was reviewed.                                                  | The row's own reports over all time, not the window, not the key. |
+
+A run counts when a read receipt of the key carries its label. A read under no run, a
+read under an MCP session's own run and a read by an inspecting client (the dashboard,
+the assistant, the inspecting command line) are no run. `runs_examined` is the newest of
+the key's runs whose run rows were looked for, at most 50 a key, and `runs_sampled` is
+true when it is less than `runs`. `runs_readable` is the examined runs that have a run
+row in this namespace: a run stored in another namespace is examined, is not readable and
+takes no grade, and the answer names no run. The live copies of a key share the five run
+numbers, as they share `served_count`. An entry carries none.
+
+`runs_evidence` says whether the run numbers could be read: `recorded` (the deployment
+records read receipts, `read_receipts_enabled`, and the read answered: a key no run was
+served has `runs: 0` and three grades of 0),
+`not_recorded` (the deployment records none, and no read is made) or `unavailable` (the
+read failed or took more than 2 seconds; the rest of the answer is whole and the
+response's `degraded` list says so).
+Unless it is `recorded`, the five run numbers of every item are `null`, never 0 or
+`false`. `graded_covers` repeats on every answer what a grade covers, as `served_covers`
+does for the served count. `served_recorded` is true exactly when `served_total` is above 0. Nothing but the served reads orders the list.
+
 #### Reviews in the worklist
 
 The `review` kind lists a memory or a document under stewardship while its

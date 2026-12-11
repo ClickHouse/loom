@@ -1,13 +1,15 @@
 """namespace.worklist: kinds in the fixed order with each kind's whole count, a kind
 above the caller's role named and never counted, a kind whose lister fails named as
 unavailable, `kinds` choosing what is listed, the reviews that need a person as entries
-in the stewardship list's order, the served probe only when no ranked row
-was served, the authority's head check after the limit, every read inside the published
+in the stewardship list's order, the served sum on every call, each item's steward from
+the one stewardship read, the runs a key was served to with nulls where they were not
+read, the authority's head check after the limit, every read inside the published
 barrier, and no partial answer from the statements."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 import logging
 import re
@@ -18,8 +20,9 @@ import pytest
 from pydantic import ValidationError
 
 from server.auth import agents
-from server.core.ch import sequential_reads, sequential_reads_var
+from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
 from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.naming import SENTINEL
 from server.identity.api import models_worklist
 from server.identity.api.models_worklist import (
     NamespaceWorklistInput,
@@ -48,24 +51,31 @@ from server.memory.domain import stewardship as stewardship_rules
 from server.memory.domain import trust
 from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, State
 from server.memory.domain.worklist import (
+    GRADED_COVERS,
     KINDS,
     LISTING_ROLES,
     OWNER_SETTLES,
+    RUNS_EXAMINED,
     Caller,
     Entry,
     Kind,
+    run_numbers,
 )
-from server.memory.store import lifecycle
+from server.memory.store import lifecycle, receipt_reads
 from server.memory.store import worklist as worklist_store
 from server.observability import degradations
+from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings.catalog import OP_BUDGETS_P99_MS
+from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 from server.transport import mcp_op
 from tests.unit.ch_fake import RecordingCH
 
 AT = datetime(2026, 1, 2, 3, 4, 5)
 RANKING = "LIMIT {lim:UInt32} BY kind"
 USAGE = "FROM loom.memory_usage_totals"
-PROBE = "SELECT 1 AS served"
+SERVED_SUM = "SELECT sum(served) AS served"
+RUNS = "FROM loom.read_receipts"
 
 
 def _id(n: int) -> str:
@@ -96,12 +106,18 @@ def _row(kind: str, n: int, *, total: int = 1, served: int = 0, **kw: Any) -> di
     }
 
 
-def _ch(ranked: list[dict[str, Any]], *, usage: Any = (), probe: Any = ()) -> RecordingCH:
+def _ch(
+    ranked: list[dict[str, Any]], *, usage: Any = (), served: int | None = None, runs: Any = ()
+) -> RecordingCH:
+    """The statements of one call. `served` is the namespace's served sum: the ranked
+    rows' own counts when a test names none. `runs` are the run read's rows."""
+    total = sum(r["served_count"] for r in ranked) if served is None else served
     return (
         RecordingCH()
         .on(RANKING, ranked)
         .on(USAGE, usage if callable(usage) else list(usage))
-        .on(PROBE, probe if callable(probe) else list(probe))
+        .on(SERVED_SUM, [{"served": total}])
+        .on(RUNS, runs if callable(runs) else list(runs))
     )
 
 
@@ -355,7 +371,7 @@ def test_every_state_before_due_is_listed_and_due_and_current_are_not(
     review = _review_kind(out)
     assert (review.total, review.truncated, review.capped) == (len(waiting), False, False)
     assert out.not_listed == []
-    # An entry names the item and its state, and nothing of its steward or its content.
+    # An entry names the item, its state and its steward, and nothing of its content.
     assert out.entries[1].model_dump() == {
         "kind": "review",
         "target_kind": "memory",
@@ -366,6 +382,9 @@ def test_every_state_before_due_is_listed_and_due_and_current_are_not(
         "state": "never_reviewed",
         "label": "k/never_reviewed",
         "waiting_since": ASSIGNED.replace(tzinfo=None),
+        "steward": "ana@example.com",
+        "responsible": "ana@example.com",
+        "steward_problem": "",
     }
     # Counted without being listed, the kind keeps its whole count.
     out = _run(kinds=[])
@@ -617,6 +636,10 @@ def test_a_dispute_entry_names_the_names_and_state_and_holds_no_claim(
         "state": "suspected",
         "label": "arr, revenue",
         "waiting_since": AT,
+        # A definition is no target of stewardship.
+        "steward": "",
+        "responsible": "",
+        "steward_problem": "",
     }
     served = entry.model_dump_json()
     assert not [text for text in (*CLAIM_TEXT, "team-") if text in served]
@@ -779,6 +802,10 @@ def test_a_skill_draft_entry_carries_no_file_text_description_author_or_hash(
         "state": "draft",
         "label": "deploy-notes",
         "waiting_since": SAVED,
+        # A skill is no target of stewardship.
+        "steward": "",
+        "responsible": "",
+        "steward_problem": "",
     }
     served = entry.model_dump_json()
     assert not [t for t in ("Description of", "author@example.com", "sha-") if t in served]
@@ -1036,9 +1063,10 @@ def test_a_call_reads_one_statement_at_a_time(monkeypatch: pytest.MonkeyPatch) -
         correction=_Slow("correction"),
     )
     ch = _Waits().on(RANKING, statement("ranking", [_row("conflict", 1)]))
-    ch.on(USAGE, statement("usage", [])).on(PROBE, statement("probe", [])).install(monkeypatch)
+    ch.on(USAGE, statement("usage", [])).on(SERVED_SUM, statement("served", [{"served": 0}]))
+    ch.on(RUNS, statement("runs", [])).install(monkeypatch)
     out = _run()
-    assert order == ["ranking", "usage", "probe", "report", "review", "correction"]
+    assert order == ["ranking", "usage", "served", "runs", "report", "review", "correction"]
     assert most == [1]
     # Each lister ran once, and the one after a failed lister still answered.
     assert [len(lister.limits) for lister in listers.values()] == [1, 1, 1]
@@ -1500,7 +1528,9 @@ def test_kinds_lists_only_the_named_kinds_and_counts_every_kind(
     # A kind that was not named is counted with a limit of 0.
     assert (listers["report"].limits, listers["review"].limits) == ([2], [0])
     # The conflict that was not listed was served: the namespace records served reads.
-    assert out.served_recorded is True and ch.statements(PROBE) == []
+    assert (out.served_recorded, out.served_total) == (True, 2)
+    # The run read names the keys of the listed rows alone.
+    assert ch.statements(RUNS)[0].params["keys"] == ["k2", "k3"]
 
 
 def test_an_empty_kinds_lists_nothing_and_counts_every_kind(
@@ -1521,8 +1551,8 @@ def test_an_empty_kinds_lists_nothing_and_counts_every_kind(
     assert ch.statements(RANKING)[0].params["lim"] == 1
     assert ch.statements(USAGE) == []
     assert listers["report"].limits == [0]
-    # No ranked row was served: the probe still tells whether the namespace records any.
-    assert len(ch.statements(PROBE)) == 1 and out.served_recorded is False
+    # No ranked row was served: the sum still tells whether the namespace records any.
+    assert len(ch.statements(SERVED_SUM)) == 1 and out.served_recorded is False
 
 
 def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1568,7 +1598,18 @@ def test_a_row_item_keeps_every_field_it_had_and_none_is_null() -> None:
         "used_count": int,
         "harm_count": int,
     }
-    optional = {"verified_by": (str, ""), "verified_at": (datetime | None, None)}
+    optional = {
+        "verified_by": (str, ""),
+        "verified_at": (datetime | None, None),
+        "steward": (str | None, ""),
+        "responsible": (str | None, ""),
+        "steward_problem": (str | None, ""),
+        "runs": (int | None, None),
+        "runs_examined": (int | None, None),
+        "runs_readable": (int | None, None),
+        "grades": (dict[str, int] | None, None),
+        "runs_sampled": (bool | None, None),
+    }
     fields = WorklistItem.model_fields
     assert set(fields) == set(required) | set(optional)
     for name, annotation in required.items():
@@ -1598,6 +1639,8 @@ def test_a_row_item_keeps_every_field_it_had_and_none_is_null() -> None:
     parsed = NamespaceWorklistOutput.model_validate(old)
     assert (parsed.entries, parsed.not_listed, parsed.unknown_kinds) == ([], [], [])
     assert (parsed.kinds[0].listing_role, parsed.kinds[0].capped) == ("viewer", False)
+    # What that build did not read is absent, never a zero.
+    assert (parsed.runs_evidence, parsed.served_total) == (None, None)
 
 
 @pytest.mark.parametrize(("auth_required", "listed"), [(False, True), (True, False)])
@@ -1747,31 +1790,40 @@ def test_truncated_is_total_over_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ch.statements(RANKING)[0].params["lim"] == 2
 
 
-def test_the_served_probe_runs_only_when_every_listed_count_is_zero(
+def test_served_recorded_is_true_exactly_when_served_total_is_above_zero(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when `served_recorded` is read from the listed rows, when the sum is skipped
+    on a call that lists a served row or no row, or when `served_total` is a listed
+    row's count."""
     # An admin lists every kind of the table.
     _as(monkeypatch, "admin")
-    ch = _ch([_row("conflict", 1), _row("proposal", 2, served=3)]).install(monkeypatch)
-    assert _run().served_recorded is True
-    assert ch.statements(PROBE) == []
+    # The namespace's reads are more than the listed keys'.
+    ranked = [_row("conflict", 1), _row("proposal", 2, served=3)]
+    ch = _ch(ranked, served=40).install(monkeypatch)
+    out = _run()
+    assert (out.served_recorded, out.served_total) == (True, 40)
+    assert len(ch.statements(SERVED_SUM)) == 1
 
     # No listed row was served, and the namespace recorded no served read.
     ch = _ch([_row("conflict", 1)]).install(monkeypatch)
-    assert _run().served_recorded is False
-    assert len(ch.statements(PROBE)) == 1
+    out = _run()
+    assert (out.served_recorded, out.served_total) == (False, 0)
+    assert len(ch.statements(SERVED_SUM)) == 1
 
     # No listed row was served, but another key of the namespace was.
-    ch = _ch([_row("conflict", 1)], probe=[{"served": 1}]).install(monkeypatch)
-    assert _run().served_recorded is True
-    assert len(ch.statements(PROBE)) == 1
+    ch = _ch([_row("conflict", 1)], served=1).install(monkeypatch)
+    out = _run()
+    assert (out.served_recorded, out.served_total) == (True, 1)
 
-    # An empty list is probed too.
+    # An empty list is summed too, and reads no receipt.
     ch = _ch([]).install(monkeypatch)
     out = _run()
-    assert (out.items, out.entries, out.served_recorded) == ([], [], False)
+    assert (out.items, out.entries, out.served_recorded, out.served_total) == ([], [], False, 0)
     assert [k.total for k in out.kinds] == [0] * len(KINDS)
-    assert len(ch.statements(PROBE)) == 1
+    assert len(ch.statements(SERVED_SUM)) == 1 and ch.statements(RUNS) == []
+    assert (out.runs_evidence, out.graded_covers) == ("recorded", GRADED_COVERS)
+    assert (out.fallback_steward, out.fallback_problem) == ("", "")
 
 
 def test_the_window_is_bound_as_a_utc_day_and_the_usage_read_names_the_listed_ids(
@@ -1783,26 +1835,33 @@ def test_the_window_is_bound_as_a_utc_day_and_the_usage_read_names_the_listed_id
     out = _run(window_days=7)
     # day > since: the seven days that end today.
     assert ch.statements(RANKING)[0].params["since"] == date(2026, 3, 3)
-    assert ch.statements(PROBE)[0].params["since"] == date(2026, 3, 3)
+    assert ch.statements(SERVED_SUM)[0].params["since"] == date(2026, 3, 3)
+    # The receipts cover the same days: from the first second of the day after `since`.
+    assert ch.statements(RUNS)[0].params["since"] == datetime(2026, 3, 4)
     assert ch.statements(USAGE)[0].params["ids"] == [_id(1), _id(2)]
     assert [(i.used_count, i.harm_count) for i in out.items] == [(4, 1), (0, 0)]
     assert out.window_days == 7
 
 
-@pytest.mark.parametrize("failing", [RANKING, USAGE, PROBE])
+@pytest.mark.parametrize("failing", [RANKING, USAGE, SERVED_SUM])
 def test_a_failed_statement_fails_the_call(
     monkeypatch: pytest.MonkeyPatch, failing: str, disputed: _DisputeRead
 ) -> None:
+    """Fails when a failed ranking, usage or served sum is answered: a served sum that
+    failed would read as no read recorded."""
+
     def boom(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         raise RuntimeError(f"statement failed: {failing}")
 
     ch = RecordingCH()
-    for needle, rows in ((RANKING, [_row("conflict", 1)]), (USAGE, []), (PROBE, [])):
+    routes = ((RANKING, [_row("conflict", 1)]), (USAGE, []), (SERVED_SUM, [{"served": 0}]))
+    for needle, rows in routes:
         ch.on(needle, boom if needle == failing else rows)
     ch.install(monkeypatch)
     with pytest.raises(RuntimeError, match="statement failed"):
         _run()
-    # The call failed before any lister read.
+    # The call failed before the run read and before any lister read.
+    assert ch.statements(RUNS) == []
     assert disputed.sequential == []
 
 
@@ -1834,7 +1893,8 @@ def test_a_row_the_authority_no_longer_serves_is_dropped_and_stays_in_total(
     monkeypatch.setattr(lifecycle.pg, "enabled", lambda: True)
     monkeypatch.setattr(lifecycle.pg_memory, "heads_by_keys", heads)
     monkeypatch.setattr(pg_validation, "admit", admit)
-    ch = RecordingCH().on(RANKING, ranking).on(USAGE, []).on(PROBE, []).install(monkeypatch)
+    ch = RecordingCH().on(RANKING, ranking).on(USAGE, []).on(SERVED_SUM, [{"served": 0}])
+    ch.on(RUNS, []).install(monkeypatch)
     out = _run(limit=2)
     # The head check reads the rows the limit kept, after the statement.
     assert order == ["ranked lim=2", "heads 3"]
@@ -1865,11 +1925,12 @@ def test_every_statement_runs_inside_the_published_barrier(
 
     monkeypatch.setattr(pg_validation, "admit", admit)
     ch = RecordingCH()
-    ch.on(RANKING, read([_row("conflict", 1)])).on(USAGE, read([])).on(PROBE, read([]))
+    ch.on(RANKING, read([_row("conflict", 1)])).on(USAGE, read([]))
+    ch.on(SERVED_SUM, read([{"served": 0}])).on(RUNS, read([]))
     ch.install(monkeypatch)
     _run()
     assert admitted == [("o", ["n"])]
-    assert inside == [True, True, True]
+    assert inside == [True, True, True, True]
     assert pg_validation._published.get() is False
 
 
@@ -1973,3 +2034,412 @@ def test_the_call_is_read_only_and_listed_on_no_default_roster() -> None:
     # A token narrowed below the namespace is refused: the served counts have no user
     # or session to narrow by.
     assert not honours_read_scope("namespace.worklist")
+
+
+RUN_FIELDS = ("runs", "runs_examined", "runs_readable", "grades", "runs_sampled")
+NO_GRADE = {"pass": 0, "fail": 0, "ungraded": 0}
+
+
+def _run_row(
+    key: str, runs: int, examined: int, readable: int, passed: int, failed: int
+) -> dict[str, Any]:
+    """One row of the run read, as ClickHouse answers it."""
+    return {
+        "memory_key": key,
+        "runs": runs,
+        "runs_examined": examined,
+        "runs_readable": readable,
+        "passed": passed,
+        "failed": failed,
+    }
+
+
+def _run_fields(item: WorklistItem) -> tuple[Any, ...]:
+    return tuple(getattr(item, name) for name in RUN_FIELDS)
+
+
+def _stewards(row: Any) -> tuple[str | None, str | None, str | None]:
+    return row.steward, row.responsible, row.steward_problem
+
+
+def test_run_numbers_are_null_when_receipts_are_not_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails on a zero, a `false`, or a receipt statement sent with the switch off."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    runs = [_run_row("k1", 3, 3, 3, 1, 1)]
+    ch = _ch([_row("conflict", 1, served=2)], runs=runs).install(monkeypatch)
+    out = _run()
+    assert out.runs_evidence == "not_recorded"
+    assert _run_fields(out.items[0]) == (None, None, None, None, None)
+    assert ch.statements(RUNS) == []
+    # The served numbers come from the served rows, which the switch does not stop.
+    assert (out.items[0].served_count, out.served_total) == (2, 2)
+    # A call that lists no item answers from the switch too.
+    _ch([]).install(monkeypatch)
+    assert _run().runs_evidence == "not_recorded"
+
+
+def test_run_numbers_are_null_and_the_call_answers_when_the_receipt_read_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    under_stewardship: list[StewardshipItem],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when the call fails, `runs_evidence` is not `unavailable`, or any other
+    field is missing."""
+    # An admin lists every kind of the table.
+    _as(monkeypatch, "admin")
+
+    def boom(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise RuntimeError("the receipts are away: detail-of-the-failure")
+
+    under_stewardship.append(_steward_item("k1", "overdue", agent="bot"))
+    usage = [{"mid": _id(1), "used": 4, "harm": 1}]
+    ranked = [_row("conflict", 1, served=2, total=3)]
+    _ch(ranked, usage=usage, served=9, runs=boom).install(monkeypatch)
+    with caplog.at_level(logging.WARNING), degradations.scoped():
+        out = _run()
+        noted = degradations.current()
+    assert out.runs_evidence == "unavailable"
+    item = out.items[0]
+    assert _run_fields(item) == (None, None, None, None, None)
+    assert (item.served_count, item.served_agents, item.last_served_at) == (2, 1, AT)
+    assert (item.used_count, item.harm_count) == (4, 1)
+    assert _stewards(item) == ("ana@example.com", "ana@example.com", "")
+    assert (out.served_total, out.served_recorded, out.graded_covers) == (9, True, GRADED_COVERS)
+    assert [k.kind for k in out.kinds] == [k.kind for k in KINDS]
+    assert ([e.kind for e in out.entries], out.not_listed) == (["review"], [])
+    assert noted == ["namespace.worklist: runs_unavailable"]
+    # The log names the error's class and nothing of its text.
+    said = [r.getMessage() for r in caplog.records if "run evidence" in r.getMessage()]
+    assert said == ["worklist run evidence could not be read: RuntimeError"]
+
+
+def test_a_read_outside_any_run_is_not_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the statement lacks the no-run parameter, the session form or the
+    `SERVED` fragment, or writes any of them as a literal."""
+    ch = _ch([_row("conflict", 1)]).install(monkeypatch)
+    _run()
+    sent = ch.statements(RUNS)[0]
+    sql = " ".join(sent.sql.split())
+    assert "run_id != {no_run:String}" in sql
+    assert "NOT match(run_id, {session_form:String})" in sql
+    assert receipt_reads.SERVED in sql
+    assert (sent.params["no_run"], sent.params["session_form"]) == (SENTINEL, SESSION_RUN_ID_SQL)
+    assert sent.params["inspectors"] == list(INSPECTOR_CONSUMERS)
+    for literal in (f"'{SENTINEL}'", "mcp-", *INSPECTOR_CONSUMERS):
+        assert literal not in sent.sql, literal
+    # Both tables are read in the request's namespace alone.
+    assert sql.count("org = {org:String} AND namespace = {ns:String}") == 2
+    assert (sent.params["org"], sent.params["ns"], sent.params["kind"]) == ("o", "n", "memory")
+
+
+def test_grades_sum_to_the_readable_runs_and_never_move_used_or_harm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the three grades do not sum to `runs_readable`, when the map holds
+    another key, or when a grade changes a served, used or harm number."""
+    usage = [{"mid": _id(1), "used": 4, "harm": 1}]
+    ranked = [_row("conflict", 1, served=6)]
+    _ch(ranked, usage=usage).install(monkeypatch)
+    before = _run().items[0]
+    _ch(ranked, usage=usage, runs=[_run_row("k1", 7, 7, 6, 2, 3)]).install(monkeypatch)
+    item = _run().items[0]
+    assert item.grades == {"pass": 2, "fail": 3, "ungraded": 1}
+    assert sum(item.grades.values()) == item.runs_readable == 6
+    assert (item.runs, item.runs_examined, item.runs_sampled) == (7, 7, False)
+    for name in ("served_count", "served_agents", "last_served_at", "used_count", "harm_count"):
+        assert getattr(item, name) == getattr(before, name), name
+    for readable, passed, failed in [(0, 0, 0), (5, 5, 0), (5, 0, 5), (9, 4, 2)]:
+        grades = run_numbers(_run_row("k", readable, readable, readable, passed, failed))["grades"]
+        assert list(grades) == ["pass", "fail", "ungraded"]
+        assert sum(grades.values()) == readable
+
+
+def test_a_run_stored_in_another_namespace_is_examined_and_not_readable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run with no run row in the namespace is readable or takes a grade,
+    `ungraded` included."""
+    _ch([_row("conflict", 1)], runs=[_run_row("k1", 3, 3, 2, 1, 1)]).install(monkeypatch)
+    item = _run().items[0]
+    assert (item.runs, item.runs_examined, item.runs_readable) == (3, 3, 2)
+    assert item.grades == {"pass": 1, "fail": 1, "ungraded": 0}
+    # Neither readable run graded: the third run is not a third ungraded one.
+    assert run_numbers(_run_row("k", 3, 3, 2, 0, 0))["grades"] == NO_GRADE | {"ungraded": 2}
+
+
+def test_runs_is_exact_and_runs_sampled_is_set_past_fifty_runs_of_a_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `runs` is cut to the examined runs, when `runs_sampled` is set at the
+    bound, or when the statement counts a key's runs after the cut."""
+    rows = [_run_row("k1", 51, 50, 50, 20, 10), _run_row("k2", 50, 50, 50, 50, 0)]
+    ch = _ch([_row("conflict", 1), _row("conflict", 2)], runs=rows).install(monkeypatch)
+    first, second = _run().items
+    assert (first.runs, first.runs_examined, first.runs_sampled) == (51, 50, True)
+    assert (second.runs, second.runs_examined, second.runs_sampled) == (50, 50, False)
+    sent = ch.statements(RUNS)[0]
+    assert sent.params["examined"] == RUNS_EXAMINED == 50
+    sql = " ".join(sent.sql.split())
+    counted = sql.index("count() OVER (PARTITION BY item_key) AS runs")
+    assert counted < sql.index("LIMIT {examined:UInt32} BY item_key")
+
+
+def test_a_key_with_no_run_answers_zeros_when_receipts_are_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a key the read answered no row for keeps null run numbers."""
+    ranked = [_row("conflict", 1, served=4), _row("conflict", 2)]
+    _ch(ranked, runs=[_run_row("k2", 1, 1, 1, 1, 0)]).install(monkeypatch)
+    out = _run()
+    assert out.runs_evidence == "recorded"
+    assert _run_fields(out.items[0]) == (0, 0, 0, NO_GRADE, False)
+    assert _run_fields(out.items[1]) == (1, 1, 1, NO_GRADE | {"pass": 1}, False)
+
+
+def test_the_run_read_names_only_the_listed_keys_and_is_skipped_with_no_item(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read names a key of a kind that was not listed, names a key twice,
+    runs twice, or runs for a call that lists no memory row."""
+    ranked = [
+        _row("conflict", 1, total=2),
+        # A user's copy of the same key.
+        _row("conflict", 2, memory_key="k1", user_id="u1"),
+        _row("proposal", 3),
+    ]
+    ch = _ch(ranked, runs=[_run_row("k1", 2, 2, 2, 1, 1)]).install(monkeypatch)
+    out = _run(kinds=["conflict"])
+    assert [s.params["keys"] for s in ch.statements(RUNS)] == [["k1"]]
+    # The copies of a key share its numbers.
+    assert [_run_fields(i) for i in out.items] == [
+        (2, 2, 2, {"pass": 1, "fail": 1, "ungraded": 0}, False)
+    ] * 2
+    ch = _ch(ranked).install(monkeypatch)
+    out = _run(kinds=[])
+    assert (ch.statements(RUNS), out.items, out.runs_evidence) == ([], [], "recorded")
+
+
+def test_the_run_read_runs_under_its_own_time_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the run read is left to the read deadline, which is longer than the
+    call's budget, or when its bound stays on the statements after it."""
+    seen: list[float] = []
+
+    def runs(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        seen.append(statement_timeout_var.get())
+        return [_run_row("k1", 1, 1, 1, 1, 0)]
+
+    _ch([_row("conflict", 1)], runs=runs).install(monkeypatch)
+
+    async def call() -> tuple[NamespaceWorklistOutput, float]:
+        out = await namespace_worklist.handle_namespace_worklist(
+            NamespaceWorklistInput(org="o", namespace="n")
+        )
+        return out, statement_timeout_var.get()
+
+    out, after = asyncio.run(call())
+    assert seen == [receipt_reads.RUNS_MAX_SECONDS]
+    # Inside the call's budget, so a slow read is `unavailable` before the call is late.
+    assert 0 < receipt_reads.RUNS_MAX_SECONDS * 1000 < OP_BUDGETS_P99_MS["namespace.worklist"]
+    assert (out.runs_evidence, out.items[0].runs, after) == ("recorded", 1, 0.0)
+
+
+def test_stewards_are_null_when_the_stewardship_read_is_unavailable_and_empty_when_nobody_is_named(
+    monkeypatch: pytest.MonkeyPatch, disputed: _DisputeRead
+) -> None:
+    """Fails when an unread steward reads as nobody, when a target with no assignment
+    reads as unread, or when an entry stewardship does not address is null."""
+    # An admin lists every kind of the table.
+    _as(monkeypatch, "admin")
+    disputed.disputes = [_dispute("refund")]
+    # One open report on the document `doc/0`.
+    monkeypatch.setitem(worklist_app.LISTERS, "report", _Lister("report", total=1))
+    # A shared row, and a user's row.
+    _ch([_row("conflict", 1), _row("conflict", 2, user_id="u1")]).install(monkeypatch)
+    out = _run()
+    # The read answered and names nobody.
+    assert [_stewards(i) for i in out.items] == [("", "", ""), ("", "", "")]
+    assert {e.kind: _stewards(e) for e in out.entries} == {
+        "definition_dispute": ("", "", ""),
+        "report": ("", "", ""),
+    }
+    assert (out.fallback_steward, out.fallback_problem) == ("", "")
+
+    for failure in (OverloadedError("retry"), stewardship_app.Attention(too_large=True)):
+
+        async def attention(
+            org: str, namespace: str, now: datetime, failure: Any = failure
+        ) -> stewardship_app.Attention:
+            if isinstance(failure, Exception):
+                raise failure
+            return cast(stewardship_app.Attention, failure)
+
+        monkeypatch.setattr(stewardship_app, "attention", attention)
+        out = _run()
+        assert [(n.kind, n.cause) for n in out.not_listed] == [("review", "unavailable")]
+        # Stewardship never addresses a user's row: nothing about it was unread.
+        assert [_stewards(i) for i in out.items] == [(None, None, None), ("", "", "")]
+        assert {e.kind: _stewards(e) for e in out.entries} == {
+            # A definition is no target of stewardship: nothing about it was unread.
+            "definition_dispute": ("", "", ""),
+            "report": (None, None, None),
+        }
+        assert (out.fallback_steward, out.fallback_problem) == (None, None)
+
+
+def test_a_users_row_and_an_ended_stewardship_name_no_steward(
+    monkeypatch: pytest.MonkeyPatch, under_stewardship: list[StewardshipItem]
+) -> None:
+    """Fails when a steward is named for a user's or a session's row, for a target whose
+    stewardship was ended, for a row of another agent than the assignment's, or when a
+    named steward's problem and the account that acts are not the derived item's."""
+    under_stewardship.extend(
+        [
+            _steward_item(
+                "k1",
+                "current",
+                agent="bot",
+                steward="group:docs",
+                responsible="lead@example.com",
+                problem="group_inactive",
+            ),
+            # Ended: the assignment is stored, with no state.
+            _steward_item("k2", None, agent="bot", review_every_days=0),
+            _steward_item("k3", "overdue", agent="another"),
+            _steward_item("k4", "current", agent="bot"),
+            _steward_item("k5", "current", agent="bot"),
+            _steward_item("k6", "current", agent="bot", responsible="", problem="steward_revoked"),
+        ]
+    )
+    ranked = [
+        _row("conflict", 1),
+        _row("conflict", 2),
+        _row("conflict", 3),
+        _row("conflict", 4, user_id="u1"),
+        _row("conflict", 5, session_id="s1"),
+        _row("conflict", 6),
+        _row("conflict", 7),
+    ]
+    _ch(ranked).install(monkeypatch)
+    assert [_stewards(i) for i in _run().items] == [
+        ("group:docs", "lead@example.com", "group_inactive"),
+        ("", "", ""),
+        ("", "", ""),
+        ("", "", ""),
+        ("", "", ""),
+        ("ana@example.com", "", "steward_revoked"),
+        ("", "", ""),
+    ]
+
+
+def test_the_stewardship_derivation_is_read_once_a_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the steward fill makes a second read: the read that lists the reviews
+    names the steward of every item and entry and the fallback steward."""
+    # An admin lists every kind of the table.
+    _as(monkeypatch, "admin")
+    reads: list[str] = []
+    derived = stewardship_app.Attention(
+        items=(
+            _steward_item("k1", "overdue", agent="bot"),
+            _steward_item("doc/0", "current", target_kind="document", agent="-"),
+        ),
+        fallback="lead@example.com",
+        fallback_problem="steward_no_grant",
+    )
+
+    async def attention(org: str, namespace: str, now: datetime) -> stewardship_app.Attention:
+        reads.append(namespace)
+        return derived
+
+    monkeypatch.setattr(stewardship_app, "attention", attention)
+
+    class _AgentNamed(_Lister):
+        """A lister whose entries name an agent: a document is one target whatever
+        agent an entry carries."""
+
+        async def __call__(
+            self, org: str, namespace: str, limit: int, caller: Caller
+        ) -> tuple[int, bool, list[Entry]]:
+            total, capped, entries = await super().__call__(org, namespace, limit, caller)
+            return total, capped, [dataclasses.replace(e, agent="bot") for e in entries]
+
+    # One open report on the document `doc/0`.
+    monkeypatch.setitem(worklist_app.LISTERS, "report", _AgentNamed("report", total=1))
+    _ch([_row("conflict", 1)]).install(monkeypatch)
+    out = _run()
+    assert reads == ["n"]
+    named = ("ana@example.com", "ana@example.com", "")
+    assert [_stewards(i) for i in out.items] == [named]
+    assert {(e.kind, e.target_kind): _stewards(e) for e in out.entries} == {
+        ("report", "document"): named,
+        ("review", "memory"): named,
+    }
+    assert (out.fallback_steward, out.fallback_problem) == ("lead@example.com", "steward_no_grant")
+    # A call that counts the reviews without listing them reads once too.
+    reads.clear()
+    out = _run(kinds=["conflict"])
+    assert (reads, [_stewards(i) for i in out.items]) == (["n"], [named])
+
+
+def test_a_report_on_a_memory_names_the_steward_of_its_key_under_any_agent(
+    monkeypatch: pytest.MonkeyPatch, under_stewardship: list[StewardshipItem]
+) -> None:
+    """A report names a memory by its key alone. Fails when its entry names nobody for a
+    key whose row has a steward under an agent, names one steward where the key's rows
+    under two agents have different ones, or names anybody for a key nobody looks
+    after."""
+    _as(monkeypatch, "admin")
+    under_stewardship.extend(
+        [
+            _steward_item("billing/plan", "current", agent="bot"),
+            _steward_item("deploy/window", "current", agent="bot"),
+            _steward_item(
+                "deploy/window",
+                "current",
+                agent="docs",
+                steward="group:ops",
+                responsible="lead@example.com",
+            ),
+        ]
+    )
+
+    class _OnMemory(_Lister):
+        """A lister whose entries name memories by key, with no agent, as a report does."""
+
+        keys = ("billing/plan", "deploy/window", "unheld/key")
+
+        async def __call__(
+            self, org: str, namespace: str, limit: int, caller: Caller
+        ) -> tuple[int, bool, list[Entry]]:
+            total, capped, entries = await super().__call__(org, namespace, limit, caller)
+            return (
+                total,
+                capped,
+                [
+                    dataclasses.replace(e, target_kind="memory", target_key=key)
+                    for e, key in zip(entries, self.keys, strict=False)
+                ],
+            )
+
+    monkeypatch.setitem(worklist_app.LISTERS, "report", _OnMemory("report", total=3))
+    _ch([]).install(monkeypatch)
+    out = _run()
+    assert {e.target_key: _stewards(e) for e in out.entries if e.kind == "report"} == {
+        "billing/plan": ("ana@example.com", "ana@example.com", ""),
+        # Two rows of the key, two stewards: no one steward is the report's.
+        "deploy/window": (None, None, None),
+        "unheld/key": ("", "", ""),
+    }
+
+
+def test_the_graded_sentence_names_the_examined_bound() -> None:
+    """Fails when `GRADED_COVERS` and `RUNS_EXAMINED` disagree."""
+    assert re.findall(r"[0-9]+", GRADED_COVERS) == [str(RUNS_EXAMINED)]
+    assert GRADED_COVERS == (
+        "A grade is its run's: a failed run that was served this key does not show the key "
+        "caused the failure. Grades are read for the newest 50 runs of a key, and only for "
+        "runs stored in this namespace."
+    )

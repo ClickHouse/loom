@@ -14542,6 +14542,7 @@ class KnowledgeListInput(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    tags_none: NotRequired[list[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
@@ -14560,6 +14561,7 @@ class KnowledgeListBody(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    tags_none: NotRequired[list[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
@@ -16152,6 +16154,7 @@ class KnowledgeSourceWorkerTurn(TypedDict, total=False):
     full: Required[bool]
     checkpoint: NotRequired[str]
     remaining_documents: NotRequired[int]
+    excluded: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerItem(TypedDict, total=False):
@@ -23898,6 +23901,11 @@ class NamespaceWorklistOutput(TypedDict, total=False):
     unknown_kinds: NotRequired[list[str]]
     served_recorded: Required[bool]
     served_covers: Required[str]
+    served_total: NotRequired[Optional[int]]
+    runs_evidence: NotRequired[Optional[Literal["recorded", "not_recorded", "unavailable"]]]
+    graded_covers: NotRequired[str]
+    fallback_steward: NotRequired[Optional[str]]
+    fallback_problem: NotRequired[Optional[str]]
 
 
 class WorklistKind(TypedDict, total=False):
@@ -23931,6 +23939,14 @@ class WorklistItem(TypedDict, total=False):
     harm_count: Required[int]
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
+    steward: NotRequired[Optional[str]]
+    responsible: NotRequired[Optional[str]]
+    steward_problem: NotRequired[Optional[str]]
+    runs: NotRequired[Optional[int]]
+    runs_examined: NotRequired[Optional[int]]
+    runs_readable: NotRequired[Optional[int]]
+    grades: NotRequired[Optional[dict[str, int]]]
+    runs_sampled: NotRequired[Optional[bool]]
 
 
 class WorklistEntry(TypedDict, total=False):
@@ -23945,6 +23961,9 @@ class WorklistEntry(TypedDict, total=False):
     state: Required[str]
     label: Required[str]
     waiting_since: Required[str]  # date-time as ISO-8601 text
+    steward: NotRequired[Optional[str]]
+    responsible: NotRequired[Optional[str]]
+    steward_problem: NotRequired[Optional[str]]
 
 
 class WorklistNotListed(TypedDict, total=False):

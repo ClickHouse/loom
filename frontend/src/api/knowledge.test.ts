@@ -233,6 +233,17 @@ describe("listKnowledge", () => {
     expect(bodies[0].uri_prefix).toEqual(["docs/late.md"]);
     expect(bodies[1]).not.toHaveProperty("uri_prefix");
   });
+
+  it("sends the tags to leave out as tags_none, and no key when there are none", async () => {
+    const fetchMock = stubFetch(200, '{"rows":[],"next_cursor":null}', { "Content-Type": "application/json" });
+    await listKnowledge(id, { tagsNone: ["source-kind:repo_file"] });
+    await listKnowledge(id, { tagsNone: [] });
+    await listKnowledge(id);
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies[0].tags_none).toEqual(["source-kind:repo_file"]);
+    expect(bodies[1]).not.toHaveProperty("tags_none");
+    expect(bodies[2]).not.toHaveProperty("tags_none");
+  });
 });
 
 describe("uploading a file", () => {

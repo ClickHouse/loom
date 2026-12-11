@@ -363,8 +363,10 @@ record.
 
 **What a turn carries.** The claim answers the source's reader, connection id,
 generation, profile digest, selection, items, whether to list everything (`full`), the
-`checkpoint` the last turn on this row version left, and `remaining_documents`: the
-source's `max_documents` less its live copies. Each
+`checkpoint` the last turn on this row version left, `remaining_documents` (the
+source's `max_documents` less its live copies) and `excluded`: the upstream ids of the
+documents on the source's [exclusion list](#a-sources-exclusion-list), at most 1,000,
+which the turn skips. Each
 commit carries a `seq` that rises by one, an opaque `checkpoint` of at most 4,096 bytes
 and the turn's counts so far. A commit whose `seq` the state already holds answers
 `ok` and writes nothing, so a retried commit is safe, the last one included. The last
@@ -664,6 +666,19 @@ lease, so an upload that passed its check before the document was listed can sti
 write its copy; the claim of the next turn retires it. The same claim retires a copy
 written through a replica that does not read the list.
 
+**What the worker skips.** A claimed turn's `excluded` holds the `document_id` of each
+entry whose address is the one the source stores that id at, from the read of the list
+that retired the copies: an entry at any other address is left out, so the worker skips
+only a document whose upload would store nothing. The worker's engine drops those ids
+from every page of the listing before anything else. A dropped document is not asked
+for among the source's copies, not fetched, not uploaded and in none of the turn's
+counts, so it takes none of the turn's `documents_per_turn`; it is never reported
+`gone`, and a full listing is no evidence that it is `absent`. The engine keeps no list:
+each turn reads the one its claim answered, so a change to the list holds from the
+source's next claim. A worker that does not read `excluded` uploads the document and is
+answered `unchanged`; a claim answered without the field skips nothing, and the upload's
+answer decides.
+
 **A list that does not decode.** A row whose `detail` is not the list the encoder
 writes (not JSON, not a list, an entry without exactly the three text fields, a
 repeated or empty address, more than the bounds, or a list with no source id) is never
@@ -674,8 +689,19 @@ same status and reason. A call of `knowledge.source.exclude` writes the row agai
 the documents it names, which ends the state.
 
 **What the sync worker's own sources get.** For a source shown to every reader of its
-namespace the op keeps the list and retires the copy. The sync worker's pass does not
-read the list, so a pass that reads the document stores it again.
+namespace the op keeps the list and retires the copy, and the sync worker's turn stores
+no document at a listed address. The turn asks one predicate before it fetches a
+document and again before it writes one (`_may_write`): the address holds no document
+of another writer and is not on the source's list, which is read fresh each time by one
+statement on the table's sort key. A listed document is counted among the turn's
+skipped documents and costs no fetch. A list that does not decode fails the turn at
+the first document it would fetch, with the error `exclusions_unreadable`: nothing is
+stored and the turn's stamp stays, so the turn after the list is written again lists
+the same documents. The list does not decide a retirement: a live copy at a listed
+address is still the source's to retire when the upstream stops serving the document.
+A copy that is live at a listed address (written through a replica that does not read
+the list, or by a write that passed its check before the document was listed) stays
+until `knowledge.source.exclude` names its address in `add` again, which retires it.
 
 ### Copies of a connection nobody verified
 
@@ -2710,7 +2736,12 @@ statements and census keys against these, and its tests pin each one:
   migration. A build that does not read the row stores an excluded document a worker
   uploads through it; the next `knowledge.source.worker.claim` a build that reads the
   row answers retires that copy before the turn starts
-  ([a source's exclusion list](#a-sources-exclusion-list)).
+  ([a source's exclusion list](#a-sources-exclusion-list)). A claim answered by a build
+  without `excluded` names no id: the worker skips nothing in that turn and its uploads
+  are answered by whichever build they reach. A worker without the field ignores it and
+  uploads. A sync worker of a build that does not read the list stores a listed
+  document of a source it reads itself; `knowledge.source.exclude` with that address in
+  `add` retires the copy.
 
 Each implementing pull request adds its rule to [rolling upgrades](rolling-upgrades.md),
 and pins this section's N-1 behaviour with a test that runs today's `check`, `rotate`,
@@ -3109,7 +3140,17 @@ Each implementing pull request lists its own; these pin the model:
   blocks the source and never reads as empty; removing the source, or retiring it with
   its namespace, removes its list; a `remove` made while a turn that a request started
   runs leaves that turn full and starts a full turn of its own; a caller without the
-  writer role is refused by the namespace gate whether or not the source exists.
+  writer role is refused by the namespace gate whether or not the source exists; a
+  claimed turn names the upstream ids of the list as it is at that claim; a turn of a
+  source the sync worker reads itself writes no document at a listed address and still
+  retires a copy there.
+- Unit: `tests/unit/test_knowledge_source_sync.py`: a sync worker's turn under a list
+  that does not decode stores nothing, fetches nothing and keeps its stamp, and the turn
+  after the list is written again stores the document.
+- Worker: `source_worker/tests/test_sync_exclusions.py`: an excluded id is not fetched,
+  uploaded or counted and takes none of the turn's uploads; it is never reported `gone`
+  or `absent`; a claim answered without the field skips nothing; a second turn reads
+  its own claim's list.
 
 ## Related
 

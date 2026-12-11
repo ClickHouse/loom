@@ -240,6 +240,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `knowledge.source.worker.put`'s `tags` are not stored by an N-1 replica: a copy a
     turn uploads through it carries its source's three tags alone until the document's
     next revision is uploaded, so the server is upgraded before the worker.
+    `knowledge.list`'s `tags_none` does not hold on an N-1 replica, which lists the
+    documents carrying those tags too and names the field in `ignored_args`: a
+    repository's list of attached documents answered there also shows the documents
+    made from the repository's Markdown files. Nothing is stored, so a rollback leaves
+    nothing behind.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do
@@ -2803,11 +2808,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      raised. A mark kept too long reads stale; one ended on a partial apply would hide the
      failure the mark exists for. A marked file that N-1 deletes is never applied by N
      again, so N's next apply of the tier empties its mark when the entry's mirror holds the
-     delta's commit and the commit holds no file at that path, its names read as the keys
-     the store writes them by — so a name that is not UTF-8 matches its `replace` spelling
-     and an existing file is never read as gone; a mirror that cannot be read, or lacks the
-     commit, keeps the mark. `tests/integration/test_code_scip_stale_mark.py` applies these
-     orders.
+     delta's commit and the commit holds no file at that path. A path holding a line break,
+     which `cat-file` cannot take, is read from the tree, whose names decode with `replace`,
+     so a name there that is not UTF-8 and decodes to that path keeps its mark. A mirror
+     that cannot be read, or lacks the commit, keeps the mark.
+     `tests/integration/test_code_scip_stale_mark.py` applies these orders.
 
      A kept delta file (`scip-full --apply-delta`) is read by the CLI that applies it: N-1's
      CLI applies a retained version-2 file as version 1, so a skipped file's partial entry
@@ -3426,10 +3431,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      that transition reopens through its own matching-commit check at its next refresh,
      with no restart, and its coordinator never runs a failed row. The route
      (`POST /v1/admin/models/discard`) is not found on an N-1 replica: discard from an N
-     replica. A failed transition still holds N's boot fence. One that failed before
-     publication is passed by applying N's migrations with `loom migrate` and then
-     discarding it, never retrying it, since its frozen view recipe predates them; one
-     that failed at publication or later is retried to the end on N-1 before the upgrade.
+     replica. A failed transition still holds N's boot fence and `loom migrate`: discard
+     it on a build that has Discard, or retry it to the end on N-1, before the upgrade.
+     One that failed before publication may instead be passed by N's
+     `loom migrate --discard-failed-model-change`, which applies N's files and then
+     discards it under one provider configuration lock, so N's code writes the row on
+     N's schema and no retry runs between the two.
      `tests/unit/test_provider_runtime.py` and `tests/unit/test_provider_discard.py`
      check N's side, and the mixed-version gate does not check this rule.
 
@@ -3549,7 +3556,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `loom.code_index_state` keyed `knowledge_source_exclusions:<source name>`): N-1
      does not read the row. An excluded document a worker uploads through an N-1
      replica is stored, and the next `knowledge.source.worker.claim` an N replica
-     answers retires that copy before the turn starts. An N-1 replica that removes a
+     answers retires that copy before the turn starts. A claim an N-1 replica answers
+     carries no `excluded`, so the worker skips nothing in that turn and each upload is
+     answered by the replica it reaches; a worker one release behind ignores the field
+     and uploads. An N-1 sync worker stores a listed document of a source it reads
+     itself, and N's turns leave that copy: `knowledge.source.exclude` with the address
+     in `add` retires it. An N-1 replica that removes a
      source leaves its row, which names the removed source's id and is read by no later
      source of the name. `knowledge.source.exclude` is not found on an N-1 replica: call
      it on an N replica. A `remove` made while a turn that a request started runs is

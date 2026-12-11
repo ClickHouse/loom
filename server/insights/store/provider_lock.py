@@ -1,6 +1,6 @@
 """Cross-process serialization of short operator-configuration writes."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import uuid4
@@ -60,9 +60,11 @@ class ConfigurationLockUnavailable(RuntimeError):
 
 
 @asynccontextmanager
-async def configuration_lock(*, wait_s: float = 5) -> AsyncIterator[leases.Lease]:
+async def configuration_lock(
+    *, wait_s: float = 5, on_wait: Callable[[str], None] | None = None
+) -> AsyncIterator[leases.Lease]:
     """Hold the provider configuration's lease for the block; once it is lost the
-    block is cancelled (`leases.LeaseLost`).
+    block is cancelled (`leases.LeaseLost`). `on_wait` hears each holder it waits on.
 
     Never a process-local lock: two containers could then overwrite one another's
     keys after both passed an expected-version check. An expired key is taken only
@@ -78,6 +80,7 @@ async def configuration_lock(*, wait_s: float = 5) -> AsyncIterator[leases.Lease
             poll_max_s=5.0,
             holder=f"{process_identity()}/{uuid4()}",
             may_take_over=holder_stopped,
+            on_wait=on_wait,
         )
     except Exception as e:
         raise ConfigurationLockUnavailable("provider_configuration_lock_unavailable") from e
