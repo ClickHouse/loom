@@ -81,7 +81,7 @@ class _Store:
         memory = {k[0] for k in self.keys.get(org, {})}
         found = 0
         for ns in self.edges.get(org, ()):
-            gap = "OR 0)" not in sql
+            gap = "(0 AND" not in sql
             gap = gap and ("ns_lo" not in p or ns > p["ns_lo"])
             gap = gap and ("ns_hi" not in p or ns < p["ns_hi"])
             if ns in p["emptied"] or (gap and ns not in memory):
@@ -344,16 +344,17 @@ def test_every_statement_fixes_the_org() -> None:
     params: dict[str, Any] = {}
     where = state_inputs().memory_key_slices.slice_bounds_where("o", None, None, params)
     for sql in (
-        integrity_census.slice_sql(where, after=True, upto=True),
+        integrity_census.slice_sql(where, bounded_below=True, bounded_above=True),
         integrity_census.graph_sql("namespace > {ns_lo:String}"),
     ):
-        for table in ("memory", "memory_embeddings", "entity_edges", "namespaces", "chunks"):
+        tables = ("memory", "memory_embeddings", "entity_edges", "namespaces", "chunks")
+        for table in (*tables, "chunk_supersessions"):
             for read in sql.split(f"FROM loom.{table}")[1:]:
                 head = read.split("\n", 2)[:2]
                 assert re.search(r"org = \{(slice_)?org:String\}", "".join(head)), (table, read)
     assert "org > {after:String}" in integrity_census.NEXT_ORG_SQL
     # One FINAL read of each of the two tables a slice joins, each read once.
-    slice_sql = integrity_census.slice_sql(where)
+    slice_sql = integrity_census.slice_sql(where, bounded_below=False, bounded_above=False)
     assert slice_sql.count("FROM loom.memory FINAL") == 1
     assert slice_sql.count("FROM loom.memory_embeddings FINAL") == 1
     assert "entity_vectors" not in slice_sql

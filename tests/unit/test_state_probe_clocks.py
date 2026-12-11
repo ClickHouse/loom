@@ -115,7 +115,7 @@ def test_census_clocks_default_to_an_hour() -> None:
     assert fields["otel_invariants_step_s"].default == 30
     # Under FINAL the length() -> size-subcolumn rewrite does not happen: the
     # census names the subcolumn, or it reads every vector and every value.
-    sql = integrity_census.slice_sql("")
+    sql = integrity_census.slice_sql("", bounded_below=False, bounded_above=False)
     assert "embedding.size0" in sql and "length(embedding) >" not in sql
     assert "split_intersecting_parts_ranges_into_layers_final = 0" in sql
     assert fields["otel_census_scope"].default == "leader"

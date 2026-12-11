@@ -568,12 +568,12 @@ holding the workers lease reads them in a walk over every org, one step every
 `LOOM_OTEL_INVARIANTS_STEP_S` (30 s): a step reads one slice of `LOOM_REPAIR_SLICE_ROWS`
 memory keys (50,000) of one org, and the namespace counts of the namespaces whose last key
 the slice holds. Every memory statement fixes the org and bounds its key range, so a step
-reads the same memory rows in a deployment of any size, and a walk takes one step per
-slice: some 40 hours for 250 million memory rows. A step reads entity edges only in the
-namespaces between its slice's first and last namespace and in those the slice ends with no
-live memory, and chunks only in those of them with edges and no live memory; a step inside
-one large namespace reads neither. A new walk starts once `LOOM_OTEL_INVARIANTS_PROBE_S`
-(3600 s) has passed since the last one started, so a small deployment walks once an hour.
+reads the same memory rows in a deployment of any size, and a walk takes one step per slice:
+some 40 hours for 250 million memory rows. A step reads entity edges, chunks and retired
+ingestions only in the namespaces between its slice's first and last namespace that hold no
+memory row, and in those the slice ends with no live memory; a step inside one large
+namespace reads none of them. A new walk starts once `LOOM_OTEL_INVARIANTS_PROBE_S` (3600 s)
+has passed since the last one started, so a small deployment walks once an hour.
 
 Each gauge reads the greater of the last finished walk's count and the count of the walk in
 progress, so a breach shows on the step that finds it, and a repaired one leaves the gauge

@@ -400,15 +400,17 @@ sort key. Every reader of `loom.chunks` takes the test from
   chunks of named namespaces uses this form: the search legs, `knowledge.list`,
   `knowledge.get`, `knowledge.inspect`, `knowledge.restore`, the lexical statistics, the
   source reads and the writes that retire an ingestion. The parameters are the ones the
-  statement already binds for its own `org`, namespace and model terms.
+  statement already binds for its own `org`, namespace and model terms. A statement that
+  computes its namespaces names that set instead (`namespace_set`, a `WITH` name): the
+  integrity census (`server/observability/integrity_census.py`, handed the builder by
+  `server/wiring.py`) reads the chunks of the candidate namespaces of one slice of an
+  org's memory keys a step.
 
-- **Unscoped**, `LIVE_CHUNK_SQL_ALL`: the subquery reads every retired ingestion. Three
+- **Unscoped**, `LIVE_CHUNK_SQL_ALL`: the subquery reads every retired ingestion. Two
   statements use it, each of which reads many namespaces at once: the erasure census
-  (`server/erasure/store/census.py`), the orphan-graph statement of the erasure health check
-  (`server/erasure/store/health.py`) and the integrity census
-  (`server/observability/integrity_census.py`, handed the text by `server/wiring.py`), which
-  reads the chunks of the namespaces of one slice of an org's memory keys a step.
-  `tests/unit/test_live_chunk_scope.py` fails when another module of the server uses it.
+  (`server/erasure/store/census.py`) and the orphan-graph statement of the erasure health
+  check (`server/erasure/store/health.py`). `tests/unit/test_live_chunk_scope.py` fails
+  when another module of the server uses it.
 
 ## Partitioning and TTL
 

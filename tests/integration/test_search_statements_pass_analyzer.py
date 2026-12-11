@@ -533,7 +533,7 @@ def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeyp
     shapes = {sql for sql, _ in captured}
     assert state_inputs().memory_key_slices.AGENT_KEY_AT_SQL in shapes
     assert any("{open_live:UInt64}" in sql for sql in shapes)
-    assert any("FROM loom.entity_edges" in sql and "OR 0)" in sql for sql in shapes)
+    assert any("FROM loom.entity_edges" in sql and "(0 AND" in sql for sql in shapes)
     for sql, params in captured:
         try:
             ch_client.query(

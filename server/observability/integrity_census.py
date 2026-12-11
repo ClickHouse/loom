@@ -7,9 +7,9 @@ The census walks every org on the process that holds the census lease, one bound
 org (the repair walks' slice bound): the memory and vector counts of the keys it holds, and
 the namespace counts of the namespaces whose last key it holds. Every statement fixes the
 org and bounds its key or namespace range, so a step reads the memory rows its slice holds,
-not what the deployment holds, and entity edges and chunks only in the namespaces its slice
-spans whole or ends with no live memory. A new walk starts once `otel_invariants_probe_s`
-has passed since the last one started.
+not what the deployment holds, and entity edges, chunks and retired ingestions only in the
+namespaces its slice spans whole with no memory row or ends with no live memory. A new walk
+starts once `otel_invariants_probe_s` has passed since the last one started.
 
 The walk is kept in `loom.worker_status` under WORKER, one row a step: where it stands, the
 running totals of the walk in progress and the totals and duration of the last finished
@@ -70,10 +70,11 @@ ORDER BY org LIMIT 1
 """
 
 
-def slice_sql(where: str, *, after: bool = False, upto: bool = False) -> str:
+def slice_sql(where: str, *, bounded_below: bool, bounded_above: bool) -> str:
     """The counts of one slice of an org's memory keys, `where` its key range on both
-    tables (` AND org = ... AND ...`). `after` and `upto` say whether the range is bounded
-    below and above, by keys in the namespaces bound as `{ns_lo}` and `{ns_hi}`.
+    tables (` AND org = ... AND ...`). `bounded_below` and `bounded_above` say whether the
+    range starts after a key and ends at one, in the namespaces bound as `{ns_lo}` and
+    `{ns_hi}`.
 
     The rows are grouped by the full tenancy identity (org, namespace, agent, user_id,
     session_id, memory_key): the same memory_key under two agents, users or sessions is
@@ -83,19 +84,19 @@ def slice_sql(where: str, *, after: bool = False, upto: bool = False) -> str:
     `erasure-re-verify`, the namespace census) are their own, and an integration test
     holds a finished walk's totals equal to them.
 
-    A namespace is counted in the slice that holds its last key. The namespace of `upto`
-    may go on into the next slice: its live rows so far come back as `open_live`, and the
-    next slice adds them back as `{open_live}` for `{ns_lo}`. `emptied` lists the closed
-    namespaces with memory rows and none live, for `graph_sql`.
+    A namespace is counted in the slice that holds its last key. The namespace of the
+    upper key may go on into the next slice: its live rows so far come back as
+    `open_live`, and the next slice adds them back as `{open_live}` for `{ns_lo}`.
+    `emptied` lists the closed namespaces with memory rows and none live, for `graph_sql`.
     """
     carry = ""
-    if after:
+    if bounded_below:
         carry = """
             UNION ALL
             SELECT {ns_lo:String}, 0, 0, 0, 0, 0, 0, 0, {open_live:UInt64}, 1"""
-    closes = "namespace != {ns_hi:String}" if upto else "1"
-    registry = " AND namespace >= {ns_lo:String}" if after else ""
-    if upto:
+    closes = "namespace != {ns_hi:String}" if bounded_above else "1"
+    registry = " AND namespace >= {ns_lo:String}" if bounded_below else ""
+    if bounded_above:
         registry += " AND namespace <= {ns_hi:String}"
     return f"""
         SELECT
@@ -179,34 +180,34 @@ def slice_sql(where: str, *, after: bool = False, upto: bool = False) -> str:
 
 def graph_sql(gap: str) -> str:
     """How many namespaces of one slice hold entity edges and neither live memory nor live
-    chunks: those the slice closed with memory rows and none live (`{emptied}`), and those
-    in its gap with no memory row at all. The gap (`gap`, a condition on `namespace`) is
-    the namespaces strictly between the namespaces of the slice's bounding keys, so the
-    gaps of an org's slices hold each namespace without memory once. Its memory rows are
-    the slice's own, and edges and chunks are read only for the namespaces it names."""
-    live_chunk_sql = state_inputs().live_chunk_sql
-    edges = f"org = {{org:String}} AND (namespace IN {{emptied:Array(String)}} OR {gap})"
+    chunks. The candidates are the namespaces with edges that the slice closed with memory
+    rows and none live (`{emptied}`), and those in its gap with no memory row at all. The
+    gap (`gap`, a condition on `namespace`, "0" for none) is the namespaces strictly
+    between the namespaces of the slice's bounding keys, so the gaps of an org's slices
+    hold each namespace without memory once. Its memory rows are the slice's own; the
+    memory filter prunes the edge read, so edges, chunks and retired ingestions are read
+    only in the candidates."""
+    live = state_inputs().live_chunk_sql("candidates")
     return f"""
-        SELECT count() FROM (
-            SELECT namespace FROM loom.entity_edges
-            WHERE {edges}
-            GROUP BY namespace
+        WITH candidates AS (
+            SELECT DISTINCT namespace FROM loom.entity_edges
+            WHERE org = {{org:String}}
+              AND (namespace IN {{emptied:Array(String)}}
+                   OR ({gap} AND namespace NOT IN (
+                       SELECT namespace FROM loom.memory WHERE org = {{org:String}} AND {gap})))
         )
-        WHERE (namespace IN {{emptied:Array(String)}} OR namespace NOT IN (
-                  SELECT namespace FROM loom.memory
-                  WHERE org = {{org:String}} AND {gap}))
-          AND namespace NOT IN (
-                  SELECT namespace FROM loom.chunks
-                  WHERE org = {{org:String}} AND {live_chunk_sql}
-                    AND namespace IN (SELECT namespace FROM loom.entity_edges WHERE {edges}))
+        SELECT count() FROM candidates
+        WHERE namespace NOT IN (
+            SELECT namespace FROM loom.chunks
+            WHERE org = {{org:String}} AND namespace IN candidates AND {live})
     """
 
 
-def _gap(after: SliceKey | None, upto: SliceKey | None) -> str | None:
-    """`graph_sql`'s gap for a slice from `after` to `upto`; None when both keys are in one
+def _gap(after: SliceKey | None, upto: SliceKey | None) -> str:
+    """`graph_sql`'s gap for a slice from `after` to `upto`; "0" when both keys are in one
     namespace, which leaves none between them."""
     if after is not None and upto is not None and after[0] == upto[0]:
-        return None
+        return "0"
     bounds = []
     if after is not None:
         bounds.append("namespace > {ns_lo:String}")
@@ -347,13 +348,13 @@ def _slice_step(client: Any, walk: Walk, text: str, now: int) -> SliceKey | None
     if after is not None:
         params["open_live"] = walk.live
     where = slices.slice_bounds_where(org, after, upto, params)
-    sql = slice_sql(where, after=after is not None, upto=upto is not None)
+    sql = slice_sql(where, bounded_below=after is not None, bounded_above=upto is not None)
     *counts, emptied, live = client.query(sql, parameters=params).result_rows[0]
     _add(walk, SLICE_COUNTS, counts)
     gap = _gap(after, upto)
-    if gap is not None or emptied:
+    if gap != "0" or emptied:
         params = {"org": org, "emptied": list(emptied), **bounds}
-        graph = client.query(graph_sql(gap or "0"), parameters=params).result_rows[0]
+        graph = client.query(graph_sql(gap), parameters=params).result_rows[0]
         _add(walk, ("orphan_graph_namespaces",), graph)
     if upto is None:
         walk.org = _next_org(client, org)

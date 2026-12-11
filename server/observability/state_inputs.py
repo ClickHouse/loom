@@ -66,9 +66,9 @@ class MemoryKeySlices(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class StateInputs:
-    # `loom.chunks` rows that are live, in every namespace (the knowledge plane's
-    # unscoped predicate: the integrity census reads the namespaces of one slice)
-    live_chunk_sql: str
+    # the knowledge plane's predicate for live `loom.chunks` rows of the org bound as
+    # `{org:String}`, in the namespaces of the set the statement names (a WITH name)
+    live_chunk_sql: Callable[[str], str]
     # the memory types that never get an embedding row (the memory plane's)
     unembedded_memory_types: tuple[str, ...]
     # the slice bound and key range the census walks loom.memory by, the repair walks'

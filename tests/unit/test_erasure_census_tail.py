@@ -1465,14 +1465,14 @@ def test_the_probe_and_the_cli_read_the_same_orphan_residue() -> None:
     # The census reads the orphaned graph namespaces of each slice; an integration test
     # holds a finished walk equal to this CLI statement on real rows. Entity vectors are
     # the CLI's alone: no slice of the memory key holds them.
-    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
+    from server.knowledge.domain.live_chunks import live_chunk_sql
     from server.observability import integrity_census
 
     sql = integrity_census.graph_sql("1")
     assert "FROM loom.entity_edges" in sql and "entity_vectors" not in sql
     # knowledge-only namespaces are not orphans, in either statement
     assert (
-        LIVE_CHUNK_SQL_ALL in sql
+        live_chunk_sql(namespace_set="candidates") in sql
         and "doc_superseded_at IS NULL" in erasure_health.ORPHAN_GRAPH_NAMESPACES_SQL
     )
     assert (

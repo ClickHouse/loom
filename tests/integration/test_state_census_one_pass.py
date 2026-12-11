@@ -1,16 +1,16 @@
 """A finished walk of the integrity census equals the per-invariant statements.
 
 The census walks each org's memory keys a slice at a time, and counts each namespace in
-the slice that holds its last key (`server/observability/integrity_census.py`). The CLIs (`integrity-repair`,
-`erasure-re-verify`, the namespace census) run one statement per invariant over every
-org. This test seeds copies of the tables with multi-version keys, tombstones, versions
-in different partitions, vectors without memories, memories without vectors, memories
-that never get a vector (episodic, profile, `high`), reordered and diverging entities,
-graph-only and chunk-only namespaces, an org with entity edges and no memory and an org
-holding only vectors, then walks the copies to the end and asserts every total equals
-its statement (and is non-zero, so no count passes by reading 0 on both sides). Merges
-are stopped on the copies so the versions stay unmerged (best-effort: a role without the
-grant still compares, on merged parts).
+the slice that holds its last key (`server/observability/integrity_census.py`). The CLIs
+(`integrity-repair`, `erasure-re-verify`, the namespace census) run one statement per
+invariant over every org. This test seeds copies of the tables with multi-version keys,
+tombstones, versions in different partitions, vectors without memories, memories without
+vectors, memories that never get a vector (episodic, profile, `high`), reordered and
+diverging entities, graph-only and chunk-only namespaces, an org with entity edges and no
+memory and an org holding only vectors, then walks the copies to the end and asserts
+every total equals its statement (and is non-zero, so no count passes by reading 0 on
+both sides). Merges are stopped on the copies so the versions stay unmerged (best-effort:
+a role without the grant still compares, on merged parts).
 """
 
 from __future__ import annotations
@@ -418,6 +418,63 @@ def test_a_step_reads_its_slice_not_the_namespace(ch_client, monkeypatch) -> Non
             parameters={"tag": prefix},
         ).result_rows[0]
         assert read[1] > 30 and read[0] <= 300, read
+    finally:
+        for t in TABLES:
+            ch_client.command(f"DROP TABLE IF EXISTS loom.{prefix}{t}")
+
+
+def test_a_step_reads_no_edge_or_chunk_where_memory_lives(ch_client, monkeypatch) -> None:
+    """A small namespace with live memory, 2,000 entity edges and 2,000 chunks lies inside
+    one slice, between two namespaces of 250 memory rows each, read 100 keys a step: no
+    statement reads more than three slices' rows, so its edges and chunks are not read,
+    while an edge-only namespace in the same gap is still counted."""
+    now = dt.datetime.now().replace(microsecond=0)
+    prefix = f"census_gap_{uuid.uuid4().hex[:8]}_"
+    try:
+        _create_copies(ch_client, prefix)
+        rows = [
+            ["o", ns, "a", "-", "-", f"k{i:05}", "v", 1, now, []]
+            for ns, n in (("a_big", 250), ("m_small", 5), ("z_big", 250))
+            for i in range(n)
+        ]
+        ch_client.insert(
+            f"loom.{prefix}memory",
+            rows,
+            column_names=[
+                "org", "namespace", "agent", "user_id", "session_id", "memory_key", "value",
+                "version", "created_at", "entities",
+            ],
+        )  # fmt: skip
+        edges = [["o", "m_small", f"e{i}", "x", 1, now] for i in range(2000)]
+        edges += [["o", "n_edge", f"e{i}", "x", 1, now] for i in range(10)]
+        ch_client.insert(
+            f"loom.{prefix}entity_edges",
+            edges,
+            column_names=["org", "namespace", "entity_a", "entity_b", "co_occur", "last_seen"],
+        )
+        ch_client.command(
+            f"INSERT INTO loom.{prefix}chunks (org, namespace, source_uri, chunk_idx, content, "
+            "embedding_model, doc_version, created_at, embedding) "
+            "SELECT 'o', 'm_small', concat('u://', toString(number)), 0, 'c', 'm1', 1, now(), "
+            f"arrayWithConstant({settings.embedding_dim}, toBFloat16(0)) FROM numbers(2000)"
+        )
+        expected = _expected(ch_client, prefix)
+        assert expected["orphan_graph_namespaces"] == 1  # n_edge
+        copies = _Copies(ch_client, prefix)
+        monkeypatch.setattr(settings, "repair_slice_rows", 100)
+        got = _walk(copies)
+        assert {k: got[k] for k in COUNTS} == expected
+        # The step whose gap holds m_small and n_edge read the edges.
+        graph = [p for sql, p in copies.sent if "entity_edges" in sql]
+        assert any(p.get("ns_lo") == "a_big" and p.get("ns_hi") == "z_big" for p in graph)
+        ch_client.command("SYSTEM FLUSH LOGS")
+        read = ch_client.query(
+            "SELECT max(read_rows), count() FROM system.query_log "
+            "WHERE log_comment = {tag:String} AND type = 'QueryFinish' "
+            "AND query_kind = 'Select' AND event_date >= yesterday()",
+            parameters={"tag": prefix},
+        ).result_rows[0]
+        assert read[1] > 10 and read[0] <= 300, read
     finally:
         for t in TABLES:
             ch_client.command(f"DROP TABLE IF EXISTS loom.{prefix}{t}")

@@ -76,7 +76,9 @@ def test_gauges_are_registered_against_those_keys() -> None:
 def _census_sql() -> str:
     from server.observability import integrity_census
 
-    return integrity_census.slice_sql(" AND org = {slice_org:String}")
+    return integrity_census.slice_sql(
+        " AND org = {slice_org:String}", bounded_below=False, bounded_above=False
+    )
 
 
 def test_invariant_queries_scope_to_live_rows() -> None:

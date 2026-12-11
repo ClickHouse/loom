@@ -1334,7 +1334,9 @@ def test_the_census_reads_the_row_level_keys_from_one_slice_statement() -> None:
     from server.memory.store import integrity as repo
     from server.observability import integrity_census
 
-    sql = integrity_census.slice_sql(" AND org = {slice_org:String}")
+    sql = integrity_census.slice_sql(
+        " AND org = {slice_org:String}", bounded_below=False, bounded_above=False
+    )
     # One slice statement computes all four; the integration equivalence test holds
     # each equal to its shared statement (`repo.*_SQL`, what `integrity-repair` runs).
     assert repo.GAUGES and all(f"AS {g}" in sql for g in repo.GAUGES)
