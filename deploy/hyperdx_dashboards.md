@@ -331,8 +331,8 @@ GROUP BY MetricName ORDER BY MetricName
 ```
 
 Four single-stat tiles: `loom.embed.pending` (worker backlog — non-zero means
-accepted-but-unsearchable memories), `loom.vectors.total` (brute-force scan cost grows
-with it), `loom.ch.mutations_pending` (a stuck `ALTER`),
+accepted-but-unsearchable memories), `loom.vectors.stored_rows` (the rows a brute-force scan
+reads; its cost grows with them), `loom.ch.mutations_pending` (a stuck `ALTER`),
 `loom.langfuse.breaker` (0 closed / 1 half-open / 2 open).
 
 ### Spend and token burn

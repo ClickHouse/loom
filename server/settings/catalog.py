@@ -3328,8 +3328,8 @@ class MemorySettings(BaseModel):
     code_calibration_interval_seconds: int = 3600
 
     # Rows of loom.memory one step of a repair walk reads: the embedding worker's orphan
-    # scan and the entity extractor's backlog read walk every org's memories in slices of
-    # this many rows of the sort key, one slice a pass.
+    # scan, the entity extractor's backlog read and the integrity census walk every org's
+    # memories in slices of this many rows of the sort key, one slice a pass or step.
     repair_slice_rows: Annotated[int, LIVE] = Field(default=50_000, ge=1)
     # Seconds from the start of one repair walk to the start of the next. A walk over a
     # small table ends within a few passes and the next waits out the rest; a longer walk
@@ -4908,17 +4908,15 @@ class ObservabilitySettings(BaseModel):
     otel_trust_surge_agents: Annotated[int, LIVE] = Field(default=50, ge=1)
     # Seconds of agent provisioning loom.auth.trusts_surging looks back over.
     otel_trust_surge_window_s: Annotated[int, LIVE] = Field(default=600, ge=1)
-    # Seconds between passes of the state probe's census (embed backlog,
-    # integrity invariants), taken on the lease holder only. The invariants
-    # read 0 and exist to catch drift, so an hour is enough; each pass is one
-    # FINAL pass over memory, memory_embeddings and entity_vectors for one
-    # slice of orgs. The invariant gauges read the sums of the last full
-    # rotation and the embed backlog each org's last reading. A process's
-    # first rotation runs a pass at every state-probe refresh (30 s).
+    # Seconds between readings of the census's two levels (pending mutations, the last
+    # relink pass's unlinked facts), and the least time between the starts of two walks
+    # of the integrity census over every org (embed backlog, integrity invariants), taken
+    # on the lease holder only.
     otel_invariants_probe_s: int = 3600
-    # Registered orgs one census pass reads; an org with no registry row is read
-    # in the slice its name sorts into. 0 = every org in each pass.
-    otel_invariants_orgs_per_pass: Annotated[int, LIVE] = Field(default=200, ge=0)
+    # Seconds between two steps of the integrity census's walk; a step reads one slice of
+    # `repair_slice_rows` memory keys of one org. The state probe refreshes every 30 s, so
+    # a shorter value steps at that.
+    otel_invariants_step_s: Annotated[int, LIVE] = Field(default=30, ge=1)
     # Who takes the whole-table censuses (invariants, code-tier lags, agent
     # trusts, storage): "leader" = only the supervisor-lease holder, "process" =
     # every process (costly).
