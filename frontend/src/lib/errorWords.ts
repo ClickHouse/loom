@@ -74,6 +74,8 @@ export const ERROR_CODE_PREFIXES: Record<string, string> = {
   SANDBOX_UNAVAILABLE: "Adding repositories is turned off on this deployment:",
   // Shared by repositories, tracker sources and document sources: the server's words name the action.
   SELF_SERVICE_OFF: "The operator turned this off:",
+  // A refresh of a worker source that was paused after the list was read.
+  SOURCE_PAUSED: "Paused: resume it first.",
   REPO_EXISTS: "This repository is already indexed:",
   REPO_QUOTA: "The repository limit is reached:",
   QUOTA_EXCEEDED: "This org holds as much as its limit allows:",

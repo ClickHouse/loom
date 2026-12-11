@@ -491,7 +491,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "stewardship_stage"
+        "needs": "--stage stewardship"
       },
       "source_schema_check": {
         "kind": "extension",

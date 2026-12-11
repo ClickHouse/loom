@@ -79,7 +79,7 @@ async def test_the_mcp_repeat_passes_against_a_live_server(
     result = over_mcp.result
     assert over_mcp.code == 0, [check for check in result["checks"] if not check["passed"]]
     expected = json.loads((example.FIXTURE / "expected.json").read_text())["result"]
-    (name,) = OVERLAYS[example.DEFAULT_CASE]
+    name = OVERLAYS[example.DEFAULT_CASE]["--transport mcp"]
     over = json.loads((example.FIXTURE / name).read_text())["result"]
     assert comparable(result) == overlaid(expected, over)
     entry = result["stages"][-1]

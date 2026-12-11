@@ -259,6 +259,40 @@ error as it came back. A shared credential is typed into a password field, sent 
 request and never shown again; changing the kind or the account clears it, so it only
 goes to the store it was typed for.
 
+A worker source's row menu holds up to four items, by the source's kind and the caller.
+The server authorizes each call, and a refusal is shown as it came back:
+
+| Worker source                         | Caller                                               | Items                                                                                           |
+| ------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| A source worker's registration        | Its owner with the writer role, or a namespace admin | Pause or Resume, Sync now unless the registration is `live`, Retire                             |
+| A source assigned to a worker subject | The subject that assigned it                         | Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire |
+| A source assigned to a worker subject | Any other writer of the namespace                    | Sync now                                                                                        |
+| A source assigned to a worker subject | A platform admin                                     | Retire                                                                                          |
+
+Anyone else gets no menu, and a place that takes no new source offers Retire alone.
+Pause, Resume and a registration's Sync now show only when the list entry carries
+`paused`, and a registration's only when the entry carries its `worker` block: a worker
+row the server reads as neither kind offers Retire alone. Every reader sees a **Paused**
+badge on a paused worker source. Sync now on a paused source stays listed and cannot be
+chosen, with its reason: "Paused" for a registration, "Paused by" the subject that
+assigned it for an assigned source. A registration's row shows its owner and a namespace
+admin how its last turn ended, when it ended and when a refresh was requested; a `live`
+registration takes no turn, and its row says nothing of one while none is recorded. Any
+other reader sees "Sync state is not shown for worker sources".
+
+Each of the four asks first, then says what the server answered of the stored copies,
+from the answer's `copies`: "Stored copies are kept." (after a pause, with "They are not
+served while it is paused."), "Its copies are withheld after … and deleted on … unless it
+is resumed and verified." with the answer's two times, "Its stored copies will be
+removed." or "Nothing is stored for this source." Retire of an assigned source that held
+copies says how many are still being removed, or that they are removed, from the
+answer's `documents_pending`. An answer without the word says nothing of the copies after
+a pause, a resume or a sync request; Retire then keeps the sentence the source's access
+gives. The pause of an assigned source shows the two times of its list entry before the
+person confirms. Retire offers no choice for a worker source, whose copies always go: a
+registration's are read only by its owner, and an assigned source's by every reader of
+the namespace.
+
 In the Library, Add a source also chooses the destination. The **Destination** select
 lists the place the dialog opened from first, then every collection the person writes or
 administers that is not a person's own, in tree order. Under it the dialog says who can
@@ -449,9 +483,9 @@ document is counted yet (a sync turn running at that moment may still write one)
 worker clears it once none is left. A worker source's owner, with the writer role, or
 the namespace's administrator removes it the same way; it keeps its stored registration,
 and its copies are queued for retirement whatever `delete_documents` says, uncounted, as
-for any mirrored source. A source assigned to a worker subject is removed only where it
-was assigned, and its answer counts the copies still to retire
-([removing an assigned source](#removing-an-assigned-source)). Removing a repository
+for any mirrored source. A source assigned to a worker subject is removed only by the
+subject that assigned it or a platform admin, and its answer counts the copies still to
+retire ([removing an assigned source](#removing-an-assigned-source)). Removing a repository
 (`code.repo.remove`) retires the sources registered on its namespace the same way and names them in `sources_deactivated`; the
 purge of the repository's code index that follows deletes their sync state (it lives in
 `loom.code_index_state`) and the namespace's documents, and leaves the inactive source
@@ -744,11 +778,12 @@ namespace with its items, `worker_subject`, `reader`, `max_documents`, `managed_
 subject that assigned it), its `sync` and its `uri_prefix`
 ([the start of its copies' addresses](#searching-one-source-and-reading-a-copy-by-its-id)).
 The dashboard lists it with "Synced by",
-"Managed by" and its status, and offers a writer of the namespace one action, Sync now:
-it is changed by the subject that assigned it. `knowledge.source.sync_now` records a
-request, and the worker subject's next turn runs at once. That subject pauses and
-resumes the source with `knowledge.source.update` (`paused`), and every reader of the
-namespace sees `paused` on its list entry:
+"Managed by" and its status, and offers a writer of the namespace Sync now, the subject
+that assigned it Pause or Resume and Retire, and a platform admin Retire
+([a worker source's row menu](#document-sources)). `knowledge.source.sync_now` records a
+request, and the worker subject's next turn runs at once. The subject that assigned the
+source pauses and resumes it with `knowledge.source.update` (`paused`), and every reader
+of the namespace sees `paused` on its list entry:
 
 ```bash
 loom knowledge source update --namespace fleet-scout --name notes --pause
@@ -1335,7 +1370,12 @@ The command exits 0 once the request is recorded. A refusal prints one line, as 
 other source commands print theirs, and exits 1. Sync now in the dashboard says the same
 after a request: that the sync starts within a minute, the time it starts at, that it
 starts at the next scheduled pass (for an assigned source, that its worker starts it at
-its next check), or that sync is off on the deployment.
+its next check; for a source worker's registration, that it is read again at its next
+turn), or that sync is off on the deployment (for a registration, that nothing runs until
+sync and stored worker copies are on). For a worker source it adds the sentence for the
+answer's `copies`, and its dialog offers a registration no full listing, which the server
+ignores for one. A refresh of a source that was paused after the list was read is refused
+with `SOURCE_PAUSED` and reads "Paused: resume it first."
 
 A turn lists the source's files. Its first turn, a turn `sync_now(full=true)` or an
 `update` asked for (a later `sync_now` without `full` leaves that request as it is) and

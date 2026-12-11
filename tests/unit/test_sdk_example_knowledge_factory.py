@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import dataclasses
 import inspect
 import json
 import os
@@ -160,9 +161,86 @@ async def test_coverage_has_one_source_and_qualified_follows_the_gating_entries(
     assert kf.qualified(result) is False
 
 
+async def test_the_stage_order_is_fixed_whatever_the_flag_order(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: list[tuple[str, list[str]]] = []
+
+    async def stand_in(run: Any) -> None:
+        # What ended before this stage began.
+        ended = [entry["stage"] for entry in run.result["stages"] if entry["status"] != "not_run"]
+        ran.append((run.stage, ended))
+        run.check("stand_in_ran", True)
+
+    # A second opt-in stage, ahead of the one the registry holds: one stage shows no
+    # order. Its coroutine is named as the flag spells it, with the dash an underscore.
+    held = ModuleType("stand_in")
+    held.NEEDS, held.stand_in = {}, stand_in  # type: ignore[attr-defined]
+    default = kf.CASES[kf.DEFAULT_CASE]
+    added = ("stand-in", "a stage of this test", "stand_in.py")
+    registry = dataclasses.replace(default, opt_in=(added, *default.opt_in))
+    monkeypatch.setitem(kf.CASES, kf.DEFAULT_CASE, registry)
+    sibling = kf.sibling
+    monkeypatch.setattr(
+        kf, "sibling", lambda name: held if name == "stand_in.py" else sibling(name)
+    )
+    orders = []
+    typed = (["stewardship", "stand-in"], ["stand-in", "stewardship", "stand-in", "stewardship"])
+    for number, names in enumerate(typed):
+        with monkeypatch.context() as patch:
+            loom = scripted_server(patch)
+            flags = tuple(word for name in names for word in ("--stage", name))
+            code, result = await run(kf, tmp_path / f"result-{number}.json", flags=flags)
+            assert code == 0 and result["status"] == "passed"
+            assert result["stages_selected"] == ["stand-in", "stewardship"]
+            orders.append([entry["stage"] for entry in result["stages"]])
+            # A stage named twice runs once.
+            assert len(loom.ops("stewardship.review")) == 1
+    # Two flag orders, one run order: the registry's, after the last default stage.
+    assert orders[0] == orders[1] == [*kf.STAGES, "stand-in", "stewardship"]
+    assert ran == [("stand-in", list(kf.STAGES))] * 2
+    assert kf.stages_of(kf.DEFAULT_CASE, kf.MCP, ["stand-in"]) == (
+        *kf.STAGES,
+        kf.MCP_STAGE,
+        "stand-in",
+    )
+    assert kf.opt_in_of(kf.DEFAULT_CASE, ["stewardship", "x", "stand-in"]) == [
+        "stand-in",
+        "stewardship",
+    ]
+
+
+async def test_the_default_stages_read_the_same_with_and_without_an_opt_in_stage(
+    kf: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    results = []
+    for number, flags in enumerate([(), ("--stage", "stewardship")]):
+        with monkeypatch.context() as patch:
+            scripted_server(patch)
+            code, result = await run(kf, tmp_path / f"result-{number}.json", flags=flags)
+            assert code == 0
+            results.append(comparable(result))
+    plain, selected = results
+
+    def of_the_loop(result: dict[str, Any]) -> dict[str, Any]:
+        """What the default stages wrote: their entries, their checks and every field
+        of the result but the selection and the selected stage's coverage entry."""
+        kept = {name: value for name, value in result.items() if name != "stages_selected"}
+        kept["stages"] = [entry for entry in result["stages"] if entry["stage"] in kf.STAGES]
+        kept["checks"] = [check for check in result["checks"] if check["stage"] in kf.STAGES]
+        kept["coverage"] = {k: v for k, v in result["coverage"].items() if k != "stewardship"}
+        return kept
+
+    assert of_the_loop(selected) == of_the_loop(plain) == of_the_loop(of_the_loop(plain))
+    assert len(of_the_loop(plain)["stages"]) == len(kf.STAGES) == len(plain["stages"])
+    # The run with the flag holds more: the stage's entry and its checks.
+    assert len(selected["stages"]) == len(plain["stages"]) + 1
+    assert len(selected["checks"]) > len(plain["checks"])
+
+
 EXTENSIONS = {
     "skills": "skill_stage",
-    "stewardship": "stewardship_stage",
+    "stewardship": "--stage stewardship",
     "source_schema_check": "registered_database_source",
     "required_suite": "required_suite_stage",
     "audience": "--case two-source",
@@ -181,8 +259,9 @@ async def test_coverage_names_the_seven_extensions_and_none_gates(
     assert list(kf.COVERAGE)[-len(EXTENSIONS) :] == list(EXTENSIONS)
     for name, needs in EXTENSIONS.items():
         declared = {"kind": "extension", "gates_qualified": False}
-        # An extension a case runs names that case's flag, and the others a word.
-        by = "by" if needs.startswith("--case ") else "needs"
+        # An extension a case or an opt-in stage runs names its flag, and the others
+        # a word.
+        by = "by" if needs.startswith("--") else "needs"
         assert kf.COVERAGE[name] == {**declared, by: needs}
         assert result["coverage"][name] == {**declared, "needs": needs, "exercised": False}
         assert list(result["coverage"][name]) == ["kind", "exercised", "gates_qualified", "needs"]

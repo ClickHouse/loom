@@ -397,17 +397,34 @@ tags: `knowledge.list` and `knowledge.search` filter by them as by any tag. A co
 keeps the tags of the upload that wrote it, so an upload answered `unchanged` changes
 none. The answer's `status` says what happened:
 
-| `status`      | Meaning                                                                                                                                                                |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `stored`      | The copy is written; `source_uri` is its address.                                                                                                                      |
-| `unchanged`   | A searchable copy of this revision and this text is already there, or the document is on the source's [exclusion list](#a-sources-exclusion-list); nothing is written. |
-| `too_large`   | The text is over the bound; nothing is written.                                                                                                                        |
-| `over_cap`    | The document is new and the source holds `max_documents` live copies; nothing is written.                                                                              |
-| `over_budget` | The model gateway refused the embedding call for the namespace's identity; nothing is written.                                                                         |
+| `status`      | Meaning                                                                                                                                                                                                                                          |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `stored`      | The copy is written; `source_uri` is its address.                                                                                                                                                                                                |
+| `unchanged`   | A searchable copy of this title and text is already there, or the document is on the source's [exclusion list](#a-sources-exclusion-list). No chunk is written and nothing is embedded; a copy at another revision has its document row written. |
+| `too_large`   | The text is over the bound; nothing is written.                                                                                                                                                                                                  |
+| `over_cap`    | The document is new and the source holds `max_documents` live copies; nothing is written.                                                                                                                                                        |
+| `over_budget` | The model gateway refused the embedding call for the namespace's identity; nothing is written.                                                                                                                                                   |
 
-Loom decides `unchanged` from the stored row: the same revision, the hash the row
-builder would write, and a copy that has live chunks. A copy whose chunks never landed
-is written again. The cap is one count of the source's live copies before the write,
+Loom decides `unchanged` from the stored row: the hash the row builder would write for
+the upload's title and text, and a copy that has live chunks. The hash is of the title
+and the text joined by a line break, and it folds spacing, line breaks and compatibility
+characters (a ligature, a full-width letter), so an upload that differs from the copy in
+those alone counts as the same text, and the copy keeps the text it holds. A copy whose
+chunks never landed, or whose title or text differs in anything else, is written again
+whole. A copy at the upload's revision is left as it is, whatever the upload's tags. A
+copy at another revision is compared by its tags. With the upload's tags, in the
+upload's order, `put` writes one row of `loom.documents` over the version it read and
+nothing else: the row carries the copy's text, tags, author and document revision and
+takes the upload's `revision`, link and other metadata, and it keeps the
+`source_modified_at` the copy holds, or none, because the text did not change. No
+embedding call is made, no chunk row is written and no chunk version is retired, so the
+chunks, which hold the same text and tags, stay live under the new row, and the next
+`stored` lists the copy as searchable at the upload's revision. With other tags the copy
+is written again whole, so the chunks a tag filter reads carry the tags of the row. A
+listing that changes every revision and no text, such as a site deploy, therefore costs
+one document row a document.
+
+The cap is one count of the source's live copies before the write,
 with no lock between the two: puts of new documents in flight together can each count
 below `max_documents` and all be stored, so a source can pass its cap by the number of
 puts in flight. `over_budget` is any refusal of the gateway for that identity, over its
@@ -415,6 +432,8 @@ budget or not allowed. A live document at the address that carries another actor
 never replaced: `put` answers 409 `SOURCE_ADDRESS_TAKEN`. The write proves the turn three
 times: when the request arrives, before the embedding call, and again immediately before
 the storage writes, where it reads the lease's holder and the registry row's version. A
+write of the document row alone proves it twice: when the request arrives and
+immediately before the row is written. A
 turn that ended meanwhile answers `CLAIM_LOST` and writes nothing. A proof that finds
 the row gone or rewritten releases the turn's lease, so a removal or an erasure of the
 namespace does not wait for it to lapse. A `put` already past its last proof when the
@@ -3185,6 +3204,14 @@ Each implementing pull request lists its own; these pin the model:
   characters are refused and write nothing; a source date outside 1970 to 2100 is left
   out and the copy is written; eight uploads of one document sent at once leave one
   live version whose tags are one upload's.
+- Unit and integration: `tests/unit/test_source_worker_put_same_text.py` and
+  `tests/integration/test_source_worker_turn_ch.py`: a new revision of a copy's title,
+  text and tags writes one document row that names the upload's revision and link and
+  keeps the copy's source date, with no embedding call and no chunk row; the next page
+  of stored copies lists the copy as searchable at that revision; a changed text, title
+  or tag, and a copy with no live chunks, are written whole; a turn that ended before
+  the row is written writes nothing; eight uploads of one unchanged document sent at
+  once under two revisions leave one live row over one chunk set.
 - Unit and integration: `tests/unit/test_source_exclusions.py` and
   `tests/integration/test_source_exclusions.py`: an excluded document's copy is retired
   and its upload answers `unchanged` and writes nothing; a claim retires a held copy of
