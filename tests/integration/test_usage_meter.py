@@ -177,7 +177,7 @@ async def test_the_meters_flush_lands_every_field_under_its_tag(
             (org, day, "requests.write", process, 1, 3),
             (org, day, "requests.write", process, 2, 4),
         ]
-        client.command("SYSTEM FLUSH LOGS")
+        client.command("SYSTEM FLUSH LOGS query_log")
         # The dev profile may already default async_insert, so query_log's Settings map need
         # not list it; the async queue's own flush row shows the insert took it.
         logged = client.query(
@@ -210,7 +210,7 @@ def test_an_expired_month_leaves_by_a_whole_part_drop() -> None:
         )
         reasons: set[str] = set()
         for _ in range(60):
-            client.command("SYSTEM FLUSH LOGS")
+            client.command("SYSTEM FLUSH LOGS part_log")
             reasons = {
                 r[0]
                 for r in client.query(

@@ -147,7 +147,7 @@ def _full_counts(ch: Any, q: SearchQuery, tokens: list[str]) -> dict[str, int]:
 
 def _read(ch: Any, tag: str) -> list[tuple[int, str]]:
     """(read_rows, exception) of each statement tagged `tag`."""
-    ch.command("SYSTEM FLUSH LOGS")
+    ch.command("SYSTEM FLUSH LOGS query_log")
     return [
         (int(r), str(e))
         for r, e in ch.query(

@@ -415,7 +415,7 @@ def test_a_step_reads_its_slice_not_the_namespace(ch_client, monkeypatch) -> Non
         monkeypatch.setattr(settings, "repair_slice_rows", 100)
         got = _walk(copies)
         assert {k: got[k] for k in COUNTS} == expected
-        ch_client.command("SYSTEM FLUSH LOGS")
+        ch_client.command("SYSTEM FLUSH LOGS query_log")
         read = ch_client.query(
             "SELECT max(read_rows), count() FROM system.query_log "
             "WHERE log_comment = {tag:String} AND type = 'QueryFinish' "
@@ -472,7 +472,7 @@ def test_a_step_reads_no_edge_or_chunk_where_memory_lives(ch_client, monkeypatch
         # The step whose gap holds m_small and n_edge read the edges.
         graph = [p for sql, p in copies.sent if "entity_edges" in sql]
         assert any(p.get("ns_lo") == "a_big" and p.get("ns_hi") == "z_big" for p in graph)
-        ch_client.command("SYSTEM FLUSH LOGS")
+        ch_client.command("SYSTEM FLUSH LOGS query_log")
         read = ch_client.query(
             "SELECT max(read_rows), count() FROM system.query_log "
             "WHERE log_comment = {tag:String} AND type = 'QueryFinish' "
@@ -521,7 +521,7 @@ def test_the_edge_statement_reads_a_collection_once(ch_client) -> None:
         copies = _Copies(ch_client, prefix)
         got = _walk(copies)
         assert {k: got[k] for k in COUNTS} == expected
-        ch_client.command("SYSTEM FLUSH LOGS")
+        ch_client.command("SYSTEM FLUSH LOGS query_log")
         read = ch_client.query(
             "SELECT read_rows FROM system.query_log "
             "WHERE log_comment = {tag:String} AND type = 'QueryFinish' "
@@ -559,7 +559,7 @@ def test_the_fast_probe_reads_no_vector_row(ch_client, monkeypatch) -> None:
         "AND table = 'memory_embeddings' AND active AND NOT startsWith(name, 'patch')"
     ).result_rows[0][0]
     assert out["vectors_stored_rows"] == int(parts or 0)
-    ch_client.command("SYSTEM FLUSH LOGS")
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
     tables = ch_client.query(
         "SELECT tables FROM system.query_log WHERE log_comment = {tag:String} "
         "AND type = 'QueryFinish'",
