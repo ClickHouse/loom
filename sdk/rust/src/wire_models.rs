@@ -46324,6 +46324,8 @@ pub struct MemoryForFileOutput {
     pub printed: Vec<MemoryForFilePrintedRow>,
     #[serde(default = "default_memory_for_file_output_stale_dropped")]
     pub stale_dropped: Integer,
+    #[serde(default = "default_memory_for_file_output_namespaces_skipped")]
+    pub namespaces_skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46372,6 +46374,12 @@ pub struct MemoryForFileInput {
         deserialize_with = "present_value"
     )]
     pub extra_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_taken_up: Option<bool>,
 }
 impl MemoryForFileInput {
     pub fn new(path: impl Into<String>) -> Self {
@@ -46384,6 +46392,7 @@ impl MemoryForFileInput {
             token_budget: None,
             include_conflicted: None,
             extra_namespaces: None,
+            include_taken_up: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -46415,6 +46424,10 @@ impl MemoryForFileInput {
         extra_namespaces: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.extra_namespaces = Some(extra_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_taken_up(mut self, include_taken_up: bool) -> Self {
+        self.include_taken_up = Some(include_taken_up);
         self
     }
     pub async fn send(
@@ -84039,6 +84052,9 @@ fn default_memory_for_file_output_printed() -> Vec<MemoryForFilePrintedRow> {
 }
 fn default_memory_for_file_output_stale_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_for_file_output_namespaces_skipped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_get_by_id_output_verdict() -> Option<MemoryGetByIdOutputVerdict> {
     serde_json::from_str("null").expect("schema default")

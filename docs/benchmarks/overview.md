@@ -33,6 +33,7 @@ test runner.
 | Write contention         | Do concurrent writes to one namespace over several processes answer without 503s or long lock waits?     | `write_contention.py`                                                                                                                |
 | Scale                    | Which ceiling does memory hit first as namespaces, orgs and keys grow?                                   | `scale_load.py`                                                                                                                      |
 | Document scale           | Does each document search leg hold its bar in one large namespace?                                       | `documents_scale.py`                                                                                                                 |
+| Graph read cost          | What do the graph reads read and take on a hub and on ten million relations?                             | `graph_read_cost.py`                                                                                                                 |
 | Consumer acceptance      | Does one kind of deployment get precise answers at an acceptable cost?                                   | `acceptance/{code_agent,memory_app,plugin,harness}.py`                                                                               |
 
 `documents_scale.py` loads a synthetic document corpus straight into ClickHouse in one

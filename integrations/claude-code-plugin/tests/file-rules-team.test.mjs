@@ -61,6 +61,7 @@ test("the hook asks for the team namespace when the cached repo entry has one", 
     path: "src/Interpreters/GraceHashJoin.cpp",
     tags: ["repo:gh-1"],
     token_budget: 300,
+    include_taken_up: true,
     extra_namespaces: ["code-clickhouse"],
   });
   assert.deepEqual(calls[0].bound, { token: "t" });
@@ -87,6 +88,7 @@ test("no team namespace: the body names only the caller's namespace; no answer i
     path: "a.cpp",
     tags: ["repo:gh-1"],
     token_budget: 300,
+    include_taken_up: true,
   });
   const empty = await lookupFileContext({
     scope,
