@@ -112,6 +112,9 @@ vector search once the worker's walk over every memory reaches them, one slice o
    its last weeks of meetings, so its transcripts move with the bundle instead: they
    never change once written, and the source leaves each address it finds held as it is.
 
+Imported memories do not retain capture provenance. Capture credentials are issued by
+the destination deployment and apply to new writes there.
+
 ## From the dashboard, the API or the SDK
 
 A token that wields `platform_admin`

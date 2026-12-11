@@ -261,6 +261,7 @@ personal installation, the plugins need no token:
 ```bash
 # Claude Code
 claude plugin marketplace add ClickHouse/loom
+claude plugin marketplace update loom
 claude plugin install clickhouse-loom@loom
 
 # Codex

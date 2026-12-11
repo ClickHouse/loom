@@ -30,7 +30,8 @@ if TYPE_CHECKING:
     from server.memory.store import MemoryRow
 
 # What a copy into another namespace resets: the row is a new memory there,
-# so its lifecycle, usage, lock and expiry start over; everything else —
+# so its lifecycle, usage, lock and expiry start over, and it holds no capture
+# origin (no capture token for that namespace wrote it); everything else —
 # facets, validity anchors, sensitivity, grounding (a `cited` source's excepted, see
 # `copied_memory_row`), attestation (bound to the content, which is the same) — is
 # carried from the source.
@@ -61,6 +62,8 @@ _COPY_RESETS: dict[str, Any] = {
     "on_expire": "",
     "expire_reason": "",
     "source_class": "imported",
+    "capture_origin": "",
+    "capture_sha256": "",
 }
 
 

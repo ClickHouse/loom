@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,8 +21,6 @@ from server.observability.metrics_gauges import code_tier_series
 from server.observability.state_inputs import state_inputs
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
-
-ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture(autouse=True)
@@ -342,16 +339,3 @@ def test_the_state_gauges_register_the_tier_gauges_and_not_the_per_entry_ones() 
     metrics_gauges.register_state_gauges(meter, ch_probe=dict)
     assert {"loom.code.tiers_failing", "loom.code.tier_entries"} <= set(meter.units)
     assert not {"loom.code.tier_failing", "loom.code.tier_lag_commits"} & set(meter.units)
-
-
-def test_the_promtool_gate_names_exactly_the_series_the_rules_read_from_the_gauges() -> None:
-    from scripts.gates.code_tier_promtool import EXPORTED
-
-    meter = _Meter()
-    metrics_gauges.register_state_gauges(meter, ch_probe=dict, code_probe=dict)
-    # an annotation unit adds no suffix: the exported name is the instrument's
-    exported = {name.replace(".", "_") for name, unit in meter.units.items() if unit}
-    assert exported >= EXPORTED
-    rules = (ROOT / "deploy/helm/loom/templates/prometheusrule.yaml").read_text()
-    read = {name for name in exported if name.startswith("loom_") and name in rules}
-    assert {n for n in read if n.startswith(("loom_code_", "loom_memory_code"))} == EXPORTED

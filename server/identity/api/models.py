@@ -203,6 +203,20 @@ class NamespaceRegisterInput(BaseModel):
     # Empty ⇒ namespace-level defaults apply uniformly.
     tag_registry: list[NamespaceTypeConfig] = Field(default_factory=list)
     default_conflict_policy: ConflictPolicyStr | None = None  # fresh: auto_reinforce
+    # What settles a conflict between two captured rows beyond `default_conflict_policy`:
+    # `manual_review` adds nothing; `resolver_update` lets the resolver retire the older
+    # row of an update it judged at `captured_conflict_confidence` or above.
+    captured_conflict_policy: Literal["manual_review", "resolver_update"] = "manual_review"
+    # The least resolver confidence `resolver_update` retires at.
+    captured_conflict_confidence: float = Field(default=0.98, ge=0.5, le=1.0)
+
+    @field_validator("captured_conflict_policy", "captured_conflict_confidence", mode="before")
+    @classmethod
+    def captured_conflict_settings_are_not_null(cls, value: Any) -> Any:
+        if value is None:
+            raise ValueError("captured conflict settings may be omitted but cannot be null")
+        return value
+
     # The owner's rule for proposals (facts written with memory.set
     # proposed=true): under mode `auto`, `run.grade` rejects one once its failed
     # graded runs reach `reject_after_fails` (0 = never), and no policy accepts
@@ -361,6 +375,11 @@ class NamespaceGetOutput(BaseModel):
     # How close writes are settled: `auto_reinforce` (the default when unset),
     # `manual_review`, `newest_wins` or `append_only`.
     default_conflict_policy: str | None = None
+    # What settles a conflict between two captured rows beyond the general policy:
+    # `manual_review` (the default) or `resolver_update`.
+    captured_conflict_policy: str | None = None
+    # The least resolver confidence `resolver_update` retires at (0.98 when unset).
+    captured_conflict_confidence: float | None = None
     # The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`,
     # `run.grade` rejects one once its failed graded runs reach `reject_after_fails`
     # (0 = never), and no policy accepts one; the manual default when unset.

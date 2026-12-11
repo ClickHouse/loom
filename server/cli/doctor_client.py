@@ -473,9 +473,8 @@ def claude_code_checks(
                 "client:claude-code:mcp",
                 WARN,
                 f"no user-scope MCP server in ~/.claude.json points at {base_url} "
-                "and the plugin is not installed. Fix: `claude plugin marketplace add "
-                "ClickHouse/loom && claude plugin install clickhouse-loom@loom --config "
-                f'"server_url={_plugin_endpoint(base_url)}"`,'
+                "and the plugin is not installed. Fix: "
+                f"{_claude_install(plugin_endpoint(base_url))},"
                 " or `loom install --client claude-code`.",
             )
         )
@@ -483,7 +482,7 @@ def claude_code_checks(
     if "loom@loom" in _claude_plugin_ids(home) and (
         _claude_settings(home, "enabledPlugins").get("loom@loom") is not False
     ):
-        reinstall = _claude_reinstall("loom@loom", _plugin_endpoint(base_url))
+        reinstall = _claude_reinstall("loom@loom", plugin_endpoint(base_url))
         out.append(
             (
                 name,
@@ -501,9 +500,7 @@ def claude_code_checks(
                 name,
                 WARN,
                 "the loom plugin is not installed: no hooks, no primer, no capture. Fix: "
-                "`claude plugin marketplace add ClickHouse/loom && "
-                "claude plugin install clickhouse-loom@loom --config "
-                f'"server_url={_plugin_endpoint(base_url)}"`.',
+                f"{_claude_install(plugin_endpoint(base_url))}.",
             )
         )
     return out
@@ -959,14 +956,19 @@ def _claude_plugin_record(home: Path) -> tuple[str, Path] | None:
     return None
 
 
-def claude_plugin_install(home: Path) -> Path | None:
-    """The user-scope loom plugin directory from Claude Code's own records."""
-    found = _claude_plugin_record(home)
-    return found[1] if found else None
-
-
-def _plugin_endpoint(base_url: str) -> str:
+def plugin_endpoint(base_url: str) -> str:
+    """The MCP endpoint the Claude Code plugin's `server_url` names."""
     return f"{base_url.rstrip('/')}/mcp?toolset=coding&schema_profile=plugin"
+
+
+def _claude_install(endpoint: str) -> str:
+    """The command that installs the plugin. A marketplace added before is not
+    refreshed by the add, and may not list clickhouse-loom yet."""
+    return (
+        "`claude plugin marketplace add ClickHouse/loom && claude plugin marketplace "
+        "update loom && claude plugin install clickhouse-loom@loom "
+        f'--config "server_url={endpoint}"`'
+    )
 
 
 def _claude_reinstall(plugin_id: str, endpoint: str = "<endpoint>") -> str:

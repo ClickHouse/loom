@@ -134,6 +134,7 @@ def test_canonical_row_unions_facets_and_takes_earliest_anchors() -> None:
     assert row["temporal_anchor"] == datetime(2023, 5, 2)
     assert row["pinned"] == 0
     assert row["memory_type"] == "semantic"
+    assert row["capture_origin"] == ""
     missing = [c for c in MEMORY_PERSISTED_COLS if c not in row]
     assert not missing, f"canonical row missing {missing}"
     # New canonical key -> fresh id, created now.

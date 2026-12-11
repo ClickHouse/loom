@@ -44,6 +44,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "memory.dedup_collapse",
         "memory.outcome",
         "memory.touch",
+        # Bulk conflict decisions are an administrator UI workflow and stay HTTP-only.
+        "conflicts.bulk_accept",
         # Admin-only lifecycle ops: loosening a lock and forcing an expiry
         # pass are operator actions, not agent ones.
         "memory.unlock",
