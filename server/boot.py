@@ -11,6 +11,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from server.core.background import register_deferred_task
@@ -486,15 +487,43 @@ MIGRATIONS_REFUSED = (
     "A model change is pending: finish or discard it in Admin > Models on the build "
     "that started it, then apply the schema migrations"
 )
+DISCARDABLE = (
+    "; a failed one that stopped before publication is discarded after the files with "
+    "`loom migrate --discard-failed-model-change`"
+)
+# The steps before publication renames a live table: a change failed in one of them
+# left the live tables as they were, so the files may change them and its copies go.
+_BEFORE_PUBLICATION = ("drain", "snapshot", "rebuild", "verify")
+
+
+@dataclass(frozen=True)
+class Fenced:
+    """The held lock, and the failed change the caller discards once its files ran."""
+
+    lock: Any
+    discard: dict[str, Any] | None = None
+
+
+def _before_publication(row: dict[str, Any]) -> bool:
+    from server.insights.domain.provider_setup import failed_phase
+
+    try:
+        return row["state"] == "failed" and failed_phase(row) in _BEFORE_PUBLICATION
+    except ValueError:
+        return False
 
 
 @asynccontextmanager
-async def migrations_fence(ch: Any, *, wait_s: float) -> AsyncIterator[bool]:
+async def migrations_fence(
+    ch: Any, *, wait_s: float, discard_failed: bool = False
+) -> AsyncIterator[Fenced | None]:
     """Hold the provider configuration lock with no model change pending, so none can
     start or advance until the block ends; refuse while one is pending, failed included.
     A migration under a rebuild would change tables it is copying or has replaced, and a
-    retry would publish a copy without the rows the migration wrote. Yields False,
-    holding nothing, on a database that predates provider configuration."""
+    retry would publish a copy without the rows the migration wrote. `discard_failed`
+    lets a change that failed before publication through, for the caller to discard
+    under the same lock once the files ran: nothing can retry it in between. Yields
+    None, holding nothing, on a database that predates provider configuration."""
     exists = await ch.query_one(
         "SELECT count() AS n FROM system.tables "
         "WHERE database=currentDatabase() AND name='provider_configuration'"
@@ -502,20 +531,26 @@ async def migrations_fence(ch: Any, *, wait_s: float) -> AsyncIterator[bool]:
     if exists is None or type(exists.get("n")) is not int or exists["n"] not in (0, 1):
         raise RuntimeError("Cannot establish provider configuration schema before migrations")
     if exists["n"] == 0:
-        yield False
+        yield None
         return
     from server.core.ch import sequential_reads
     from server.insights.domain.provider_setup import pending_configuration
     from server.insights.store.provider_configuration import configurations
     from server.insights.store.provider_lock import configuration_lock
 
-    async with configuration_lock(wait_s=wait_s):
+    async with configuration_lock(wait_s=wait_s) as lock:
         # In order: a replica that has not seen the pending row would let the DDL through.
         with sequential_reads():
             pending = pending_configuration(await configurations(ch=ch))
-        if pending is not None:
-            raise RuntimeError(MIGRATIONS_REFUSED)
-        yield True
+        if pending is None:
+            yield Fenced(lock)
+            return
+        if discard_failed and _before_publication(pending):
+            yield Fenced(lock, pending)
+            return
+        raise RuntimeError(
+            MIGRATIONS_REFUSED + (DISCARDABLE if _before_publication(pending) else "")
+        )
 
 
 # Boot tasks and loops nobody awaits. The loop holds only a weak reference to

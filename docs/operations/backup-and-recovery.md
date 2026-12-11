@@ -321,7 +321,9 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
    ([cell restore](../architecture/cells.md#restoring-a-cell)). A backup taken while a
    model change was pending restores that change, and `loom migrate` on a later build
    then refuses: restore with the build the backup was taken on, settle the change in
-   Admin › Models once the restore is done, then upgrade.
+   Admin › Models once the restore is done, then upgrade. A failed one that stopped
+   before publication can instead be discarded by
+   `loom migrate --discard-failed-model-change`.
 4. Run `loom reconcile --restored clickhouse --point <time>` (or `--restored postgres`),
    which prints what it would run again; then the same with `--apply`.
 5. Start the deployment. For a cell step 3 closed, reopen it with

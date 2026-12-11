@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import threading
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
@@ -16,6 +17,20 @@ from server.core import ch as core_ch
 from server.core.ch import sequential_reads_active
 from server.core.schema import migrate
 from server.insights.store import provider_configuration, provider_lock
+
+
+@pytest.fixture(autouse=True)
+def _keep_sigint():
+    """`_to_the_end` ignores Ctrl-C after a cancellation; no test may leave it so."""
+    import signal
+
+    handler = signal.getsignal(signal.SIGINT)
+    yield
+    signal.signal(signal.SIGINT, handler)
+
+
+class _Lock:
+    held, lost = True, False
 
 
 @pytest.fixture
@@ -30,7 +45,7 @@ def fence(monkeypatch: pytest.MonkeyPatch):
         assert wait_s == 7
         held.append(True)
         try:
-            yield
+            yield _Lock()
         finally:
             held.pop()
 
@@ -48,7 +63,7 @@ def fence(monkeypatch: pytest.MonkeyPatch):
 @pytest.mark.parametrize("state", ["queued", "rebuilding", "validating", "failed"])
 def test_a_pending_model_change_refuses_the_files(fence, state, capsys) -> None:
     client, held, rows = fence
-    rows.append({"state": state})
+    rows.append({"state": state, "progress": ""})
     apply = Mock(return_value=0)
     assert _ch.run_fenced_migrations(apply, wait_s=7) == 1
     apply.assert_not_called()
@@ -97,7 +112,7 @@ async def test_an_interrupt_waits_for_the_files_before_it_ends_the_block() -> No
     """Released at Ctrl-C, the lock would let a rebuild start under a running file."""
     done = threading.Event()
     run = asyncio.ensure_future(asyncio.to_thread(lambda: done.wait(5) and 0))
-    task = asyncio.ensure_future(_ch._to_the_end(run))
+    task = asyncio.ensure_future(_ch._to_the_end(run, lost=lambda: False))
     await asyncio.sleep(0.01)
     task.cancel()
     await asyncio.sleep(0.01)
@@ -162,13 +177,22 @@ def test_loom_migrate_fences_with_the_boot_wait(monkeypatch) -> None:
         return fence(lambda: 4)
 
     monkeypatch.setattr(migrate, "main", main)
-    monkeypatch.setattr(_ch, "run_fenced_migrations", lambda apply, *, wait_s: (wait_s, apply()))
+    monkeypatch.setattr(
+        _ch,
+        "run_fenced_migrations",
+        lambda apply, *, wait_s, discard_failed: (wait_s, discard_failed, apply()),
+    )
     ns = argparse.Namespace(
-        status=False, dry_run=False, strict=False, target=12, migrations_dir=None
+        status=False,
+        dry_run=False,
+        strict=False,
+        target=12,
+        migrations_dir=None,
+        discard_failed_model_change=True,
     )
     from server.settings import settings
 
-    assert serve._cmd_migrate(ns) == (settings.boot_migrate_lease_wait_s, 4)
+    assert serve._cmd_migrate(ns) == (settings.boot_migrate_lease_wait_s, True, 4)
     assert seen["argv"] == ["--target", "12"]
 
 
@@ -181,7 +205,7 @@ async def test_after_the_first_interrupt_ctrl_c_is_ignored(monkeypatch) -> None:
     monkeypatch.setattr(signal, "signal", lambda sig, h: handlers.append((sig, h)))
     done = threading.Event()
     run = asyncio.ensure_future(asyncio.to_thread(lambda: done.wait(5) and 0))
-    task = asyncio.ensure_future(_ch._to_the_end(run))
+    task = asyncio.ensure_future(_ch._to_the_end(run, lost=lambda: False))
     await asyncio.sleep(0.01)
     task.cancel()
     await asyncio.sleep(0.01)
@@ -203,3 +227,103 @@ def test_an_unanswered_lock_store_names_its_cause(fence, monkeypatch, capsys) ->
     assert _ch.run_fenced_migrations(Mock(return_value=0), wait_s=7) == 1
     err = capsys.readouterr().err
     assert "keeper down" in err and "provider-lock clear" not in err
+
+
+def _failed(phase: str) -> dict:
+    return {"state": "failed", "config_id": "c1", "progress": json.dumps({"phase": phase})}
+
+
+@pytest.fixture
+def discarded(monkeypatch: pytest.MonkeyPatch) -> list:
+    from server.insights.app import provider_discard
+
+    calls: list = []
+
+    async def discard_held(config_id, lock):
+        calls.append((config_id, lock.held))
+
+    monkeypatch.setattr(provider_discard, "discard_held", discard_held)
+    return calls
+
+
+@pytest.mark.parametrize("phase", ["drain", "snapshot", "rebuild", "verify"])
+def test_a_change_failed_before_publication_is_discarded_after_the_files(
+    fence, discarded, phase, capsys
+) -> None:
+    _, held, rows = fence
+    rows.append(_failed(phase))
+    order: list[str] = []
+
+    def apply() -> int:
+        order.append("files")
+        return 0
+
+    assert _ch.run_fenced_migrations(apply, wait_s=7, discard_failed=True) == 0
+    assert order == ["files"] and discarded == [("c1", True)]
+    assert "discarded the failed model change c1" in capsys.readouterr().out
+
+
+def test_a_failed_file_keeps_the_change_pending(fence, discarded, capsys) -> None:
+    _, _, rows = fence
+    rows.append(_failed("verify"))
+    assert _ch.run_fenced_migrations(Mock(return_value=1), wait_s=7, discard_failed=True) == 1
+    assert discarded == []
+    assert "never retry it" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("phase", ["publish", "cleanup", "activate"])
+def test_a_change_failed_at_publication_or_later_still_refuses(
+    fence, discarded, phase, capsys
+) -> None:
+    _, _, rows = fence
+    rows.append(_failed(phase))
+    apply = Mock(return_value=0)
+    assert _ch.run_fenced_migrations(apply, wait_s=7, discard_failed=True) == 1
+    apply.assert_not_called()
+    err = capsys.readouterr().err
+    assert "A model change is pending" in err and "--discard-failed-model-change" not in err
+
+
+def test_without_the_flag_a_discardable_change_refuses_and_names_it(fence, capsys) -> None:
+    _, _, rows = fence
+    rows.append(_failed("rebuild"))
+    apply = Mock(return_value=0)
+    assert _ch.run_fenced_migrations(apply, wait_s=7) == 1
+    apply.assert_not_called()
+    assert "loom migrate --discard-failed-model-change" in capsys.readouterr().err
+
+
+def test_a_refused_discard_says_never_to_retry(fence, monkeypatch, capsys) -> None:
+    from fastapi import HTTPException
+
+    from server.insights.app import provider_discard
+
+    _, _, rows = fence
+    rows.append(_failed("snapshot"))
+
+    async def refused(config_id, lock):
+        raise HTTPException(409, "copies in use")
+
+    monkeypatch.setattr(provider_discard, "discard_held", refused)
+    assert _ch.run_fenced_migrations(Mock(return_value=0), wait_s=7, discard_failed=True) == 1
+    err = capsys.readouterr().err
+    assert "copies in use" in err and "never retry it" in err
+
+
+@pytest.mark.asyncio
+async def test_a_lost_lock_is_reported_and_leaves_ctrl_c_alone(monkeypatch, capsys) -> None:
+    import signal
+
+    handlers: list = []
+    monkeypatch.setattr(signal, "signal", lambda sig, h: handlers.append((sig, h)))
+    done = threading.Event()
+    run = asyncio.ensure_future(asyncio.to_thread(lambda: done.wait(5) and 0))
+    task = asyncio.ensure_future(_ch._to_the_end(run, lost=lambda: True))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.sleep(0.01)
+    done.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert handlers == []
+    assert "lock was lost" in capsys.readouterr().err

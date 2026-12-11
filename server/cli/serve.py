@@ -81,6 +81,12 @@ def _add_migrate_flags(p_migrate: argparse.ArgumentParser) -> None:
     p_migrate.add_argument(
         "--migrations-dir", default=None, help="Directory containing NNN_*.sql files"
     )
+    p_migrate.add_argument(
+        "--discard-failed-model-change",
+        action="store_true",
+        help="Apply the files beside a model change that failed before publication, "
+        "then discard it",
+    )
 
 
 def _migrate_argv(args: argparse.Namespace) -> list[str]:
@@ -102,7 +108,11 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
 
     return migrate_main(
         _migrate_argv(args),
-        fence=lambda apply: run_fenced_migrations(apply, wait_s=settings.boot_migrate_lease_wait_s),
+        fence=lambda apply: run_fenced_migrations(
+            apply,
+            wait_s=settings.boot_migrate_lease_wait_s,
+            discard_failed=args.discard_failed_model_change,
+        ),
     )
 
 

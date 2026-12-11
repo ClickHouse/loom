@@ -316,6 +316,9 @@ table exists (`server.boot.migrations_fence`), and every way of running the file
 through one of them. Same-schema restarts skip migration DDL while a transition is
 pending; upgrades with pending migrations must wait for that transition to finish, a
 failed one included, so no migration writes rows into a table after its snapshot.
+`loom migrate --discard-failed-model-change` lets a transition that failed before
+publication through and discards it once the files applied, under the same lock: its
+copies, which predate the files, are dropped and never published.
 Retention DDL is
 admitted through the model-work gate and is skipped on a maintenance restart.
 Apply a changed retention environment after the rebuild by restarting again.

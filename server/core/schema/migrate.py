@@ -1097,3 +1097,7 @@ def main(
     except KeeperRequired as e:
         print(f"  ✗ {e}", file=sys.stderr)
         return 1
+
+
+if __name__ == "__main__":
+    sys.exit("run `loom migrate`: it applies the files under the provider fence")
