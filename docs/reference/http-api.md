@@ -177,7 +177,9 @@ curl -sX POST "$LOOM/v1/memory.set" \
   Tokens come from `loom mint-token`, the dashboard, a sign-up route or OAuth;
   see [Tokens and grants](../guides/tokens-and-grants.md).
 - **Identity.** `org`, `namespace` and `agent` travel in the body; `user_id`
-  and `session_id` default to `"-"`. The token decides which of them the caller
+  and `session_id` default to `"-"`. On `memory.set`, `memory.get` and the other ops
+  that write or address a memory by its identity, an empty `user_id` or `session_id` is
+  the same as leaving it out. The token decides which of them the caller
   may address. `code.*` and `tracker.*` ops default `org` and `namespace` to the
   deployment's code or tracker plane when the body omits them, and a token call's
   blank or `"-"` org is the token's own. On a single-user server, a call with no token

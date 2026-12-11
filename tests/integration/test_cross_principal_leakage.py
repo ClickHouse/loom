@@ -358,6 +358,9 @@ class _Seed:
         self.cancelled_correction_id = ""
         # A third correction, closed with a change plan whose value holds a nonce.
         self.planned_correction_id = ""
+        # A fourth correction, left open past its idle limit: the worklist lists it as
+        # interrupted by its id, which the walk looks for as it looks for a nonce.
+        self.interrupted_correction_id = ""
         # The memory the canary run read: its key holds a nonce.
         self.read_key = ""
         # A memory under stewardship that was never reviewed: its key holds a nonce.
@@ -1081,6 +1084,32 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
         },
     )
     assert r.status_code == 200 and n_can in r.json()["correction"]["reason"], r.text
+    # A fourth correction, opened and then silent past its idle limit: the worklist
+    # lists it as interrupted, by its id, to A's writers and to nobody else.
+    stopped_run = f"canary-run-{_canary()}"
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "run.begin",
+        {**scope, "run_id": stopped_run, "goal": "check a third doubtful fact"},
+    )
+    assert r.status_code == 200, r.text
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "knowledge.corrections.open",
+        {**scope, "inputs": [f"run:{stopped_run}"], "limits": {"max_idle_s": 60}},
+    )
+    assert r.status_code == 200, r.text
+    s.interrupted_correction_id = str(r.json()["correction"]["correction_id"])
+    # The record of a host that wrote nothing for an hour: the next version of the row.
+    ch_client.command(
+        "INSERT INTO loom.corrections SELECT * REPLACE (version + 1 AS version,"
+        " now64(3) - toIntervalSecond(3600) AS updated_at) FROM loom.corrections FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND correction_id = {id:String}",
+        parameters={"org": org, "ns": s.ns_a, "id": s.interrupted_correction_id},
+    )
+    s.nonces.append(s.interrupted_correction_id)
     # One read under the run, left open, so run.reliance lists an item that holds a nonce.
     n_read = _canary()
     s.nonces.append(n_read)
@@ -4055,6 +4084,32 @@ def test_positive_control_tenant_a_admin_finds_its_report_in_the_worklist(
     entry = reports[seed.report_id]
     assert (entry["target_kind"], entry["target_key"]) == ("memory", seed.review_key), entry
     assert any(nonce in entry["target_key"] for nonce in seed.leaked(r.text)), entry
+
+
+def test_positive_control_tenant_a_admin_finds_its_interrupted_correction_in_the_worklist(
+    control_plane_url, seed, tokens
+) -> None:
+    """The worklist's correction canary is real: an admin of namespace A reads its
+    interrupted correction among the worklist's entries, by its id, which the walk looks
+    for. A writer and an admin of namespace B and an admin of another org, sent the same
+    body, are answered nothing that holds the id."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    worklist = next(op for op in ALL_OPERATIONS if op.name == "namespace.worklist")
+    body = _synth_payload(worklist.input_model, seed=seed, namespace=seed.ns_a)
+    assert body is not None
+    r = _post(control_plane_url, tokens["a_writer"], "namespace.worklist", body)
+    assert r.status_code == 200, f"{r.status_code} {r.text[:300]}"
+    waiting = {e["ref"]: e for e in r.json()["entries"] if e["kind"] == "correction"}
+    assert seed.interrupted_correction_id in waiting, r.text[:600]
+    entry = waiting[seed.interrupted_correction_id]
+    assert (entry["target_kind"], entry["state"]) == ("correction", "interrupted"), entry
+    assert seed.interrupted_correction_id in seed.leaked(r.text)
+    for who in ("b_writer", "b_admin", "other_org"):
+        other = _post(control_plane_url, tokens[who], "namespace.worklist", body)
+        assert other.status_code in _OK_STATUSES, f"{who}: {other.status_code}"
+        assert seed.interrupted_correction_id not in other.text, who
+        assert not seed.leaked(other.text), f"{who}: {seed.leaked(other.text)}"
 
 
 def test_positive_control_tenant_a_finds_its_canary_through_the_five_reports(
@@ -8751,3 +8806,101 @@ def test_a_viewer_a_writer_and_an_admin_of_another_namespace_get_no_plan(
         detail = asked.json()["detail"]
         assert detail["code"] == "PRECONDITION_FAILED" and detail["gate"], detail
         assert "request_id" not in detail, detail
+
+
+def _require_review(ch_client: Any, org: str, namespace: str) -> None:
+    """Turn the namespace's review rule on in its registry row, as the store holds it.
+    The op that turns it on answers only on a server that requires sign-in."""
+    columns = [
+        str(r[0])
+        for r in ch_client.query(
+            "SELECT name FROM system.columns WHERE database = 'loom' AND table = 'namespaces' "
+            "AND default_kind NOT IN ('MATERIALIZED', 'ALIAS') ORDER BY position"
+        ).result_rows
+    ]
+    replaced = {
+        "updated_at": "updated_at + INTERVAL 1 SECOND AS updated_at",
+        "review_policy": "'independent' AS review_policy",
+    }
+    assert set(replaced) <= set(columns)
+    ch_client.command(
+        f"INSERT INTO loom.namespaces ({', '.join(f'`{c}`' for c in columns)}) "
+        f"SELECT {', '.join(replaced.get(c, f'`{c}`') for c in columns)} "
+        "FROM loom.namespaces FINAL WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org, "ns": namespace},
+    )
+
+
+def test_a_route_the_review_rule_refuses_tells_another_tenants_service_account_nothing(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Namespace V requires independent review. A service account that administers
+    namespace X calls each op the rule refuses at the op itself, addressed at V. Fails
+    when an answer differs from the answer for a namespace with no rule, or for one
+    that does not exist: the refusal would tell a caller with no role that the rule is
+    on."""
+    org = unique_org("leak-review")
+    ns_v, ns_plain, ns_x, absent = (
+        f"{name}-{uuid.uuid4().hex[:6]}" for name in ("victim", "plain", "attacker", "absent")
+    )
+    owned = [ns_v, ns_plain]
+    owner = mint_test_token(org=org, namespaces=owned, roles=["admin", "writer"], subject="vic")
+    own_bot = mint_test_token(
+        org=org, namespaces=owned, roles=["admin"], subject="vic-bot", is_service_account=True
+    )
+    bot = mint_test_token(
+        org=org, namespaces=[ns_x], roles=["admin"], subject="mal-bot", is_service_account=True
+    )
+    for ns in (*owned, ns_x):
+        token = bot if ns == ns_x else owner
+        registered = {"org": org, "namespace": ns, "owner_email": "owner@loom.test"}
+        r = _post(control_plane_url, token, "namespace.register", registered)
+        assert r.status_code == 200, r.text
+    _require_review(ch_client, org, ns_v)
+    guide = {"content": "Keys are `facts/<topic>`.", "expected_revision": 0}
+
+    def _own_save() -> httpx.Response:
+        body = {"org": org, "namespace": ns_v, **guide}
+        return _post(control_plane_url, own_bot, "namespace.guide_set", body)
+
+    # The rule is on: the namespace's own service account is refused in its words.
+    refused = wait_until(
+        lambda: (r := _own_save()).status_code == 403 and r,
+        max_wait=15,
+        description="the rule to be read as on",
+    )
+    assert refused.json()["detail"]["reason"] == "review_required", refused.text
+
+    snapshot = _post(control_plane_url, bot, "namespace.snapshot", {"org": org, "namespace": ns_x})
+    assert snapshot.status_code == 200, snapshot.text
+    as_of = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
+    routes: dict[str, dict[str, Any]] = {
+        "memory.promote": {"agent": "a", "memory_key": "style"},
+        "learnings.review": {"candidate_id": str(uuid.uuid4()), "decision": "promote"},
+        "conflicts.resolve": {"memory_id": str(uuid.uuid4()), "decision": "revise"},
+        "namespace.guide_set": guide,
+        "namespace.rollback": {"as_of": as_of, "dry_run": True},
+        "memory.consolidate": {"agent": "a", "dry_run": True},
+        "namespace.restore": {"payload": snapshot.json()},
+    }
+
+    def _answer(op: str, namespace: str) -> tuple[int, str, str, str]:
+        field = "target_namespace" if op == "namespace.restore" else "namespace"
+        body = {"org": org, field: namespace, **routes[op]}
+        r = _past_own_pace(control_plane_url, bot, op, body)
+        assert "review_required" not in r.text and "independent review" not in r.text, (op, r.text)
+        if r.status_code == 200:
+            return 200, "", "", ""
+        detail = r.json()["detail"]
+        detail = detail if isinstance(detail, dict) else {"message": str(detail)}
+        message = str(detail.get("message", "")).replace(namespace, "<namespace>")
+        return r.status_code, str(detail.get("code", "")), str(detail.get("reason", "")), message
+
+    for op in routes:
+        there = _answer(op, ns_v)
+        assert there[0] in {403, 404}, (op, there)
+        assert there == _answer(op, ns_plain), op
+        if op != "namespace.restore":  # a restore creates a target that does not exist
+            assert there == _answer(op, absent), op
+    kept = _post(control_plane_url, owner, "namespace.guide_get", {"org": org, "namespace": ns_v})
+    assert kept.status_code == 200 and kept.json()["revision"] == 0, kept.text

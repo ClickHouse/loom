@@ -86,6 +86,21 @@ def refused_credentials(exc: BaseException) -> str:
     return ""
 
 
+class CredentialsRefused(Exception):
+    """The provider answered an embed call 401, outside the bearer mode
+    (`refused_key`): the key is not accepted, for the deployment or, behind a metering
+    gateway, for one org. A background job leaves that work with no attempt spent.
+    Carries the status and error code, never the provider's message, which can quote
+    part of the key."""
+
+
+def refused_key(exc: BaseException) -> str:
+    """`refused_credentials` for a 401 only, the one answer that names the key itself:
+    a proxy in front of the provider can answer one text's content 403."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return refused_credentials(exc) if status == 401 else ""
+
+
 def raise_for_status_with_detail(response: httpx.Response, provider: str) -> None:
     """`response.raise_for_status()` whose error's first line carries the
     provider's own reason. A body without one raises the original."""

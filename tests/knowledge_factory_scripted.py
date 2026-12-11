@@ -34,6 +34,7 @@ READS = frozenset(
         "namespace.list_mine",
         "memory.get",
         "memory.definitions.list",
+        "memory.definitions.disputes",
         "memory.lineage",
         "memory.history",
         "knowledge.get",
@@ -156,6 +157,11 @@ def lean(value: Any, top: bool = True) -> Any:
     return value
 
 
+def folded(name: str) -> str:
+    """A name as two definitions are compared on it: case and spacing folded."""
+    return " ".join(name.lower().split())
+
+
 def session_run(subject: str, session: str) -> str:
     """The id of the run the server opens for the MCP session `session` of `subject`."""
     return "mcp-" + sha256(f"{ORG}|{subject}|{session}".encode()).hexdigest()[:40]
@@ -229,6 +235,8 @@ class ScriptedLoom:
         tables = ("namespaces", "grants", "rows", "shared", "documents", "runs", "reports")
         # A collection by name, and the names of the deleted ones, which are never free.
         tables += ("collections", "deleted", "corrections", "stewardship", "history")
+        # An allow of two definitions, by the namespace and the two keys in order.
+        tables += ("allows",)
         self.state: dict[str, Any] = {name: {} for name in (*tables, "erasures")} | {"audit": []}
         self.before = copy.deepcopy(self.state)
         self.lagging: dict[tuple[str, str], list[Any]] = {}
@@ -468,6 +476,7 @@ class ScriptedLoom:
             status="proposed" if proposed else "active",
             memory_type=body.get("memory_type") or "semantic",
             source_resource_id=body.get("source_resource_id") or "",
+            sensitivity=body.get("sensitivity") or "",
         )
         return 200, {name: row[name] for name in ("memory_key", "content_sha256", "status")}
 
@@ -538,6 +547,125 @@ class ScriptedLoom:
                 listed.append({**names, "lapse_reason": verdict[1]})
         return 200, {"definitions": listed}
 
+    # ---- disputes ----------------------------------------------------------------------
+
+    def definitions(self, namespace: str) -> list[dict[str, Any]]:
+        """The live definitions saved for the whole namespace under a `definition/` key."""
+        rows = self.state["rows"].items()
+        held = [row for key, row in rows if key.startswith(f"{namespace}|-|definition/")]
+        return [r for r in held if (r["memory_type"], r["status"]) == ("definition", "active")]
+
+    def apart(self, first: dict[str, Any], second: dict[str, Any]) -> bool:
+        """Whether two definitions declare different values of one `applies_to` key."""
+        one, other = (row["value"].get("applies_to") or {} for row in (first, second))
+        differ = any(folded(one[key]) != folded(other[key]) for key in one.keys() & other.keys())
+        return differ and "applies_to separates nothing" not in self.wrong
+
+    def dispute(self, namespace: str, keys: tuple[str, ...], names: list[str]) -> dict[str, Any]:
+        """One dispute as the read serves it: its claims by key, the allows recorded for
+        two of them, and its state. An allow is current while both rows hold the hashes
+        it named."""
+        rows = [self.row({"namespace": namespace, "memory_key": key}, agent="-") for key in keys]
+        exceptions, states = [], []
+        for number, first in enumerate(rows):
+            for second in rows[number + 1 :]:
+                if first["value"].get("body") == second["value"].get("body"):
+                    continue
+                pair = (first["memory_key"], second["memory_key"])
+                held = self.state["allows"].get("|".join((namespace, *pair)))
+                hashes = [first["content_sha256"], second["content_sha256"]]
+                current = held is not None and (
+                    held["sha256"] == hashes or "an allow survives an edit" in self.wrong
+                )
+                if held is not None:
+                    shown = {name: held[name] for name in ("allowed_at", "allowed_by", "reason")}
+                    shown.update(memory_key_a=pair[0], memory_key_b=pair[1], current=current)
+                    exceptions.append(shown)
+                apart = self.apart(first, second)
+                states.append("alternatives" if apart else "allowed" if current else "suspected")
+        state = next(s for s in ("suspected", "allowed", "alternatives") if s in states)
+        claims = []
+        for row in rows:
+            value = row["value"]
+            fields = ("memory_key", "memory_id", "version", "content_sha256", "actor")
+            claim = {name: row[name] for name in (*fields, "source_class", "source_resource_id")}
+            claim.update(term=value["term"], aliases=value.get("aliases", []))
+            claim.update(body=value.get("body"), applies_to=value.get("applies_to", {}))
+            claims.append({**claim, "reports": [], "reports_incomplete": False})
+        if state == "allowed" and "an allowed claim lists another hash" in self.wrong:
+            claims[0]["content_sha256"] = "0" * 64
+        served = {"names": names, "claims": claims, "state": state, "exceptions": exceptions}
+        return {**served, "confirmations": []}
+
+    def on_memory_definitions_disputes(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The names two or more compared definitions hold with different texts, or the
+        one that holds `term`. A row labelled `high` is not compared: it adds one to
+        `skipped` and nothing else."""
+        wrong, rows = self.wrong, self.definitions(body["namespace"])
+        high = [row for row in rows if row.get("sensitivity") == "high"]
+        compared = rows if "a high row is compared" in wrong else [r for r in rows if r not in high]
+        by_name: dict[str, list[dict[str, Any]]] = {}
+        for row in compared:
+            value = row["value"]
+            for name in {folded(text) for text in (value["term"], *value.get("aliases", []))}:
+                by_name.setdefault(name, []).append(row)
+        groups: dict[tuple[str, ...], list[str]] = {}
+        for name, held in by_name.items():
+            if "a dispute keeps the newer claim alone" in wrong:
+                held = [max(held, key=lambda row: row["version"])]
+            if len({json.dumps(row["value"].get("body")) for row in held}) > 1:
+                groups.setdefault(tuple(sorted(r["memory_key"] for r in held)), []).append(name)
+        term = folded(body["term"]) if body.get("term") else None
+        disputes = [
+            self.dispute(body["namespace"], keys, sorted(names))
+            for keys, names in groups.items()
+            if term is None or term in names
+        ]
+        if disputes and call.get("tool") and "an MCP read lists another hash" in wrong:
+            disputes[0]["claims"][0]["content_sha256"] = "0" * 64
+        skipped = len(rows) - len(compared)
+        skipped *= 0 if "a high row is not counted" in wrong else 1
+        skipped *= 2 if "a high row is counted twice" in wrong else 1
+        counted = len(compared) + (len(high) if "a high row is compared too" in wrong else 0)
+        answer = {"disputes": disputes, "compared": counted, "skipped": skipped, "capped": False}
+        answer.update(unread_names=[], reports_unread=False)
+        for what, field in (("key", "memory_key"), ("hash", "content_sha256"), ("words", "value")):
+            if f"a skipped row's {what} is served" in wrong:
+                answer["skipped_rows"] = [{field: row[field]} for row in high]
+        return 200, answer
+
+    def on_conflicts_resolve(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """An allow of two definitions: an administrator's, of two rows of the namespace,
+        by the content hash of each as it reads now and with a reason. It changes no
+        row. A caller who does not administer the namespace is answered as for an
+        unknown memory."""
+        assert body["decision"] == "allow" and body.get("peer_id"), body
+        namespace = body["namespace"]
+        rows = [self.row_by_id(namespace, body[name]) for name in ("memory_id", "peer_id")]
+        admin = self.role(who, namespace) >= RANK["admin"]
+        if not (admin or "a writer's allow is recorded" in self.wrong) or None in rows:
+            return 200, {"resolved": False, "decision": "allow", "affected_memory_ids": []}
+        if not body.get("reason"):
+            return 422, refusal("VALIDATION_FAILED")
+        held = [row["content_sha256"] for row in rows]
+        if [body.get("approved_sha256"), body.get("peer_approved_sha256")] != held:
+            current = {"current_sha256": held[0], "peer_current_sha256": held[1]}
+            return 409, refusal("PRECONDITION_FAILED", **current)
+        first, second = sorted(rows, key=lambda row: row["memory_key"])
+        if "an allow is recorded for another pair" in self.wrong:
+            others = [r for r in self.definitions(namespace) if r not in rows]
+            first, second = sorted((first, others[0]), key=lambda row: row["memory_key"])
+        self.clock += 1001
+        allow = {"sha256": [first["content_sha256"], second["content_sha256"]]}
+        allow.update(allowed_at=self.now().isoformat(), allowed_by=actor(who))
+        allow["reason"] = body["reason"][:512]
+        self.state["allows"]["|".join((namespace, first["memory_key"], second["memory_key"]))] = (
+            allow
+        )
+        self.audited("conflicts.resolve", who, call)
+        done = {"resolved": True, "decision": "allow", "affected_memory_ids": []}
+        return 200, {**done, "resolved_at": allow["allowed_at"], "total": None, "ignored_args": []}
+
     def on_memory_lineage(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         # A row that no promotion names answers with these fields empty.
         shared = self.state["shared"].get(body["namespace"] + "|" + body["memory_key"], {})
@@ -551,6 +679,9 @@ class ScriptedLoom:
             # the answer holds its version as a number.
             late = self.search_documents_late > 0
             self.search_documents_late -= int(late)
+            if late and len(self.copies) < 2:
+                # The first promotion's search document is not written yet.
+                return 200, {"results": [], "term_leg": "off"}
             copies = self.state["shared"].values()
             hits = [
                 {
@@ -1275,7 +1406,7 @@ class ScriptedLoom:
         namespace = body["scope_value"]
         if self.role(who, namespace) < RANK["admin"]:
             return 403, refusal("AUTH_INSUFFICIENT")
-        for table in ("rows", "shared", "documents", "history"):
+        for table in ("rows", "shared", "documents", "history", "allows"):
             kept = self.state[table].items()
             self.state[table] = {k: v for k, v in kept if not k.startswith(namespace + "|")}
         for table in ("runs", "reports", "corrections", "stewardship"):

@@ -731,6 +731,11 @@ page. A cursor reads back only for the org and the namespace it was issued for; 
 value is refused with 422 `VALIDATION_FAILED`. An empty namespace and a filter nothing
 matches answer no items and an empty `next_cursor`.
 
+A correction that is interrupted, or whose change plan is `awaiting_review` or
+`partly_applied`, is also listed in
+[the namespace's worklist](../features/namespaces-and-sharing.md#corrections-in-the-worklist),
+to the same callers and oldest change first.
+
 ## States and `interrupted`
 
 A correction is `open`, `closed` or `cancelled`. `interrupted` is true when it is `open`
