@@ -924,10 +924,44 @@ def _settings_object(path: Path, key: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+# Where Claude Code reads the managed settings that override every other file.
+_CLAUDE_MANAGED_DIRS = {
+    "darwin": Path("/Library/Application Support/ClaudeCode"),
+    "linux": Path("/etc/claude-code"),
+}
+
+
+def _claude_start_dir(env: dict[str, str]) -> Path:
+    """The directory Claude Code started in: run from its Bash tool, which may
+    have changed directory since, the working directory of the Claude Code
+    process (CLAUDE_PID); otherwise this one."""
+    pid = env.get("CLAUDE_PID", "")
+    if pid.isdigit():
+        try:
+            return Path(os.readlink(f"/proc/{pid}/cwd"))
+        except OSError:
+            pass
+        try:
+            out = subprocess.run(
+                ["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        for line in out.splitlines():
+            if line.startswith("n/"):
+                return Path(line[1:])
+    return Path(env.get("PWD") or os.getcwd())
+
+
 def _claude_settings_files(home: Path, project: Path | None) -> list[tuple[Path, str]]:
     """The settings files Claude Code applies in `project`, each with its label,
     a later file winning for a key: the user's, then the project's
-    `.claude/settings.json`, then its `.claude/settings.local.json`. The project
+    `.claude/settings.json`, then its `.claude/settings.local.json`, then the
+    managed `managed-settings.json` and `managed-settings.d/*.json`. The project
     is the directory Claude Code starts in, not its git root."""
     user = home / ".claude" / "settings.json"
     files = [(user, "~/.claude/settings.json")]
@@ -938,6 +972,11 @@ def _claude_settings_files(home: Path, project: Path | None) -> list[tuple[Path,
             # user's own; its settings.local.json still applies.
             if path.resolve() != user.resolve():
                 files.append((path, str(path)))
+    managed = _CLAUDE_MANAGED_DIRS.get(sys.platform)
+    if managed is not None:
+        drop_ins = sorted((managed / "managed-settings.d").glob("*.json"))
+        for path in [managed / "managed-settings.json", *drop_ins]:
+            files.append((path, str(path)))
     return files
 
 
@@ -1259,8 +1298,7 @@ def client_checks(
     agent = agent_mode(env)
     checks.append(token_check(token, tok_src, claims, now, base_url, agent=agent))
     checks.extend(token_shadow_check(token, tok_src, home, env))
-    # Claude Code applies the settings of the directory the doctor runs in.
-    project = Path(env.get("PWD") or os.getcwd())
+    project = _claude_start_dir(env)
     checks.extend(hook_override_check(home, env, project))
     auth, rows = (
         auth_check(base_url, token, claims, post_json, agent=agent)

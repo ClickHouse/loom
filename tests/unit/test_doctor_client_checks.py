@@ -7,6 +7,8 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -33,8 +35,10 @@ TOKEN = _jwt(
 @pytest.fixture(autouse=True)
 def _outside_any_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """client_checks reads Claude Code settings from the directory it runs in;
-    a call without PWD reads none of the developer's own."""
+    a call without PWD reads none of the developer's own, nor the machine's
+    managed settings."""
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(dc._CLAUDE_MANAGED_DIRS, sys.platform, tmp_path / "managed")
 
 
 def _args(**kw: Any) -> argparse.Namespace:
@@ -473,6 +477,54 @@ def test_the_project_settings_decide_whether_the_plugin_loads(tmp_path: Path) ->
         _args(), get_json=get_json, post_json=post_json, home=home, env=env, tmp=tmp_path, now=NOW
     )
     assert _grades(checks)["client:claude-code:plugin"] == "PASS"
+
+
+def test_managed_settings_win_and_the_start_dir_comes_from_claude_pid(tmp_path: Path) -> None:
+    """Claude Code applies its managed settings over every other file, and the
+    project settings of the directory its process runs in, wherever the Bash
+    tool has moved since."""
+    home, project = tmp_path / "home", tmp_path / "repo"
+    record = home / ".claude" / "plugins" / "installed_plugins.json"
+    record.parent.mkdir(parents=True)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
+    (project / ".claude").mkdir(parents=True)
+    (project / "server").mkdir()
+    (project / ".claude" / "settings.json").write_text(
+        json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}})
+    )
+    claude = subprocess.Popen(["sleep", "30"], cwd=project)
+    try:
+        get_json, post_json, _ = _http()
+        env = {
+            "LOOM_BASE_URL": "https://loom.test",
+            "LOOM_API_KEY": TOKEN,
+            "PWD": str(project / "server"),
+            "CLAUDE_PID": str(claude.pid),
+        }
+
+        def grade() -> str:
+            checks = dc.client_checks(
+                _args(),
+                get_json=get_json,
+                post_json=post_json,
+                home=home,
+                env=env,
+                tmp=tmp_path,
+                now=NOW,
+            )
+            return _grades(checks)["client:claude-code:plugin"]
+
+        assert grade() == "WARN"  # the start directory's settings disable it
+        drop_ins = tmp_path / "managed" / "managed-settings.d"
+        drop_ins.mkdir(parents=True)
+        (drop_ins / "10-loom.json").write_text(
+            json.dumps({"enabledPlugins": {"clickhouse-loom@loom": True}})
+        )
+        assert grade() == "PASS"
+    finally:
+        claude.kill()
+        claude.wait()
 
 
 def test_client_checks_name_an_override_in_the_directory_they_run_in(tmp_path: Path) -> None:

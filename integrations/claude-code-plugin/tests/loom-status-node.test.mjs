@@ -1,6 +1,6 @@
 import "./temp-home.mjs";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,7 +33,14 @@ function fixture() {
     fs.writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   };
   // Only what the test builds: no fixed directories.
-  const env = { HOME: dir, PATH: bin, LOOM_NODE_SYSTEM_DIRS: "", TEST_BIN: bin, TMPDIR: dir };
+  const env = {
+    HOME: dir,
+    PATH: bin,
+    LOOM_NODE_SYSTEM_DIRS: "",
+    LOOM_CLAUDE_MANAGED_DIR: path.join(dir, "managed"),
+    TEST_BIN: bin,
+    TMPDIR: dir,
+  };
   const runAt = (script, ...args) => spawnSync("/bin/sh", [script, ...args], { encoding: "utf8", env, cwd: dir });
   const run = (...args) => runAt(helper, ...args);
   // The helper and the launcher it calls run under these.
@@ -204,6 +211,25 @@ test("loom-status Node check applies the settings of the directory Claude Code s
     write(path.join(f.dir, ".claude"), "settings.json", { LOOM_NODE_SYSTEM_DIRS: "", PATH: f.bin });
     write(path.join(elsewhere, ".claude"), "settings.json", { PATH: "/nowhere" });
     assert.match(at(elsewhere), /Found only/);
+    // The Bash tool moved into a subdirectory: the Claude Code process's
+    // directory decides (found with macOS lsof, as the check runs on macOS only).
+    const sub = path.join(project, "server");
+    write(path.join(sub, ".claude"), "settings.json", { PATH: "/nowhere" });
+    assert.match(at(sub), /Found only/);
+    if (process.platform === "darwin") {
+      const claude = spawn("sleep", ["30"], { cwd: project });
+      try {
+        f.env.CLAUDE_PID = String(claude.pid);
+        assert.doesNotMatch(at(sub), /Found only/);
+      } finally {
+        claude.kill();
+        delete f.env.CLAUDE_PID;
+      }
+    }
+    // The managed settings win over every file.
+    assert.doesNotMatch(at(project), /Found only/);
+    write(path.join(f.dir, "managed", "managed-settings.d"), "10-path.json", { PATH: "/nowhere" });
+    assert.match(at(project), /Found only/);
   } finally {
     fs.rmSync(f.dir, { recursive: true, force: true });
   }

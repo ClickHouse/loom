@@ -63,8 +63,21 @@ download_setup() {
 # Claude Code's hooks run the `node` on its PATH. Started from the Dock it has
 # no shell profile, only HOME, the system PATH and its settings `env`: the
 # user's settings.json, then the settings.json and settings.local.json of the
-# directory it started in, a later file winning.
+# directory it started in, then the managed settings, a later file winning.
+# The Bash tool may have changed directory since, so the start directory is
+# the Claude Code process's (CLAUDE_PID). A test can replace the managed
+# directory.
+start_dir() {
+  [ -n "${CLAUDE_PID:-}" ] || return 0
+  /usr/sbin/lsof -a -p "$CLAUDE_PID" -d cwd -Fn 2>/dev/null | while IFS= read -r line; do
+    case $line in n/*) printf '%s\n' "${line#n}" ;; esac
+  done
+}
+
 gui_check() {
+  start=$(start_dir)
+  start=${start:-$PWD}
+  managed=${LOOM_CLAUDE_MANAGED_DIR:-/Library/Application Support/ClaudeCode}
   set -- HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin
   settings=$(sh "$LAUNCHER" -e '
     const fs = require("fs");
@@ -77,7 +90,8 @@ gui_check() {
     for (const [k, v] of Object.entries(env))
       if (/^[A-Za-z_]\w*$/.test(k) && typeof v === "string" && !v.includes("\n"))
         console.log(`${k}=${v}`);' \
-    "$CLAUDE_SETTINGS" "$PWD/.claude/settings.json" "$PWD/.claude/settings.local.json" 2>/dev/null)
+    "$CLAUDE_SETTINGS" "$start/.claude/settings.json" "$start/.claude/settings.local.json" \
+    "$managed/managed-settings.json" "$managed"/managed-settings.d/*.json 2>/dev/null)
   while IFS= read -r kv; do
     [ -n "$kv" ] && set -- "$@" "$kv"
   done <<SETTINGS
