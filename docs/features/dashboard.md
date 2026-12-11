@@ -1179,7 +1179,8 @@ the table it stored.
 The **Worklist** card lists what waits for a person's decision, read with
 the operation's defaults (served reads over 30 days, 10 rows of each kind) and with no
 window or limit control. Each kind that holds a waiting row is a section (Conflicts,
-Disputed definitions, Reports, Stale verifications, Reviews, Proposals, Skill drafts) with why its
+Disputed definitions, Evidence changed, Reports, Stale verifications, Reviews, Proposals,
+Drafted answers, Skill drafts) with why its
 rows wait and its count, or "N of M
 listed" when more wait than the card lists; a count the server could only bound reads "at
 least M". A section shows five rows, and **Show the other N listed** shows the rest of
@@ -1198,15 +1199,18 @@ examined and "K of E examined runs are stored in this namespace" when some are s
 elsewhere. "runs: not recorded" means the deployment records no read receipts, and "runs:
 not available" that the read failed; neither is a count of 0, which reads "no run". The
 second line holds the row's own all-time used and harm totals, when it was last written
-and, under Stale verifications, who verified it and when. A row whose key was served to a
+and, under Stale verifications, who verified it and when. Under Evidence changed it
+starts with what happened to the document the fact cites, "Source changed" or "Source
+gone"; the card names no document. A row whose key was served to a
 run has a **Runs** link, which opens the memory drawer on its Served revisions section. A
 legend under the sections says what served, runs, used and harm count, with the server's
 sentences on what the served count and a grade cover; what each number proves is on
 [the worklist](namespaces-and-sharing.md#what-each-number-on-an-item-proves). The card
 shows each number as the server answered it and computes none. It shows no
 value and no version, and the live copies of one key are separate rows told apart by their
-writer. A conflict or a stale verification opens in the memory drawer under its writer's
-identity; a proposal opens in the Review queue's Proposals tab. A waiting thing that is
+writer. A conflict, a fact under Evidence changed or a stale verification opens in the
+memory drawer under its writer's identity; a proposal opens in the Review queue's
+Proposals tab. A waiting thing that is
 not a memory row names what it points at, its state and since when it waits: a row under
 Reviews is a memory or a document under stewardship whose review needs a person, and it
 opens the Review queue's Stewardship tab at that item. A row under Disputed definitions
@@ -1215,7 +1219,12 @@ review"), and opens the Review queue's Definitions tab filtered to the name. A r
 Reports is an open problem report: it shows the report's kind ("Missing", "Incorrect" or
 "Outdated"), the key of what it is about when the answer names one, and its state in the
 Reports tab's words ("Open", "Taken", "Needs evidence"), and opens the Review queue's
-Reports tab at that report. It shows no word of the report. A row under
+Reports tab at that report. It shows no word of the report. A row under Drafted answers
+is an answer the curator drafted that waits for review: it shows the key the answer
+would be written under and "Waiting for review", and opens the Review queue's Learnings
+tab at that candidate, where an admin reads and decides it. The tab lists the newest 50
+pending learnings, so a draft older than those is not on it until newer ones are decided.
+The row shows no word of the draft. A row under
 Skill drafts shows the skill's name, its revision and "Waiting for review", and opens the
 skill's page on Changes at that revision, where an admin publishes it or sends it back.
 A kind the caller's role may not
@@ -1227,8 +1236,9 @@ instead of "Nothing waits for a decision in this namespace.". Where the namespac
 recorded no served read in the window the card says so once, above the sections, and its
 rows carry no recall count. The card settles nothing: a namespace admin gets **Open in
 Review queue**, any other role reads that a namespace admin resolves conflicts and decides
-proposals there, and a closing line says that learnings and duplicates are
-decided in the Review queue and are not listed. A token limited to one user or session is
+proposals there, and a closing line says that learnings other than drafted answers and
+duplicates are decided in the Review queue and are not listed. A token limited to one
+user or session is
 told that the worklist needs a token for the whole namespace, and nothing is read. In
 front of a server that does not serve the operation yet the card says that the worklist is
 not available on this deployment, with no **Read again**; a **Read again** that held the

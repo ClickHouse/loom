@@ -12089,6 +12089,7 @@ export interface WorklistItem {
   harm_count: number;
   verified_by?: string;
   verified_at?: string | null;
+  state?: string;
   steward?: string | null;
   responsible?: string | null;
   steward_problem?: string | null;
