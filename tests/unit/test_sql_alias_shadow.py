@@ -95,6 +95,7 @@ def _filter_operand(where: str, name: str) -> bool:
 
 
 _BRACKET_OR_UNION = re.compile(r"[()]|\bUNION\s+(?:ALL|DISTINCT)\b", re.IGNORECASE)
+_COMMENT_OR_LITERAL = re.compile(r"--[^\n]*|'[^']*'")
 
 
 def _union_sides(level: str) -> list[str]:
@@ -103,7 +104,9 @@ def _union_sides(level: str) -> list[str]:
     carried onto each later side, as ClickHouse applies that WITH to every side."""
     sides: list[str] = []
     depth = start = 0
-    for m in _BRACKET_OR_UNION.finditer(level):
+    # Brackets and UNIONs inside a comment or a string are text: blanked, at the same length.
+    masked = _COMMENT_OR_LITERAL.sub(lambda m: " " * len(m.group(0)), level)
+    for m in _BRACKET_OR_UNION.finditer(masked):
         if m.group(0) == "(":
             depth += 1
         elif m.group(0) == ")":
@@ -213,6 +216,12 @@ def test_detector_reads_each_side_of_a_union_alone() -> None:
         "WHERE scope = 'n'"
     )
     assert shadowed_aliases(bracketed) == ["scope"]
+    assert shadowed_aliases(bracketed.replace("'x'", "')'")) == ["scope"]
+    for mention in ("-- no UNION ALL\n", "'a UNION ALL b' AS label, "):
+        assert shadowed_aliases(
+            f"SELECT {mention}toString(memory_id) AS memory_id FROM loom.memory "
+            "WHERE memory_id IN {ids:Array(UUID)}"
+        ) == ["memory_id"]
 
 
 def test_detector_accepts_the_renamed_alias_and_aggregates() -> None:
