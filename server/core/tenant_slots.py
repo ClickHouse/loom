@@ -183,9 +183,11 @@ _SLOT: contextvars.ContextVar[_Slot | None] = contextvars.ContextVar(
 
 @contextmanager
 def hold(org: str | None) -> Iterator[None]:
-    """Hold one of `org`'s in-flight slots, released however the block ends, and start the
-    request's vector-scan count. RateLimitedError (429 RATE_LIMITED) when the org's
-    in-flight share is all in use."""
+    """Hold one of `org`'s slots, released however the block ends: a held slot when the
+    running request is a held call (`admission.HELD`), else an in-flight one; none for a
+    request nested in an admitted one (an assistant's tool call) or a call that names no
+    org, and none counted when that share's cap is 0. Start the request's vector-scan count
+    in every case. RateLimitedError (429 RATE_LIMITED) when that share is all in use."""
     # Set back by value, not by token: a streamed answer may end the block in another
     # context than the one it started in.
     outer = _REQUEST_SCANS.get()
