@@ -142,21 +142,23 @@ def _parse_fact_list(
         raw_relations = raw.get("relations", [])
         relations: list[tuple[str, str, str]] = []
         relation_phrases: list[str] = []
-        if isinstance(raw_relations, list):
-            from server.memory.domain.search_text import canonicalize_verb, verb_phrase
+        from server.memory.domain.graph_quality import canonical_relation
+        from server.memory.domain.search_text import canonicalize_verb, verb_phrase
 
+        if isinstance(raw_relations, list):
             for rel in raw_relations[:4]:
                 if not isinstance(rel, dict):
                     continue
                 s = str(rel.get("s", "")).strip().lower()
-                v = canonicalize_verb(str(rel.get("v", "")))
+                raw_v = str(rel.get("v", "")).strip().lower()
+                stemmed_v = canonical_relation(canonicalize_verb(raw_v)).verb
                 o = str(rel.get("o", "")).strip().lower()
-                if not s or not v or not o:
+                if not s or not stemmed_v or not o:
                     continue
-                if len(s) < 2 or len(v) < 2 or len(o) < 1:
+                if len(s) < 2 or len(stemmed_v) < 2 or len(o) < 1:
                     continue
-                relations.append((s, v, o))
-                relation_phrases.append(verb_phrase(str(rel.get("v", ""))) or v)
+                relations.append((s, raw_v, o))
+                relation_phrases.append(verb_phrase(raw_v) or stemmed_v)
 
         # Per-occurrence operands for cross-session count/sum/date-diff;
         # canonical predicate so occurrences group.

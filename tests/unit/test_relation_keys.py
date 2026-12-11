@@ -97,7 +97,7 @@ def test_the_key_spells_the_relation_as_written_so_it_matches_a_model_key() -> N
         '"entities":["italy","duluth"],"relations":[{"s":"italy","v":"has_capital","o":"duluth"}]}]}'
     )
     fact = _parse_fact_list(text)[0]
-    assert fact.relations == [("italy", "capit", "duluth")]  # the stem, for matching
+    assert fact.relations == [("italy", "has_capital", "duluth")]
     assert fact.relation_phrases == ["capital"]
     assert relation_canonical_key(fact) == "italy_capital"
 

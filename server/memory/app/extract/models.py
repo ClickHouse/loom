@@ -34,7 +34,8 @@ class ExtractedFact:
     # "CORRECT" / "UNCERTAIN" / "WRONG" / "" (judge skipped). WRONG is
     # dropped before bulk-write; UNCERTAIN survives, flagged for review.
     judge_verdict: str = ""
-    # Typed (subject, verb, object) triples → loom.entity_triples.
+    # Typed (subject, verb, object) triples → loom.entity_triples; verb is kept
+    # as written so the triple projection stems it once, matching point writes.
     relations: list[tuple[str, str, str]] = field(default_factory=list)
     # Per relation, the verb as the model wrote it (auxiliaries stripped, not
     # stemmed): the readable attribute a relation-canonical key spells, so a key

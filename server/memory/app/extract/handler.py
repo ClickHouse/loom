@@ -421,6 +421,9 @@ async def _ontology_warnings(input: MemorySetFromMessagesInput, state: Any) -> l
 
         ont = await load_namespace_ontology(input.org, input.namespace)
         if ont.get("entity_type") or ont.get("relation_verb"):
+            from server.memory.domain.graph_quality import canonical_relation
+            from server.memory.domain.search_text import canonicalize_verb
+
             accepted_entities = {n.lower() for n in ont.get("entity_type", [])}
             accepted_verbs = {n.lower() for n in ont.get("relation_verb", [])}
             seen_entity_warnings: set[str] = set()
@@ -439,7 +442,7 @@ async def _ontology_warnings(input: MemorySetFromMessagesInput, state: Any) -> l
                 for triple in fact.get("relations") or []:
                     if not isinstance(triple, (list, tuple)) or len(triple) < 3:
                         continue
-                    v_lc = str(triple[1]).strip().lower()
+                    v_lc = canonical_relation(canonicalize_verb(str(triple[1]))).verb
                     if (
                         v_lc
                         and accepted_verbs

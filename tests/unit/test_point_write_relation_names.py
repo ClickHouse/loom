@@ -64,16 +64,32 @@ def test_a_refused_relation_names_what_it_was_stored_as(verb, stored):
     ],
 )
 def test_a_relation_in_any_script_keeps_its_letters(verb, stored):
+    import json
+
     from server.memory.api.models_crud import _relation_verb
+    from server.memory.app.extract.parse import _parse_fact_list
     from server.memory.domain.graph_quality import canonical_relation
     from server.memory.domain.search_text import canonicalize_verb
 
     for model in _inputs(("Ana", verb, "car")):
         assert model.relations == [("Ana", verb, "car")]
     assert _relation_verb(verb) == stored
-    # An extracted relation is canonicalised once when parsed and again when written:
-    # it lands on the same predicate as a point write's.
-    assert canonical_relation(canonicalize_verb(canonicalize_verb(verb))).verb == stored
+    # An extracted relation keeps the verb as written at parse time and is stemmed
+    # once when written, landing on the same predicate as a point write's.
+    payload = json.dumps(
+        {
+            "facts": [
+                {
+                    "key": "ana_car",
+                    "value": "Ana owns a car.",
+                    "entities": ["ana", "car"],
+                    "relations": [{"s": "Ana", "v": verb, "o": "car"}],
+                }
+            ]
+        }
+    )
+    parsed = _parse_fact_list(payload)[0]
+    assert canonical_relation(canonicalize_verb(parsed.relations[0][1])).verb == stored
 
 
 @pytest.mark.parametrize(
@@ -119,3 +135,85 @@ def test_a_statuses_id_is_at_most_64_characters():
     assert MemoryStatusesInput(org="o", namespace="ns", memory_ids=["a" * 64])
     with pytest.raises(ValidationError):
         MemoryStatusesInput(org="o", namespace="ns", memory_ids=["a" * 65])
+
+
+def test_extraction_and_point_write_stem_relation_verbs_once():
+    """A verb whose first stem is itself an irregular past form ('founded by' ->
+    'found_by', where 'found' is also the past of 'find') must be stemmed once on
+    both extraction and point-write paths, never double-stemmed to 'find_by'."""
+    import json
+
+    from server.memory.api.models_crud import _relation_verb
+    from server.memory.app.extract.keys import relation_canonical_key
+    from server.memory.app.extract.parse import _parse_fact_list
+    from server.memory.domain.graph_quality import canonical_relation, declared_cardinality
+    from server.memory.domain.search_text import canonicalize_verb
+
+    raw = "founded by"
+    point_write = _relation_verb(raw)
+    assert point_write == "found_by"
+
+    payload = json.dumps(
+        {
+            "facts": [
+                {
+                    "key": "acme_founder",
+                    "value": "Acme was founded by Alice.",
+                    "entities": ["acme", "alice"],
+                    "relations": [
+                        {"s": "acme", "v": raw, "o": "alice"},
+                        {"s": "acme", "v": "is", "o": "company"},
+                        {"s": "acme", "v": "!!", "o": "company"},
+                    ],
+                }
+            ]
+        }
+    )
+    (fact,) = _parse_fact_list(payload)
+    # Copulas and punctuation-only verbs are still dropped; real verbs stay as written.
+    assert fact.relations == [("acme", "founded by", "alice")]
+    assert fact.relation_phrases == ["founded_by"]
+    # The triple projection stems once and lands on the same predicate as a point write.
+    assert canonical_relation(canonicalize_verb(fact.relations[0][1])).verb == point_write
+    # Declared single-valued cardinality in lemma space matches without double-stemming.
+    declared = declared_cardinality([("founded_by", "one")])
+    assert relation_canonical_key(fact, declared) == "acme_founded_by"
+
+
+@pytest.mark.asyncio
+async def test_relation_backfill_stems_relation_verbs_once():
+    import json
+
+    from server.llm.client import LLMResult
+    from server.memory.api.models_crud import _relation_verb
+    from server.memory.app.extract.models import ExtractedFact
+    from server.memory.app.extract.relations import _backfill_relations
+    from server.memory.domain.graph_quality import canonical_relation
+    from server.memory.domain.search_text import canonicalize_verb
+
+    class _Client:
+        async def complete(self, **_kw):
+            return LLMResult(
+                text=json.dumps(
+                    {
+                        "relations": [
+                            {"i": 0, "s": "acme", "v": "founded by", "o": "alice"},
+                            {"i": 0, "s": "acme", "v": "founded_by", "o": "alice"},
+                            {"i": 0, "s": "acme", "v": "is", "o": "company"},
+                        ]
+                    }
+                ),
+                tokens_in=5,
+                tokens_out=5,
+                provider="test",
+                model="test",
+            )
+
+    facts = [ExtractedFact("k", "Acme was founded by Alice.", entities=["acme", "alice"])]
+    out, _, gained = await _backfill_relations(facts, client=_Client())
+    assert gained == 1
+    assert out[0].relations == [("acme", "founded by", "alice")]
+    assert out[0].relation_phrases == ["founded_by"]
+    assert canonical_relation(canonicalize_verb(out[0].relations[0][1])).verb == _relation_verb(
+        "founded by"
+    )
