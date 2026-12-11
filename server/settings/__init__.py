@@ -92,6 +92,15 @@ LITE_DEFAULTS: dict[str, Any] = {
     # One process serves requests and workers: with sign-in on and more scheduled copy
     # rules due than one pass runs, the next pass still waits the worker's interval.
     "copy_rule_runs_behind_interval_seconds": 900,
+    # No compiler tier: Lite installs no SCIP producer, and one found on a host short of
+    # its memory re-runs its whole job (~15 GB for scip-python) every pass. A switch the
+    # user sets turns its tier back on. COMPILER_TIER_SWITCHES (observability/problems.py)
+    # lists the tiers; test_chdb.py fails when one of them is on under Lite.
+    "code_scip_delta_enabled": False,
+    "code_scip_full_enabled": False,
+    "code_scip_ts_delta_enabled": False,
+    "code_scip_py_delta_enabled": False,
+    "code_scip_go_delta_enabled": False,
 }
 # Ask AI's model, unless the operator names a provider of their own: a free model on the
 # machine's own Ollama, the default `local_llm_base_url`.

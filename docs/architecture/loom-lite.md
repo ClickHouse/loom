@@ -167,6 +167,18 @@ live settings changed under Admin → Settings win over all of those.
 | `LOOM_ASSISTANT_MODEL`                        | `qwen3:8b`                   | calls tools and cites on a laptop                                    |
 | `LOOM_CODE_REPOS_ROOT`                        | `<data>/var/code_repos/self` | not wherever `loom lite` was started                                 |
 | `LOOM_COPY_RULE_RUNS_BEHIND_INTERVAL_SECONDS` | `900`                        | requests share the one process: a copy rule backlog waits 15 minutes |
+| `LOOM_CODE_SCIP_*_ENABLED`                    | `false`                      | Lite installs no SCIP producer: no compiler tier runs (below)        |
+
+The five compiler-tier switches are `LOOM_CODE_SCIP_DELTA_ENABLED`,
+`LOOM_CODE_SCIP_FULL_ENABLED`, `LOOM_CODE_SCIP_TS_DELTA_ENABLED`,
+`LOOM_CODE_SCIP_PY_DELTA_ENABLED` and `LOOM_CODE_SCIP_GO_DELTA_ENABLED`. A producer
+found on a host short of memory would re-run its whole job every pass (scip-python holds
+about 15 GB). An install upgraded from a release that ran a tier stops running it, and
+its compiler rows go stale as files change: set the tier's switch (for C++ both
+`LOOM_CODE_SCIP_DELTA_ENABLED` and `LOOM_CODE_SCIP_FULL_ENABLED`) to `true` where its
+indexer is installed and the host has the memory. `code.index_status` names the switch
+of each tier the tree calls for that is off, unless `LOOM_CODE_SCIP_APPLY_ENABLED` is on:
+it can feed a tier from SCIP uploaded through `code.scip_ingest`.
 
 The code plane's other working directories (`LOOM_CODE_SCIP_CHECKOUT_DIR`,
 `LOOM_CODE_SCIP_LOCK_DIR`, `LOOM_CODE_SCIP_GO_MODCACHE`) move under `<data>/var/` too
@@ -237,11 +249,11 @@ a large picture is reported not complete, as on an image built without OCR, and
 ## Repositories
 
 A repository is added from the dashboard or with `code.repo.add` as on a server, and
-every repository job (the clone, each fetch, the compiler tiers' builds) runs in the
-repository-job sandbox: bubblewrap on Linux, a Seatbelt profile on macOS, which needs
-nothing installed. What the macOS profile does not give that bubblewrap does (a memory
-limit, a per-job process count, ending a process that left the job's process group, ssh
-remotes) is listed under
+every repository job (the clone, each fetch and, with a compiler tier turned on, its
+build) runs in the repository-job sandbox: bubblewrap on Linux, a Seatbelt profile on
+macOS, which needs nothing installed. What the macOS profile does not give that
+bubblewrap does (a memory limit, a per-job process count, ending a process that left
+the job's process group, ssh remotes) is listed under
 [repository-job sandbox](../operations/code-index-operations.md#repository-job-sandbox).
 A Linux host without bubblewrap refuses the add, as a server does, and still indexes
 the repositories `LOOM_CODE_REPOS_JSON` lists.

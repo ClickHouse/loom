@@ -23,6 +23,7 @@ from pydantic import ValidationError
 
 from server.core import ch, chdb
 from server.core.ch_errors import is_throw_if_refusal
+from server.observability.problems import COMPILER_TIER_SWITCHES
 from server.settings import Settings
 
 
@@ -79,6 +80,29 @@ def test_lite_keeps_the_copy_rule_schedule_at_its_interval() -> None:
     # Above the worker's interval a behind mark would lengthen the wait.
     with pytest.raises(ValidationError):
         behind(copy_rule_runs_behind_interval_seconds=901)
+
+
+def test_lite_runs_no_compiler_tier() -> None:
+    s = Settings(_env_file=None, storage="chdb")  # type: ignore[call-arg]
+    assert not any(getattr(s, switch) for switch in COMPILER_TIER_SWITCHES)
+    assert s.code_ingest_enabled and s.code_crossref_enabled  # no indexer binary needed
+
+
+@pytest.mark.parametrize("overrides", [{}, {"storage_authority": "postgres"}])
+def test_a_server_keeps_every_compiler_tier_default(overrides: dict[str, Any]) -> None:
+    s = Settings(_env_file=None, **overrides)  # type: ignore[call-arg]
+    assert all(getattr(s, switch) for switch in COMPILER_TIER_SWITCHES)
+
+
+def test_a_lite_user_turns_one_compiler_tier_back_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    def on(**over: Any) -> list[str]:
+        s = Settings(_env_file=None, storage="chdb", **over)  # type: ignore[call-arg]
+        return [switch for switch in COMPILER_TIER_SWITCHES if getattr(s, switch)]
+
+    monkeypatch.setenv("LOOM_CODE_SCIP_PY_DELTA_ENABLED", "true")
+    assert on() == ["code_scip_py_delta_enabled"]
+    monkeypatch.delenv("LOOM_CODE_SCIP_PY_DELTA_ENABLED")
+    assert on(code_scip_delta_enabled=True) == ["code_scip_delta_enabled"]
 
 
 def test_prepare_persists_the_system_database_once(tmp_path: Path) -> None:
