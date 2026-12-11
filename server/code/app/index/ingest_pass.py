@@ -35,7 +35,7 @@ from server.code.app.index.pass_budget import (
     rotate_to,
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
-from server.code.app.index.pass_stream import ingest_round_robin
+from server.code.app.index.pass_stream import INGEST_HOLDS, ingest_round_robin
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.core import org_registry
 from server.core.errors import caller_text
@@ -200,7 +200,7 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
             # the caller's (its token's subject), as for any request.
             with customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]):
                 plan = await _run_repo(cfg, result, commit_budget)
-        except customer.HOLDS:
+        except INGEST_HOLDS:
             continue  # a held call is no failure: the repository waits, watermark unmoved
         except Exception as e:
             result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
@@ -262,7 +262,7 @@ async def _run_leg(
                 plan.cfg.org, namespace=plan.cfg.namespace, subject=current_caller()[0]
             ):
                 await run(plan, result, budget)
-        except customer.HOLDS:
+        except INGEST_HOLDS:
             # a held call is no failure: the leg runs once the org is back
             result.held(plan.cfg)
         except Exception as e:
@@ -804,7 +804,7 @@ async def _maybe_reconcile(
                 found.truncated,
                 healed.files if healed else 0,
             )
-    except customer.HOLDS:
+    except INGEST_HOLDS:
         raise  # the reconcile re-ingests through the embedder: the repository waits
     except Exception as e:
         result.errors.append(f"reconcile: {type(e).__name__}: {e}")
@@ -1137,7 +1137,7 @@ async def _maybe_rechunk(
                 len(paths),
                 identical,
             )
-    except customer.HOLDS:
+    except INGEST_HOLDS:
         raise  # the re-chunk embeds: the repository waits
     except Exception as e:
         result.errors.append(f"rechunk: {type(e).__name__}: {e}")

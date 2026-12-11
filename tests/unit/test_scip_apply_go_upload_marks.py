@@ -50,6 +50,7 @@ class _Uploads:
         self.stamps: list[datetime | None] = []  # each watermark's `updated_at`
         self.statuses: list[str] = []
         self.late: list[str] = []  # rows that landed after the first read
+        self.producers: list[str] = []  # each batch's, when they differ
         self.fences: list[list[tuple[str, str]]] = []  # each Go-rows fence taken
         self.fenced = False  # one is held now
         self.refusals: list[Exception] = []  # the next takes fail with these, in turn
@@ -70,9 +71,10 @@ class _Uploads:
 
     async def pending_scip_batches(self, **kw: object) -> list[dict[str, object]]:
         row = {"org": "o", "namespace": "n", "commit_sha": C, "base_sha": "", "total_parts": 1}
+        producers = self.producers or [self.producer] * len(self.payloads)
         return [
-            {**row, "batch_id": b, "producer": self.producer, "created_at": None}
-            for b in self.payloads
+            {**row, "batch_id": b, "producer": producer, "created_at": None}
+            for b, producer in zip(self.payloads, producers, strict=True)
         ]
 
     async def scip_parts(self, org: str, ns: str, batch_id: str) -> list[dict[str, object]]:
@@ -296,3 +298,18 @@ async def test_a_failed_mark_fails_the_batch_and_keeps_the_watermark(
     result = await _run(monkeypatch, repo)
     assert result.batches_failed == 1
     assert repo.statuses == ["b0 failed"] and repo.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_held_go_batch_holds_back_no_other_tiers_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only `scip_commit_go` can move back past a held Go batch: the namespace's C++
+    batch behind it applies in the same pass."""
+    repo = _Uploads([_module_b(), ScipDelta(commit=C)], rows={"a/x.go"})
+    repo.producers = ["go", "scip-clang"]
+    repo.refusals = [FenceUnavailableError("busy", kind="busy")]
+    result = await _run(monkeypatch, repo)
+    assert (result.batches_applied, result.batches_held) == (1, 1)
+    assert repo.statuses == ["b1 applied"]
+    assert repo.writes[-1] == ("scip_commit", C)

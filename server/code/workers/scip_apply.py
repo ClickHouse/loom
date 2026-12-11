@@ -96,12 +96,13 @@ async def _run(result: CodeScipApplyResult) -> None:
     batches = []
     if refused is not None:  # None: a shut cell gate, nothing may be taken
         batches = await repo.pending_scip_batches(per_namespace=3, refused=refused)
-    # A namespace whose batch could not publish: its later batches wait behind it, oldest
-    # first, or an older batch would move the watermark back past them next pass
-    held: set[tuple[str, str]] = set()
+    # A watermark whose batch could not publish: the namespace's later batches for it wait
+    # behind it, oldest first, or the older batch would move it back past them next pass
+    held: set[tuple[str, str, str]] = set()
     for batch in batches:
         org, ns = str(batch["org"]), str(batch["namespace"])
-        if not org_registry.takes_work(org, refused) or (org, ns) in held:
+        watermark = (org, ns, watermark_key_for(str(batch.get("producer") or "")))
+        if not org_registry.takes_work(org, refused) or watermark in held:
             continue  # its org is not active on this cell, or it is behind a held batch
         batch_id = str(batch["batch_id"])
         commit = _fixed_str(batch.get("commit_sha"))
@@ -125,7 +126,7 @@ async def _run(result: CodeScipApplyResult) -> None:
             tier = tier_for(producer)
             stats = await apply_delta(repo, org, ns, delta, tier=tier)
             if not await _publish(repo, batch, delta, tier=tier):
-                held.add((org, ns))
+                held.add(watermark)
                 result.batches_held += 1
                 continue  # pending: the next pass applies it again
             result.batches_applied += 1

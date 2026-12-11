@@ -394,8 +394,28 @@ async def test_a_go_file_row_built_before_a_batch_and_inserted_after_it_reads_st
     org, ns = unique_org("scip-go-upload-late"), "code-go-upload-late"
     repo, row = await _a_changes_after_b_uploads(ch_client, monkeypatch, org, ns)
     await _apply_uploads(org, monkeypatch, None)
+    before = _ago(0)
     await repo.insert_rows("code_files", [row])  # the round's insert lands after the batch
     await _reads_after_its_insert(repo, org, ns)
+    # the row as the fast tier built it, stamped when it was inserted
+    stored = ch_client.query(
+        "SELECT * FROM loom.code_files FINAL WHERE org = {o:String} AND namespace = {n:String}"
+        " AND path = {p:String}",
+        parameters={"o": org, "n": ns, "p": GO_A},
+    ).named_results()
+    [got] = [{k: _plain(v) for k, v in r.items()} for r in stored]
+    assert got.pop("created_at") >= before
+    assert got == {k: _plain(v) for k, v in row.items() if k != "created_at"}
+
+
+def _plain(value: Any) -> Any:
+    """A stored value as the builder spelled it: FixedString without its padding, and a
+    datetime in naive UTC."""
+    if isinstance(value, bytes):
+        return value.decode().rstrip("\x00")
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return value.astimezone(UTC).replace(tzinfo=None)
+    return value
 
 
 @pytest.mark.asyncio

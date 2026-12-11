@@ -5,6 +5,7 @@ tombstone / move mirrors of a live row.
 
 from __future__ import annotations
 
+import contextlib
 import math
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
@@ -22,12 +23,21 @@ from server.code.store.index.rows import (
 from server.core.ch import own_write_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
+from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 
 # How long a Go file row's insert waits for its namespace's Go-rows fence: a Go upload's
-# batch holds it for a few statements.
+# batch holds it for a few statements, and an insert the server did not answer for the
+# fence's lifetime (`GoRowsHeld`).
 GO_ROWS_FENCE_WAIT_S = 30.0
+
+
+class GoRowsHeld(BackendUnavailableError):
+    """A Go file row's insert could not take its namespace's Go-rows fence: an insert the
+    server did not answer left it to expire (`lease_writes: fences left to expire` in the
+    log), or a Go upload's batch held it past `GO_ROWS_FENCE_WAIT_S`. The fast tier holds
+    the entry for the pass, with no failure, as it does for a held model call."""
 
 
 def go_rows_fence(
@@ -109,9 +119,14 @@ class CodeRepoBase:
         the fence to expire, after the time it could still land; one the server answered,
         or that never left, releases it."""
         from server.core import rmt_carry
+        from server.core.lease_writes import FenceUnavailableError
 
         go = {(str(r["org"]), str(r["namespace"])) for r in rows if _is_live_go(r)}
-        async with go_rows_fence(sorted(go), ch=self._ch) as uncertain:
+        async with contextlib.AsyncExitStack() as stack:
+            try:
+                uncertain = await stack.enter_async_context(go_rows_fence(sorted(go), ch=self._ch))
+            except FenceUnavailableError as e:
+                raise GoRowsHeld(f"the Go-rows fence of {sorted(go)} is held: {e}") from e
             now = _now()
             rows = [{**r, "created_at": now} if _is_live_go(r) else r for r in rows]
             # no deadline of its own: the fence's bounds the send

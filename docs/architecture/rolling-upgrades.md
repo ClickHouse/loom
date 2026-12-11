@@ -4195,13 +4195,12 @@ full stop covers it.
      namespace's Go-rows fence (`code_go_rows:<org>/<namespace>`, a `lease_writes` key, no
      migration), stamped with the second before it took the fence, and N's fast tier
      stamps a live Go file's row and inserts it inside the same fence. N-1's apply worker
-     writes no mark,
-     takes no fence and stamps the watermark when it writes it, so on N a changed file of
-     a module the producer did not upload while N-1 applied the batches reads as current
-     until the module's batch applies. N-1's fast tier takes no fence and stamps a row
-     when it builds it, so a Go row it built before an N batch's read and inserted after
-     it reads as current until its module's batch applies. A rollback leaves the marks,
-     which read stale as above.
+     writes no mark, takes no fence and stamps the watermark when it writes it, so on N a
+     changed file of a module the producer did not upload while N-1 applied the batches
+     reads as current until the module's batch applies. N-1's fast tier takes no fence
+     and stamps a row when it builds it, so a Go row it built before an N batch took its
+     fence, and that neither of the batch's reads saw, reads as current until its
+     module's batch applies. A rollback leaves the marks, which read stale as above.
      `tests/integration/test_code_scip_tier_watermark.py` checks N's writes and ends; the
      mixed-version gate does not check this rule.
 

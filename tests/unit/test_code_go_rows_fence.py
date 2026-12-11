@@ -148,3 +148,64 @@ def test_the_fence_is_a_lease_writes_fence_per_namespace(monkeypatch: pytest.Mon
     # a send under the fence ends before its holder can expire: the fence's TTL
     ttl = lease_writes.lease_ttl_s(rmt_carry.send_bound_s())
     assert store_base.go_row_lands_within().total_seconds() == pytest.approx(ttl)
+
+
+@pytest.mark.asyncio
+async def test_a_go_row_insert_that_cannot_take_its_fence_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An insert the server did not answer leaves the fence to expire: the next Go row's
+    insert is held, sending nothing, instead of failing the fast tier."""
+    from server.core.lease_writes import FenceUnavailableError
+
+    client = _CH()
+
+    @asynccontextmanager
+    async def busy(namespaces: list[tuple[str, str]], *, ch: Any = None) -> AsyncIterator[Any]:
+        raise FenceUnavailableError("write fence admission exceeded its deadline")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(store_base, "go_rows_fence", busy)
+    with pytest.raises(store_base.GoRowsHeld):
+        await CodeRepo(client).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
+    assert client.inserts == []
+
+
+def test_the_ingest_pass_holds_an_entry_whose_go_rows_fence_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A commit whose round meets a held fence ends the entry's pass with no error and its
+    watermark unmoved, and a leg (the heal, the bootstrap) leaves the tier unjudged."""
+    import asyncio
+    import contextlib
+    from types import SimpleNamespace
+
+    from server.code.app.index import ingest_pass as ip
+    from server.code.app.index import pass_stream as ps
+
+    held = store_base.GoRowsHeld("the Go-rows fence is held")
+
+    async def raising(*a: Any, **k: Any) -> Any:
+        raise held
+
+    @contextlib.contextmanager
+    def no_source(*a: Any) -> Any:
+        yield
+
+    async def zero(*a: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(ps, "_slice_done", zero)
+    monkeypatch.setattr(ps, "git_text_source", no_source)
+    monkeypatch.setattr(ps, "_ingest_commit", raising)
+    monkeypatch.setattr("server.workers.cost_event.emit_worker_cost_event_for", lambda **k: None)
+    result = ps.CodeIngestResult()
+    cfg = SimpleNamespace(org="acme", namespace="code-a", git_dir="/x", label="a")
+    stream = ps.CommitStream(cfg, object(), "h", "w", ["c1", "c2"], result)
+    stream._ctx = {}
+    assert asyncio.run(stream.step(clock=None)) is False
+    assert not result.errors and stream.remaining == 0  # the watermark stays at "w"
+    budget = SimpleNamespace(exhausted=lambda: False)
+    asyncio.run(ip._run_leg(result, budget, [SimpleNamespace(cfg=cfg)], "walk", raising))
+    assert not result.errors and not result.tier_outcomes
+    assert ("acme", "code-a") in result.unserved
