@@ -28,6 +28,7 @@ import { useStore } from "../../../lib/state";
 import { ask, cardReads, save, useChat } from "../chatStore";
 import { randomId } from "../conversations";
 import { narrowedToken, tokenReadScope } from "../tokenScope";
+import type { LastCorrectionRead } from "./lastCorrection";
 import { type OverTimeRead, overTime } from "./overTime";
 import { starterOf, starterQuestion } from "./starterCatalog";
 import type { CardArgs, CardOp, TurnCard } from "./types";
@@ -108,6 +109,28 @@ async function readAudit(
   return { ...audit, ...(await stored) };
 }
 
+/** The worklist, and with it the newest correction the caller may read where the answer
+ *  lists the `correction` kind for the caller: the server's list is the namespace's for an
+ *  admin and the caller's own for anyone else. The card keeps the row, so a card restored
+ *  from a stored conversation shows the correction it was read with and reads nothing. An
+ *  answer that withholds the kind, or does not hold it, makes no second read. A failed
+ *  second read is said on the card and never fails it. The correction client is loaded
+ *  with the read: it is no part of the first paint. */
+async function readWorklist(
+  scope: { org: string; namespace: string },
+  signal: AbortSignal,
+): Promise<NamespaceWorklist & LastCorrectionRead> {
+  const worklist = await namespaceWorklist(scope, { signal });
+  if (!worklist.kinds.some((k) => k.kind === "correction")) return worklist;
+  try {
+    const { listCorrections } = await import("../../../api/corrections");
+    const page = await listCorrections(scope, { ask: {}, limit: 1, signal });
+    return { ...worklist, last_correction: page.items?.[0] ?? null };
+  } catch {
+    return { ...worklist, last_correction_unread: true };
+  }
+}
+
 function read(card: TurnCard, scope: { org: string; namespace: string }, signal: AbortSignal): Promise<unknown> {
   const a = card.args;
   switch (card.op) {
@@ -124,7 +147,7 @@ function read(card: TurnCard, scope: { org: string; namespace: string }, signal:
     case "namespace.tune":
       return tuneNamespace(scope, { signal });
     case "namespace.worklist":
-      return namespaceWorklist(scope, { signal });
+      return readWorklist(scope, signal);
     case "graph":
       return Promise.resolve(null);
   }

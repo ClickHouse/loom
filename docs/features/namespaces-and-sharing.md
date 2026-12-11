@@ -884,12 +884,14 @@ The `review` kind is the items under
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the `report`
 kind the open [problem reports](../architecture/knowledge-reports.md)
 ([below](#reports-in-the-worklist)), the `curator_draft` kind the answers the curator
-drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), and the
+drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
 `skill_draft` kind the skill drafts that wait for an admin
-([below](#skill-drafts-in-the-worklist)). The order of kinds is fixed and every answer
-keeps it: conflicts, disputed definitions, changed evidence, reports, stale
-verifications, reviews, proposals, drafted answers, then skill drafts, so what is served
-wrong comes first, then what waits unserved. The
+([below](#skill-drafts-in-the-worklist)), and the `correction` kind the
+[corrections](../architecture/corrections.md) that stopped or whose change plan waits
+for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
+every answer keeps it: conflicts, disputed definitions, changed evidence, reports, stale
+verifications, reviews, proposals, drafted answers, skill drafts, then corrections, so
+what is served wrong comes first, then what waits unserved. The
 conflict and proposal totals are the two counts of the Review queue badge. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
 by default, at most 100), why its rows wait (`reason`), the operation and role that
@@ -1157,6 +1159,35 @@ A draft leaves the kind when an admin publishes or rejects it (`settle_op: skill
 revision is a new draft, listed with its own save time. The draft of an archived skill is
 listed like any other.
 
+#### Corrections in the worklist
+
+The `correction` kind lists the namespace's
+[corrections](../architecture/corrections.md) that wait for a person. A correction waits
+when it is interrupted (it is open and its last write is older than its own idle limit),
+or when its change plan is `awaiting_review` or `partly_applied`. Nothing else is listed:
+not an open correction still inside its idle limit, a closed one without a plan, a
+cancelled one, or a plan that is `applied`, `rejected` or `stale`.
+
+The kind is listed to a writer of the namespace (`listing_role: writer`), by the rule of
+`knowledge.corrections.list`: an admin of the namespace gets the namespace's waiting
+corrections, and a writer the ones that writer's own principal opened. A writer whose
+call names no principal gets a total of 0. A viewer gets the kind in `not_listed` with
+`cause: role`, and learns neither a correction nor a count.
+
+Each one is an entry: `target_kind` is `correction`, `target_key` and `ref` the
+correction's id, `agent` `-` and `revision` null. `state` is `interrupted` for a
+correction that stopped, else the plan's state. `label` is "N of M plan items applied"
+for a plan applied in part and empty otherwise, and `waiting_since` is the correction's
+last change. An entry carries no input, reason, plan text or opener. The entries are
+ordered by the last change, oldest first, then by id. `total` is exact: the read has no
+scan cap, so `capped` is never set. The count the curator's scheduled pass
+[stores each day](#stored-findings) is the namespace's, as an admin lists it.
+
+A correction leaves the kind when its plan is accepted whole
+(`settle_op: knowledge.corrections.apply`, `settle_role: admin`; the accepter is a
+signed-in admin who did not prepare the plan), when its opener or an admin rejects the
+plan or cancels a correction that stopped, or when its host writes to it again.
+
 An admin settles a conflict or a proposal; an agent of a workload trust also settles the
 conflicts of its own namespace
 ([resolving conflicts](memory/conflicts-and-refusal.md#resolving-conflicts)). The
@@ -1198,6 +1229,7 @@ loom worklist --namespace <ns> --kind evidence_changed     # the facts whose cit
 loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the curator's drafted answers, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
+loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer
 ```
 
 `loom worklist` prints the kinds that were not listed with their cause and no number,

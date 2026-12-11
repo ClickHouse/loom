@@ -379,7 +379,8 @@ export interface WorklistItem {
  *  the thing it names. */
 export interface WorklistEntry {
   kind: string;
-  /** What waits: `memory`, `document`, or a target added later. */
+  /** What waits: `memory`, `document`, `definition`, `skill`, `report`, `correction`, or a
+   *  target added later. */
   target_kind: string;
   target_key: string;
   /** `-` when the target has no agent. */

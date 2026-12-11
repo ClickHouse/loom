@@ -1180,7 +1180,7 @@ The **Worklist** card lists what waits for a person's decision, read with
 the operation's defaults (served reads over 30 days, 10 rows of each kind) and with no
 window or limit control. Each kind that holds a waiting row is a section (Conflicts,
 Disputed definitions, Evidence changed, Reports, Stale verifications, Reviews, Proposals,
-Drafted answers, Skill drafts) with why its
+Drafted answers, Skill drafts, Corrections) with why its
 rows wait and its count, or "N of M
 listed" when more wait than the card lists; a count the server could only bound reads "at
 least M". A section shows five rows, and **Show the other N listed** shows the rest of
@@ -1227,6 +1227,22 @@ pending learnings, so a draft older than those is not on it until newer ones are
 The row shows no word of the draft. A row under
 Skill drafts shows the skill's name, its revision and "Waiting for review", and opens the
 skill's page on Changes at that revision, where an admin publishes it or sends it back.
+A row under Corrections is a correction that stopped or whose change plan waits: it
+shows the correction's id, its state in the Corrections tab's words ("Interrupted",
+"Awaiting review" or "Partly published"), "N of M plan items applied" for a plan applied
+in part, and since when it waits, and opens the correction's record on the Review
+queue's Corrections tab. Where the answer lists the Corrections kind for the caller, the
+card also reads the newest correction and shows one line under the sections, whether or
+not anything waits: "Last correction:" with where it stands ("Interrupted", a closed
+correction's result followed by its plan's state, or its state), "N of M published" when
+a change of its plan is published, its cost when it has one and when it last changed.
+The line opens that correction's record. It reads "No correction has run." when there is
+none and "Last correction: could not be read." when that read failed, which leaves the
+list in place. A caller who is not an admin of the namespace reads their own corrections
+only, as "Your last correction:" and "You have opened no correction.". The card keeps
+the line with what it read, so a card opened again from History shows it under its date
+and reads nothing. Where the kind is not shown to the caller's role, or the server does
+not answer it, there is no such line.
 A kind the caller's role may not
 list is a line with no count that names the kind and the role it needs ("not shown to
 your role (needs admin)."), and a kind whose read failed is a line such as "Reviews:
