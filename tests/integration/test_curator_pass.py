@@ -704,14 +704,15 @@ async def test_setup_says_why_no_opinion_was_given(
     model = _Model('{"verdict": "fits", "reason": "in_scope"}')
     _asks(monkeypatch, model)
     team = await org.namespace("assist")
-    await _propose(org, team, "deploy-window", "Deploys wait for a second review.")
+    await _proposed(org, team, "deploy-window", 1)
 
     assert (await worker.run_pass())["failed"] == 0
     (row,) = await org.passes(team)
     meta = row["metadata"]
     assert (row["status"], meta["mode"], meta["outcome"]) == ("completed", "assist", "ok")
     assert (meta["model"], meta["llm_calls"], meta["opinions"]) == ("not_called", 0, [])
-    assert model.prompts == []
+    # The tick also asks about the proposals other namespaces of the store hold.
+    assert _sent(model, team) == []
 
     served = await org.call("curator.status", namespace=team, sections=["opinions", "budget"])
     assert served["last_pass"]["model"] == "not_called"
