@@ -111,6 +111,7 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/index/pass_fetch.py::_FETCHED_THIS_PASS": "in-flight: emptied at each pass's start",
     "server/code/app/index/pass_fetch.py::_PR_HEADS_FETCHED_AT": _PER_MIRROR,
     "server/code/app/index/pass_fetch.py::_UNPINNED": _PER_MIRROR,
+    "server/code/app/index/tier_health.py::_HELD": "per-mirror: a not-due tier of an entry this host indexes, dropped when the entry is forgotten",
     "server/code/app/index/pr_overlay.py::_RUNNING": _IN_FLIGHT,
     "server/code/app/index/registry.py::_DONE": _FOLLOW_UP_KEYED,
     "server/code/app/index/registry.py::_SYNCED": _FOLLOW_UP_KEYED,

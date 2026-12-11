@@ -3919,6 +3919,24 @@ settings:
   # memory.get's and memory.bulk_get's usage counters can lag the totals. [restart]
   # usage_fold_interval_seconds: 300
 
+  # Seconds between usage-fold passes while the last one stopped at its time budget with
+  # rows left, instead of `usage_fold_interval_seconds`. [restart]
+  # usage_fold_behind_interval_seconds: 10
+
+  # Seconds the usage fold keeps re-reading behind the earliest read of its last pass: a
+  # usage event a replica shows later than this after it was stamped is folded only by
+  # its memory's next event (under the Postgres authority, by the reconcile walk). 1
+  # re-reads the boundary second alone. [live]
+  # usage_fold_visibility_lag_seconds: 120
+
+  # Seconds from the start of one usage reconcile walk to the start of the next, under
+  # the Postgres authority. [live]
+  # usage_reconcile_interval_seconds: 86400
+
+  # Rows of loom.memory_usage_totals' sort key one step of the usage reconcile walk
+  # reads. [live]
+  # usage_reconcile_slice_rows: 100000
+
   # Seconds between sweeps of the graph relink worker, which links each fact a memory
   # holds by its key's link alone to the memory's row (at least 60). [restart]
   # graph_relink_interval_s: 3600
@@ -5498,19 +5516,12 @@ settings:
   # "" = auto (otlp when the endpoint is set, else ch). [restart]
   # otel_exporter: ""
 
-  # Seconds between refreshes of the per-namespace code-plane COUNT gauges (one FINAL
-  # scan each of code_files, code_chunks, code_symbols, code_edges and
-  # memory_code_links, on the lease holder). The counts move once an index run, so an
-  # hour is enough; each refresh reads every live code row. 0 = every export. [restart]
-  # otel_code_counts_cache_s: 3600
+  # An active agent trust that made this many agents or more in the last
+  # `otel_trust_surge_window_s` seconds counts in loom.auth.trusts_surging. [live]
+  # otel_trust_surge_agents: 50
 
-  # Seconds between recounts of the code.grep wrong-abstain gauge (a `content` scan per
-  # namespace with abstains). 0 = gauge off. [restart]
-  # otel_code_grep_replay_cache_s: 3600
-
-  # Max namespaces `loom.memory.agent_labels_24h` names per probe (top N by label
-  # total); the rest sum under `loom.namespace = "other"`. 0 = no cap. [restart]
-  # otel_agent_labels_max_namespaces: 20
+  # Seconds of agent provisioning loom.auth.trusts_surging looks back over. [live]
+  # otel_trust_surge_window_s: 600
 
   # Seconds between passes of the state probe's census (embed backlog, integrity
   # invariants), taken on the lease holder only. The invariants read 0 and exist to
@@ -5525,14 +5536,9 @@ settings:
   # slice its name sorts into. 0 = every org in each pass. [live]
   # otel_invariants_orgs_per_pass: 200
 
-  # Seconds between retention censuses (`loom.retention.*`: per-org counts over 7- and
-  # 45-day windows; one FINAL pass over loom.memory on the lease holder). 0 = every
-  # export. [restart]
-  # otel_retention_census_s: 3600
-
-  # Who takes the whole-table censuses (invariants, code-plane counts, retention, agent
-  # labels, storage): "leader" = only the supervisor-lease holder, "process" = every
-  # process (costly). [restart]
+  # Who takes the whole-table censuses (invariants, code-tier lags, agent trusts,
+  # storage): "leader" = only the supervisor-lease holder, "process" = every process
+  # (costly). [restart]
   # otel_census_scope: "leader"
 
   # Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing

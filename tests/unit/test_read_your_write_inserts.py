@@ -368,9 +368,7 @@ def test_judged_relevance_carries_its_scoring_scheme() -> None:
     prev_h, prev_c = m._search_judged_relevance, m._search_judge_verdict
     m._search_judged_relevance, m._search_judge_verdict = _H(), _C()
     try:
-        m.record_judged_relevance(
-            relevance=0.76, verdict="answers", namespace="ns", scheme=JUDGE_SCHEME
-        )
+        m.record_judged_relevance(relevance=0.76, verdict="answers", scheme=JUDGE_SCHEME)
     finally:
         m._search_judged_relevance, m._search_judge_verdict = prev_h, prev_c
 

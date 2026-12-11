@@ -66,7 +66,7 @@ def test_record_drop_buffers_a_bounded_row_and_ticks_the_counter(
     )
     assert len(row["item"]) == drops._ITEM_MAX_LEN
     assert row["ts"] is not None
-    assert ticks == [{"namespace": "n", "stage": "extract.judge", "reason": "wrong", "n": 2}]
+    assert ticks == [{"stage": "extract.judge", "reason": "wrong", "n": 2}]
 
 
 def test_record_drop_ignores_non_positive_n() -> None:

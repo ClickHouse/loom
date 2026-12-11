@@ -6,7 +6,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextvars
-import os
 import time
 import weakref
 from pathlib import Path
@@ -455,8 +454,8 @@ def test_the_readings_carry_no_tenant() -> None:
     assert set(reading["dedicated"]) == {"short", "long", "proof"}
 
 
-def test_every_reading_names_its_process(monkeypatch) -> None:
-    """A web pod runs several processes: each point carries `loom.pid`, so they add up."""
+def test_no_reading_names_its_process(monkeypatch) -> None:
+    """A process id is a label per restart; each process exports under its own resource."""
     from server.observability import metrics_gauges
 
     monkeypatch.setattr(settings, "pg_dedicated_max_sessions", 3)
@@ -474,7 +473,7 @@ def test_every_reading_names_its_process(monkeypatch) -> None:
     )
     for name, (callback,) in gauges.items():
         for point in callback(None):
-            assert point.attributes["loom.pid"] == str(os.getpid()), name
+            assert "loom.pid" not in (point.attributes or {}), name
     (most,) = gauges["loom.pg.dedicated.max"]
     caps = {point.attributes["class"]: point.value for point in most(None)}
     assert caps == {"short": 3, "long": 2, "proof": 1}, caps

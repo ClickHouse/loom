@@ -477,11 +477,8 @@ server/observability/events.py::FLUSH_BATCH
 server/observability/events.py::FLUSH_INTERVAL_S
 server/observability/events.py::SHUTDOWN_DRAIN_S
 server/observability/events_stream.py::QUEUE_MAX
-server/observability/grep_replay_probe.py::MULTISEARCH_MAX_NEEDLES
-server/observability/grep_replay_probe.py::SERIES_MAX_CONSUMERS
 server/observability/langfuse_scores.py::_MAX_QUEUE
 server/observability/otel_exporters.py::_SPAN_SCHEDULE_DELAY_MS
-server/observability/otel_probes.py::RETENTION_STALE_DAYS
 server/observability/retrieval_judge.py::_MAX_QUEUE
 server/observability/run_context.py::RUN_ID_MAX_CHARS
 server/storage/frontend_assets.py::MAX_ASSET_BYTES
