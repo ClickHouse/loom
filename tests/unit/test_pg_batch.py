@@ -618,8 +618,8 @@ class _MovingHead:
         monkeypatch.setattr("server.memory.store.inserts.insert_embedding_rows", send)
         monkeypatch.setattr("server.embedding.get_embedder", embed_again)
 
-    async def flush(self) -> None:
-        committed = self.batch.committed("k", 1)
+    async def flush(self, *, targets: int = _FULL) -> None:
+        committed = self.batch.committed("k", 1, targets=targets)
         committed.rows[0].update(self.row)
         await pg_batch.submit(committed, documents=[self.doc], ch=self.batch.ch)
 
@@ -702,13 +702,14 @@ async def test_a_second_send_that_fails_leaves_what_the_first_send_landed_cleare
     """The second send's error holds back only the commits whose document it carried: the
     document the first send landed is cleared and its writer answered. A second send
     ClickHouse did not answer may still be running, so its commit keeps its lease; one it
-    refused is handed over."""
+    refused is handed over. The held commit's old vectors are not retired by the flush:
+    that is the delivery worker's, with the rest of the commit."""
     batch = _Batching(monkeypatch)
     row, _ = _embedded_row()
     moved = _MovingHead(monkeypatch, batch, [row | {"version": 2, "status": "conflicted"}])
     moved.second_send_raises = error
     copied, standing = await asyncio.gather(
-        moved.flush(), batch.submit("k2", 2), return_exceptions=True
+        moved.flush(targets=_FULL | OLD_VECTORS), batch.submit("k2", 2), return_exceptions=True
     )
     assert isinstance(copied, pg_lease.PublicationPending) and standing is None
     assert (moved.reads, moved.sends) == ([False, True], [[1, 1], [2]])
@@ -717,6 +718,7 @@ async def test_a_second_send_that_fails_leaves_what_the_first_send_landed_cleare
         (("o", "n", 2), _FULL),
     ]
     assert batch.handed_over == handed_over
+    assert batch.retired == []
 
 
 async def test_a_refused_second_send_ends_no_lease_while_the_rows_are_unanswered(
