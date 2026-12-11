@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 472
+      OP_COUNT = 473
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -204,6 +204,7 @@ module ClickHouse
         "knowledge.search" => OpSpec.new("knowledge.search", "knowledge", "search", true, true, "viewer", "stable", %w[org namespace query tags tags_every since_seconds since until top_k namespace_scope namespaces search_mode order cursor match contains lexical_weight narrow_spans collapse_sections uri_prefix session_ids source_classes formats block_types rerank brute_force known_as_of live_sources].freeze, %w[org namespace query].freeze),
         "knowledge.source.add" => OpSpec.new("knowledge.source.add", "knowledge", "source_add", false, false, "writer", "experimental", %w[org namespace name kind items links config include credential_mode crawl_options credential mine_decisions dry_run].freeze, %w[org namespace name kind].freeze),
         "knowledge.source.check" => OpSpec.new("knowledge.source.check", "knowledge", "source_check", true, false, "writer", "experimental", %w[org namespace name].freeze, %w[org namespace name].freeze),
+        "knowledge.source.exclude" => OpSpec.new("knowledge.source.exclude", "knowledge", "source_exclude", false, false, "writer", "experimental", %w[org namespace name add remove].freeze, %w[org namespace name].freeze),
         "knowledge.source.inspect" => OpSpec.new("knowledge.source.inspect", "knowledge", "source_inspect", true, true, "viewer", "experimental", %w[org namespace name].freeze, %w[org namespace name].freeze),
         "knowledge.source.list" => OpSpec.new("knowledge.source.list", "knowledge", "source_list", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "knowledge.source.live" => OpSpec.new("knowledge.source.live", "knowledge", "source_live", true, true, "viewer", "experimental", %w[org namespace name resource_id].freeze, %w[org namespace name resource_id].freeze),
@@ -1825,6 +1826,13 @@ module ClickHouse
         # Required: org, namespace, name.
         def source_check(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.check", body, fields, request_options)
+        end
+
+        # `knowledge.source.exclude` (writer, writes, experimental).
+        # Keep documents of one source out of it, or let them back in. `add` and `remove`
+        # Required: org, namespace, name.
+        def source_exclude(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.exclude", body, fields, request_options)
         end
 
         # `knowledge.source.inspect` (viewer, read-only, experimental).

@@ -3,7 +3,8 @@
 live in, so the transport's namespace gate decides: readers list, inspect and
 parse links; writers manage their connected sources, shared sources require
 namespace administration inside the handler, and an administrator assigns a source to a
-worker subject."""
+worker subject. A source's exclusion list is changed by whoever may remove the
+source."""
 
 from __future__ import annotations
 
@@ -12,6 +13,8 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceAddOutput,
     KnowledgeSourceCheckInput,
     KnowledgeSourceCheckOutput,
+    KnowledgeSourceExcludeInput,
+    KnowledgeSourceExcludeOutput,
     KnowledgeSourceInspectInput,
     KnowledgeSourceInspectOutput,
     KnowledgeSourceListInput,
@@ -32,6 +35,10 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app.assigned_sources import (
     handle_knowledge_source_worker_assign,
     worker_assign_audit_subject,
+)
+from server.knowledge.app.source_exclusions import (
+    exclude_audit_subject,
+    handle_knowledge_source_exclude,
 )
 from server.knowledge.app.sources import (
     handle_knowledge_source_add,
@@ -140,6 +147,19 @@ knowledge_source_sync_now = Operation(
     required_role=Role.WRITER,
     audit=True,
 )
+# The handler requires what a removal of the source does. Not idempotent: a repeated
+# call answers what it retired itself, which a copy written since changes.
+knowledge_source_exclude = Operation(
+    name="knowledge.source.exclude",
+    maturity="experimental",
+    input_model=KnowledgeSourceExcludeInput,
+    output_model=KnowledgeSourceExcludeOutput,
+    handler=handle_knowledge_source_exclude,
+    idempotent=False,
+    required_role=Role.WRITER,
+    audit=True,
+    audit_subject=exclude_audit_subject,
+)
 # An administrator, never the worker subject itself. Not idempotent: an answer is not
 # cached, so each call compares what is stored with what it is sent.
 knowledge_source_worker_assign = Operation(
@@ -164,5 +184,6 @@ OPERATIONS: list[Operation] = [
     knowledge_source_rotate,
     knowledge_source_remove,
     knowledge_source_sync_now,
+    knowledge_source_exclude,
     knowledge_source_worker_assign,
 ]

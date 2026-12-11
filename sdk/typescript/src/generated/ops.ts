@@ -6242,6 +6242,25 @@ export interface KnowledgeSourceCheckOutput {
   checked_at?: string;
 }
 
+export interface KnowledgeSourceExcludeInput {
+  /** The org. */
+  org: string;
+  /** The namespace the source's documents live in. */
+  namespace: string;
+  /** The source name. */
+  name: string;
+  /** Addresses (`source_uri`) of the source's copies to exclude; default none. */
+  add?: string[];
+  /** Addresses of excluded documents to let back in; default none. */
+  remove?: string[];
+}
+
+export interface KnowledgeSourceExcludeOutput {
+  name: string;
+  excluded?: number;
+  retired?: string[];
+}
+
 export interface KnowledgeSourceInspectInput {
   /** The org. */
   org: string;
@@ -6294,6 +6313,7 @@ export interface KnowledgeSourceDocument {
   title?: string;
   source_revision?: string;
   ingested_at?: string;
+  document_id?: string;
 }
 
 export interface KnowledgeSourceWorker {
@@ -6322,6 +6342,12 @@ export interface KnowledgeSourceAssignment {
   changed_since: boolean;
 }
 
+export interface KnowledgeSourceExclusion {
+  source_uri: string;
+  document_id?: string;
+  title?: string;
+}
+
 export interface KnowledgeSourceInspectOutput {
   name: string;
   kind: string;
@@ -6348,6 +6374,7 @@ export interface KnowledgeSourceInspectOutput {
   mine_decisions?: boolean;
   worker?: KnowledgeSourceWorker | null;
   assignment?: KnowledgeSourceAssignment | null;
+  exclusions?: KnowledgeSourceExclusion[];
 }
 
 export interface KnowledgeSourceListInput {
@@ -6380,6 +6407,7 @@ export interface KnowledgeSourceEntry {
   uri_prefix?: string;
   mine_decisions?: boolean;
   worker?: KnowledgeSourceWorker | null;
+  excluded?: number;
 }
 
 export interface KnowledgeSourceCopyCounts {
@@ -12965,6 +12993,7 @@ export interface RunCompareRevisionsSide {
   runs_elsewhere?: number;
   runs_ambiguous?: number;
   session_runs?: number;
+  cost: RunCompareRevisionsCost;
 }
 
 export interface RunCompareRevisionsInterval {
@@ -12989,6 +13018,27 @@ export interface RunCompareRevisionsValue {
   runs: number;
 }
 
+export interface RunCompareRevisionsCost {
+  agent_execution_usd?: number | null;
+  turns?: number;
+  runs_with_cost?: number;
+  runs_cost_unknown?: number;
+}
+
+export interface RunCompareRevisionsSuite {
+  suite: string;
+  revision: number;
+  baseline?: RunCompareRevisionsSuiteCounts | null;
+  compared?: RunCompareRevisionsSuiteCounts | null;
+}
+
+export interface RunCompareRevisionsSuiteCounts {
+  sets: number;
+  passed: number;
+  failed: number;
+  unavailable: number;
+}
+
 export interface RunCompareRevisionsOutput {
   found: boolean;
   kind: string;
@@ -13002,6 +13052,11 @@ export interface RunCompareRevisionsOutput {
   served_both?: number;
   outside_task_set?: number;
   differs?: string[];
+  cost_not_included: string[];
+  shared_preparation: string;
+  suites?: RunCompareRevisionsSuite[] | null;
+  suites_note?: string;
+  suites_truncated?: boolean;
   statement: string;
   note?: string;
 }
@@ -15108,6 +15163,7 @@ export type OpName =
   | "knowledge.search"
   | "knowledge.source.add"
   | "knowledge.source.check"
+  | "knowledge.source.exclude"
   | "knowledge.source.inspect"
   | "knowledge.source.list"
   | "knowledge.source.live"
@@ -15583,6 +15639,7 @@ export interface OpMap {
   "knowledge.search": { input: KnowledgeSearchInput; output: KnowledgeSearchOutput };
   "knowledge.source.add": { input: KnowledgeSourceAddInput; output: KnowledgeSourceAddOutput };
   "knowledge.source.check": { input: KnowledgeSourceCheckInput; output: KnowledgeSourceCheckOutput };
+  "knowledge.source.exclude": { input: KnowledgeSourceExcludeInput; output: KnowledgeSourceExcludeOutput };
   "knowledge.source.inspect": { input: KnowledgeSourceInspectInput; output: KnowledgeSourceInspectOutput };
   "knowledge.source.list": { input: KnowledgeSourceListInput; output: KnowledgeSourceListOutput };
   "knowledge.source.live": { input: KnowledgeSourceLiveInput; output: KnowledgeSourceLiveOutput };
@@ -16058,6 +16115,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage" },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
+  { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.list", group: "knowledge", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
@@ -16344,4 +16402,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 472;
+export const GENERATED_OP_COUNT = 473;

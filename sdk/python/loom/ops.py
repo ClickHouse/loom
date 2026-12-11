@@ -235,6 +235,7 @@ OpName = Literal[
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
+    "knowledge.source.exclude",
     "knowledge.source.inspect",
     "knowledge.source.list",
     "knowledge.source.live",
@@ -710,6 +711,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
+    "knowledge.source.exclude",
     "knowledge.source.inspect",
     "knowledge.source.list",
     "knowledge.source.live",
@@ -3301,6 +3303,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         30000,
         False,
+        False,
+    ),
+    "knowledge.source.exclude": OpSpec(
+        "knowledge.source.exclude",
+        "KnowledgeSourceExcludeInput",
+        "KnowledgeSourceExcludeBody",
+        "KnowledgeSourceExcludeOutput",
+        False,
+        "writer",
+        "experimental",
+        5000,
+        True,
         False,
     ),
     "knowledge.source.inspect": OpSpec(
@@ -15717,6 +15731,32 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     checked_at: NotRequired[str]
 
 
+class KnowledgeSourceExcludeInput(TypedDict, total=False):
+    "Keep documents of one source out of it, or let them back in. `add` and `remove`"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    add: NotRequired[list[str]]
+    remove: NotRequired[list[str]]
+
+
+class KnowledgeSourceExcludeBody(TypedDict, total=False):
+    "Keep documents of one source out of it, or let them back in. `add` and `remove`"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    add: NotRequired[list[str]]
+    remove: NotRequired[list[str]]
+
+
+class KnowledgeSourceExcludeOutput(TypedDict, total=False):
+    name: Required[str]
+    excluded: NotRequired[int]
+    retired: NotRequired[list[str]]
+
+
 class KnowledgeSourceInspectInput(TypedDict, total=False):
     "One document source: its items, sync state, documents and who reads its copies."
 
@@ -15759,6 +15799,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     mine_decisions: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     assignment: NotRequired[Optional["KnowledgeSourceAssignment"]]
+    exclusions: NotRequired[list["KnowledgeSourceExclusion"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -15798,6 +15839,7 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     title: NotRequired[str]
     source_revision: NotRequired[str]
     ingested_at: NotRequired[str]
+    document_id: NotRequired[str]
 
 
 class KnowledgeSourceWorker(TypedDict, total=False):
@@ -15829,6 +15871,12 @@ class KnowledgeSourceAssignment(TypedDict, total=False):
     profile_digest: Required[str]
     selection: Required[str]
     changed_since: Required[bool]
+
+
+class KnowledgeSourceExclusion(TypedDict, total=False):
+    source_uri: Required[str]
+    document_id: NotRequired[str]
+    title: NotRequired[str]
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
@@ -15876,6 +15924,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
+    excluded: NotRequired[int]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -25194,6 +25243,11 @@ class RunCompareRevisionsOutput(TypedDict, total=False):
     served_both: NotRequired[int]
     outside_task_set: NotRequired[int]
     differs: NotRequired[list[str]]
+    cost_not_included: Required[list[str]]
+    shared_preparation: Required[str]
+    suites: NotRequired[Optional[list["RunCompareRevisionsSuite"]]]
+    suites_note: NotRequired[str]
+    suites_truncated: NotRequired[bool]
     statement: Required[str]
     note: NotRequired[str]
 
@@ -25215,6 +25269,7 @@ class RunCompareRevisionsSide(TypedDict, total=False):
     runs_elsewhere: NotRequired[int]
     runs_ambiguous: NotRequired[int]
     session_runs: NotRequired[int]
+    cost: Required["RunCompareRevisionsCost"]
 
 
 class RunCompareRevisionsInterval(TypedDict, total=False):
@@ -25237,6 +25292,27 @@ class RunCompareRevisionsValues(TypedDict, total=False):
 class RunCompareRevisionsValue(TypedDict, total=False):
     value: Required[str]
     runs: Required[int]
+
+
+class RunCompareRevisionsCost(TypedDict, total=False):
+    agent_execution_usd: NotRequired[Optional[float]]
+    turns: NotRequired[int]
+    runs_with_cost: NotRequired[int]
+    runs_cost_unknown: NotRequired[int]
+
+
+class RunCompareRevisionsSuite(TypedDict, total=False):
+    suite: Required[str]
+    revision: Required[int]
+    baseline: NotRequired[Optional["RunCompareRevisionsSuiteCounts"]]
+    compared: NotRequired[Optional["RunCompareRevisionsSuiteCounts"]]
+
+
+class RunCompareRevisionsSuiteCounts(TypedDict, total=False):
+    sets: Required[int]
+    passed: Required[int]
+    failed: Required[int]
+    unavailable: Required[int]
 
 
 class RunCompleteInput(TypedDict, total=False):
