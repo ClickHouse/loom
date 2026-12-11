@@ -5,10 +5,9 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { invalidateShared } from "../lib/sharedReads";
 import { MemoryInspector } from "./MemoryInspector";
-// Loaded here, so the drawer's lazy import of the section resolves from the module cache.
+// Loaded with the file, so the drawer's lazy import of each section resolves from the
+// module cache and a test's time bound is not spent on that first load.
 import "./DefinitionsOfName";
-// Loaded with the file: the drawer imports the section when it opens, and a test's time
-// bound is not for that first load.
 import "../flows/ServedRevisions";
 
 // The drawer reads what is open. Opening a card issues memory.get alone; history,
