@@ -31,7 +31,7 @@ async def entity_types(
     an expiry or a 'high' relabel stops its vote, and a restore of that value brings it
     back; the end of the row's validity window does not. The type rows are read by key
     range from 128-row granules, and each one's memory row by its identity, `loom.memory`'s
-    sort key: about two type granules per entity and one `loom.memory` granule per type
+    sort key: two reads of each entity's key range and one `loom.memory` granule per type
     row, whatever the namespace's size. Raises past `MAX_ROWS_READ`."""
     if not entities or not accepted:
         return {}
