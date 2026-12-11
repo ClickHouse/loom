@@ -3,6 +3,11 @@ credit and leave no precedent.
 
 What-if branches (a write tried against the state of another time) are not built, so
 this scenario has no fixture for them: every read here is of what was recorded.
+
+Under the Postgres memory authority a write commits to Postgres, its delivery inserts
+into ClickHouse under no request's id, and the recall counters are Postgres rows. The
+checks of the query log and of ClickHouse's rows run under the ClickHouse authority
+alone; the credit and `memory.changes` are checked under both.
 """
 
 from __future__ import annotations
@@ -183,9 +188,10 @@ async def _exact(store: Store, place: Place, facts: dict[str, Any]) -> World:
         )
         assert sentinel.status_code == 200, sentinel.text
         await asyncio.sleep(1.5)  # a deferred write of a read would have been sent by now
-        assert _inserts(client, [sentinel.headers["X-Request-Id"]], since) >= 1
-        assert _inserts(client, request_ids, since) == 0
-        assert _recalls(client, store, place) == before
+        if await store.authority() == "clickhouse":
+            assert _inserts(client, [sentinel.headers["X-Request-Id"]], since) >= 1
+            assert _inserts(client, request_ids, since) == 0
+            assert _recalls(client, store, place) == before
         changed = await store.ok("memory.changes", namespace=place.namespace, since=since)
         assert changed["changes"] == [], changed
         # The control again: once its credit has landed, so has any the reads earned.

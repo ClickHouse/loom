@@ -207,6 +207,12 @@ class Store:
         assert r.status_code == status and detail["code"] == code, f"{op}: {r.status_code} {r.text}"
         return dict(detail)
 
+    async def authority(self) -> str:
+        """The store that holds live memory on the server under test: `clickhouse` or
+        `postgres`."""
+        async with httpx.AsyncClient(base_url=self.base_url, timeout=30) as client:
+            return str((await client.get("/v1/health")).json()["storage_authority"])
+
     def scope(self, place: Place) -> dict[str, Any]:
         """The scope of a list, a search or a question: the place's user, where an
         empty one is the absent user."""
