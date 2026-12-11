@@ -160,8 +160,8 @@ A search hit that is a definition whose name another live definition holds with 
 text shows a badge: on its row of a ranked search in Memories, beside its suggested use in
 the header search and in the Recall tab, and under **Why this result**. The badge reads
 **Disputed** (nobody decided between the definitions), **Disagreement confirmed** (a
-reviewer confirmed that they disagree), **Alternatives** (each declares another team or
-product) or **Both apply** (an admin recorded that both apply). No badge shows when the
+reviewer confirmed that they disagree), **Alternatives** (each declares another team,
+product or period) or **Both apply** (an admin recorded that both apply). No badge shows when the
 dispute was not read or when no other definition holds the name. Under **Why this
 result** and in the Recall tab, **Other definitions** opens the list: what this definition
 applies to, then each other definition with its key, its writer, what it applies to and

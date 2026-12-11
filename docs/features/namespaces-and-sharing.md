@@ -1023,8 +1023,8 @@ The `definition_dispute` kind lists the names that two or more of the namespace'
 definitions hold while their texts differ, as
 [`memory.definitions.disputes`](../concepts/identities-and-namespaces.md#definitions-that-differ)
 derives them, and in its order. A dispute is listed in every state except the two that
-record that its definitions both stand: `alternatives` (each declares another team or
-product) and `allowed` (an admin recorded that both apply). A `suspected` dispute is
+record that its definitions both stand: `alternatives` (each declares another team,
+product or period) and `allowed` (an admin recorded that both apply). A `suspected` dispute is
 listed, as is a `confirmed` one (an admin recorded that its definitions disagree) and
 one in a state a later server answers.
 

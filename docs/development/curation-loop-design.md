@@ -55,7 +55,8 @@ A definition's value is a JSON object, which `memory.set` stores whole in `value
 | `applies_to` | What it is for: an object of `team`, `product`, the days `effective_from` and `effective_to`, plus a `note`. |
 
 Two definitions of one name that both declare a `team`, or both a `product`, with
-different values are alternatives, not a contradiction ([definitions that
+different values, or that both declare periods that share no day, are alternatives, not
+a contradiction ([definitions that
 differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
 
 The tables and columns of a query-history `rests_on` are the ones the source's query

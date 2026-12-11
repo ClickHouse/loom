@@ -3697,7 +3697,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      definition that declares a period or a note as declaring nothing, its team and
      product included. `memory.definitions.disputes` answered by an N-1 replica serves an
      empty `applies_to` and no `applies_to_invalid` for that claim and the dispute as
-     `suspected`, and a search it answers marks the definition as disputed. The
+     `suspected`, and a search it answers marks the definition as disputed.
+     `conflicts.resolve` with `decision: "confirm"` answered by an N-1 replica records a
+     confirmation for two definitions whose periods share no day, which N refuses (422);
+     N reads the pair as `alternatives` whatever was confirmed, and the record ends when
+     either definition is edited or `conflicts.allowlist_remove` withdraws it. The
      dashboard dialog of N-1 saves `team` and `product` only, so a save made there drops
      the period and the note. A dialog of N fed by an N-1 replica's answer shows no scope
      for such a claim, and a save replaces the stored one. The keys are part of the
