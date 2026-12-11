@@ -141,8 +141,9 @@ row the write stores becomes a `loom.entity_type_rows` row, under the entity's n
   found by the row's identity, which the type row carries and which is that table's sort key. Both tables keep
   128-row granules, so its cost follows the page's entities and the rows that type them, about one `loom.memory`
   granule each, not the namespace's size. The most connected entities, which an unfiltered `facts.list` returns
-  first, are the ones most rows type. The read stops at 2,000,000 rows scanned: past it the page is answered without
-  types and the reply's degradations name `entity_types_unread`.
+  first, are the ones most rows type. Each statement of the read stops at 2,000,000 rows scanned (a page whose names
+  fill more than one 64 KiB parameter takes more than one): past it the page is answered without types and the
+  reply's degradations name `entity_types_unread`.
 - `memory.set` and the `entity_extractor` worker type no entity.
 
 ## Operations

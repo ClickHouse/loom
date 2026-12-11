@@ -10,8 +10,9 @@ from server.core.ch_params import chunks
 from server.core.ch_writes import async_insert_settings
 from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 
-# Rows one type read may scan; past it the read fails, and the page answers without
-# types (`entity_types_unread`). Not a setting: a type only labels the page.
+# Rows one statement of the type read may scan (a page whose names pass one 64 KiB
+# parameter is read in several, each with this cap); past it the read fails, and the page
+# answers without types (`entity_types_unread`). Not a setting: a type only labels the page.
 # ponytail: a fixed cap that fails open; a per-(entity, type) count kept at write time
 # if an entity typed past it needs its type.
 MAX_ROWS_READ = 2_000_000
