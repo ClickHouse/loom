@@ -2254,7 +2254,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      N-1 does not have. A pass visits the namespaces that hold key links
      (`loom.entity_triple_memories`, `loom.entity_edge_memories`) or row links in
      order. It first gives each row link written without its row's sort key that key
-     (rule 197). It then writes,
+     (rule 198). It then writes,
      by inserts only, a row link for each fact a row's memory key names and no link of
      the row does: at the row's current value when the row holds the fact now, by the
      judgement both builds apply to a row with no link of its own, and at the empty
@@ -3607,10 +3607,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      while the fleet cannot be read. A publish that omits both fields, or sends both
      empty, is not held by this gate. After a rollback N-1 serves no document selection
      and reads a suite of documents only as covering nothing; the stored selection
-     applies again once N serves. `target_kind` is `'memory'` on every row: no build
-     writes another value or reads the column. `tests/unit/test_knowledge_suites.py`
-     checks the gate, the constant against the migration's file name and the read of a
-     row N-1 wrote, and the mixed-version gate does not check this rule
+     applies again once N serves. N stores a result set about a document with the
+     document's address in `memory_key` and `target_kind = 'document'`, names
+     `target_kind` on every insert, and filters both reads of the table on it. N-1
+     names its own columns when it inserts a set, so every set it stores holds the
+     default `'memory'`, and it requires `memory_key`: `knowledge.suites.submit_results`
+     and `knowledge.suites.results` with `source_uri` alone answer 422 there. So
+     `knowledge.suites.submit_results` with `source_uri` answers 503 `OVERLOADED` with
+     `retry_after_s: 30` on the same gate (`DOCUMENTS_MIGRATION`) and while the fleet
+     cannot be read; a set about a memory key waits only on rule 91's gate, and
+     `knowledge.suites.results` is not held. After a rollback N-1 reads a document's
+     sets only when asked for a memory key whose text equals the address, since its
+     reads do not filter on the kind. `tests/unit/test_knowledge_suites.py` checks the
+     publish gate, the constant against the migration's file name and the read of a row
+     N-1 wrote, `tests/unit/test_suite_results.py` the gate of a document's result set
+     and the kind each read names, and the mixed-version gate does not check this rule
      ([regression suites](regression-suites.md#rolling-upgrades)).
 
 193. **A held retirement of an assigned source** (setting
@@ -3662,11 +3673,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      migration): N's `facts.traverse` without `labeled` or `relations`, and its
      `facts.path` over pairs, follow a pair only while a live row links it at the value
      the row holds now, in a namespace a sweep of the `graph_relink` worker that keys
-     links has gone past (rules 126 and 197). N-1 follows every open pair, so the two
+     links has gone past (rules 126 and 198). N-1 follows every open pair, so the two
      builds can answer one walk differently until N-1 stops serving. A pair an N-1
      revision leaves linked at the replaced value (rule 126) is not followed by N until
      the worker's next sweep links it at the current value. N finds the row of a link by
-     the sort key the link carries (rule 197). The graph write marks N records for
+     the sort key the link carries (rule 198). The graph write marks N records for
      memory writes are rows N-1 already reads. N-1 records no mark for a memory write,
      so a walk N remembered can serve the
      pairs of a row N-1 retired with no graph insert, or leave out the pairs of an
@@ -3691,7 +3702,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      mixed-version gate checks the read of a review stored without the column
      ([stewardship](stewardship.md#rolling-upgrades)).
 
-197. **A row link names its row's key** (migration `191_graph_link_row_key.sql`, the
+197. **A definition's declared period and reason** (no migration; the `effective_from`,
+     `effective_to` and `note` keys of a definition value's `applies_to`): nothing is
+     gated. N-1 accepts only `team` and `product` in `applies_to`, so it reads a
+     definition that declares a period or a note as declaring nothing, its team and
+     product included. `memory.definitions.disputes` answered by an N-1 replica serves an
+     empty `applies_to` and no `applies_to_invalid` for that claim and the dispute as
+     `suspected`, and a search it answers marks the definition as disputed.
+     `conflicts.resolve` with `decision: "confirm"` answered by an N-1 replica records a
+     confirmation for two definitions whose periods share no day, which N refuses (422);
+     N reads the pair as `alternatives` whatever was confirmed, and the record ends when
+     either definition is edited or `conflicts.allowlist_remove` withdraws it. The
+     dashboard dialog of N-1 saves `team` and `product` only, so a save made there drops
+     the period and the note. A dialog of N fed by an N-1 replica's answer shows no scope
+     for such a claim, and a save replaces the stored one. The keys are part of the
+     stored value: a rollback changes no data, and N's reading applies again once N
+     serves. `tests/unit/test_definition_disputes.py` checks N's reading, and the
+     mixed-version gate does not check this rule
+     ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
+
+198. **A row link names its row's key** (migration `191_graph_link_row_key.sql`, the
      columns `agent`, `session_id` and `memory_key` of `loom.entity_edge_rows` and
      `loom.entity_triple_rows`, default ''). N writes the sort key of a link's memory
      row on every link. Its walk over pairs (rule 195) reads the links of the pairs it

@@ -38269,15 +38269,27 @@ pub struct KnowledgeSuitesResultsInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
-    pub memory_key: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub memory_key: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_uri: Option<Option<String>>,
     pub content_sha256: String,
 }
 impl KnowledgeSuitesResultsInput {
-    pub fn new(memory_key: impl Into<String>, content_sha256: impl Into<String>) -> Self {
+    pub fn new(content_sha256: impl Into<String>) -> Self {
         Self {
             org: None,
             namespace: None,
-            memory_key: memory_key.into(),
+            memory_key: None,
+            source_uri: None,
             content_sha256: content_sha256.into(),
         }
     }
@@ -38287,6 +38299,22 @@ impl KnowledgeSuitesResultsInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn memory_key(mut self, memory_key: impl Into<String>) -> Self {
+        self.memory_key = Some(Some(memory_key.into()));
+        self
+    }
+    pub fn memory_key_null(mut self) -> Self {
+        self.memory_key = Some(None);
+        self
+    }
+    pub fn source_uri(mut self, source_uri: impl Into<String>) -> Self {
+        self.source_uri = Some(Some(source_uri.into()));
+        self
+    }
+    pub fn source_uri_null(mut self) -> Self {
+        self.source_uri = Some(None);
         self
     }
     pub async fn send(
@@ -38389,7 +38417,18 @@ pub struct KnowledgeSuitesSubmitResultsInput {
     pub namespace: Option<String>,
     pub suite: String,
     pub revision: Integer,
-    pub memory_key: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub memory_key: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_uri: Option<Option<String>>,
     pub content_sha256: String,
     pub outcomes: Vec<SuiteCaseOutcome>,
     pub config: std::collections::HashMap<String, String>,
@@ -38398,7 +38437,6 @@ impl KnowledgeSuitesSubmitResultsInput {
     pub fn new(
         suite: impl Into<String>,
         revision: impl Into<Integer>,
-        memory_key: impl Into<String>,
         content_sha256: impl Into<String>,
         outcomes: Vec<SuiteCaseOutcome>,
         config: std::collections::HashMap<String, String>,
@@ -38408,7 +38446,8 @@ impl KnowledgeSuitesSubmitResultsInput {
             namespace: None,
             suite: suite.into(),
             revision: revision.into(),
-            memory_key: memory_key.into(),
+            memory_key: None,
+            source_uri: None,
             content_sha256: content_sha256.into(),
             outcomes,
             config,
@@ -38420,6 +38459,22 @@ impl KnowledgeSuitesSubmitResultsInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn memory_key(mut self, memory_key: impl Into<String>) -> Self {
+        self.memory_key = Some(Some(memory_key.into()));
+        self
+    }
+    pub fn memory_key_null(mut self) -> Self {
+        self.memory_key = Some(None);
+        self
+    }
+    pub fn source_uri(mut self, source_uri: impl Into<String>) -> Self {
+        self.source_uri = Some(Some(source_uri.into()));
+        self
+    }
+    pub fn source_uri_null(mut self) -> Self {
+        self.source_uri = Some(None);
         self
     }
     pub async fn send(
@@ -45373,6 +45428,8 @@ pub struct DefinitionClaim {
     pub body: Option<String>,
     #[serde(default = "default_definition_claim_applies_to")]
     pub applies_to: std::collections::HashMap<String, String>,
+    #[serde(default = "default_definition_claim_applies_to_invalid")]
+    pub applies_to_invalid: bool,
     #[serde(default = "default_definition_claim_actor")]
     pub actor: String,
     #[serde(default = "default_definition_claim_source_class")]
@@ -84677,6 +84734,9 @@ fn default_definition_claim_body() -> Option<String> {
 }
 fn default_definition_claim_applies_to() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_definition_claim_applies_to_invalid() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_definition_claim_actor() -> String {
     serde_json::from_str("\"\"").expect("schema default")

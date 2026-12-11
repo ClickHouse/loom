@@ -122,9 +122,10 @@ class ConflictsResolveInput(BaseModel):
     # allowlists the pair with both content hashes, so the dispute reads `allowed` until
     # either definition is edited. A `confirm` requires `peer_id` and takes the same two
     # definitions on the same terms. It refuses a peer the memory lists in conflict_with
-    # and two definitions that declare different values of one `applies_to` key, and
-    # records the pair with both hashes as a confirmed disagreement: the dispute reads
-    # `confirmed` until either definition is edited, and no write is exempted.
+    # and two definitions whose `applies_to` tells them apart (different teams or
+    # products, or periods that share no day), and records the pair with both hashes as
+    # a confirmed disagreement: the dispute reads `confirmed` until either definition is
+    # edited, and no write is exempted.
     peer_id: str | None = None
     # Why; appended to tombstoned rows' `source_trace` and stored on allowlist rows
     # (first 512 characters). Required for an allow of two definitions and for a confirm.

@@ -16065,7 +16065,7 @@ fn knowledge_suites_dismiss_drafts() {
 }
 #[test]
 fn knowledge_suites_submit_results() {
-    let value: clickhouse_loom::KnowledgeSuitesSubmitResultsInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"suite\":\"sample\",\"revision\":1,\"memory_key\":\"sample\",\"content_sha256\":\"sample\",\"outcomes\":[],\"config\":{}}").unwrap();
+    let value: clickhouse_loom::KnowledgeSuitesSubmitResultsInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"suite\":\"sample\",\"revision\":1,\"content_sha256\":\"sample\",\"outcomes\":[],\"config\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::KnowledgeSuitesSubmitResultsOutput = serde_json::from_str(
@@ -16077,7 +16077,10 @@ fn knowledge_suites_submit_results() {
 }
 #[test]
 fn knowledge_suites_results() {
-    let value: clickhouse_loom::KnowledgeSuitesResultsInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_key\":\"sample\",\"content_sha256\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::KnowledgeSuitesResultsInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"content_sha256\":\"sample\"}",
+    )
+    .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::KnowledgeSuitesResultsOutput =

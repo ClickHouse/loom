@@ -1,6 +1,8 @@
-"""Results of a regression suite's cases for one content of a memory key: a submit
-stores one complete set for the suite's current revision under the token's actor, and
-one read returns the state of a key's content with the comparison of its newest set."""
+"""Results of a regression suite's cases for one content of a memory key or of a
+document: a submit stores one complete set for the suite's current revision under the
+token's actor, and one read returns the state of that content with the comparison of
+its newest set. A key and a document's address are two spaces, told apart by the set's
+kind."""
 
 from __future__ import annotations
 
@@ -24,7 +26,9 @@ from server.knowledge.api.models_suites import (
     KnowledgeSuitesResultsInput,
     KnowledgeSuitesSubmitResultsInput,
 )
+from server.knowledge.app import suite_checks
 from server.knowledge.app import suite_results as app
+from server.knowledge.app.suites import DOCUMENTS_MIGRATION
 from server.knowledge.store import suite_results as store
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
@@ -38,15 +42,20 @@ RUNNER = principal("admin", namespaces=("ns",), subject="suite-runner")
 SHA = "a" * 64
 OTHER_SHA = "b" * 64
 KEY = "billing/refunds"
+ADDRESS = "https://docs.example.com/policies/refunds"
+HANDBOOK = "https://docs.example.com/handbook/"
+ONE_TARGET = "name exactly one of memory_key and source_uri"
 OPS = ("knowledge.suites.submit_results", "knowledge.suites.results")
-# The suite `billing` at revision 5: it covers one key and one prefix and holds three
-# cases, as `heads_with_ids` reads it.
+# The suite `billing` at revision 5: it covers one key and one key prefix, one document
+# address and one address prefix, and holds three cases, as `heads_with_ids` reads it.
 HEAD = {
     "suite": "billing",
     "revision": 5,
     "required": 0,
     "memory_keys": [KEY],
     "memory_key_prefixes": ["billing/plans/"],
+    "source_uris": [ADDRESS],
+    "source_uri_prefixes": [HANDBOOK],
     "case_ids": ["card-number", "old-window", "refund-window"],
     "case_kinds": ["decline", "must_not_state", "expect"],
     "written_by": "human:lead@example.com",
@@ -100,8 +109,10 @@ def _submit(**fields: Any) -> Any:
         return asyncio.run(app.handle_knowledge_suites_submit_results(_body(**fields)))
 
 
-def _results(key: str = KEY, sha: str = SHA) -> Any:
-    body = KnowledgeSuitesResultsInput(org="o", namespace="ns", memory_key=key, content_sha256=sha)
+def _results(key: str | None = KEY, sha: str = SHA, *, source_uri: str | None = None) -> Any:
+    body = KnowledgeSuitesResultsInput(
+        org="o", namespace="ns", memory_key=key, source_uri=source_uri, content_sha256=sha
+    )
     with acting_as(RUNNER):
         return asyncio.run(app.handle_knowledge_suites_results(body))
 
@@ -129,6 +140,7 @@ def test_a_complete_set_for_the_head_is_stored_once(ch: RecordingCH) -> None:
         "namespace": "ns",
         "suite": "billing",
         "memory_key": "billing/plans/pro",
+        "target_kind": "memory",
         "content_sha256": SHA,
         "suite_revision": 5,
         # the three arrays are parallel, in case id order, whatever order was sent
@@ -187,6 +199,114 @@ def test_a_key_the_suite_does_not_cover_is_refused(ch: RecordingCH) -> None:
     with pytest.raises(ValidationError, match="does not cover memory key 'shipping/eta'"):
         _submit(memory_key="shipping/eta")
     assert _stored(ch) == []
+
+
+def test_exactly_one_target_is_named() -> None:
+    """Fails when a submit or a read that names a memory key and a document, or neither,
+    is taken: the handler would store or read one of the two without saying which."""
+    both = {"memory_key": KEY, "source_uri": ADDRESS}
+    neither = {"memory_key": None, "source_uri": None}
+    for named in (both, neither):
+        with pytest.raises(pydantic.ValidationError, match=ONE_TARGET):
+            _body(**named)
+        with pytest.raises(pydantic.ValidationError, match=ONE_TARGET):
+            KnowledgeSuitesResultsInput(org="o", namespace="ns", content_sha256=SHA, **named)
+    # a body that leaves both out, as one written for neither field does
+    with pytest.raises(pydantic.ValidationError, match=ONE_TARGET):
+        KnowledgeSuitesResultsInput(org="o", namespace="ns", content_sha256=SHA)
+    # each alone is taken, and an address is kept exactly as sent
+    spaced = "https://docs.example.com/Policies/Refunds%20and%20fees/ "
+    assert _body(memory_key=None, source_uri=spaced).source_uri == spaced
+    read = KnowledgeSuitesResultsInput(
+        org="o", namespace="ns", source_uri=spaced, content_sha256=SHA
+    )
+    assert (read.memory_key, read.source_uri) == (None, spaced)
+    assert _body().source_uri is None
+    for address in ("", "x" * 1025):
+        with pytest.raises(pydantic.ValidationError):
+            _body(memory_key=None, source_uri=address)
+    assert len(_body(memory_key=None, source_uri="x" * 1024).source_uri or "") == 1024
+
+
+def test_a_document_result_names_its_kind(ch: RecordingCH) -> None:
+    """Fails when a document's set is stored as one about a memory key, when a memory
+    key's row names no kind, or when the audit row of a document's set names a key."""
+    body = _body(memory_key=None, source_uri=ADDRESS)
+    with acting_as(RUNNER):
+        answer = asyncio.run(app.handle_knowledge_suites_submit_results(body))
+    assert (answer.state, answer.passed) == ("satisfied", 3)
+    _submit()
+    document, memory = _stored(ch)
+    assert (document["memory_key"], document["target_kind"]) == (ADDRESS, "document")
+    assert (memory["memory_key"], memory["target_kind"]) == (KEY, "memory")
+    # the row a memory key's set writes, but for the two columns that name the target
+    target = {"memory_key", "target_kind", "recorded_at"}
+    rest = [{k: v for k, v in row.items() if k not in target} for row in (document, memory)]
+    assert rest[0] == rest[1] and document["runner"] == "process:suite-runner"
+
+    subject = app.submit_audit_subject(body, answer.model_dump())
+    assert subject == {
+        "org": "o",
+        "namespace": "ns",
+        "suite": "billing",
+        "revision": 5,
+        "source_uri": ADDRESS,
+        "content_sha256": SHA,
+        "passed": 3,
+        "failed": 0,
+        "unavailable": 0,
+        "config_keys": ["grader", "model", "trials"],
+    }
+
+    # an address under a prefix of the suite is covered; one outside it is refused
+    assert _submit(memory_key=None, source_uri=HANDBOOK + "leave").state == "satisfied"
+    with pytest.raises(ValidationError) as refused:
+        _submit(memory_key=None, source_uri="https://other.example.com/refunds")
+    assert str(refused.value) == (
+        "suite 'billing' does not cover document 'https://other.example.com/refunds'"
+    )
+    # a key the suite covers is no address of it, and an address is no key
+    with pytest.raises(ValidationError, match=f"does not cover document {KEY!r}"):
+        _submit(memory_key=None, source_uri=KEY)
+    with pytest.raises(ValidationError, match=f"does not cover memory key {ADDRESS!r}"):
+        _submit(memory_key=ADDRESS)
+    assert [row["memory_key"] for row in _stored(ch)] == [ADDRESS, KEY, HANDBOOK + "leave"]
+
+
+def test_a_document_result_waits_on_the_documents_migration(
+    ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document's set is stored while a replica below the document columns
+    would store it as a memory key's, or when a memory key's set waits on that
+    migration."""
+    asked: list[int] = []
+
+    async def _one_below(client: Any, migration: int) -> bool:
+        asked.append(migration)
+        return migration < DOCUMENTS_MIGRATION
+
+    monkeypatch.setattr(app.machines, "fleet_at", _one_below)
+    with pytest.raises(OverloadedError) as refused:
+        _submit(memory_key=None, source_uri=ADDRESS)
+    assert str(refused.value) == (
+        "not every replica stores a document's suite results yet; retry once the rollout is done"
+    )
+    assert refused.value.extra["retry_after_s"] == 30
+    # refused before any read
+    assert ch.calls == []
+    assert _submit().state == "satisfied"
+    assert asked == [DOCUMENTS_MIGRATION, app.RESULTS_MIGRATION]
+    assert app.RESULTS_MIGRATION < DOCUMENTS_MIGRATION
+    assert [row["target_kind"] for row in _stored(ch)] == ["memory"]
+
+    async def _unread(client: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
+        raise RuntimeError("ClickHouse did not answer")
+
+    monkeypatch.setattr(app.machines, "fleet_at", _FLEET_AT)
+    monkeypatch.setattr(instances, "read_live", _unread)
+    with pytest.raises(OverloadedError):
+        _submit(memory_key=None, source_uri=ADDRESS)
+    assert len(_stored(ch)) == 1
 
 
 def test_a_set_names_its_model(ch: RecordingCH) -> None:
@@ -359,6 +479,7 @@ def test_a_covered_key_with_no_set_reads_missing(ch: RecordingCH) -> None:
         "org": "o",
         "ns": "ns",
         "key": "billing/plans/pro",
+        "kind": "memory",
         "suite": "billing",
         "sha": SHA,
         "rev": 5,
@@ -438,6 +559,188 @@ def test_a_set_for_other_content_alone_reads_outdated(monkeypatch: pytest.Monkey
         assert out.cases == [] and out.runner == "" and out.recorded_at is None
 
 
+# --- keys and addresses -----------------------------------------------------------------
+
+
+def test_a_memory_key_equal_to_an_address_reads_only_its_own_kind(
+    ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read of result sets names no kind, or the other one: a memory key
+    whose text is a document's address would then read the document's sets."""
+    kind = "AND target_kind = {kind:String}"
+    assert kind in store._SETS and kind in store._COUNTS
+    # every statement of the table is one of the two
+    assert all(kind in call.sql for call in _reads(ch, lambda: _results()))
+
+    def kinds(read: Any) -> list[tuple[Any, str]]:
+        return [
+            (call.params.get("key") or call.params["keys"], call.params["kind"])
+            for call in _reads(ch, read)
+        ]
+
+    assert kinds(lambda: _results()) == [(KEY, "memory")]
+    assert kinds(lambda: _results(None, source_uri=ADDRESS)) == [(ADDRESS, "document")]
+    assert kinds(lambda: _results(None, source_uri=HANDBOOK + "leave")) == [
+        (HANDBOOK + "leave", "document")
+    ]
+    # the suite covers `KEY` as a key and `ADDRESS` as an address, never the reverse
+    assert _results(ADDRESS).covered is False
+    assert _results(None, source_uri=KEY).covered is False
+
+    monkeypatch.setattr(app.authz, "row_in_scope", _admin)
+    assert kinds(lambda: asyncio.run(app.sets_for_contents("o", "ns", KEY, {SHA}, ch=ch))) == [
+        ([KEY], "memory")
+    ]
+    pairs = [(KEY, SHA), (ADDRESS, SHA)]
+    assert kinds(lambda: asyncio.run(suite_checks.for_keys("o", "ns", pairs, ch=ch))) == [
+        ([KEY], "memory")
+    ]
+    assert kinds(lambda: asyncio.run(suite_checks.for_documents("o", "ns", pairs, ch=ch))) == [
+        ([ADDRESS], "document")
+    ]
+
+
+async def _admin(*_a: Any, **_k: Any) -> bool:
+    return True
+
+
+def _reads(ch: RecordingCH, read: Any) -> list[Any]:
+    """The statements `read()` sends to the result table."""
+    before = len(ch.statements("FROM loom.knowledge_suite_results"))
+    read()
+    return ch.statements("FROM loom.knowledge_suite_results")[before:]
+
+
+@needs_clickhouse
+def test_a_key_and_an_address_of_one_text_keep_their_own_sets() -> None:
+    """One text names a memory key and a document. Fails when the key's read returns the
+    document's failing set, or the document's read the key's passing ones; a row that
+    names no kind, as a build without the column writes it, is a memory key's."""
+    at = "2026-10-22 09:30:00.000"
+    sets = [
+        _set(["pass", "pass", "pass"], at, runner="unnamed", key=ADDRESS),
+        _set(["pass", "pass", "pass"], at, runner="key", key=ADDRESS, kind="memory"),
+        _set(["fail", "pass", "pass"], at, runner="address", key=ADDRESS, kind="document"),
+        _set(["fail", "fail", "pass"], at, runner="x", key=ADDRESS, kind="document", sha=OTHER_SHA),
+    ]
+    local = LocalCH(ddl("knowledge_suite_results"), *sets)
+
+    def read(kind: str) -> tuple[dict[str, Any] | None, bool]:
+        return asyncio.run(
+            store.sets_for("o", "ns", ADDRESS, "billing", SHA, 5, target_kind=kind, ch=local)
+        )
+
+    of_key, other = read("memory")
+    assert of_key is not None and other is False
+    assert (int(of_key["sets"]), int(of_key["failed_sets"]), int(of_key["failed"])) == (2, 0, 0)
+    of_document, other = read("document")
+    assert of_document is not None and other is True
+    assert (of_document["runner"], int(of_document["sets"]), int(of_document["failed"])) == (
+        "address",
+        1,
+        1,
+    )
+
+    def counts(kind: str) -> list[tuple[str, int, int]]:
+        rows = asyncio.run(store.newest_counts("o", "ns", [ADDRESS], target_kind=kind, ch=local))
+        return sorted((r["content_sha256"], int(r["sets"]), int(r["failed"])) for r in rows)
+
+    assert counts("memory") == [(SHA, 2, 0)]
+    assert counts("document") == [(SHA, 1, 1), (OTHER_SHA, 1, 2)]
+
+
+async def test_for_documents_reads_the_address_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a document's checks are read from the suites' key selections, when an
+    address no suite covers gets checks, or when `required_only` pays the counts read
+    for an address whose suite is not required."""
+    policies = "https://docs.example.com/policies/"
+    counted: list[tuple[list[str], str]] = []
+
+    async def _selections(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "suite": "handbook",
+                "revision": 3,
+                "required": 0,
+                # the address text as a key of this suite, and a key of the other
+                "memory_keys": [policies + "leave"],
+                "memory_key_prefixes": [],
+                "source_uris": [ADDRESS],
+                "source_uri_prefixes": [HANDBOOK],
+            },
+            {
+                "suite": "policies",
+                "revision": 7,
+                "required": 1,
+                "memory_keys": [KEY],
+                "memory_key_prefixes": [],
+                "source_uris": [],
+                "source_uri_prefixes": [policies + "le"],
+            },
+        ]
+
+    def group(address: str, suite: str, sha: str, revision: int, failed: int) -> dict[str, Any]:
+        return {
+            "memory_key": address,
+            "suite": suite,
+            "content_sha256": sha,
+            "suite_revision": revision,
+            "sets": 1,
+            "passed": 3 - failed,
+            "failed": failed,
+            "unavailable": 0,
+        }
+
+    async def _counts(
+        _org: str, _ns: str, keys: Any, *, target_kind: str, ch: Any = None
+    ) -> list[dict[str, Any]]:
+        counted.append((sorted(keys), target_kind))
+        stored = [
+            group(ADDRESS, "handbook", SHA, 3, 0),
+            # recorded under a suite that no longer covers the address: not its checks
+            group(ADDRESS, "policies", SHA, 7, 2),
+            group(policies + "leave", "policies", OTHER_SHA, 7, 1),
+        ]
+        return [row for row in stored if row["memory_key"] in keys]
+
+    monkeypatch.setattr(suite_checks.suites_repo, "selections", _selections)
+    monkeypatch.setattr(suite_checks.suite_results, "newest_counts", _counts)
+    leave = policies + "leave"
+    asked = [
+        (ADDRESS, SHA),
+        (leave, SHA),
+        (leave, OTHER_SHA),
+        (HANDBOOK + "holidays", SHA),
+        ("https://elsewhere.example.com/page", SHA),
+        (KEY, SHA),  # a memory key of `policies` is no address
+    ]
+    read = await suite_checks.for_documents("o", "ns", asked)
+    checks = suite_checks.Checks
+    assert read == {
+        (ADDRESS, SHA): checks("handbook", 3, "satisfied", 3, 0, 0, False),
+        (leave, SHA): checks("policies", 7, "outdated", 0, 0, 0, True),
+        (leave, OTHER_SHA): checks("policies", 7, "failed", 2, 1, 0, True),
+        (HANDBOOK + "holidays", SHA): checks("handbook", 3, "missing", 0, 0, 0, False),
+    }
+    assert counted == [(sorted([ADDRESS, leave, HANDBOOK + "holidays"]), "document")]
+
+    # Only what a required suite covers, and no counts read for the rest.
+    counted.clear()
+    advisory = [(ADDRESS, SHA), (HANDBOOK + "holidays", SHA), (KEY, SHA)]
+    assert await suite_checks.for_documents("o", "ns", advisory, required_only=True) == {}
+    assert counted == []
+    required = await suite_checks.for_documents("o", "ns", asked, required_only=True)
+    assert set(required) == {(leave, SHA), (leave, OTHER_SHA)}
+    assert counted == [([leave], "document")]
+    assert await suite_checks.for_documents("o", "ns", []) == {}
+
+    # The same text as a memory key is read from the key selections and the key's sets.
+    counted.clear()
+    of_keys = await suite_checks.for_keys("o", "ns", [(leave, SHA), (ADDRESS, SHA)])
+    assert set(of_keys) == {(leave, SHA)} and of_keys[(leave, SHA)].suite == "handbook"
+    assert counted == [([leave], "memory")]
+
+
 # --- the statement, on clickhouse-local ---------------------------------------------
 
 
@@ -450,21 +753,26 @@ def _set(
     revision: int = 5,
     key: str = KEY,
     namespace: str = "ns",
+    kind: str | None = None,
 ) -> str:
     ids = ["card-number", "old-window", "refund-window"]
-    # The columns a result set names; `target_kind` takes its default.
+    # The columns a result set names. Without `kind` the row names no `target_kind`,
+    # which takes its default: the row a build without the column writes.
+    column, value = (", target_kind", f", '{kind}'") if kind else ("", "")
     return (
         "INSERT INTO loom.knowledge_suite_results (org, namespace, suite, memory_key, "
         "content_sha256, suite_revision, case_ids, candidate, baseline, config, runner, "
-        "recorded_at) VALUES "
+        f"recorded_at{column}) VALUES "
         f"('o', '{namespace}', 'billing', '{key}', '{sha}', {revision}, {ids}, {candidate}, "
-        f"['pass', '', 'fail'], {{'model': 'm-1'}}, '{runner}', '{at}')"
+        f"['pass', '', 'fail'], {{'model': 'm-1'}}, '{runner}', '{at}'{value})"
     )
 
 
 def _read(*sets: str, sha: str = SHA, revision: int = 5) -> tuple[dict[str, Any] | None, bool]:
     local = LocalCH(ddl("knowledge_suite_results"), *sets)
-    return asyncio.run(store.sets_for("o", "ns", KEY, "billing", sha, revision, ch=local))
+    return asyncio.run(
+        store.sets_for("o", "ns", KEY, "billing", sha, revision, target_kind="memory", ch=local)
+    )
 
 
 @needs_clickhouse
