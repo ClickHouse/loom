@@ -339,7 +339,7 @@ async def test_page_and_completed_reads_use_sequential_consistency(
 
     repo, cfg = hierarchy
     monkeypatch.setattr(settings, "code_ingest_round_files", batching)
-    for method in ("all_state", "hierarchy_resolution_revision", "edges_for_symbols"):
+    for method in ("all_state_for_repair", "hierarchy_resolution_revision", "edges_for_symbols"):
         original = getattr(repo, method)
 
         async def checked(*args, _read=original, **kwargs):

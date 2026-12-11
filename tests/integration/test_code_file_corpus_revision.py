@@ -20,6 +20,101 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.asyncio
 
 
+@pytest.mark.parametrize("fallback", [False, True])
+async def test_cold_listing_and_freshness_read_compact_receipts(corpus, monkeypatch, fallback):
+    from server.code.api.models_repos import CodeReposInput
+    from server.code.app import common, index_status, repos
+    from server.code.app.index import repo_registry
+    from server.code.domain.index import repos as registry
+
+    repo, cfg = corpus
+    entries = [
+        registry.RepoConfig(
+            org=cfg.org,
+            namespace=ns,
+            repo=f"owner/{ns}",
+            git_dir="",
+            git_remote="",
+            git_branch="main",
+            path_prefixes=(),
+            github_token="",
+        )
+        for ns in ("first", "second", "hidden")
+    ]
+    detail = json.dumps(
+        {
+            "target": "target",
+            "completed": True,
+            "name_revision": "",
+            "phase": "edges",
+            "through": "src/39999",
+            "input_paths": [f"src/{i:05d}/" + "a" * 40 for i in range(40000)],
+            "input_blobs": {f"src/{i:05d}/" + "a" * 40: "b" * 40 for i in range(40000)},
+        }
+    )
+    assert len(detail) > 6_000_000
+    for entry in entries:
+        await repo.set_state(cfg.org, entry.namespace, "git_head", entry.namespace)
+        await repo.set_state(cfg.org, entry.namespace, repair.KEY, "target", detail=detail)
+    client = repo._ch
+    reads = []
+
+    class Measured:
+        def __getattr__(self, key):
+            return getattr(client, key)
+
+        async def query_all(self, sql, params=None, **kwargs):
+            if "code_index_state FINAL" in sql:
+                if fallback and "Array(Tuple" in sql:
+                    raise RuntimeError("batched read unavailable")
+                rows = await client.query_all(sql, params, **kwargs)
+                reads.append((params, len(json.dumps(rows, default=str).encode())))
+                return rows
+            return await client.query_all(sql, params, **kwargs)
+
+    repo._ch = Measured()
+    monkeypatch.setattr(repos, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(index_status, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(registry, "configured_repos", lambda: entries)
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", AsyncMock())
+    monkeypatch.setattr(repos, "require_code_intel", lambda: None)
+    monkeypatch.setattr(
+        repos,
+        "_listing_gate",
+        AsyncMock(side_effect=lambda a, c, s: True if c.namespace != "hidden" else None),
+    )
+    monkeypatch.setattr(
+        repos,
+        "_repo_directory_state",
+        AsyncMock(return_value=repos._DirectoryState({}, {}, {}, {}, None)),
+    )
+    monkeypatch.setattr(repos, "_bound_trackers", AsyncMock(return_value={}))
+    monkeypatch.setattr(index_status, "_worker_passes_from_ledger", AsyncMock(return_value={}))
+    monkeypatch.setattr(index_status, "_calibration_warnings", AsyncMock(return_value=[]))
+    monkeypatch.setattr(index_status, "_index_quality", AsyncMock(return_value=([], [])))
+    monkeypatch.setattr(index_status, "_publish_status_snapshot", AsyncMock())
+    monkeypatch.setattr(repo, "table_counts", AsyncMock(return_value={}))
+    index_status.reset_repo_status_cache()
+    common._AS_OF_CACHE.clear()
+    try:
+        result = await repos.handle_code_repos(CodeReposInput(org=cfg.org))
+        assert {row.namespace: row.git_head for row in result.repos if row.readable} == {
+            "first": "first",
+            "second": "second",
+        }
+        assert len(reads) == (2 if fallback else 1)
+        if not fallback:
+            assert reads[0][0]["pairs"] == [(cfg.org, "first"), (cfg.org, "second")]
+        assert max(size for _, size in reads) < 2048
+        reads.clear()
+        block = await common.index_as_of(repo, cfg.org, "first")
+        assert block["commit"] == "first"
+        assert reads and max(size for _, size in reads) < 2048
+    finally:
+        index_status.reset_repo_status_cache()
+        common._AS_OF_CACHE.clear()
+
+
 @pytest.mark.parametrize(
     "receipt",
     [
@@ -57,6 +152,52 @@ async def test_invalid_coverage_receipts_remain_pending(corpus, receipt):
     assert repair.pending(state)
     assert await _ctor_state(repo, cfg.org, cfg.namespace) == (True, False)
     assert not await _guard_stage_converged(repo, cfg.org, cfg.namespace)
+    single = await repo.all_state(cfg.org, cfg.namespace)
+    batch = await repo.all_state_many([(cfg.org, cfg.namespace)])
+    assert repair.pending(single)
+    assert batch[(cfg.org, cfg.namespace)] == single
+
+
+@pytest.mark.parametrize("completed", [False, True])
+async def test_request_projection_preserves_state_and_worker_inventory(corpus, completed):
+    from server.code.app.index.ingest_pass import _extractor_state
+
+    repo, cfg = corpus
+    await repo.set_state(cfg.org, cfg.namespace, "name_table", "names", detail='{"count":2}')
+    await repo.set_state(cfg.org, cfg.namespace, "reconcile", "head", detail='{"through":"a"}')
+    await repo.set_state(cfg.org, cfg.namespace, "scip_stale:old", "old")
+    before = await repo.all_state(cfg.org, cfg.namespace)
+    detail = {
+        "target": "target",
+        "completed": completed,
+        "name_revision": repair.name_revision(before),
+        "input_paths": ["a", "b"],
+        "input_blobs": {"a": "hash-a", "b": "hash-b"},
+        "phase": "edges",
+        "through": "a",
+        "corpus_checked_at": 123,
+    }
+    await repo.set_state(cfg.org, cfg.namespace, repair.KEY, "target", detail=json.dumps(detail))
+    other_org = unique_org("projection")
+    await repo.set_state(other_org, cfg.namespace, "git_head", "other")
+    full = await repo.all_state_for_repair(cfg.org, cfg.namespace)
+    assert json.loads(full[repair.KEY]["detail"]) == detail
+    worker = await _extractor_state(repo, cfg)
+    assert worker.previous == full
+    single = await repo.all_state(cfg.org, cfg.namespace)
+    pairs = [(cfg.org, cfg.namespace), (cfg.org, "empty"), (other_org, cfg.namespace)]
+    batch = await repo.all_state_many([*pairs, pairs[0]])
+    assert batch[pairs[0]] == single
+    assert batch[pairs[1]] == {}
+    assert batch[pairs[2]]["git_head"]["value"] == "other"
+    assert "scip_stale:old" not in single and "scip_stale:old" not in full
+    for key in ("name_table", "reconcile"):
+        assert single[key] == full[key] == before[key]
+    compact = json.loads(single[repair.KEY]["detail"])
+    assert compact == {key: detail[key] for key in ("target", "completed", "name_revision")}
+    assert repair.pending(single) is (not completed)
+    coverage = await repo.coverage_state(cfg.org, cfg.namespace, [])
+    assert coverage[repair.KEY] == single[repair.KEY]
 
 
 async def test_coverage_state_preserves_sparse_rows_and_name_revision(corpus):
@@ -208,7 +349,7 @@ async def test_symbol_revision_counts_both_tiers_independent_of_publication_orde
 
 async def _settle(repo, cfg):
     revision = await repo.file_corpus_revision(cfg.org, cfg.namespace)
-    state = await repo.all_state(cfg.org, cfg.namespace)
+    state = await repo.all_state_for_repair(cfg.org, cfg.namespace)
     detail = {
         "target": "extractor",
         "completed": True,
@@ -230,7 +371,7 @@ async def _prepare(repo, cfg):
     return await repair.prepare(
         repo,
         cfg,
-        await repo.all_state(cfg.org, cfg.namespace),
+        await repo.all_state_for_repair(cfg.org, cfg.namespace),
         current="extractor",
         action="converged",
         stages=frozenset(),

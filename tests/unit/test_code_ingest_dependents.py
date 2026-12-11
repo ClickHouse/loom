@@ -172,6 +172,9 @@ class _Repo:
     async def all_state(self, org, ns):
         return self.state
 
+    async def all_state_for_repair(self, org, ns):
+        return await self.all_state(org, ns)
+
     async def set_state(self, org, ns, key, value, detail=""):
         self.state[key] = {"value": value, "detail": detail}
 

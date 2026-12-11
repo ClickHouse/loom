@@ -162,7 +162,9 @@ async def test_leaf_before_base_replays_before_receipt_completes(env, monkeypatc
         with git_text_source(cfg.git_dir, head):
             await ingest_pass._maybe_rechunk(repo, cfg, head, result)
         assert not result.errors
-        return rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace)), result
+        return rechunk_dependents.read(
+            await repo.all_state_for_repair(cfg.org, cfg.namespace)
+        ), result
 
     detail, _ = await step()
     assert detail["through"] == "src/a_leaf.py"

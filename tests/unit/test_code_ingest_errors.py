@@ -215,6 +215,117 @@ async def test_terminal_header_parse_invalidates_published_text(monkeypatch, cap
         assert [e.to_symbol_id for e in edges if e.edge_kind == "calls"] == ["new"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edges_only", [False, True])
+@pytest.mark.parametrize("ran", [False, True])
+async def test_required_header_timeout_keeps_source_pending(monkeypatch, edges_only, ran):
+    from server.code.app.index.dependents import reextract_paths
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.app.index.pass_commit import _count_file
+    from server.code.store.index import build_row
+
+    path = "src/Holder.cpp"
+    source = b"namespace DB { Holder::Holder(int x) : widget_(x) {} }"
+    edge = build_row(
+        "code_edges",
+        org="o",
+        namespace="n",
+        path=path,
+        from_symbol_id="holder",
+        to_symbol_id="old",
+        edge_kind="calls",
+        line=1,
+    )
+
+    class Repo(_StubRepo):
+        async def live_paths_present(self, _org, _ns, paths):
+            return {"src/Holder.h"} & set(paths)
+
+        async def chunks_of_path(self, *_args, **_kwargs):
+            return [{"content": "class Holder { Old widget_; };", "start_line": 1, "end_line": 1}]
+
+        async def live_edges_for_path(self, *_):
+            return [edge]
+
+    repo = Repo()
+    old_source = source.replace(b"widget_(x)", b"widget_(1)")
+    await repo.insert_rows(
+        "code_files",
+        [
+            ingest._file_row(
+                "o",
+                "n",
+                path=path,
+                pf=parse_cpp(path, old_source),
+                source=old_source,
+                commit_sha="b" * 40,
+                chunk_count=1,
+                error="",
+            )
+        ],
+    )
+    original_files = list(repo.file_rows())
+    monkeypatch.setattr(ingest_headers, "_header_cache", {})
+    add_header = ingest_headers._add_header
+    monkeypatch.setattr(
+        ingest_headers, "_add_header", lambda *_: (1.0, ParseTimeout("header limit", ran=ran))
+    )
+    stats = await ingest.ingest_file(
+        repo,
+        "o",
+        "n",
+        path=path,
+        source=source,
+        commit_sha="c" * 40,
+        embedding_model="fake",
+        edges_only=edges_only,
+    )
+    assert stats.error == "edges: ParseTimeout"
+    assert not stats.parse_terminal and not stats.identical
+    assert repo.file_rows() == original_files
+    assert not any(rows for table, rows in repo.inserts if table == "code_edges")
+    counted = CodeIngestResult()
+    _count_file(counted, stats, [])
+    assert counted.files_indexed == 0 and counted.files_errored == 1
+
+    async def show(*_, **__):
+        return source
+
+    async def returned(*_, **__):
+        return stats
+
+    result = await reextract_paths(
+        repo,
+        "o",
+        "n",
+        [path],
+        commit_sha="c" * 40,
+        git_dir="/g",
+        show_file=show,
+        ingest_file=returned,
+        embedding_model="fake",
+    )
+    assert result.errors == 1 and result.retry_paths == [path]
+    monkeypatch.setattr(ingest_headers, "_add_header", add_header)
+    retried = await ingest.ingest_file(
+        repo,
+        "o",
+        "n",
+        path=path,
+        source=source,
+        commit_sha="c" * 40,
+        embedding_model="fake",
+        edges_only=edges_only,
+    )
+    assert not retried.error
+    assert any(
+        row["tombstoned_at"] is not None
+        for table, rows in repo.inserts
+        if table == "code_edges"
+        for row in rows
+    )
+
+
 async def _ingest(repo: _StubRepo, path: str = "src/a.cpp") -> ingest_stats.FileIngestStats:
     return await ingest.ingest_file(
         repo,

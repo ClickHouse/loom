@@ -335,6 +335,9 @@ class _WalkRepo:
     async def all_state(self, org: str, ns: str) -> dict[str, dict[str, str]]:
         return self.state
 
+    async def all_state_for_repair(self, org: str, ns: str) -> dict[str, dict[str, str]]:
+        return self.state
+
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
         self.state[key] = {"value": value, "detail": detail}
 

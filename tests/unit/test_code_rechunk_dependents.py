@@ -252,9 +252,39 @@ async def test_after_page_publication_compares_against_before_page_digest(
     await walk.step()
     detail = repair.read(walk.repo.state)
     assert digest.await_count == 1
-    assert detail["through"] == ("" if semantic else "b.cpp")
+    assert detail["through"] == ""
     assert detail["symbol_revision"] == "symbols"
-    assert detail["symbol_corpus_revision"] == (0 if semantic else 1)
+    assert detail["symbol_corpus_revision"] == 0
+
+
+@pytest.mark.asyncio
+async def test_definition_restore_during_page_replays_the_frontier(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import dependents
+
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: 100))
+    for _ in range(3):
+        await walk.step()
+    original = dependents.reextract_paths
+
+    async def restore(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        monkeypatch.setattr(walk.repo, "symbol_corpus_revision", AsyncMock(return_value=2))
+        return result
+
+    monkeypatch.setattr(dependents, "reextract_paths", restore)
+    await walk.step()
+    detail = repair.read(walk.repo.state)
+    assert detail["through"] == ""
+    assert not detail["completed"]
+    assert detail["symbol_revision"] == "symbols"
+    assert detail["symbol_corpus_revision"] == 0
+    monkeypatch.setattr(dependents, "reextract_paths", original)
+    for _ in range(3):
+        await walk.step()
+    assert walk.edges == [["a.cpp"], ["b.cpp"], ["a.cpp"], ["b.cpp"], ["c.py"]]
+    assert repair.read(walk.repo.state)["completed"]
 
 
 @pytest.mark.asyncio
@@ -1184,13 +1214,12 @@ async def test_required_header_outcomes_survive_successive_dependency_passes(
     monkeypatch.setattr(RoundReads, "prefetch", AsyncMock())
     for _ in range(2):
         await walk.step()
-    terminal = failure == "limit"
-    assert [path for path, _ in attempts] == (paths if terminal else [paths[0]] * 2)
-    assert all(stats.parse_terminal is terminal for _, stats in attempts)
-    assert all(stats.skipped is terminal for _, stats in attempts)
+    assert [path for path, _ in attempts] == [paths[0]] * 2
+    assert all(not stats.parse_terminal for _, stats in attempts)
+    assert all(not stats.skipped for _, stats in attempts)
     assert all(stats.error for _, stats in attempts)
-    assert bool(repair.read(walk.repo.state).get("completed")) is terminal
-    assert len(walk.result.errors) == (0 if terminal else 2)
+    assert not repair.read(walk.repo.state).get("completed")
+    assert len(walk.result.errors) == 2
     assert not repo.inserts
 
 

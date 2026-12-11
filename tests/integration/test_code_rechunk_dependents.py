@@ -104,7 +104,7 @@ async def test_old_pinned_repair_restores_new_primary_edges_with_unchanged_corpu
     result = CodeIngestResult()
     with git_text_source(cfg.git_dir, old_head):
         await ingest_pass._maybe_rechunk(repo, cfg, old_head, result)
-    first = repair.read(await repo.all_state(cfg.org, cfg.namespace))
+    first = repair.read(await repo.all_state_for_repair(cfg.org, cfg.namespace))
     assert first["completed"] and path in first["git_input_paths"]
     corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
     assert (await repair.input_blobs(cfg, first["input_head"], {path}))[path] == blob_sha(old)
@@ -113,13 +113,102 @@ async def test_old_pinned_repair_restores_new_primary_edges_with_unchanged_corpu
     clock.now = 101.0
     with git_text_source(cfg.git_dir, new_head):
         await ingest_pass._maybe_rechunk(repo, cfg, new_head, result)
-    saved = repair.read(await repo.all_state(cfg.org, cfg.namespace))
+    saved = repair.read(await repo.all_state_for_repair(cfg.org, cfg.namespace))
     assert not result.errors
     assert saved["completed"] and saved["input_head"] == new_head
     assert await repo.file_corpus_revision(cfg.org, cfg.namespace) == corpus
     assert (await repo.live_file_hashes(cfg.org, cfg.namespace))[path] == sha256(new).hexdigest()
     calls = await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
     assert [e["to_qualified_name"] for e in calls if e["edge_kind"] == "calls"] == ["right"]
+
+
+@pytest.mark.parametrize("round_files", [0, 2])
+async def test_compiler_definition_restore_during_lookup_replays_the_page(
+    env, monkeypatch, round_files
+):
+    from server.code.app.index import ingest_pass
+    from server.code.app.index import rechunk_dependents as repair
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.domain.extract import extractor_stamp as es
+    from server.code.store.index.rows import build_row
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    caller = "src/a.cpp"
+    head = _commit(work, {caller: b"int caller() { return helper(); }\n"})
+    symbol = build_row(
+        "code_symbols",
+        org=cfg.org,
+        namespace=cfg.namespace,
+        path="src/compiler.cpp",
+        tier="scip",
+        qualified_name="helper",
+        symbol_id="compiler-helper",
+        name="helper",
+        kind="function",
+    )
+    await repo.insert_rows("code_symbols", [symbol])
+    await _index(repo, cfg, embedder, head, [caller])
+    digest = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
+    publications = await repo.symbol_corpus_revision(cfg.org, cfg.namespace)
+    target = es.extractor_stamp()
+    await repo.set_state(
+        cfg.org, cfg.namespace, "extractor_stamp", target, detail='{"completed":true}'
+    )
+    for stage, stamp in es.stage_stamps().items():
+        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    await repair.write(repo, cfg, {"target": target, "phase": "edges", "through": ""})
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 10)
+    monkeypatch.setattr(settings, "code_reconcile_enabled", False)
+    lookup = repo.name_candidate_views
+    interrupted = False
+
+    async def candidates(org, ns, names):
+        nonlocal interrupted
+        if interrupted or "helper" not in names:
+            return await lookup(org, ns, names)
+        interrupted = True
+        retired = repo.tombstone_of("code_symbols", symbol)
+        await repo.insert_rows("code_symbols", [retired])
+        found = await lookup(org, ns, names)
+        assert "helper" not in found[0]
+        await repo.insert_rows(
+            "code_symbols", [repo.moved_of("code_symbols", retired, tombstoned_at=None)]
+        )
+        return found
+
+    monkeypatch.setattr(repo, "name_candidate_views", candidates)
+
+    async def pass_once():
+        result = CodeIngestResult()
+        with git_text_source(cfg.git_dir, head):
+            await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+        assert not result.errors
+        return repair.read(await repo.all_state_for_repair(cfg.org, cfg.namespace))
+
+    first = await pass_once()
+    assert interrupted and not first["completed"] and first["through"] == ""
+    assert await repo.symbol_resolution_revision(cfg.org, cfg.namespace) == digest
+    assert await repo.symbol_corpus_revision(cfg.org, cfg.namespace) == publications + 2
+    edges = await repo.live_edges_for_path(cfg.org, cfg.namespace, caller, "treesitter")
+    assert not [row for row in edges if row["edge_kind"] == "calls"]
+    assert [(row[0], row[1]) for row in await _declined(repo, cfg, caller)] == [
+        ("helper", "unresolved")
+    ]
+    for offset in (1, 2, 12):
+        clock.now = 100.0 + offset
+        saved = await pass_once()
+        assert saved["completed"]
+        edges = await repo.live_edges_for_path(cfg.org, cfg.namespace, caller, "treesitter")
+        assert [row["to_symbol_id"] for row in edges if row["edge_kind"] == "calls"] == [
+            "compiler-helper"
+        ]
+        assert await repo.live_call_misses_for_path(cfg.org, cfg.namespace, caller) == []
 
 
 async def test_completed_receipt_without_symbol_digest_retires_a_removed_target(env, monkeypatch):
@@ -154,7 +243,7 @@ async def test_completed_receipt_without_symbol_digest_retires_a_removed_target(
     result = CodeIngestResult()
     with git_text_source(cfg.git_dir, head):
         await ingest_pass._maybe_rechunk(repo, cfg, head, result)
-    saved = repair.read(await repo.all_state(cfg.org, cfg.namespace))
+    saved = repair.read(await repo.all_state_for_repair(cfg.org, cfg.namespace))
     assert saved["completed"]
     calls = await repo.live_edges_for_path(cfg.org, cfg.namespace, caller, "treesitter")
     assert [e["to_qualified_name"] for e in calls if e["edge_kind"] == "calls"] == ["left"]
@@ -167,7 +256,7 @@ async def test_completed_receipt_without_symbol_digest_retires_a_removed_target(
     clock.now = 101.0
     with git_text_source(cfg.git_dir, head):
         await ingest_pass._maybe_rechunk(repo, cfg, head, result)
-    state = await repo.all_state(cfg.org, cfg.namespace)
+    state = await repo.all_state_for_repair(cfg.org, cfg.namespace)
     assert not result.errors and repair.read(state)["completed"]
     assert repair.read(state)["symbol_revision"] == await repo.symbol_resolution_revision(
         cfg.org, cfg.namespace
@@ -228,7 +317,7 @@ async def test_definition_read_failure_keeps_old_symbols_before_the_cursor(
     first = CodeIngestResult()
     with git_text_source(cfg.git_dir, head):
         await ingest_pass._maybe_rechunk(repo, cfg, head, first)
-    state = await repo.all_state(cfg.org, cfg.namespace)
+    state = await repo.all_state_for_repair(cfg.org, cfg.namespace)
     detail = rechunk_dependents.read(state)
     assert failed and first.errors
     assert detail["phase"] == "definitions" and not detail.get("completed")
@@ -239,7 +328,7 @@ async def test_definition_read_failure_keeps_old_symbols_before_the_cursor(
     with git_text_source(cfg.git_dir, head):
         await ingest_pass._maybe_rechunk(repo, cfg, head, result)
     assert not result.errors
-    state = await repo.all_state(cfg.org, cfg.namespace)
+    state = await repo.all_state_for_repair(cfg.org, cfg.namespace)
     assert rechunk_dependents.read(state)["completed"]
     assert await repo.symbols_by_name(cfg.org, cfg.namespace, "new_name")
     assert not await repo.symbols_by_name(cfg.org, cfg.namespace, "old_name")
@@ -297,7 +386,7 @@ async def test_a_primary_read_failure_retries_before_publishing_completion(
     first = CodeIngestResult()
     with git_text_source(cfg.git_dir, head):
         await ingest_pass._maybe_rechunk(repo, cfg, head, first)
-    detail = rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace))
+    detail = rechunk_dependents.read(await repo.all_state_for_repair(cfg.org, cfg.namespace))
     assert failed and first.errors
     assert detail["through"] == "" and not detail.get("completed")
     assert await _declined(repo, cfg, caller)
@@ -307,7 +396,7 @@ async def test_a_primary_read_failure_retries_before_publishing_completion(
         with git_text_source(cfg.git_dir, head):
             await ingest_pass._maybe_rechunk(repo, cfg, head, result)
         assert not result.errors
-    detail = rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace))
+    detail = rechunk_dependents.read(await repo.all_state_for_repair(cfg.org, cfg.namespace))
     assert detail["completed"]
     assert len(await _edges_to(repo, cfg, caller, helper)) == 1
     assert not await _declined(repo, cfg, caller)
@@ -357,7 +446,7 @@ async def test_suffix_reexport_edit_rebinds_an_already_repaired_importer(
         with git_text_source(cfg.git_dir, head):
             await ingest_pass._maybe_rechunk(repo, cfg, head, result)
         assert not result.errors
-        return rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace))
+        return rechunk_dependents.read(await repo.all_state_for_repair(cfg.org, cfg.namespace))
 
     def targets(edges):
         return [e["to_qualified_name"] for e in edges if e["edge_kind"] == "calls"]
@@ -383,7 +472,7 @@ async def test_suffix_reexport_edit_rebinds_an_already_repaired_importer(
         result = CodeIngestResult()
         with git_text_source(cfg.git_dir, head):
             await ingest_pass._maybe_rechunk(repo, cfg, head, result)
-        failed = rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace))
+        failed = rechunk_dependents.read(await repo.all_state_for_repair(cfg.org, cfg.namespace))
         assert injected and result.errors
         assert failed["through"] == "" and not failed.get("completed")
     else:
@@ -480,7 +569,7 @@ async def test_successive_partial_dependency_pages_bind_every_caller(
             )
         assert result.errors == []
         assert started == [*callers, definer][: index + 1]
-        state = await repo.all_state(cfg.org, cfg.namespace)
+        state = await repo.all_state_for_repair(cfg.org, cfg.namespace)
         assert rechunk_dependents.read(state)["through"] == path
         assert bool(rechunk_dependents.read(state).get("completed")) == (path == definer)
         for caller in callers[: index + 1]:
@@ -611,7 +700,7 @@ async def test_a_converged_non_symbol_heal_resumes_the_stored_dependency_receipt
         with git_text_source(cfg.git_dir, head):
             await ingest_pass._maybe_rechunk(repo, cfg, head, result)
     assert result.errors == []
-    state = await repo.all_state(cfg.org, cfg.namespace)
+    state = await repo.all_state_for_repair(cfg.org, cfg.namespace)
     assert not rechunk_dependents.pending(state)
     assert rechunk_dependents.read(state)["target"] == "next"
     assert len(await _edges_to(repo, cfg, caller, helper)) == 1
@@ -660,18 +749,19 @@ async def test_dependency_frontier_distinguishes_parse_verdicts_from_incomplete_
             error = "edge write failed" if failure == "write" else "dependency repair failed"
             with pytest.raises(RuntimeError, match=error):
                 await rechunk_dependents.repair(repo, cfg, head, detail, result, None)
-    saved = rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace))
+    saved = rechunk_dependents.read(await repo.all_state_for_repair(cfg.org, cfg.namespace))
     assert saved["through"] == (caller if failure == "terminal" else "")
     assert await repo.live_files_for_path(cfg.org, cfg.namespace, caller) == before
     for _ in range(2):
         await rechunk_dependents.repair(repo, cfg, head, detail, result, None)
-    saved = rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace))
+    saved = rechunk_dependents.read(await repo.all_state_for_repair(cfg.org, cfg.namespace))
     assert saved["through"] == definer
 
 
-@pytest.mark.parametrize("ran", [False, True], ids=["retryable", "source-limit"])
-async def test_required_header_limit_preserves_graph_and_settles_only_terminal_pages(
-    env, monkeypatch, ran
+@pytest.mark.parametrize("ran", [False, True], ids=["not-ran", "header-limit"])
+@pytest.mark.parametrize("round_files", [0, 2])
+async def test_required_header_limit_preserves_graph_and_keeps_pages_pending(
+    env, monkeypatch, ran, round_files
 ):
     from server.code.app.index import ingest_pass, rechunk_dependents
     from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
@@ -707,6 +797,7 @@ async def test_required_header_limit_preserves_graph_and_settles_only_terminal_p
         await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
     monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
     failures = []
 
     def limited_header(_self, path, _source):
@@ -718,11 +809,11 @@ async def test_required_header_limit_preserves_graph_and_settles_only_terminal_p
         result = CodeIngestResult()
         with git_text_source(cfg.git_dir, head):
             await ingest_pass._maybe_rechunk(repo, cfg, head, result)
-        assert bool(result.errors) is (not ran)
-    state = await repo.all_state(cfg.org, cfg.namespace)
-    assert bool(rechunk_dependents.read(state).get("completed")) is ran
-    assert len(failures) == (2 if ran else 3)
-    assert rechunk_dependents.pending(state) is (not ran)
+        assert result.errors
+    state = await repo.all_state_for_repair(cfg.org, cfg.namespace)
+    assert not rechunk_dependents.read(state).get("completed")
+    assert len(failures) == 3
+    assert rechunk_dependents.pending(state)
     for path in callers:
         assert (
             await repo.live_files_for_path(cfg.org, cfg.namespace, path),
@@ -838,7 +929,7 @@ async def test_a_symbol_migration_repairs_callers_before_the_definer(
                 if failed:
                     from server.code.app.index.rechunk_dependents import read
 
-                    pending = read(await repo.all_state(cfg.org, cfg.namespace))
+                    pending = read(await repo.all_state_for_repair(cfg.org, cfg.namespace))
                     assert not pending.get("completed") and pending["through"] == ""
         assert await snapshot() == before, "dependency repair preserves file/symbol/vector rows"
         return repaired
@@ -873,7 +964,7 @@ async def test_a_symbol_migration_repairs_callers_before_the_definer(
     for _ in range(8):
         with git_text_source(cfg.git_dir, head):
             await ingest_pass._maybe_rechunk(repo, cfg, head, result)
-        state = await repo.all_state(cfg.org, cfg.namespace)
+        state = await repo.all_state_for_repair(cfg.org, cfg.namespace)
         detail = json.loads(state["extractor_stamp"]["detail"])
         if detail.get("completed"):
             break
@@ -1035,9 +1126,9 @@ async def test_a_refused_path_remains_discoverable_until_failed_cleanup_is_repla
             await ingest_pass._maybe_rechunk(repo, cfg, head, result)
         assert len(result.errors) == 1
         assert caller in await repo.live_file_hashes(cfg.org, cfg.namespace)
-        assert not rechunk_dependents.read(await repo.all_state(cfg.org, cfg.namespace)).get(
-            "completed"
-        )
+        assert not rechunk_dependents.read(
+            await repo.all_state_for_repair(cfg.org, cfg.namespace)
+        ).get("completed")
         with git_text_source(cfg.git_dir, head):
             await ingest_pass._maybe_rechunk(repo, cfg, head, result)
     assert len(result.errors) == 1
@@ -1297,13 +1388,7 @@ async def test_failed_header_work_remains_stale_until_reconcile_retries(
     assert (
         await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter") == before_edges
     )
-    if failure == "source-limit":
-        assert stats.parse_terminal
-        (row,) = await repo.live_files_for_path(cfg.org, cfg.namespace, path)
-        assert row["index_error"] == stats.error
-        assert _text(row["indexed_commit"]) == head
-        assert _text(row["blob_sha"]) == blob_sha(source)
-        return
+    assert not stats.parse_terminal
     assert await repo.live_files_for_path(cfg.org, cfg.namespace, path) == before_files
     assert (
         await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter") == before_edges

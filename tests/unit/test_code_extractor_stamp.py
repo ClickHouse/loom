@@ -511,6 +511,9 @@ class _Repo:
     async def all_state(self, org, ns):
         return self.state
 
+    async def all_state_for_repair(self, org, ns):
+        return self.state
+
     async def coverage_state(self, org, ns, keys):
         return self.state
 

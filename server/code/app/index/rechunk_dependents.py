@@ -243,7 +243,7 @@ async def _checkpoint(
     head: str,
     detail: dict[str, Any],
 ) -> tuple[dict[str, str], str, str]:
-    state = await repo.all_state(cfg.org, cfg.namespace)
+    state = await repo.all_state_for_repair(cfg.org, cfg.namespace)
     revision = name_revision(state)
     symbol_inputs = await validated_symbols(repo, cfg, detail)
     symbols = symbol_inputs["symbol_revision"]
@@ -316,6 +316,7 @@ async def _repair_page(
     from server.settings import settings
 
     hashes, revision, symbols = await _checkpoint(repo, cfg, head, detail)
+    symbol_publications = detail["symbol_corpus_revision"]
     paths = sorted(hashes)
     through = str(detail["through"])
     cursor = bisect.bisect_right(paths, through) if through else 0
@@ -329,8 +330,8 @@ async def _repair_page(
     retry_paths = set(repaired.retry_paths)
     completed = next((i for i, path in enumerate(batch) if path in retry_paths), len(batch))
     candidate = batch[completed - 1] if completed else through
-    # Only changed resolution inputs or covered paths invalidate durable work.
-    after = await repo.all_state(cfg.org, cfg.namespace)
+    # A definition can disappear during resolution and be restored before validation.
+    after = await repo.all_state_for_repair(cfg.org, cfg.namespace)
     after_hierarchy = await repo.hierarchy_resolution_revision(cfg.org, cfg.namespace)
     corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
     checked_at = time.time()
@@ -349,13 +350,17 @@ async def _repair_page(
     if (
         name_revision(after) != revision
         or after_symbols != symbols
+        or symbol_inputs["symbol_corpus_revision"] != symbol_publications
         or prefix_revision(after_hashes, candidate) != prefix
         or input_revision(after_hashes, blobs, selected, membership) != inputs_before
     ):
         clear_inputs(detail)
         detail["completed"] = False
-        if after_symbols != symbols:
-            # A missed notification must also invalidate reuse on the next page.
+        if (
+            after_symbols != symbols
+            or symbol_inputs["symbol_corpus_revision"] != symbol_publications
+        ):
+            # Replay validates definitions again before resolving the first caller.
             detail.pop("symbol_checked_at", None)
         await write(repo, cfg, detail)
         return False

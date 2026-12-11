@@ -998,7 +998,7 @@ async def _extractor_state(repo: Any, cfg: Any) -> _ExtractorState:
         stage_stamps,
     )
 
-    prev = await repo.all_state(cfg.org, cfg.namespace)
+    prev = await repo.all_state_for_repair(cfg.org, cfg.namespace)
     row = prev.get("extractor_stamp") or {}
     try:
         detail = json.loads(str(row.get("detail") or "{}"))

@@ -52,7 +52,11 @@ class _Table:
                 key = params.get("key", "table_counts")
                 return [dict(self.state[key])] if key in self.state else []
             keys = params.get("keys") or sorted(self.state)
-            return [{"state_key": k, **self.state[k]} for k in sorted(keys) if k in self.state]
+            rows = [{"state_key": k, **self.state[k]} for k in sorted(keys) if k in self.state]
+            if "AS retained_detail" in sql:
+                for row in rows:
+                    row["retained_detail"] = row["detail"]
+            return rows
         if "AS described" in sql:
             live = self.live()
             row = {"lang": "python", "chunks": live["n"], "described": 0, "last_at": None}

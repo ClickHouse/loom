@@ -603,6 +603,8 @@ path as stale or an absent path as gone, including at the same head.
 Full ingestion with a terminal chunk-only parse retires the selected graph stages;
 retiring symbols also retires their parser edges, declined sites and call guards;
 failed graph cleanup remains retryable without publishing a completed file identity.
+Failure to parse a required header preserves the source's graph and remains
+retryable even when that header parser ran to its limit.
 A failed
 page is replayed before its frontier advances. Content edits beyond the completed
 prefix preserve progress when they leave its resolution inputs unchanged. A changed
@@ -615,7 +617,9 @@ extractor stamps only after both walks finish. A completed legacy walk without
 a dependency receipt gets one dependency walk. Builds that understand the
 obligation treat pending dependencies as unconverged edge and guard coverage.
 Constructor and guard coverage read only their stage values, the name-table row
-and the receipt's completion fields. Accumulated repair paths stay in ClickHouse;
+and the receipt's completion fields. Repository listings and request freshness
+also read only completion fields from the receipt. The repair worker reads the
+full receipt, including accumulated paths and input blobs, to resume its walk;
 invalid completion fields leave coverage unconverged.
 A completed receipt is valid only for its recorded name-table revision; a later
 definition repair reopens the dependency walk even after stamp completion.
@@ -635,7 +639,9 @@ Spans, comments and publication versions do not change the symbol digest.
 The symbol digest combines a row count and two sums of disjoint SHA-256 halves,
 with fixed aggregate storage. Each full validation scans the namespace's live symbols.
 Validation samples the hint before and after the digest; differing samples leave
-the page pending. Completion always requires a full validation after the last
+the page pending. A hint that advances during page work also restarts the frontier,
+even if a deleted definition is restored and the final digest is unchanged.
+Completion always requires a full validation after the last
 page's work. A stable sweep within the validation interval needs two full scans;
 longer sweeps also validate periodically. Completed receipts check the symbol hint
 and its independent validation interval even when file publications are unchanged.
