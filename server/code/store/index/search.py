@@ -10,7 +10,7 @@ import math
 from datetime import datetime
 from typing import Any
 
-from server.code.domain.extract.chunker import CONTINUATION_PREFIXES
+from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.idents import whole_literal_pattern
 from server.code.domain.index.grep_plan import GREP_FINAL_SETTINGS, any_literal_guard
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
@@ -390,7 +390,7 @@ class SearchMixin(CodeRepoBase):
                 "ns": ns,
                 "model": model,
                 "ids": list(doc_of),
-                "continuation_prefixes": list(CONTINUATION_PREFIXES),
+                "continuation_prefixes": list(continuation_prefixes()),
             },
             "ids",
         )

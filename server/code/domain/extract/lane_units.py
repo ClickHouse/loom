@@ -116,11 +116,31 @@ def _comment_run_above(
     return i + 1
 
 
+DEFAULT_COMMENT_LEADERS: tuple[str, ...] = ("//", "/*", "*")
+
+
+def lane_leader(comment_leaders: Sequence[str]) -> str:
+    """The leader a lane's continuation pieces are written with: its first comment leader."""
+    return comment_leaders[0] if comment_leaders else "//"
+
+
+def lane_leaders() -> frozenset[str]:
+    """The continuation leader of every `LANE_UNIT_LANGS` lane, from its `CHUNK_OPTIONS`."""
+    from server.code.app.index.ingest_parse import LANE_UNIT_LANGS, _lane_module
+
+    return frozenset(
+        lane_leader(
+            _lane_module(lang).CHUNK_OPTIONS.get("comment_leaders", DEFAULT_COMMENT_LEADERS)
+        )
+        for lang in LANE_UNIT_LANGS
+    )
+
+
 def span_chunks(
     pf: ParsedFile,
     max_chars: int = 6000,
     *,
-    comment_leaders: tuple[str, ...] = ("//", "/*", "*"),
+    comment_leaders: tuple[str, ...] = DEFAULT_COMMENT_LEADERS,
     comment_blocks: tuple[tuple[str, str], ...] = (("/*", "*/"),),
     header_prefixes: tuple[str, ...] = (),
     unit_kinds: frozenset[str] | None = None,
@@ -141,7 +161,7 @@ def span_chunks(
     text = pf.source.decode("utf-8", "replace")
     src_lines = list(io.StringIO(text, newline="\n"))  # Parser coordinates count LF.
     covered = [False] * (len(src_lines) + 2)
-    leader = comment_leaders[0] if comment_leaders else "//"
+    leader = lane_leader(comment_leaders)
     chunks = _unit_chunks(
         pf,
         src_lines,

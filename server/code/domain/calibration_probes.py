@@ -19,7 +19,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
-from server.code.domain.extract.chunker import CONTINUATION_PREFIXES
+from server.code.domain.extract.chunker import continuation_prefixes
 
 # not a setting: a paragraph shorter than this names the unit, it does not describe it
 _MIN_QUERY_WORDS = 4
@@ -141,7 +141,7 @@ def without_doc(context_text: str, doc_comment: str, doc_lines: Iterable[int] = 
     head, sep, body = context_text.partition("\n---\n")
     if not sep:
         head, body = "", context_text
-    if body.startswith(CONTINUATION_PREFIXES):
+    if body.startswith(continuation_prefixes()):
         return None
     drop = set(doc_lines)
     if body.startswith(doc_comment + "\n"):

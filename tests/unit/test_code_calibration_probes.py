@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.app.index.ingest_chunks import _chunks_for
-from server.code.app.index.ingest_parse import parse_for_ingest
+from server.code.app.index.ingest_parse import LANE_UNIT_LANGS, _lane_module, parse_for_ingest
 from server.code.domain.calibration_probes import (
     Unit,
     probe_query,
@@ -18,7 +18,9 @@ from server.code.domain.calibration_probes import (
     stratum,
     without_doc,
 )
-from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.extract import lang_gotemplate, lang_lua
+from server.code.domain.extract.chunker import _COMMENT_LEADER, _split_oversized, chunk_file
+from server.code.domain.extract.lane_units import span_chunks
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 
 
@@ -901,3 +903,54 @@ def test_the_probe_fields_are_optional_in_the_reply() -> None:
 
     required = CodeCalibrateOutput.model_json_schema()["required"]
     assert "probe_source" not in required and "strata" not in required
+
+
+_CONTINUATION = "… continued from "
+
+
+def _lane_pieces(chunks: list) -> list[str]:
+    pieces = [c.content for c in chunks if _CONTINUATION in c.content.splitlines()[0]]
+    assert pieces, "the source was meant to be cut into pieces"
+    return pieces
+
+
+def _as_unit_text(piece: str) -> str:
+    return f"src/a · src\ntotal()\n---\n{piece}"
+
+
+def test_a_lua_continuation_piece_is_not_a_probe() -> None:
+    source = "function total(x)\n" + "  x = x + 1\n" * 40 + "end\n"
+    pf = lang_lua.parse_lua("lib/a.lua", source.encode())
+    pieces = _lane_pieces(span_chunks(pf, 200, **lang_lua.CHUNK_OPTIONS))
+    assert pieces[0].startswith("-- " + _CONTINUATION)
+    for piece in pieces:
+        assert without_doc(_as_unit_text(piece), _SUM) is None
+
+
+def test_a_go_template_continuation_piece_is_not_a_probe() -> None:
+    source = '{{- define "chart.total" -}}\n' + "{{ .Values.a }}\n" * 40 + "{{- end -}}\n"
+    pf = lang_gotemplate.parse_gotemplate("charts/c/templates/_h.tpl", source.encode())
+    pieces = _lane_pieces(span_chunks(pf, 200, **lang_gotemplate.CHUNK_OPTIONS))
+    assert pieces[0].startswith("{{/* " + _CONTINUATION)
+    for piece in pieces:
+        assert without_doc(_as_unit_text(piece), _SUM) is None
+
+
+def _emitted_leaders() -> dict[str, str]:
+    """The leader each chunker writes its continuation pieces with, by language."""
+    leaders = dict(_COMMENT_LEADER)
+    for lang in sorted(LANE_UNIT_LANGS):
+        options = _lane_module(lang).CHUNK_OPTIONS.get("comment_leaders", ("//", "/*", "*"))
+        leaders[lang] = options[0]
+    return leaders
+
+
+@pytest.mark.parametrize("lang", sorted(_emitted_leaders()))
+def test_the_probe_filter_recognises_every_leader_a_chunker_writes(lang: str) -> None:
+    # A lane added later writes its own leader; the filter has to read it without a
+    # second list being edited.
+    leader = _emitted_leaders()[lang]
+    content = "".join(f"  step_{i}();\n" for i in range(60))
+    _, piece, *_ = _split_oversized(content, "total()", 1, 200, leader=leader)
+    assert piece[0].startswith(leader + " " + _CONTINUATION)
+    assert without_doc(_as_unit_text(piece[0]), _SUM) is None

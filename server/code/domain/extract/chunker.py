@@ -33,6 +33,7 @@ Ordinal 0 has no suffix.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import uuid
@@ -51,9 +52,27 @@ _COMMENT_LEADER = {
     "go": "//", "java": "//",
 }
 _CONTINUATION_MARKER = " … continued from "
-CONTINUATION_PREFIXES = tuple(
-    leader + _CONTINUATION_MARKER for leader in sorted(set(_COMMENT_LEADER.values()))
-)
+
+
+def continuation_prefix(leader: str) -> str:
+    """What opens every piece of a split unit after the first: the leader, the marker."""
+    return leader + _CONTINUATION_MARKER
+
+
+@functools.cache
+def continuation_prefixes() -> tuple[str, ...]:
+    """Every prefix a chunker writes a continuation piece with, and the one list the
+    readers of the index match against.
+
+    The grammar chunker writes the leader of its language (`_COMMENT_LEADER`); a lane cut
+    by `lane_units.span_chunks` writes the first comment leader of its own options. The set
+    is read from both where they are written, so a lane added later is in it."""
+    from server.code.domain.extract.lane_units import lane_leaders
+
+    leaders = {*_COMMENT_LEADER.values(), *lane_leaders()}
+    return tuple(sorted(continuation_prefix(leader) for leader in leaders))
+
+
 # Symbol kinds chunked as skeletons (bodies of inner functions elided)
 # BESIDE class / struct, per language. C++ and Python have none here: a C++
 # `enum` or a Python module constant is not chunked as a container.
@@ -169,7 +188,7 @@ def _split_oversized(
     lines = list(io.StringIO(content, newline="\n"))
     if not lines:
         return []
-    prefix = f"{leader}{_CONTINUATION_MARKER}{header.strip()[:160]}\n"
+    prefix = f"{continuation_prefix(leader)}{header.strip()[:160]}\n"
     doc_prefix = _oversized_doc_prefix(doc, max_chars)
     budget = max(max_chars - len(prefix), max_chars // 2, 1)
     first_budget = max_chars - len(doc_prefix)
