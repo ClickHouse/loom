@@ -209,3 +209,38 @@ def test_the_ingest_pass_holds_an_entry_whose_go_rows_fence_is_held(
     asyncio.run(ip._run_leg(result, budget, [SimpleNamespace(cfg=cfg)], "walk", raising))
     assert not result.errors and not result.tier_outcomes
     assert ("acme", "code-a") in result.unserved
+
+
+@pytest.mark.asyncio
+async def test_a_round_whose_flush_was_held_does_not_land(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read in a later file of the round flushes the Go file's row while the fence is
+    held, and that file's own handler takes the hold: the round's last flush raises it
+    again, so the commit does not land without the Go file's row."""
+    from server.code.app.index.round_reads import RoundReads
+
+    class _Repo:
+        def __init__(self) -> None:
+            self.held = True
+            self.written: list[str] = []
+
+        async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+            if self.held and any(store_base._is_live_go(r) for r in rows):
+                raise store_base.GoRowsHeld("the Go-rows fence is held")
+            self.written += [str(r["path"]) for r in rows]
+
+        async def live_path_set(self, org: str, ns: str) -> set[str]:
+            return set()
+
+    repo = _Repo()
+    reads = RoundReads(repo, "o", "n")
+    await reads.insert_rows("code_files", [_row("a/x.go")])
+    try:  # `p.py`'s chunk stage reads the live paths, and catches what the read raises
+        await reads.live_path_set("o", "n")
+    except Exception:  # noqa: BLE001 — the file's own handler
+        pass
+    repo.held = False  # the fence expired before the round ended
+    await reads.insert_rows("code_files", [_row("lib/p.py")])
+    with pytest.raises(store_base.GoRowsHeld):
+        await reads.flush()
+    assert repo.written == ["lib/p.py"]
+    assert reads.unwritten == {"code_files": 1}

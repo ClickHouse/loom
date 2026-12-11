@@ -27,9 +27,9 @@ from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 
-# How long a Go file row's insert waits for its namespace's Go-rows fence: a Go upload's
-# batch holds it for a few statements, and an insert the server did not answer for the
-# fence's lifetime (`GoRowsHeld`).
+# How long a Go file row's insert, or a Go upload's batch, waits for its namespace's
+# Go-rows fence before it is held (`GoRowsHeld`; the batch stays pending): a batch holds
+# the fence for a few statements, an insert the server did not answer for its lifetime.
 GO_ROWS_FENCE_WAIT_S = 30.0
 
 

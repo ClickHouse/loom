@@ -45,6 +45,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from server.code.store.index.base import GoRowsHeld
 from server.code.store.index.symbols import NameCandidates
 
 logger = logging.getLogger("loom.code_index.round_reads")
@@ -143,6 +144,11 @@ class RoundReads:
         # table queued behind it. The flush raises in whichever file's read or write
         # started it, so only this count says how much the round lost.
         self.unwritten: dict[str, int] = {}
+        # The hold that ended a flush (`GoRowsHeld`: a Go file row's fence was held). Its
+        # rows are dropped and the round has not landed, so every later flush, the
+        # owner's last one too, raises it once it has written what it holds, whichever
+        # file's handler caught the first: the owner then holds the entry for the pass.
+        self._held: GoRowsHeld | None = None
         # A flush in progress still counts as buffered: its paths are not yet
         # durable, so a concurrent reader (the dependents' tasks) waits on the
         # lock rather than read around it.
@@ -229,6 +235,9 @@ class RoundReads:
                 for table, rows in pending.items():
                     await self._repo.insert_rows(table, rows)
                     written += 1
+            except GoRowsHeld as e:
+                self._held = self._held or e
+                raise
             finally:
                 self._inflight_paths = set()
                 self._inflight_keys = _BufferedKeys()
@@ -236,6 +245,8 @@ class RoundReads:
                     self.unwritten[table] = self.unwritten.get(table, 0) + len(rows)
             if pending:
                 self.flushes += 1
+            if self._held is not None:
+                raise GoRowsHeld(f"an earlier flush of this round was held: {self._held}")
 
     # -- what the round's model prefetch read ------------------------------------------
 

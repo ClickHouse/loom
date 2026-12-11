@@ -1650,25 +1650,25 @@ indexed it again): a file of a module the producer could not build, or of one wh
 batch has not applied yet. Such a file already reads stale, and the mark keeps it so
 after the batch moves the watermark. The fast tier stamps a live Go file's row and
 inserts it inside the namespace's Go-rows fence, however long before that it built the
-row. After that read the batch takes the same fence, reads again the rows stamped since
-a fence's lifetime (142 seconds at the default write timeout) before the first read,
-which holds every row that landed after it, and writes the watermark before it gives the
-fence up, holding to the second before it took the fence. So a row the batch's reads
-miss reads newer than the watermark. This holds while the hosts' clocks agree within a
-second and no writer runs with a longer `LOOM_CH_TIMEOUT_WRITE_S` than the apply worker.
-A batch that cannot take the fence within 30 seconds stays pending, with the
-namespace's later Go batches, and the next pass applies them again (`batches_held` in
-the pass's outcome). An insert the server did not answer leaves the fence to expire
-(`lease_writes: fences left to expire` in the log): for that lifetime the namespace's Go
-batches wait, and the fast tier holds the entry for the pass, as it does for a held
-model call, with its watermark unmoved and no tier failure. A file an earlier batch of
-the upload applied, whose row the fast tier wrote again since (it indexed the upload's
-commit after that batch, or healed the file), is marked as well and reads stale until
-its module's next batch. So is a changed file that its module's batch leaves out, such
-as one a build constraint now excludes, which keeps its compiler rows: it reads stale
-until a delta applies it or the file is deleted. The mark ends when a delta applies the
-file, so a module whose dependency cannot be fetched keeps those files marked until an
-upload builds it.
+row. After its first read of the files to mark, the batch takes the same fence, reads
+again the rows stamped since a fence's lifetime (142 seconds at the default write
+timeout) before the first read, which holds every row that landed after it, and writes
+the watermark before it gives the fence up, holding to the second before it took the
+fence. So a row the batch's reads miss reads newer than the watermark. This holds while
+the hosts' clocks agree within a second and no writer runs with a longer
+`LOOM_CH_TIMEOUT_WRITE_S` than the apply worker. A batch that cannot take the fence
+within 30 seconds stays pending, with the namespace's later Go batches, and the next
+pass applies them again (`batches_held` in the pass's outcome). An insert the server did
+not answer leaves the fence to expire (`lease_writes: fences left to expire` in the
+log): for that lifetime the namespace's Go batches wait, and the fast tier holds the
+entry for the pass, as it does for a held model call, with its watermark unmoved and no
+tier failure. A file an earlier batch of the upload applied, whose row the fast tier
+wrote again since (it indexed the upload's commit after that batch, or healed the file),
+is marked as well and reads stale until its module's next batch. So is a changed file
+that its module's batch leaves out, such as one a build constraint now excludes, which
+keeps its compiler rows: it reads stale until a delta applies it or the file is deleted.
+The mark ends when a delta applies the file, so a module whose dependency cannot be
+fetched keeps those files marked until an upload builds it.
 Every pass writes the record its own modules give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in
 that pass's output; else a held run makes it `file_refused`, whose fix names the cap to
