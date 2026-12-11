@@ -517,6 +517,10 @@ async def _steady_state(
     if budget is not None and budget.exhausted():
         result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
         return
+    await _drain_pending_unscheduled(repo, cfg, head, result, budget=budget)
+    if budget is not None and budget.exhausted():
+        result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
+        return
     await _maybe_reconcile(repo, cfg, head, result, budget=budget)
     if budget is not None and budget.exhausted():
         result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
@@ -577,19 +581,27 @@ async def _retire_refused(
     `code_reconcile_enabled` says: a worker of an earlier build indexes under the rules
     it can read, and no later commit need touch what it wrote. It reads the file rows
     and the rules at `head`, and walks no commits. Their dependents are recorded
-    before each batch is written, as the reconcile records them."""
+    before each batch is written, as the reconcile records them. A pass that stopped
+    after the last tombstone and before the dependents step left that record with no
+    refused path to find, so the record is read and settled when the list is empty too."""
     try:
         in_scope = await _scope_of(cfg, head)
         rows = await repo.file_identities(cfg.org, cfg.namespace)
         refused = sorted(str(p) for p, _c, _b in rows if not in_scope(str(p)))
-        if not refused:
-            return
         from server.code.app.index.dependents import read_owed
         from server.code.app.index.reconcile import owe_dependents, resolve_owed_dependents
 
         stop_after = budget.stop_after if budget is not None else None
         size = max(1, int(settings.code_reconcile_heal_per_pass))
         owed = await read_owed(repo, cfg.org, cfg.namespace)
+        if not refused:
+            if owed and budget is not None and budget.exhausted():
+                result.cut(f"{cfg.namespace}:retire@0/{len(owed)}", cfg=cfg)
+            elif owed:
+                await resolve_owed_dependents(
+                    repo, cfg, head, owed, result=result, stop_after=stop_after
+                )
+            return
         for start in range(0, len(refused), size):
             if budget is not None and budget.exhausted():
                 result.cut(f"{cfg.namespace}:retire@{start}/{len(refused)}", cfg=cfg)
@@ -613,6 +625,42 @@ async def _retire_refused(
         result.errors.append(f"retire: {type(e).__name__}: {e}")
         logger.exception("code_ingest: retiring refused paths failed for %s", cfg.label)
         result.tier_failed(cfg, "ingest", f"retire: {caller_text(e)}")
+
+
+async def _drain_pending_unscheduled(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    result: CodeIngestResult,
+    *,
+    budget: PassBudget | None = None,
+) -> None:
+    """Drain the queued dependents (`dependents_pending`) when scheduled reconciliation
+    is off, as `_drain_dependents` does inside the reconcile: with it off the reconcile
+    never runs, and the retirement's overflow and what a stopped pass left would wait
+    for ever. With it on, the reconcile drains the queue and this step leaves it. A spent
+    budget leaves the queue and cuts the walk at the retirement."""
+    if settings.code_reconcile_enabled or not settings.code_ingest_dependents_enabled:
+        return
+    try:
+        from types import SimpleNamespace
+
+        from server.code.app.index.dependents import read_pending
+
+        queued, _detail = await read_pending(repo, cfg.org, cfg.namespace)
+        if not queued:
+            return
+        if budget is not None and budget.exhausted():
+            result.cut(f"{cfg.namespace}:retire@pending/{len(queued)}", cfg=cfg)
+            return
+        idle = SimpleNamespace(stale_count=0, missing={}, gone=[])
+        await _drain_dependents(repo, cfg, head, idle, result, budget)
+    except customer.HOLDS:
+        raise  # the drain re-ingests: the repository waits
+    except Exception as e:
+        result.errors.append(f"pending: {type(e).__name__}: {e}")
+        logger.exception("code_ingest: draining dependents failed for %s", cfg.label)
+        result.tier_failed(cfg, "ingest", f"pending: {caller_text(e)}")
 
 
 async def _drain_dependents(
