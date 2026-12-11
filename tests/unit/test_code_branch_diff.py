@@ -784,8 +784,8 @@ async def test_a_retirement_that_lands_under_the_read_is_not_settled(world) -> N
 
 @pytest.mark.asyncio
 async def test_a_settled_file_whose_last_function_became_a_constant_reads_stable(world) -> None:
-    """The reviewer's case: the publication that replaced a file's last function with a short
-    exported constant wrote its own rows — the function's chunk is a tombstone, the
+    """A file whose last function became a short exported constant: the publication that
+    replaced it wrote its own rows — the function's chunk is a tombstone, the
     replacement's chunk carries no definition tag, and the symbol row is the constant's alone.
     One symbol and no live tagged chunk, so neither count settles it; the capture holds the
     same row either side of the read, and that is the answer."""
