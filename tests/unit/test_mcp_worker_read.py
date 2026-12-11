@@ -876,6 +876,15 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         more = self._channel(self._listing_worker([], next_cursor="page-2", complete=False))
         self.assertEqual((await self._list(more)).next_cursor, "page-2")
 
+    async def test_a_next_cursor_that_is_not_one_line_makes_the_page_unsupported(self) -> None:
+        # The CLI prints the cursor for a person to copy: one that broke its line would
+        # be copied in part.
+        for cursor in ("page\n2", "page\x1b[2J", "page\u20282", "page\u20292"):
+            with self.subTest(cursor=cursor):
+                worker = self._listing_worker([], next_cursor=cursor, complete=False)
+                with self.assertRaisesRegex(WorkerReadRefused, "^unsupported$"):
+                    await self._list(self._channel(worker))
+
     async def test_a_grant_over_the_byte_bound_is_not_sent(self) -> None:
         seen: list = []
         channel = self._channel(self._listing_worker(seen))

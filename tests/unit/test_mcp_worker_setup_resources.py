@@ -273,6 +273,8 @@ def test_a_query_over_1000_characters_a_cursor_over_2048_bytes_or_a_control_char
         {"cursor": secret + "c" * 2048},
         {"cursor": secret + "é" * 1024},
         {"cursor": secret + "\n"},
+        {"cursor": secret + "\u2028"},
+        {"cursor": secret + "\u2029tail"},
     )
     for fields in cases:
         with pytest.raises(pydantic.ValidationError) as refused:

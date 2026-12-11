@@ -478,14 +478,15 @@ limits, as it admits a read, so a worker that admits four requests an organizati
 once can refuse a live read while four listings wait on a slow upstream. The operation
 draws on the namespace's knowledge read bucket.
 A query has at most 1,000 characters and a cursor at most 2,048 bytes, neither with a
-control character; a signed grant over the worker's bound of 24,576 bytes is
-not sent and answers `unsupported`.
+control character, and a cursor holds no Unicode line or paragraph separator either, so
+the line the CLI prints it on is the whole cursor; a signed grant over the worker's bound
+of 24,576 bytes is not sent and answers `unsupported`.
 
 **What Loom accepts back.** Exactly `status`, `request_id`, `items` of `id` and `title`,
 `next_cursor` and `complete`, at most 1,000 items, bound to the grant by its request id
 (`denied` otherwise). A reply with any other field, an id a selection cannot name, a
-title over 4,096 characters, or `complete` beside a `next_cursor` is `unsupported` as a
-whole: a page with a row dropped would hide that it was dropped. `complete` describes
+title over 4,096 characters, a `next_cursor` Loom would not accept as a cursor, or
+`complete` beside a `next_cursor` is `unsupported` as a whole: a page with a row dropped would hide that it was dropped. `complete` describes
 one page; the pages read together are no proof of everything the account holds.
 
 **What the grant binds.** A listing grant is signed by the issuer key of a read grant,
