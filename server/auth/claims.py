@@ -233,10 +233,6 @@ class Swept:
     reads: int = 0  # reads sent, a re-sent one included
     stopped_short: int = 0  # 1 when the pass may have left expired keys
 
-    def short(self) -> Swept:
-        self.stopped_short = 1
-        return self
-
 
 async def sweep() -> None:
     """The worker's pass: drop keys whose credential has expired, within half the pass's
@@ -278,19 +274,22 @@ async def sweep_keys(ch: Any, *, stop_at: float) -> Swept:
                 )
         except Exception as e:  # a read that clears by itself is sent again, within the budget
             if _clock() >= stop_at and (isinstance(e, BackendTimeoutError) or error_code(e) == 159):
-                return done.short()  # its deadline was the stop
+                done.stopped_short = 1  # its deadline was the stop
+                return done
             if done.reads < _READS_PER_PASS and _may_retry(e, stop_at):
                 await _wait()
                 continue
-            if done.reads == _READS_PER_PASS and done.batches_deleted and _transient(e):
-                return done.short()  # the read budget is spent: what landed stands
+            if done.batches_deleted and _transient(e):
+                done.stopped_short = 1  # no time or reads left to send it again: what landed stands
+                return done
             raise
         keys = [str(r["claim_key"]) for r in rows]
         done.expired_seen += len(keys)
         deleted, voided = done.batches_deleted, done.batches_voided
         for i in range(0, len(keys), _KEYS_PER_STATEMENT):
             if not _going(stop_at):
-                return done.short()
+                done.stopped_short = 1
+                return done
             if await _delete_expired(ch, keys[i : i + _KEYS_PER_STATEMENT], stop_at):
                 done.batches_deleted += 1
             else:
@@ -300,7 +299,8 @@ async def sweep_keys(ch: Any, *, stop_at: float) -> Swept:
             # read again here.
             done.stopped_short = int(done.batches_voided > voided)
             return done
-    return done.short()  # the stop, or the read budget with the last round full
+    done.stopped_short = 1  # the stop, or the read budget with the last round full
+    return done
 
 
 async def _delete_expired(ch: Any, keys: list[str], stop_at: float) -> bool:

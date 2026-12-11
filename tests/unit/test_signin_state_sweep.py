@@ -225,6 +225,19 @@ async def test_a_transient_failure_of_the_last_read_ends_a_pass_that_deleted_key
     )
 
 
+async def test_a_read_failing_transiently_near_the_stop_ends_a_pass_that_deleted_keys(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(claims, "_KEYS_PER_ROUND", 600)
+    ch = _Client(clock, [_keys(600), DatabaseError(SESSION_EXPIRED)])
+    # Two DELETEs bring the clock to 2 s: a 1 s wait before a re-send would reach the stop.
+    done = await claims.sweep_keys(ch, stop_at=2.5)
+    assert len(ch.selects) == 2 and len(ch.deletes) == 2 and clock.sleeps == []
+    assert done == claims.Swept(
+        expired_seen=600, batches_deleted=2, batches_voided=0, reads=2, stopped_short=1
+    )
+
+
 async def test_a_transient_failure_that_persists_raises_once_the_stop_is_near(
     clock: ManualClock,
 ) -> None:
