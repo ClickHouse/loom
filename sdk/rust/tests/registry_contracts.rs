@@ -1344,6 +1344,11 @@ fn memory_definitions_disputes() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.definitions.disputes:unread_names"
     );
+    assert_eq!(
+        encoded["reports_unread"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.definitions.disputes:reports_unread"
+    );
 }
 #[test]
 fn memory_bulk_set() {
@@ -15953,6 +15958,16 @@ fn knowledge_suites_get() {
         encoded["memory_key_prefixes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.suites.get:memory_key_prefixes"
+    );
+    assert_eq!(
+        encoded["source_uris"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.get:source_uris"
+    );
+    assert_eq!(
+        encoded["source_uri_prefixes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.get:source_uri_prefixes"
     );
     assert_eq!(
         encoded["cases"],

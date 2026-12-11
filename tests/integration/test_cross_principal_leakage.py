@@ -6736,6 +6736,107 @@ def test_a_viewer_lists_no_other_caller_s_report(control_plane_url, mint_test_to
             assert not any(s in r.text for s in (key_nonce, problem_nonce, *ids)), (who, op)
 
 
+def test_a_viewer_who_is_neither_reporter_nor_maintainer_is_served_no_report_on_a_claim(
+    control_plane_url, mint_test_token
+) -> None:
+    """`memory.definitions.disputes` lists the open correction requests on a claim to
+    the namespace's administrators, and to anyone else the ones they filed. Fails when
+    the answer a viewer who filed none reads differs in any row, count or flag from the
+    one the namespace gave before a request was filed, when a reporter is served another
+    person's request, or when a caller outside the namespace is answered at all."""
+    org = unique_org("claim-report-leak")
+    tag = uuid.uuid4().hex[:6]
+    ns = f"team-{tag}"
+
+    def person(subject: str, namespace: str, role: str, in_org: str = org) -> str:
+        return mint_test_token(
+            org=in_org,
+            namespaces=[namespace],
+            roles=[role],
+            subject=subject,
+            is_service_account=False,
+        )
+
+    rita, rob = person(f"rita-{tag}", ns, "writer"), person(f"rob-{tag}", ns, "writer")
+    admin, viewer = person(f"adam-{tag}", ns, "admin"), person(f"vera-{tag}", ns, "viewer")
+    outsider = person(f"olga-{tag}", f"other-{tag}", "viewer")
+    foreign = person(f"finn-{tag}", ns, "viewer", unique_org("claim-report-leak-x"))
+    scope = {"org": org, "namespace": ns}
+    read = "memory.definitions.disputes"
+
+    def ask(token: str, op: str, **body: Any) -> httpx.Response:
+        """A 429 is the test's own pace on the namespace's bucket: wait and send again."""
+        for _ in range(30):
+            r = _post(control_plane_url, token, op, {**scope, **body})
+            if r.status_code != 429:
+                break
+            time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+        return r
+
+    def ok(token: str, op: str, **body: Any) -> dict[str, Any]:
+        r = ask(token, op, **body)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    def listed(token: str) -> dict[str, list[str]]:
+        """The ids of the requests `token` is served, by claim key."""
+        (dispute,) = ok(token, read)["disputes"]
+        assert not any(c["reports_incomplete"] for c in dispute["claims"])
+        return {
+            c["memory_key"]: sorted(q["report_id"] for q in c["reports"]) for c in dispute["claims"]
+        }
+
+    plain, finance = f"definition/zz-active-{tag}", f"definition/active-finance-{tag}"
+    for key, days in ((plain, 30), (finance, 90)):
+        value = {"term": f"Active {tag}", "body": f"Signed in during the last {days} days."}
+        ok(admin, "memory.set", agent="-", memory_key=key, value=value, memory_type="definition")
+    # What a viewer reads while the namespace holds no report.
+    empty = ok(viewer, read)
+    (dispute,) = empty["disputes"]
+    claim = next(c for c in dispute["claims"] if c["memory_key"] == finance)
+    nonces = [_canary(), _canary()]
+
+    def file(token: str, nonce: str) -> str:
+        about = {"kind": "incorrect", "target_kind": "memory", "target_key": finance}
+        read_at = {
+            "target_version": str(claim["version"]),
+            "target_sha256": claim["content_sha256"],
+        }
+        filed = ok(
+            token,
+            "knowledge.reports.submit",
+            agent="-",
+            problem=f"The code is {nonce} now.",
+            **about,
+            **read_at,
+        )
+        return str(filed["report_id"])
+
+    ritas, robs = file(rita, nonces[0]), file(rob, nonces[1])
+    assert ritas != robs
+
+    # Positive controls: an administrator is served both, each reporter their own.
+    assert listed(admin) == {finance: sorted([ritas, robs]), plain: []}
+    assert listed(rita) == {finance: [ritas], plain: []}
+    assert listed(rob) == {finance: [robs], plain: []}
+
+    # A viewer who filed none reads the answer of a namespace that holds no report.
+    r = ask(viewer, read)
+    assert r.status_code == 200, r.text[:300]
+    assert r.json() == empty
+    assert not any(s in r.text for s in (ritas, robs, *nonces))
+    # No answer carries a request's words or its reporter.
+    for token in (admin, rita, rob):
+        r = ask(token, read)
+        assert not any(s in r.text for s in (*nonces, f"rita-{tag}", f"rob-{tag}")), r.text[:300]
+
+    # A viewer of another namespace and a caller of another org are refused the read.
+    for who, token in (("outsider", outsider), ("foreign", foreign)):
+        r = ask(token, read)
+        assert r.status_code in (403, 404), f"{who}: {r.status_code} {r.text[:300]}"
+        assert not any(s in r.text for s in (ritas, robs, *nonces)), who
+
+
 def test_a_report_origin_is_not_served_across_namespaces_or_to_a_narrowed_token(
     control_plane_url, mint_test_token
 ) -> None:

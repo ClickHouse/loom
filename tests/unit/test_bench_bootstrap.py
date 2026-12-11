@@ -3,7 +3,9 @@ ships on — and the code-intel bench's paired comparison arm built on it."""
 
 from __future__ import annotations
 
-from bench.bootstrap import cluster_of_path, paired_bootstrap
+import pytest
+
+from bench.bootstrap import cluster_of_path, paired_bootstrap, paired_ratio_bootstrap
 from bench.code_intel_qa import Question, Retrieval, compare_arms
 
 
@@ -85,3 +87,26 @@ def test_compare_arms_is_paired_and_skips_errors_and_non_conceptual() -> None:
     assert sec["recall@10"]["boot"].n == sec["mrr"]["boot"].n == 3
     assert abs(sec["recall@10"]["a"] - 2 / 3) < 1e-9 and abs(sec["recall@10"]["b"] - 2 / 3) < 1e-9
     assert abs(sec["mrr"]["a"] - 2 / 3) < 1e-9 and abs(sec["mrr"]["b"] - 2 / 3) < 1e-9
+
+
+def test_a_ratio_bootstrap_resamples_whole_items_and_recomputes_each_ratio() -> None:
+    b = [(2, 2), (0, 2), (2, 2), (2, 2)]
+    alone = paired_ratio_bootstrap(b, resamples=500)
+    assert (alone.mean, alone.n, alone.wins, alone.ties) == (0.75, 4, 3, 1)
+    assert 0 <= alone.lb <= 0.75 <= alone.ub <= 1
+    paired = paired_ratio_bootstrap(b, [(1, 2)] * 4, resamples=500)
+    assert (paired.mean, paired.wins, paired.losses) == (0.25, 3, 1)
+    with pytest.raises(ValueError):
+        paired_ratio_bootstrap(b, [(1, 2)])
+    with pytest.raises(ValueError):
+        paired_ratio_bootstrap(b, clusters=["x"])
+
+
+def test_clustering_the_ratio_bootstrap_widens_its_interval() -> None:
+    # 40 items, 10 of them wrong: as 40 independent items, or 4 names of 10 notes each.
+    b = [(0, 2) if i < 10 else (2, 2) for i in range(40)]
+    alone = paired_ratio_bootstrap(b, resamples=1000)
+    by_name = paired_ratio_bootstrap(b, clusters=[str(i // 10) for i in range(40)], resamples=1000)
+    assert alone.mean == by_name.mean == 0.75
+    assert (alone.clusters, by_name.clusters) == (40, 4)
+    assert by_name.lb < alone.lb and by_name.ub - by_name.lb > 2 * (alone.ub - alone.lb)

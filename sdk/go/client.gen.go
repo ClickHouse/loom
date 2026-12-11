@@ -1142,6 +1142,9 @@ type DedupDuplicate = wire.DedupDuplicate
 // DefinitionClaim is a model used by Loom operations.
 type DefinitionClaim = wire.DefinitionClaim
 
+// DefinitionClaimReport is a model used by Loom operations.
+type DefinitionClaimReport = wire.DefinitionClaimReport
+
 // DefinitionConfirmation is a model used by Loom operations.
 type DefinitionConfirmation = wire.DefinitionConfirmation
 
