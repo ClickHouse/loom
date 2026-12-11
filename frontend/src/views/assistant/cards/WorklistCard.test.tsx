@@ -1246,7 +1246,9 @@ describe("Assistant: the worklist card", () => {
   // The drawer's read rejects after the link is used. Fails when the card's rows are gone
   // or the card shows an error of its own.
   it("keeps the list when the runs section fails to load", async () => {
-    vi.mocked(getRevisionRuns).mockRejectedValue(new ApiError({ status: 500, code: "INTERNAL", message: "the runs are away" }));
+    vi.mocked(getRevisionRuns).mockRejectedValue(
+      new ApiError({ status: 500, code: "INTERNAL", message: "the runs are away" }),
+    );
     const card = await openWorklist(evidence());
     const before = rowsOf(card, "Conflicts").map((row) => row.textContent);
     await userEvent.click(within(card).getByRole("button", { name: "Runs deploy/window was served to" }));

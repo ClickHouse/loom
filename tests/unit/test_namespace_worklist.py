@@ -20,7 +20,7 @@ import pytest
 from pydantic import ValidationError
 
 from server.auth import agents
-from server.core.ch import sequential_reads, sequential_reads_var
+from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.naming import SENTINEL
 from server.identity.api import models_worklist
@@ -66,6 +66,7 @@ from server.memory.store import worklist as worklist_store
 from server.observability import degradations
 from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 from server.transport import mcp_op
 from tests.unit.ch_fake import RecordingCH
@@ -2222,6 +2223,30 @@ def test_the_run_read_names_only_the_listed_keys_and_is_skipped_with_no_item(
     assert (ch.statements(RUNS), out.items, out.runs_evidence) == ([], [], "recorded")
 
 
+def test_the_run_read_runs_under_its_own_time_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the run read is left to the read deadline, which is longer than the
+    call's budget, or when its bound stays on the statements after it."""
+    seen: list[float] = []
+
+    def runs(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        seen.append(statement_timeout_var.get())
+        return [_run_row("k1", 1, 1, 1, 1, 0)]
+
+    _ch([_row("conflict", 1)], runs=runs).install(monkeypatch)
+
+    async def call() -> tuple[NamespaceWorklistOutput, float]:
+        out = await namespace_worklist.handle_namespace_worklist(
+            NamespaceWorklistInput(org="o", namespace="n")
+        )
+        return out, statement_timeout_var.get()
+
+    out, after = asyncio.run(call())
+    assert seen == [receipt_reads.RUNS_MAX_SECONDS]
+    # Inside the call's budget, so a slow read is `unavailable` before the call is late.
+    assert 0 < receipt_reads.RUNS_MAX_SECONDS * 1000 < OP_BUDGETS_P99_MS["namespace.worklist"]
+    assert (out.runs_evidence, out.items[0].runs, after) == ("recorded", 1, 0.0)
+
+
 def test_stewards_are_null_when_the_stewardship_read_is_unavailable_and_empty_when_nobody_is_named(
     monkeypatch: pytest.MonkeyPatch, disputed: _DisputeRead
 ) -> None:
@@ -2232,10 +2257,11 @@ def test_stewards_are_null_when_the_stewardship_read_is_unavailable_and_empty_wh
     disputed.disputes = [_dispute("refund")]
     # One open report on the document `doc/0`.
     monkeypatch.setitem(worklist_app.LISTERS, "report", _Lister("report", total=1))
-    _ch([_row("conflict", 1)]).install(monkeypatch)
+    # A shared row, and a user's row.
+    _ch([_row("conflict", 1), _row("conflict", 2, user_id="u1")]).install(monkeypatch)
     out = _run()
     # The read answered and names nobody.
-    assert [_stewards(i) for i in out.items] == [("", "", "")]
+    assert [_stewards(i) for i in out.items] == [("", "", ""), ("", "", "")]
     assert {e.kind: _stewards(e) for e in out.entries} == {
         "definition_dispute": ("", "", ""),
         "report": ("", "", ""),
@@ -2254,7 +2280,8 @@ def test_stewards_are_null_when_the_stewardship_read_is_unavailable_and_empty_wh
         monkeypatch.setattr(stewardship_app, "attention", attention)
         out = _run()
         assert [(n.kind, n.cause) for n in out.not_listed] == [("review", "unavailable")]
-        assert [_stewards(i) for i in out.items] == [(None, None, None)]
+        # Stewardship never addresses a user's row: nothing about it was unread.
+        assert [_stewards(i) for i in out.items] == [(None, None, None), ("", "", "")]
         assert {e.kind: _stewards(e) for e in out.entries} == {
             # A definition is no target of stewardship: nothing about it was unread.
             "definition_dispute": ("", "", ""),

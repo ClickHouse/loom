@@ -927,8 +927,10 @@ name nobody: all three fields are `""`. An item of a memory is matched by its ke
 agent, a document by its address alone. A report names a memory by its key alone: its
 entry names the steward of that key's rows, and `null` when rows of the key under
 different agents have different stewards. When the `review` kind is in `not_listed`, the
-stewards were not read: the fields are `null` on every item and on every entry whose
-target is a memory or a document, and the two fallback fields are `null`.
+stewards were not read: the fields are `null` on every item that is not a user's or a
+session's row and on every entry whose target is a memory or a document, and the two
+fallback fields are `null`. A user's or a session's row keeps `""`: stewardship never
+addresses it.
 
 #### What each number on an item proves
 
@@ -956,7 +958,8 @@ numbers, as they share `served_count`. An entry carries none.
 records read receipts, `read_receipts_enabled`, and the read answered: a key no run was
 served has `runs: 0` and three grades of 0),
 `not_recorded` (the deployment records none, and no read is made) or `unavailable` (the
-read failed; the rest of the answer is whole and the response's `degraded` list says so).
+read failed or took more than 2 seconds; the rest of the answer is whole and the
+response's `degraded` list says so).
 Unless it is `recorded`, the five run numbers of every item are `null`, never 0 or
 `false`. `graded_covers` repeats on every answer what a grade covers, as `served_covers`
 does for the served count. `served_recorded` is true exactly when `served_total` is above 0. Nothing but the served reads orders the list.

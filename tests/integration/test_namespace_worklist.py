@@ -52,6 +52,8 @@ DRAFT = "skill_draft"
 REPORT = "report"
 # What a report written directly holds that no worklist answer may carry.
 REPORT_WORDS = ("The stored text is wrong.", "reporter@example.test")
+# The steward fields of an entry stewardship names nobody for.
+NO_STEWARD = {"steward": "", "responsible": "", "steward_problem": ""}
 # The team each of two definitions of one name says it applies to.
 SALES, SUPPORT = {"applies_to": {"team": "sales"}}, {"applies_to": {"team": "support"}}
 # Two content hashes, as the columns hold one: 64 hex digits.
@@ -1073,7 +1075,7 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
     """Fails when an item whose confirmed review ran out is not an entry, when the entry
-    carries anything but the item's address, state and time, or when it stays listed
+    carries anything but the item's address, state, time and steward, or when it stays listed
     after a person confirmed the content again."""
     team = _Team(control_plane_url, mint_test_token, "worklist-review")
     late, never = "glossary/sla", "glossary/slo"
@@ -1115,6 +1117,10 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "revision": None,
         "state": "overdue",
         "label": late,
+        # Its steward holds a grant, so the steward is the one who should act.
+        "steward": ANA,
+        "responsible": ANA,
+        "steward_problem": "",
     }
     # It waits since its confirmed review ran out, 100 days ago; the other since its
     # assignment.
@@ -1276,6 +1282,7 @@ def test_a_suspected_dispute_is_listed_and_leaves_when_one_claim_is_revised(
         "revision": None,
         "state": "suspected",
         "label": "active user",
+        **NO_STEWARD,
     }
     claims = _claims(tenant, "active user")
     assert set(claims) == {"definition/active-user", "definition/active-user-finance"}
@@ -1440,6 +1447,7 @@ def test_an_open_skill_draft_is_listed_to_a_writer_and_leaves_when_decided(
             "revision": saved[name]["revision"],
             "state": "draft",
             "label": name,
+            **NO_STEWARD,
         }
         assert _since(waiting_since) == _since(listed[name]["saved_at"])
     # The oldest save first.
@@ -1638,6 +1646,8 @@ def test_open_reports_are_listed_to_an_admin_oldest_first(tenant: _Tenant) -> No
             "revision": None,
             "state": OPEN_STATES[n % len(OPEN_STATES)],
             "label": "incorrect",
+            # The reported key has no assignment.
+            **NO_STEWARD,
         }
         # Since the report was filed, not since it last changed.
         assert _since(waiting_since) == BASE_AT + timedelta(seconds=n)
@@ -2091,7 +2101,7 @@ def test_a_hundred_keys_over_ninety_days_of_receipts_answer_inside_the_budget(
 ) -> None:
     """One million receipts of one namespace over 85 days: 100 listed keys served to 60
     runs each, the rest of other keys. Fails on an error status, on a run count that is
-    not exact, on a median above the op's budget, or when the run read reads as many
+    not exact, on a call above the op's budget, or when the run read reads as many
     rows as the namespace's receipts."""
     tenant = lone_tenant
     keys = [f"hot/key-{n:03d}" for n in range(_HOT_KEYS)]
@@ -2171,8 +2181,9 @@ def test_a_hundred_keys_over_ninety_days_of_receipts_answer_inside_the_budget(
     assert answered == _HOT_KEYS
     # The listed keys' ranges, never the namespace's receipts.
     assert read_rows < 1_000_000, read_rows
-    budget = OP_BUDGETS_P99_MS["namespace.worklist"] * settings.latency_budget_multiplier
-    assert took[len(took) // 2] <= budget, took
+    budget = OP_BUDGETS_P99_MS["namespace.worklist"]
+    # Five calls of one caller: the slowest stands for the p99.
+    assert took[-1] <= budget, took
 
 
 def test_run_rows_deleted_during_the_read_never_fail_it(tenant: _Tenant) -> None:

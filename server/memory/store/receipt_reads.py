@@ -235,6 +235,11 @@ _BROAD_READERS_SQL = """
 """
 
 
+# The bound of `runs_behind_keys`, which reads every receipt of the listed keys in the
+# window. A statement past it is refused.
+# not a setting: the op's p99 budget is 3,000 ms, and this read is one part of the answer
+RUNS_MAX_SECONDS = 2
+
 # The runs some memory keys were served to since `since`, and the grades of the newest
 # of them. A run is a label a served receipt of the key carries: a read under no run and
 # a read under an MCP session's own run are left out. The window function counts a key's
@@ -586,21 +591,23 @@ async def runs_behind_keys(
     them whose run rows were looked for, at most `examined`), `runs_readable` (the
     examined runs with a run row in the namespace) and, of those, `passed` and `failed`.
     A key no run was served has no entry, and no keys send no statement. The keys go a
-    slice a statement: a key is in one slice, which answers its whole count."""
-    rows = await query_all_sliced(
-        ch or _default_client(),
-        _RUNS_BEHIND_KEYS_SQL,
-        {
-            "org": org,
-            "ns": namespace,
-            "kind": MEMORY,
-            "keys": sorted(set(keys)),
-            "since": since,
-            "no_run": SENTINEL,
-            "session_form": SESSION_RUN_ID_SQL,
-            "examined": int(examined),
-            **served_params(),
-        },
-        "keys",
-    )
+    slice a statement: a key is in one slice, which answers its whole count. A statement
+    is refused past `RUNS_MAX_SECONDS` seconds."""
+    with statement_timeout(RUNS_MAX_SECONDS):
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            _RUNS_BEHIND_KEYS_SQL,
+            {
+                "org": org,
+                "ns": namespace,
+                "kind": MEMORY,
+                "keys": sorted(set(keys)),
+                "since": since,
+                "no_run": SENTINEL,
+                "session_form": SESSION_RUN_ID_SQL,
+                "examined": int(examined),
+                **served_params(),
+            },
+            "keys",
+        )
     return {str(r["memory_key"]): r for r in rows}

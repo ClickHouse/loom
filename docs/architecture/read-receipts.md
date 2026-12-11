@@ -482,9 +482,11 @@ rows one call reads to 50 a listed key, where an uncapped join would read most o
 namespace's run rows on every call; the answer says when a key has more runs than were
 examined. A run label whose row is in another namespace is counted and never looked up
 there. Each key is one range of the table's sort key in the window's monthly parts, so
-the rows read grow with the receipts of the listed keys and not with the table. While
-`read_receipts_enabled` is off the read is not made and the answer says the run numbers
-were not recorded.
+the rows read grow with the receipts of the listed keys and not with the table. A
+statement of the read is refused past 2 seconds (`RUNS_MAX_SECONDS`), inside the
+operation's latency budget: the list then answers with `runs_evidence: unavailable`
+and no run number. While `read_receipts_enabled` is off the read is not made and the
+answer says the run numbers were not recorded.
 
 What a run read:
 
