@@ -3452,6 +3452,7 @@ async def test_a_write_built_before_an_erasure_never_brings_the_memory_back(
     )
 
 
+@pytest.mark.usefixtures("pg_authority")
 @pytest.mark.parametrize("scope_type", ["namespace", "user_id"])
 async def test_an_erasure_saga_skips_the_pre_copy_step(
     call: Any, org: str, ch_client: Any, scope_type: str
