@@ -1947,6 +1947,9 @@ CREATE TABLE IF NOT EXISTS loom.entity_edge_rows
     `content_sha256` FixedString(64),
     `entity_a` LowCardinality(String),
     `entity_b` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '',
+    `session_id` String DEFAULT '',
+    `memory_key` String DEFAULT '',
     INDEX pair_skip (entity_a, entity_b) TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_fact
     (
@@ -2042,6 +2045,9 @@ CREATE TABLE IF NOT EXISTS loom.entity_triple_rows
     `relation` LowCardinality(String),
     `object` LowCardinality(String),
     `inferred` Bool,
+    `agent` LowCardinality(String) DEFAULT '',
+    `session_id` String DEFAULT '',
+    `memory_key` String DEFAULT '',
     INDEX triple_skip (subject, relation, object) TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_fact
     (

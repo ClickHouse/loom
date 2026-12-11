@@ -1238,6 +1238,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Use stored document search for indexed copies. Send it alone, not in a "
         "JSON-RPC batch."
     ),
+    "knowledge.source.worker_capabilities": (
+        "Say what the server behind your own account on an approved source worker "
+        "supports, in a protected session: listing, search, revisions, change notices, and "
+        "what no such server gives (a complete listing, removal evidence, per-document "
+        "permissions). Reads what the server advertises; runs no tool and stores nothing."
+    ),
     "knowledge.source.worker_resources": (
         "List or search the resources of your own account on an approved source worker, in "
         "a protected session: ids and titles only. Nothing is imported or stored; a worker "
@@ -1443,7 +1449,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "in `conflict_with` records that two definitions of one name both "
         "apply, on their content hashes (`approved_sha256`, "
         "`peer_approved_sha256`) and a `reason`, and changes no memory; "
-        "`confirm` records the same way that the two disagree."
+        "`confirm` records the same way that the two disagree. Where the namespace "
+        "requires independent review, a person settles a conflict between shared rows."
     ),
     "conflicts.allowlist_list": (
         "List (memory_key, memory_key) pairs marked as known-non-"
@@ -2091,7 +2098,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Save a new revision of the namespace's guide after you change one of its "
         "conventions: the whole text, a `note`, and `expected_revision` = the revision "
         "you read. `conflict: true` returns the current guide to merge into and resend. "
-        "Audited by revision and hash, not text."
+        "Audited by revision and hash, not text. Where the namespace requires "
+        "independent review, a person saves the guide: a service account's save is "
+        "refused."
     ),
     "namespace.guide_history": (
         "The guide's revisions, newest first, with summary, note, writer and length."

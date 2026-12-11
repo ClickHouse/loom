@@ -24,7 +24,7 @@ from .mcp_client import (
     MCPSourceError,
     _endpoint_url,
 )
-from .protocol import AccountBinding, ConnectionBinding, ReadBinding
+from .protocol import AccountBinding, CapabilityReport, ConnectionBinding, ReadBinding
 from .read_service import (
     BoundReader,
     CurrentAccess,
@@ -279,6 +279,16 @@ class _MCPReader:
         if bearer is not None and any(bearer.token in value for value in returned):
             raise ReadFailure("unsupported")
         return Listing(page.items, page.next_cursor, page.complete)
+
+    async def capabilities(self, *, authorize: CurrentAccess, deadline: float) -> CapabilityReport:
+        """What the account's server offers, with the credential a read resolves and
+        under the profile's limits."""
+        bearer = _bearer(self.record, self.profile, self.token)
+        try:
+            async with self._client(bearer, authorize, deadline) as client:
+                return await client.capabilities()
+        except MCPSourceError as error:
+            raise ReadFailure(_FAILURES.get(error.code, "unsupported")) from None
 
     async def read_exact(
         self, resource_id: str, *, authorize: CurrentAccess, deadline: float

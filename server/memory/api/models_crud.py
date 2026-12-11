@@ -27,6 +27,7 @@ from server.memory.api.models_common import (
     AS_OF_HELP,
     KNOWN_AS_OF_HELP,
     FileRefs,
+    IdentityName,
     MemorySetPeer,
     MemoryType,
     PastTimeItem,
@@ -1516,8 +1517,8 @@ class MemoryVerifyInput(BaseModel):
     memory_id: str = ""
     namespace: str = ""
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
     # With `namespace` and the writer identity, the row to attest when no
     # `memory_id` is sent.
     memory_key: str = ""
