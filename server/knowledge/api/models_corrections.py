@@ -195,8 +195,8 @@ class CorrectionPlanTarget(BaseModel):
     )
     memory_type: str = Field(default="semantic", max_length=64)
     agent: str = Field(default="-", max_length=256)
-    user_id: str = Field(default="-", max_length=256)
-    session_id: str = Field(default="-", max_length=256)
+    user_id: IdentityName = Field(default="-", max_length=256)
+    session_id: IdentityName = Field(default="-", max_length=256)
     graph_digest: str = Field(
         default="",
         max_length=16,

@@ -3691,35 +3691,50 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      mixed-version gate checks the read of a review stored without the column
      ([stewardship](stewardship.md#rolling-upgrades)).
 
-197. **An empty user or session is the default one** (no migration): N reads
-     `user_id: ""` or `session_id: ""` as `'-'` on every op that writes or addresses a
-     memory by the identity its request names: the ops built on the shared identity
-     model (`memory.set`, `memory.get`, `memory.list`, `memory.delete`, `memory.restore`,
-     `memory.touch` and `memory.history` among them), `memory.promote`, `memory.copy_to`
-     for `from_user_id` and `from_session_id`, the `procedure.*` ops, `observe.record`,
-     `observe.crystallize`, `memory.record.write`, `knowledge.reports.submit` and
-     `knowledge.corrections.open`. N-1 stores and addresses the empty string as sent on
+198. **An empty user or session is the default one** (no migration): N reads `user_id: ""`
+     or `session_id: ""` as `'-'` on every op that writes or addresses a memory by the
+     identity its request names: the ops built on the shared identity model (`memory.set`,
+     `memory.get`, `memory.list`, `memory.delete`, `memory.restore`, `memory.touch` and
+     `memory.history` among them), `memory.promote`, `memory.copy_to` for `from_user_id`
+     and `from_session_id`, the `procedure.*` ops, `observe.record`,
+     `observe.crystallize`, `memory.record.write`, `knowledge.reports.submit`,
+     `knowledge.corrections.open` and the target of each plan item of
+     `knowledge.corrections.close`. N-1 stores and addresses the empty string as sent on
      each of them; `decision.record`, `memory.verify` and `memory.outcome` read it as
-     `'-'` on both builds. Until the rollout ends the two answer apart for a caller
-     that sends `""`: a write through N-1 is stored under the empty string and a write
-     through N under `'-'`, and each build looks under its own spelling. A row stored
-     under the empty string stays as it is, and
+     `'-'` on both builds. Until the rollout ends the two answer apart for a caller that
+     sends `""`: a write through N-1 is stored under the empty string and a write through
+     N under `'-'`, and each build looks under its own spelling. A row stored under the
+     empty string stays as it is, and
      `SELECT org, namespace, agent, memory_key FROM loom.memory FINAL WHERE tombstoned_at IS NULL AND (user_id = '' OR session_id = '')`
      lists the live ones. For a request that names its agent and sends `""`, those ops on
      N do not address a row under an empty user. Under `agent: "*"`, the default
      `from_agent` of `memory.copy_to`, the ops that look a key up across the namespace
      (`memory.get`, `memory.bulk_get`, `memory.touch`, `memory.unpin` and
-     `memory.copy_to`) read it under any user and session on both builds. Under an empty
-     session alone `memory.get`, `memory.delete` and `memory.unpin` still reach the row,
-     since they look the key up under any agent and session of the same user, and the
-     other ops do not. `memory.search`, `memory.update`, `memory.amend` and the ops
-     addressed by id address such a row on both builds, and `memory.changes` and
-     `memory.clear` match a `user_id` as sent on both, so an empty one there names the
-     rows stored under the empty string. After a rollback N-1 addresses the empty string
-     again, and a row N stored for such a request is read by a request that leaves the
-     field out. `tests/unit/test_update_identity_sentinels.py` checks N's side,
-     `tests/integration/test_identity_sentinels.py` checks the rows stored under the
-     empty string, and the mixed-version gate does not check this rule.
+     `memory.copy_to`) reach such a row on both builds: N reads the key under any user and
+     session, and N-1 does too except in `memory.bulk_get` and a `memory.touch` of several
+     keys, which read it under the empty user as sent. `procedure.fork` reads its source
+     that way whatever its request names. Under an empty session alone `memory.get`,
+     `memory.delete` and `memory.unpin` still reach the row, since they look the key up
+     under any agent and session of the same user, and so do `procedure.locate` and
+     `procedure.record_run`, which read their procedure through `memory.get`;
+     `procedure.evolve` and `procedure.revise` read it the same way and answer
+     `INTERNAL_ERROR`, since their write looks under `'-'`, and the other ops do not reach
+     it. An observation stored under an empty user or session is not marked ready by an
+     `observe.crystallize` that sends `""`; the extraction worker distills it only where a
+     buffer threshold is set (`LOOM_OBSERVE_EXTRACT_BUFFER_CHARS`, off by default), once
+     its session's pending text passes it. `memory.search`, `memory.update`,
+     `memory.amend` and the ops addressed by id address such a row on both builds, and
+     `memory.changes` and `memory.clear` match a `user_id` as sent on both, so an empty
+     one there names the rows stored under the empty string. A correction plan N-1 stored
+     with `""` in a target keeps it: N serves the item with `readers: user` and applies it
+     under `'-'`, so an `add` item becomes a row of the whole namespace, though its
+     citations were not held to the namespace's shared documents, and an item that changes
+     a row stored under an empty user reads as stale. After a rollback N-1 addresses the
+     empty string again, and a row N stored for such a request is read by a request that
+     leaves the field out. `tests/unit/test_update_identity_sentinels.py` and
+     `tests/unit/test_correction_plan.py` check N's side,
+     `tests/integration/test_identity_sentinels.py` checks the rows stored under the empty
+     string, and the mixed-version gate does not check this rule.
 
 ## What checks them
 
