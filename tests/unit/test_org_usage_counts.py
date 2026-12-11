@@ -1,7 +1,8 @@
 """An org's limits under the Postgres authority: each commit applies its change of live
 heads to the org's counter rows and is refused there past the limit
 (server/core/usage_counts.py); a process refuses early only an org it saw at its limit,
-and the recount corrects the counters once every replica keeps them."""
+and the recount corrects the counters once no process of an older build may still
+commit."""
 
 from __future__ import annotations
 
