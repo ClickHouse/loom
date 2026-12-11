@@ -12,7 +12,8 @@ from typing import Literal
 
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 # Host labels a deployment serves itself under: an org of one of these names would shadow
-# them. Only a platform admin's org.create takes one.
+# them. Sign-up and org.create refuse one, except a platform admin's org.create, and an org
+# of one of these names has no org host.
 BUILT_IN_RESERVED = frozenset(
     {"www", "api", "app", "admin", "auth", "login", "oauth", "mail", "status", "docs", "mcp"}
 )
@@ -25,8 +26,9 @@ OrgOrigin = Literal["admin", "backfill", "config", "self_service"]
 
 
 def reserved(extra: Iterable[str] = ()) -> frozenset[str]:
-    """The reserved names: the built-in list, LOOM_ORG_RESERVED_NAMES and `extra` (the
-    cells' own host labels)."""
+    """The reserved names: the built-in list, LOOM_ORG_RESERVED_NAMES and `extra`, which
+    `directory.reserved_for` fills with the first labels of the cells' hosts and of the
+    shared host."""
     from server.settings import settings
 
     configured = (n.strip() for n in settings.org_reserved_names.split(","))

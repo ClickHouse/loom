@@ -1,9 +1,10 @@
 """entity_extractor: a garbled LLM reply is NOT "no entities".
 
-`_parse_entities` returns None on parse failure, distinct from a well-formed
-empty array: an [] would make the worker write the permanent `_none_`
-sentinel and drop the row from the `empty(entities)` rescan on the strength
-of one bad reply. The row is left for the next pass, and only after
+`_parse_entities` returns None on parse failure, distinct from a well-formed empty array: an
+[] would make the worker write the permanent `_none_` sentinel and drop the row from the
+`empty(entities)` rescan on the strength of one bad reply. The row is left unwritten for
+another attempt, by the windowed read or the walk (see
+`EntityExtractorResult.parse_failures`), and only after
 `memory_entity_extract_parse_fail_max` consecutive failures is the DISTINCT `_parse_failed_`
 sentinel written so the row stops costing budget.
 

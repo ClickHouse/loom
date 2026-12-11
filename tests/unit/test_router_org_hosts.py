@@ -110,6 +110,15 @@ def test_a_reserved_name_has_no_org_host_even_for_an_org_an_admin_created(
     assert _to(table, "acme.orgs.example", orgs) == "http://eu-2.internal:7777"
 
 
+def test_the_reserved_names_hold_the_shared_hosts_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "org_reserved_names", "")
+    monkeypatch.setattr(settings, "router_shared_host", SHARED)
+    assert {"eu-1", "loom", "www"} <= directory.reserved_for(["eu-1.loom.example"])
+    monkeypatch.setattr(settings, "router_shared_host", "")
+    taken = directory.reserved_for(["eu-1.loom.example"])
+    assert "eu-1" in taken and "loom" not in taken and "" not in taken
+
+
 def test_a_cell_registered_after_an_org_of_its_label_leaves_the_org_host_routing() -> None:
     # Self-service created eu-3 before any cell eu-3 existed; the cell's host label keeps
     # new orgs from the name, not this one, and no cell host sits under the suffix.

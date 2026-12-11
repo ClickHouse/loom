@@ -423,9 +423,12 @@ class AuthSettings(BaseModel):
     # the router's org directory holds every org placed here, an org with no registry row
     # answers 404 ORG_NOT_FOUND. Needs LOOM_CELL; never undone once set on the cell.
     org_registry_required: Annotated[bool, LIVE] = False
-    # Comma-separated org names, beside the built-in list (www, api, admin, ...) and the
-    # cells' own host labels, that only a platform admin's org.create may take; read by
-    # the router. "" = the built-in list alone.
+    # Comma-separated org names reserved beside the built-in list (www, api, admin, ...),
+    # with a router or without one. Only org.create (except a platform admin's), sign-up and
+    # a cell's newly configured orgs refuse one; an org that comes any other way, such as a
+    # first sign-in, `loom cell place` or a token's claim, keeps its name. A reserved name
+    # has no org host under LOOM_ORG_HOST_SUFFIX, so adding one takes that org's host away
+    # (docs/architecture/cells.md, "The name rule"). "" = the built-in list alone.
     org_reserved_names: Annotated[str, LIVE] = ""
     # The parent host of org hosts (`orgs.example.com`): a request to `<org>.orgs.example.com`
     # acts in that org alone. The router sends it to the cell the org is placed on, once that
