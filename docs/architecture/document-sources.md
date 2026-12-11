@@ -420,10 +420,10 @@ holds, or none, because the text did not change. No embedding call is made, no c
 is written and no chunk version is retired, so the chunks, which hold the same text and
 tags, stay live under the new row, and the next `stored` lists the copy as searchable at
 the upload's revision. With a title or a text that differs in what the hash folds, or
-with other tags, the copy is written again whole, so it holds the title and text as
-uploaded and the chunks a tag filter reads carry the tags of the row. A listing that
-changes every revision and no text, such as a site deploy, therefore costs one document
-row a document.
+with other tags, the copy is written again whole, so it holds the text as uploaded and
+the title as `put` stores it, and the chunks a tag filter reads carry the tags of the
+row. A listing that changes every revision and no text, such as a site deploy, therefore
+costs one document row a document.
 
 The cap is one count of the source's live copies before the write,
 with no lock between the two: puts of new documents in flight together can each count

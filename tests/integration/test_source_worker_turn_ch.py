@@ -853,12 +853,12 @@ def test_a_new_revision_of_the_same_text_writes_one_row_and_keeps_the_chunks(
     query = "thistlewharf winch first tide"
     sent = {"tags": ["label:slipway"], "title": "Slipway rota"}
 
-    def put(body: str = text, **fields: Any) -> dict[str, Any]:
+    def put(content: str = text, **fields: Any) -> dict[str, Any]:
         answer = _post(
             control_plane_url,
             worker,
             "knowledge.source.worker.put",
-            {**mine, **_upload("page-1", body, **{**sent, **fields})},
+            {**mine, **_upload("page-1", content, **{**sent, **fields})},
         )
         assert answer.status_code == 200, answer.text[:300]
         return dict(answer.json())
