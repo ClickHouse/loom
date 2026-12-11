@@ -1608,7 +1608,8 @@ async def _documents(run: _Run) -> None:
                 await handle_knowledge_upsert(request)
         except ChecksRequiredError:
             # Held by a required regression suite of the target until it has passing
-            # results: nothing of it was stored.
+            # results: nothing of it was stored, so the address is free for a later copy.
+            written[t].discard(uri)
             run.count(d, "documents_checks_required")
             continue
         run.count(d, "documents")

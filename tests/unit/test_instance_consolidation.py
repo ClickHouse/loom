@@ -3707,3 +3707,52 @@ async def test_a_document_a_required_suite_holds_is_counted_and_the_import_goes_
     await imp._documents(run)
     assert landed == ["runbook.md"]
     assert counted == ["documents_checks_required", "documents"]
+
+
+async def test_a_held_document_leaves_its_address_to_a_later_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two source namespaces merged into one target both hold an address and a required
+    suite holds the first copy: nothing of it is stored, so the second copy is tried
+    and written, and neither is counted as present."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.core.errors import ChecksRequiredError
+    from server.knowledge.app import writes
+    from server.knowledge.domain.document_gate import HeldDocument
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("documents") as sink:
+        for ns in ("notes", "scratch"):
+            sink.write({"org": "acme", "namespace": ns, "source_uri": "policy.md", "content": ns})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
+    landed: list[str] = []
+    counted: list[str] = []
+
+    async def held(ch: Any, org: str, ns: str, uri: str) -> bool:
+        return bool(landed)
+
+    async def upsert(body: Any) -> None:
+        if body.content == "notes":
+            raise ChecksRequiredError(
+                [HeldDocument(body.source_uri, "billing", 1, "missing", 0, 0, 0, "a" * 64)]
+            )
+        landed.append(body.content)
+
+    monkeypatch.setattr(imp, "_held_uri", held)
+    monkeypatch.setattr(imp, "_for", lambda d: nullcontext())
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    run: Any = SimpleNamespace(
+        bundle=Bundle.open(tmp_path / "b"),
+        ch=None,
+        by_source={
+            ("acme", ns): NsDecision("acme", ns, "acme", "team", "merge")
+            for ns in ("notes", "scratch")
+        },
+        count=lambda d, what, n=1: counted.append(what),
+    )
+    await imp._documents(run)
+    assert landed == ["scratch"]
+    assert counted == ["documents_checks_required", "documents"]

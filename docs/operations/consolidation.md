@@ -318,7 +318,9 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   goes on. A document whose address a
   [required regression suite](../architecture/regression-suites.md#every-write-of-a-document)
   of the target covers is not written until the suite holds passing results for its
-  text: the receipt counts it as `documents_checks_required`, and the run goes on.
+  text: the receipt counts it as `documents_checks_required`, and the run goes on. A
+  held copy does not take its address: a later copy of it, from another namespace
+  merged into the same target, is tried.
 - **Accounts.** A password account lands as a claimable one under its handle; a new
   handle for one may not start with `u-`, the prefix of single sign-on's names. A single
   sign-on account lands as the bullet below says.

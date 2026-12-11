@@ -1403,15 +1403,20 @@ async def sync_item(
             turn.unconverted_for(CHECKS_HELD_REASON)
             return True
     entry = _waiting(turn, f)
+    # From here a released file is any listed file: a turn that settles it without a
+    # write drops its record, so the release makes one full listing and not one a turn.
     if _spent(entry):
         # It waited its passes on this revision: unconverted until it changes.
         turn.unconverted_for(str(entry[2]))
+        _forget_held(turn, file_id)
         return True
     if prior is None and turn.room <= 0:
         turn.held += 1  # past the source's bound: it waits for room, at no read
+        _forget_held(turn, file_id)
         return True
     if prior is None and await _org_full(src.org, turn):
         turn.quota_held += 1  # the org holds its limit: nothing fetched
+        _forget_held(turn, file_id)
         return True
     # Before any fetch: an address another writer holds, or the source's exclusion
     # list names, costs nothing.
@@ -1425,8 +1430,10 @@ async def sync_item(
     if not free:
         turn.waits.pop(file_id, None)
         turn.skipped += 1
+        _forget_held(turn, file_id)
         return True
     if before_fetch is not None and not await before_fetch():
+        _forget_held(turn, file_id)
         return True
     if bound := run.cut_by():
         turn.mark(TurnMark.PASS_BOUND, bound=bound)
@@ -1437,7 +1444,9 @@ async def sync_item(
         return False
     if outcome not in ("waiting", "given_up"):
         turn.waits.pop(file_id, None)
-    if outcome in ("written", "unchanged"):
+    # A file still waiting keeps its record, so the next turn's release lists it
+    # again; one held again was recorded again by `hold_for_checks`.
+    if outcome not in ("waiting", "held"):
         _forget_held(turn, file_id)
     if outcome == "written" and prior is None:
         turn.room -= 1

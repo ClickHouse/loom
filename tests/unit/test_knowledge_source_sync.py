@@ -4007,3 +4007,20 @@ def test_every_sync_kind_holds_a_checks_refusal() -> None:
             )
         )
         assert named == writers.get(path.name, 0), path.name
+
+
+def test_a_released_file_the_turn_cannot_write_makes_one_full_listing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A released file whose address another writer took since is skipped: the turn
+    drops its record, so the turn after is incremental and not one more full listing."""
+    suite = _three_with_the_second_held(world, monkeypatch)
+    suite["state"][_uri("doc2")] = "satisfied"
+    world.docs[_uri("doc2")] = {"actor": "human:someone", "tags": []}
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime >" not in _listings(world)[-1]
+    detail = _detail(world)
+    assert "checks_held" not in detail and detail["skipped"] == 1
+    assert world.docs[_uri("doc2")]["actor"] == "human:someone"
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime > '2026-01-03T00:00:00.000Z'" in _listings(world)[-1]

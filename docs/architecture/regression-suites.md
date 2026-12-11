@@ -720,6 +720,9 @@ nor given up, so the turn does not fail and the stamp moves.
   texts. A text that reads `satisfied`, or that no required suite covers any more, is
   released, and a turn with a release lists every file, since an incremental listing
   names only the files changed since the stamp. A read that fails releases nothing.
+- A turn that reaches a released file drops its record, written or not, unless the
+  file is held again or waits on a failed fetch: a file the turn cannot write does not
+  make every later turn a full listing.
 - A file that changes upstream drops its record and is fetched as any changed file.
 - The record holds 500 files. One past that is counted, and a listing that names it
   fetches it again.
