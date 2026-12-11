@@ -317,6 +317,24 @@ async def enqueue_pending(
     return queued, len(merged), dropped
 
 
+async def enqueue_pending_within_room(
+    repo: Any, org: str, ns: str, overflow: list[str], *, head: str, pending_max: int
+) -> tuple[int, int, list[str]]:
+    """`enqueue_pending` for a caller that keeps its own cursor and can wait: it queues
+    what the queue has room for, evicts no queued path and counts nothing as dropped.
+    Returns (queued now, queue size, the paths it had no room for, in path order)."""
+    existing, _ = await read_pending(repo, org, ns)
+    room = max(0, int(pending_max) - len(existing))
+    new = sorted(set(overflow) - set(existing))
+    taken, refused = new[:room], new[room:]
+    if not taken:
+        return 0, len(existing), refused
+    queued, total, _ = await enqueue_pending(
+        repo, org, ns, taken, head=head, pending_max=pending_max
+    )
+    return queued, total, refused
+
+
 # ---------------------------------------------------------------------------
 # re-extraction
 # ---------------------------------------------------------------------------
