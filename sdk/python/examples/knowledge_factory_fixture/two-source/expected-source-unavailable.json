@@ -17,7 +17,11 @@
         "curator": "sa:kf-curator",
         "reporter": "sa:kf-reporter"
       },
-      "collections": ["<collections>", "<collections>", "<collections>"]
+      "collections": [
+        "<collections>",
+        "<collections>",
+        "<collections>"
+      ]
     },
     "stages": [
       {
@@ -58,7 +62,10 @@
         "status": "passed",
         "run_id": "<run_id>",
         "question": "weekly-report",
-        "searched": ["metrics-glossary", "reporting-procedures"],
+        "searched": [
+          "metrics-glossary",
+          "reporting-procedures"
+        ],
         "parts": [
           {
             "part": "definition",
@@ -91,7 +98,11 @@
         "status": "passed",
         "run_id": "<run_id>",
         "question": "weekly-report-wider",
-        "searched": ["metrics-glossary", "reporting-procedures", "hr-private"],
+        "searched": [
+          "metrics-glossary",
+          "reporting-procedures",
+          "hr-private"
+        ],
         "parts": [
           {
             "part": "definition",
@@ -196,7 +207,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "--case correction"
       },
       "revision_receipts": {
         "kind": "criterion",
@@ -214,19 +225,19 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "--case correction"
       },
       "stale_source_refusal": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "source_edit_before_accept"
       },
       "duplicate_publication_guard": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "second_accept"
       },
       "real_agent_run": {
         "kind": "criterion",
@@ -569,7 +580,11 @@
         "curator": "sa:kf-curator",
         "reporter": "sa:kf-reporter"
       },
-      "collections": ["<collections>", "<collections>", "<collections>"]
+      "collections": [
+        "<collections>",
+        "<collections>",
+        "<collections>"
+      ]
     },
     "stages": [
       {
@@ -610,7 +625,10 @@
         "status": "passed",
         "run_id": "<run_id>",
         "question": "weekly-report",
-        "searched": ["metrics-glossary", "reporting-procedures"],
+        "searched": [
+          "metrics-glossary",
+          "reporting-procedures"
+        ],
         "parts": [
           {
             "part": "definition",
@@ -643,7 +661,11 @@
         "status": "passed",
         "run_id": "<run_id>",
         "question": "weekly-report-wider",
-        "searched": ["metrics-glossary", "reporting-procedures", "hr-private"],
+        "searched": [
+          "metrics-glossary",
+          "reporting-procedures",
+          "hr-private"
+        ],
         "parts": [
           {
             "part": "definition",
@@ -748,7 +770,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "--case correction"
       },
       "revision_receipts": {
         "kind": "criterion",
@@ -766,19 +788,19 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "--case correction"
       },
       "stale_source_refusal": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "source_edit_before_accept"
       },
       "duplicate_publication_guard": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "second_accept"
       },
       "real_agent_run": {
         "kind": "criterion",

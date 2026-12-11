@@ -6,6 +6,7 @@ Skips without LOOM_BASE_URL."""
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from collections.abc import Iterator
@@ -29,6 +30,8 @@ pytestmark = pytest.mark.slow
 SUBJECTS = {"reviewer": "kf-reviewer", "curator": "sa:kf-curator", "reporter": "sa:kf-reporter"}
 TEAM, OWN = "kf-team", "kf-reporter"
 ANOTHER_FORM = "Which accounts are active?"
+# The opens sent at once, and the tries each takes before it gives up.
+OPENS = 20
 
 
 def token(org: str, subject: str, namespaces: list[str], role: str, **claims: Any) -> str:
@@ -176,25 +179,31 @@ async def test_the_example_passes_against_a_live_server(
     assert result["qualified"] is False
     assert result["runs"]["run_2"]["report"] == expected["reports"]["week-2"]
     passed = first.checks()
-    # Only an admin publishes or decides a proposal, and the three refusals changed nothing.
-    refused = ("curator_promote_refused", "reporter_promote_refused")
+    # Only an admin accepts a plan or decides a proposal, and the refusals changed nothing.
+    refused = ("curator_accept_refused", "reporter_accept_refused")
     assert all(passed[name] for name in (*refused, "curator_proposal_decide_refused"))
-    assert passed["definitions_list_unchanged_by_refused_promotions"]
+    assert passed["published_definition_unchanged_by_the_review_checks"]
     # A proposal's own writer does not accept it.
     assert passed["reviewer_cannot_accept_its_own_proposal"]
-    # An approval names the text it approved.
-    assert passed["stale_approval_refused_with_the_current_hash"]
-    assert passed["reviewer_read_the_amended_text"] and passed["published_hash_is_the_amended_hash"]
-    # Nothing unreviewed was served as governed.
-    assert passed["window_no_hit_governed"] and passed["window_reporter_blocked"]
-    assert result["observations"]["approved_definition_served_during_review"] is False
-    # The report stage and the repeated report ran, and their checks passed.
-    exercised = [result["coverage"][name]["exercised"] for name in ("report", "repeated_report")]
-    assert exercised == [True, True] and result["stages"][3]["status"] == "passed"
+    # An accept names the plan its reviewer read: a rejected plan and the hash of an
+    # earlier plan are refused.
+    assert passed["accept_of_the_rejected_plan_refused"]
+    assert passed["accept_with_the_first_hash_refused_with_the_current_hash"]
+    assert passed["reviewer_read_the_amended_plan"] and passed["published_hash_is_the_amended_hash"]
+    # The investigation wrote no row: readers were served the reported revision while the
+    # plan awaited review, so no row was in a review window to observe.
+    assert passed["reported_revision_served_while_the_plan_awaits_review"]
+    assert passed["definitions_list_unchanged_while_the_plan_awaits_review"]
+    assert result["observations"] == {}
+    # The pass, its repeat by a new client, the report and the repeated report ran.
+    ran = ("curation_pass", "interrupted_pass_retry", "report", "repeated_report")
+    assert [result["coverage"][name]["exercised"] for name in ran] == [True] * 4
+    assert result["stages"][3]["status"] == "passed"
+    assert passed["reopened_pass_is_the_same_correction_and_plan"]
     assert passed["second_submit_returns_the_same_report"]
     assert passed["resolve_before_publication_refused"]
-    # The corrected row resolved nothing until its promotion.
-    assert passed["resolve_of_unpromoted_correction_refused"]
+    # The rejected plan and the next attempt are two corrections.
+    assert len(set(result["ids"]["correction_ids"])) == 2
     # One request id per call the stages sent.
     for entry in result["stages"]:
         if entry["status"] == "passed":
@@ -215,26 +224,53 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     problem = await first.call("reporter", "memory.get", memory_key=reflection)
     assert problem["value"]["evidence"] == [example.DEFINITION_KEY]
 
+    review = links["review"]["ref"]
+    trace = f"correction:{review['correction_id']}:{example.PLAN_ITEM}"
     source = await first.call("reporter", "memory.provenance", **definition)
     document = await first.call("curator", "knowledge.get", source_uri=example.SOURCE_URI)
-    assert source["source_resource_id"] == document["doc_id"] == first.result["ids"]["doc_id"]
+    # The published row names the address of the document its plan cited, and the plan.
+    assert source["source_resource_id"] == example.SOURCE_URI
+    assert (source["source_class"], source["source_trace"]) == ("derived", trace)
+    assert document["doc_id"] == first.result["ids"]["doc_id"]
     assert document["revision"] == links["source_evidence"]["ref"]["revision"]
+
+    # The correction as its opener and the reviewer read it; the reporter reads none.
+    named = {"correction_id": review["correction_id"]}
+    for who in ("curator", "reviewer"):
+        got = (await first.call(who, example.GET, **named))["correction"]
+        assert got["opened_by"] == links["correction"]["ref"]["author"], who
+        assert got["opened_by"] == f"process:{SUBJECTS['curator']}", who
+        assert (got["plan_state"], got["plan_sha256"]) == (
+            "applied",
+            links["correction"]["ref"]["plan_sha256"],
+        ), who
+        [item] = got["plan"]
+        assert (item["item"], item["action"], item["proposed"]) == ("definition", "revise", amended)
+        # The one citation is of the source document at the revision the curator read.
+        [citation] = item["citations"]
+        cited = (citation["key"], citation["version"], citation["verdict"])
+        assert cited == (example.SOURCE_URI, document["revision"], "found"), who
+    hidden = await first.call("reporter", example.GET, **named)
+    assert (hidden["found"], hidden["correction"]) == (False, None)
+    ids = first.result["ids"]["correction_ids"]
+    listed = (await first.call("curator", example.LIST))["items"]
+    assert sorted(item["correction_id"] for item in listed) == sorted(ids)
+    assert ids[-1] == review["correction_id"]
 
     row = await first.call("reviewer", "memory.get", **definition)
     published = links["published_revision"]["ref"]
-    assert row["value"] == amended and row["actor"] == f"process:{SUBJECTS['curator']}"
+    assert row["value"] == amended and row["actor"] == f"human:{SUBJECTS['reviewer']}"
     assert (row["version_text"], row["content_sha256"]) == (
         published["version"],
         published["sha256"],
     )
     lineage = await first.call("reviewer", "memory.lineage", **definition, scope="shared")
-    review = links["review"]["ref"]
     assert lineage["promoted_by"] == f"human:{SUBJECTS['reviewer']}"
     assert lineage["promotion_event"] == review["promotion_event"]
-    assert runs["run_1"]["run_id"] in lineage["rationale"]
+    assert lineage["rationale"] == trace
 
-    promoted = await first.call("reviewer", "audit.list", event_type="memory.promote")
-    approval = [r for r in promoted["rows"] if r["request_id"] == review["audit_request_id"]]
+    accepted = await first.call("reviewer", "audit.list", event_type=example.APPLY)
+    approval = [r for r in accepted["rows"] if r["request_id"] == review["audit_request_id"]]
     assert [r["actor"] for r in approval] == [SUBJECTS["reviewer"]]
     graded = await first.call("reviewer", "audit.list", event_type="run.grade")
     assert {r["actor"] for r in graded["rows"]} == {SUBJECTS["reviewer"]}
@@ -413,17 +449,57 @@ async def test_two_runs_in_two_orgs_give_the_same_result(first: Setup, second: S
     assert ids[0] != ids[1]
 
 
-async def test_history_holds_one_content_hash_per_candidate(
+async def test_history_holds_one_content_hash_per_published_plan(
     example: ModuleType, first: Setup
 ) -> None:
     history = await first.call(
         "reviewer", "memory.history", agent="-", memory_key=example.DEFINITION_KEY
     )
     stages = {entry["stage"]: entry for entry in first.result["stages"]}
-    written = {stages[name]["revision"]["sha256"] for name in ("setup", "investigation")}
-    written.add(stages["publication"]["revision"]["sha256"])
-    assert len(written) == 3
+    # The investigation read the first definition and wrote none: neither the rejected
+    # plan's text nor a plan that awaited review is a revision of the row.
+    assert stages["investigation"]["revision"]["sha256"] == stages["setup"]["revision"]["sha256"]
+    written = {stages[name]["revision"]["sha256"] for name in ("setup", "publication")}
+    assert len(written) == 2
     assert {entry["content_sha256"] for entry in history["rows"]} == written
+
+
+async def test_twenty_opens_of_one_pass_at_once_are_one_correction(
+    example: ModuleType,
+    control_plane_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Twenty hosts of the curator open the pass on the inputs the investigation opens,
+    at once, in an org of their own. An open that meets another in flight is answered
+    503, and one past the namespace's write burst 429: each names its wait and is sent
+    again after it."""
+
+    async def stopped(self: Any) -> None:
+        raise example.Stop("failed", "stopped by the test")
+
+    monkeypatch.setattr(example.Factory, "investigation", stopped)
+    held = await Setup(control_plane_url, tmp_path / "opens.json").run(example)
+    assert held.code == 1 and held.result["stages"][4]["detail"] == "stopped by the test"
+    row = await held.call("curator", "memory.get", agent="-", memory_key=example.DEFINITION_KEY)
+    inputs = [f"memory:{row['memory_id']}", f"document:{example.SOURCE_URI}"]
+
+    async def opened() -> dict[str, Any]:
+        for _ in range(OPENS):
+            got = await held.send("curator", example.OPEN, inputs=inputs)
+            if got.status_code == 200:
+                return dict(got.json())
+            assert got.status_code in (429, 503), got.text
+            await asyncio.sleep(got.json()["detail"]["retry_after_s"])
+        raise AssertionError("an open was asked to wait at every try")
+
+    answers = await asyncio.gather(*(opened() for _ in range(OPENS)))
+    [correction_id] = {answer["correction"]["correction_id"] for answer in answers}
+    # One open wrote the correction and every other read it.
+    assert [answer["resumed"] for answer in answers].count(False) == 1
+    assert {answer["correction"]["state"] for answer in answers} == {"open"}
+    listed = (await held.call("curator", example.LIST))["items"]
+    assert [item["correction_id"] for item in listed] == [correction_id]
 
 
 async def test_term_forms_are_served_or_miss_silently(example: ModuleType, first: Setup) -> None:
@@ -638,9 +714,12 @@ async def test_cleanup_erases_marked_namespaces_and_lists_what_remains(
 
     # What an erasure keeps: the names, the audit rows and the ledger.
     assert not await second.absent("reviewer", TEAM) and not await second.absent("reporter", OWN)
-    promoted = await second.call("reviewer", "audit.list", event_type="memory.promote")
+    accepted = await second.call("reviewer", "audit.list", event_type=example.APPLY)
     review = next(link for link in second.result["links"] if link["name"] == "review")
-    assert review["ref"]["audit_request_id"] in [row["request_id"] for row in promoted["rows"]]
+    assert review["ref"]["audit_request_id"] in [row["request_id"] for row in accepted["rows"]]
+    # The corrections went with the namespace: the id of the applied one reads as missing.
+    applied = {"correction_id": review["ref"]["correction_id"]}
+    assert (await second.call("reviewer", example.GET, **applied))["found"] is False
     remains = record["remains"]
     assert len(remains) == 5 and f"{TEAM}, {OWN}" in remains[0]
     assert all(e["erasure_id"] in remains[-1] for e in record["erasures"])

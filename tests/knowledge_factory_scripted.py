@@ -37,6 +37,8 @@ READS = frozenset(
         "knowledge.get",
         "knowledge.search",
         "knowledge.reports.get",
+        "knowledge.corrections.get",
+        "knowledge.corrections.list",
         "run.get",
         "run.reliance",
         "audit.list",
@@ -158,7 +160,7 @@ class ScriptedLoom:
         self.erasure: dict[str, Any] = {"status": "completed", "residue_count": 0}
         tables = ("namespaces", "grants", "rows", "shared", "documents", "runs", "reports")
         # A collection by name, and the names of the deleted ones, which are never free.
-        tables += ("collections", "deleted")
+        tables += ("collections", "deleted", "corrections")
         self.state: dict[str, Any] = {name: {} for name in (*tables, "erasures")} | {"audit": []}
         self.before = copy.deepcopy(self.state)
         self.lagging: dict[tuple[str, str], list[Any]] = {}
@@ -283,8 +285,12 @@ class ScriptedLoom:
         row = {"memory_key": body["memory_key"], "value": value, "version": self.clock}
         row.update(content_sha256=sha256(text).hexdigest(), actor=actor(who), status="active")
         row.update({"memory_type": "semantic", "source_resource_id": "", "agent": body["agent"]})
+        row.update(source_class="agent", source_trace="")
         row.update(more)
         key = "|".join((body["namespace"], body["agent"], body["memory_key"]))
+        # A key keeps its row's id through every version.
+        held = self.state["rows"].get(key)
+        row["memory_id"] = held["memory_id"] if held else self.new_id()
         self.state["rows"][key] = row
         return row
 
@@ -335,6 +341,13 @@ class ScriptedLoom:
         refused = self.stale("stale approval", row["content_sha256"])
         if refused and body["approved_sha256"] != row["content_sha256"]:
             return refused
+        event = self.promote(who, body)
+        self.audited("memory.promote", who, call)
+        return 200, {"promotion_event": event}
+
+    def promote(self, who: Any, body: Any) -> str:
+        """Write the shared copy of the row a body names and return the promotion's event."""
+        row = self.row(body)
         shared = {name: row[name] for name in ("memory_key", "value", "content_sha256")}
         shared.update(promoted_by=actor(who), rationale=body["rationale"], mechanism="review")
         shared.update(promotion_event=self.new_id(), namespace=body["namespace"])
@@ -343,8 +356,7 @@ class ScriptedLoom:
         self.copies.append(self.clock)
         shared["version"] = self.clock
         self.state["shared"][body["namespace"] + "|" + body["memory_key"]] = shared
-        self.audited("memory.promote", who, call)
-        return 200, {"promotion_event": shared["promotion_event"]}
+        return str(shared["promotion_event"])
 
     def governed(self, shared: dict[str, Any]) -> bool:
         """A definition is governed while its source row holds the approved text."""
@@ -454,7 +466,8 @@ class ScriptedLoom:
 
     def on_memory_provenance(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         row = self.row(body)
-        return 200, {"found": True, "source_resource_id": row["source_resource_id"]}
+        names = ("source_resource_id", "source_class", "source_trace")
+        return 200, {"found": True, **{name: row[name] for name in names}}
 
     def on_procedure_add(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         key = "procedure_" + re.sub(r"[^a-z0-9]+", "_", body["name"].lower()).strip("_")
@@ -616,6 +629,234 @@ class ScriptedLoom:
         self.audited("knowledge.reports.update", who, call)
         return 200, {name: held[name] for name in ("report_id", "state", "version")}
 
+    # ---- corrections -------------------------------------------------------------------
+
+    def read_ref(self, namespace: str, ref: str) -> dict[str, Any] | None:
+        """A reference as the correction keeps it: `memory:<memory_id>` with the row's
+        version and hash, `document:<address>` or `document:<address>@<revision>` with
+        the document's revision. None for a record the namespace does not hold."""
+        kind, _, ident = ref.partition(":")
+        kept = {"ref": ref, "kind": kind, "revision": 0, "sha256": ""}
+        if kind == "memory":
+            row = self.row_by_id(namespace, ident)
+            if row is None:
+                return None
+            kept.update(revision=row["version"], sha256=row["content_sha256"])
+        else:
+            address, _, revision = ident.partition("@")
+            document = self.state["documents"].get(namespace + "|" + address)
+            if document is None or revision not in ("", str(document["revision"])):
+                return None
+            kept.update(revision=document["revision"])
+        if "an open reads no revision" in self.wrong:
+            kept.update(revision=0, sha256="")
+        return {**kept, "revision_text": str(kept["revision"])}
+
+    def row_by_id(self, namespace: str, memory_id: str) -> Any:
+        rows = self.state["rows"].items()
+        mine = (row for key, row in rows if key.startswith(namespace + "|"))
+        return next((row for row in mine if row["memory_id"] == memory_id), None)
+
+    def accepts(self, who: Any, held: dict[str, Any]) -> bool:
+        """An accept is an administrator's who is a person and did not write the plan."""
+        admin = self.role(who, held["namespace"]) >= RANK["admin"]
+        return admin and not who["sa"] and held["opened_by"] != actor(who)
+
+    def correction(self, who: Any, held: dict[str, Any]) -> dict[str, Any]:
+        """A stored correction as `who` is served it."""
+        waits = held["plan_state"] == "awaiting_review"
+        actions = ["cancel"] if held["state"] == "open" or waits else []
+        actions += ["apply"] if waits and self.accepts(who, held) else []
+        hidden = ("base", "asked")
+        shown = {name: value for name, value in held.items() if name not in hidden}
+        return copy.deepcopy({**shown, "actions": actions})
+
+    def held_correction(self, who: Any, body: Any, *, own: bool = False) -> Any:
+        """The correction a body names, for its opener and, unless `own`, for an
+        administrator of the namespace; None for anyone else and for an id nobody holds."""
+        held = self.state["corrections"].get(body["correction_id"])
+        if held is None or held["namespace"] != body["namespace"]:
+            return None
+        opened = held["opened_by"] == actor(who)
+        admin = not own and self.role(who, body["namespace"]) >= RANK["admin"]
+        return held if opened or admin else None
+
+    def on_knowledge_corrections_open(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """One correction for each opener and set of inputs: a repeat answers the newest
+        attempt while it is open or its plan awaits review, and is a new attempt after."""
+        basis = [body["namespace"], actor(who), *body["inputs"]]
+        base = sha256(json.dumps(basis).encode()).hexdigest()[:20]
+        attempts = [c for c in self.state["corrections"].values() if c["base"] == base]
+        newest = attempts[-1] if attempts else None
+        resumes = newest is not None and (
+            newest["state"] == "open" or newest["plan_state"] == "awaiting_review"
+        )
+        if resumes and "an open of the same inputs is a new correction" not in self.wrong:
+            return 200, {"correction": self.correction(who, newest), "resumed": True}
+        inputs = [self.read_ref(body["namespace"], ref) for ref in body["inputs"]]
+        if None in inputs:
+            return 422, refusal("VALIDATION_FAILED", reason="input_not_found")
+        attempt = len(attempts) + 1
+        held = {"correction_id": f"cor-{base}-{attempt:02d}", "base": base, "attempt": attempt}
+        held.update(namespace=body["namespace"], opened_by=actor(who), state="open", result="")
+        held.update(inputs=inputs, stages=[], plan=[], asked=None, outcomes=[])
+        held.update(plan_sha256="", plan_state="", plan_items=0)
+        self.state["corrections"][held["correction_id"]] = held
+        return 200, {"correction": self.correction(who, held), "resumed": False}
+
+    def on_knowledge_corrections_checkpoint(
+        self, who: Any, body: Any, call: Any
+    ) -> tuple[int, Any]:
+        held = self.held_correction(who, body, own=True)
+        if held is None:
+            return 404, refusal("RESOURCE_NOT_FOUND")
+        if held["state"] != "open":
+            return 409, refusal("PRECONDITION_FAILED", reason="state", state=held["state"])
+        inspected = []
+        for ref in body["inspected"]:
+            read = self.read_ref(body["namespace"], ref)
+            if read is None or "a checkpoint reads nothing" in self.wrong:
+                kind = ref.partition(":")[0]
+                read = {
+                    "ref": ref,
+                    "kind": kind,
+                    "revision": 0,
+                    "sha256": "",
+                    "state": "unreadable",
+                }
+            inspected.append({"state": "read", **read})
+        stage = {name: body[name] for name in ("stage", "outcome")}
+        held["stages"].append({**stage, "inspected": inspected})
+        return 200, {"correction": self.correction(who, held)}
+
+    def plan_items(self, namespace: str, plan: list[dict[str, Any]]) -> Any:
+        """The items of a submitted plan as a correction serves them, each quote checked
+        in the revision it cites; a refusal for a target that is not the row as read."""
+        items = []
+        for asked in plan:
+            target, citations = asked["target"], []
+            row = self.row_by_id(namespace, target["memory_id"])
+            read = (int(target["version"]), target["content_sha256"])
+            if row is None or read != (row["version"], row["content_sha256"]):
+                return 409, refusal("PRECONDITION_FAILED", reason="target_changed")
+            for cited in asked["citations"]:
+                ref = cited["ref"]
+                document = self.state["documents"].get(namespace + "|" + ref["key"]) or {}
+                found = ref["version"] == document.get("revision")
+                found = found and cited["quote"] in document.get("content", "")
+                if "a quote is not found" in self.wrong:
+                    found = False
+                verdict = ("found", "") if found else ("not_in_cited_revision", "quote_absent")
+                names = {"namespace": namespace, "key": ref["key"], "version": ref["version"]}
+                citations.append({**names, "verdict": verdict[0], "reason": verdict[1]})
+            served = {name: asked[name] for name in ("item", "action", "target")}
+            items.append({**served, "proposed": asked["value"], "citations": citations})
+        return items
+
+    def on_knowledge_corrections_close(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """A close stores the plan and its hash. Sent again with the stored plan it
+        answers the correction; another plan is refused."""
+        held = self.held_correction(who, body, own=True)
+        if held is None:
+            return 404, refusal("RESOURCE_NOT_FOUND")
+        plan = body["plan"]
+        replaces = "a second close replaces the plan" in self.wrong
+        if held["state"] != "open" and not replaces:
+            if held["state"] == "closed" and plan == held["asked"]:
+                return 200, {"correction": self.correction(who, held)}
+            return 409, refusal("PRECONDITION_FAILED", reason="state", state=held["state"])
+        items = self.plan_items(body["namespace"], plan)
+        if isinstance(items, tuple):
+            return items
+        hashed = sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+        held.update(state="closed", result=body["result"], asked=copy.deepcopy(plan), plan=items)
+        held.update(plan_sha256=hashed, plan_state="awaiting_review", plan_items=len(items))
+        return 200, {"correction": self.correction(who, held)}
+
+    def on_knowledge_corrections_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """A correction for its opener and the namespace's administrators; anyone else
+        is answered as for an id nobody holds."""
+        held = self.held_correction(who, body)
+        stored = self.state["corrections"].get(body["correction_id"])
+        if held is None and stored and "a writer reads any correction" in self.wrong:
+            held = stored
+        if held is None:
+            told = stored and "a hidden correction names its state" in self.wrong
+            return 200, {
+                "found": False,
+                "correction": None,
+                **({"state": "closed"} if told else {}),
+            }
+        return 200, {"found": True, "correction": self.correction(who, held)}
+
+    def on_knowledge_corrections_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """Every correction of the namespace for an administrator, a caller's own for
+        anyone else."""
+        admin = self.role(who, body["namespace"]) >= RANK["admin"]
+        names = ("correction_id", "state", "plan_state", "opened_by", "attempt")
+        items = [
+            {name: held[name] for name in names}
+            for held in self.state["corrections"].values()
+            if held["namespace"] == body["namespace"] and (admin or held["opened_by"] == actor(who))
+        ]
+        return 200, {"items": items, "next_cursor": ""}
+
+    def on_knowledge_corrections_cancel(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """An open correction is cancelled; a plan that awaits review is rejected."""
+        held = self.held_correction(who, body)
+        if held is None:
+            return 404, refusal("RESOURCE_NOT_FOUND")
+        if held["state"] == "open":
+            held["state"] = "cancelled"
+        elif held["plan_state"] == "awaiting_review":
+            if "a cancel leaves the plan waiting" not in self.wrong:
+                held["plan_state"] = "rejected"
+        elif held["plan_state"] != "rejected":
+            return 409, refusal("PRECONDITION_FAILED", reason="state", state=held["state"])
+        self.audited("knowledge.corrections.cancel", who, call)
+        return 200, {"correction": self.correction(who, held)}
+
+    def on_knowledge_corrections_apply(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The accept: by a person who administers the namespace and did not write the
+        plan, of a plan that awaits review, by its hash. Each item is written as the
+        reviewer's own row with the correction as its trace, and promoted."""
+        held = self.state["corrections"].get(body["correction_id"])
+        if held is None or held["namespace"] != body["namespace"]:
+            return 404, refusal("RESOURCE_NOT_FOUND")
+        if not self.accepts(who, held):
+            return 403, refusal("AUTH_INSUFFICIENT")
+        waits = held["plan_state"] == "awaiting_review"
+        if not waits and "a rejected plan is accepted" not in self.wrong:
+            stored = {"state": held["state"], "plan_state": held["plan_state"]}
+            return 409, refusal("PRECONDITION_FAILED", reason="state", **stored)
+        refused = self.stale("stale accept", held["plan_sha256"])
+        if refused and body["approved_sha256"] != held["plan_sha256"]:
+            return refused
+        for asked in held["asked"]:
+            held["outcomes"].append(self.publish(who, held, asked))
+        held["plan_state"] = "applied"
+        self.audited("knowledge.corrections.apply", who, call)
+        served = self.correction(who, held)
+        return 200, {"correction": served, "outcomes": served["outcomes"], "reports": []}
+
+    def publish(self, who: Any, held: dict[str, Any], asked: dict[str, Any]) -> dict[str, Any]:
+        """One item of an accepted plan: the row, its promotion and the item's outcome."""
+        namespace = held["namespace"]
+        row = self.row_by_id(namespace, asked["target"]["memory_id"])
+        trace = f"correction:{held['correction_id']}:{asked['item']}"
+        key = {"namespace": namespace, "agent": row["agent"], "memory_key": row["memory_key"]}
+        source = {"source_class": "derived", "source_trace": trace}
+        source["source_resource_id"] = asked["citations"][0]["ref"]["key"]
+        written = self.write(who, key, asked["value"], memory_type=row["memory_type"], **source)
+        outcome = {"item": asked["item"], "state": "applied", "memory_id": written["memory_id"]}
+        outcome.update(version=written["version"], version_text=str(written["version"]))
+        outcome.update(content_sha256=written["content_sha256"], promoted=False, promotion_event="")
+        if "an accept does not promote" not in self.wrong:
+            promotion = {**key, "approved_sha256": written["content_sha256"], "rationale": trace}
+            event = self.promote(who, promotion)
+            outcome.update(promoted=True, promotion_event=event)
+        return outcome
+
     def on_run_begin(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         run_id = uuid.UUID(self.new_id()).hex
         run = {"namespace": body["namespace"], "status": "active", "grade": "", "searched": []}
@@ -688,7 +929,7 @@ class ScriptedLoom:
         for table in ("rows", "shared", "documents"):
             kept = self.state[table].items()
             self.state[table] = {k: v for k, v in kept if not k.startswith(namespace + "|")}
-        for table in ("runs", "reports"):
+        for table in ("runs", "reports", "corrections"):
             kept = self.state[table].items()
             self.state[table] = {k: v for k, v in kept if v["namespace"] != namespace}
         erasure_id = self.new_id()
