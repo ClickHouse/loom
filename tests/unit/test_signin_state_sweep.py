@@ -226,7 +226,7 @@ async def test_a_transient_failure_of_the_last_read_ends_a_pass_that_deleted_key
 
 
 async def test_a_read_failing_transiently_near_the_stop_ends_a_pass_that_deleted_keys(
-    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(claims, "_KEYS_PER_ROUND", 600)
     ch = _Client(clock, [_keys(600), DatabaseError(SESSION_EXPIRED)])
@@ -236,6 +236,9 @@ async def test_a_read_failing_transiently_near_the_stop_ends_a_pass_that_deleted
     assert done == claims.Swept(
         expired_seen=600, batches_deleted=2, batches_voided=0, reads=2, stopped_short=1
     )
+    assert [r.getMessage() for r in caplog.records if r.name == claims.log.name] == [
+        f"oauth claims: sweep pass ended short on {SESSION_EXPIRED}"
+    ]
 
 
 async def test_a_transient_failure_that_persists_raises_once_the_stop_is_near(
@@ -485,6 +488,7 @@ async def test_a_worker_pass_a_failing_batch_ends_short_records_its_counts(
     }
     lines = [r.getMessage() for r in caplog.records if r.name == claims.log.name]
     assert lines == [
+        f"oauth claims: sweep pass ended short on {SESSION_EXPIRED}",
         "oauth claims: sweep pass expired_seen=1200 batches_deleted=1 batches_voided=0 "
-        "reads=1 stopped_short=1"
+        "reads=1 stopped_short=1",
     ]

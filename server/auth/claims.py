@@ -30,7 +30,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from server.core import shielded
-from server.core.ch_errors import error_code, is_connection_failure, is_passing_state
+from server.core.ch_errors import error_code, error_line, is_connection_failure, is_passing_state
 from server.core.errors import BackendTimeoutError
 from server.workers import pass_context
 
@@ -281,7 +281,6 @@ async def sweep_keys(ch: Any, *, stop_at: float) -> Swept:
                 await _wait()
                 continue
             if _ends_short(done, e):
-                done.stopped_short = 1
                 return done
             raise
         keys = [str(r["claim_key"]) for r in rows]
@@ -293,9 +292,8 @@ async def sweep_keys(ch: Any, *, stop_at: float) -> Swept:
                 return done
             try:
                 landed = await _delete_expired(ch, keys[i : i + _KEYS_PER_STATEMENT], stop_at)
-            except Exception as e:  # as for a read: what landed stands
+            except Exception as e:  # re-raised unless it ends the pass short
                 if _ends_short(done, e):
-                    done.stopped_short = 1
                     return done
                 raise
             if landed:
@@ -351,9 +349,15 @@ def _may_retry(e: BaseException, stop_at: float) -> bool:
 
 
 def _ends_short(done: Swept, e: BaseException) -> bool:
-    """A transient failure the stop or the read budget leaves no time to send again ends a
-    pass that deleted keys: what landed stands, and the next pass reads what is left."""
-    return bool(done.batches_deleted) and _transient(e)
+    """Called once a transient failure can no longer be sent again: ends the pass short,
+    with the failure logged, when an earlier batch of the pass landed. What landed stands,
+    and the next pass reads what is left."""
+    if not (done.batches_deleted and _transient(e)):
+        return False
+    done.stopped_short = 1
+    # The pass is recorded as a success, so this line is where an outage shows.
+    log.warning("oauth claims: sweep pass ended short on %s", error_line(e))
+    return True
 
 
 async def _wait() -> None:
