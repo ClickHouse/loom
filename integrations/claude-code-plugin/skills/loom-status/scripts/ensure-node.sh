@@ -88,6 +88,9 @@ start_dir() {
 gui_check() {
   start=$(start_dir)
   PATH_FROM=
+  # Started in the home directory, the project's settings.json is the user's.
+  project_settings=$start/.claude/settings.json
+  [ "$project_settings" -ef "$CLAUDE_SETTINGS" ] && project_settings=
   set -- HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin
   settings=$(sh "$LAUNCHER" -e '
     const fs = require("fs");
@@ -115,7 +118,7 @@ gui_check() {
     for (const [k, v] of Object.entries(env))
       if (/^[A-Za-z_]\w*$/.test(k) && typeof v === "string" && !v.includes("\n"))
         console.log(`${k}=${v}`);' \
-    "$CLAUDE_SETTINGS" "$start/.claude/settings.json" "$start/.claude/settings.local.json" \
+    "$CLAUDE_SETTINGS" "$project_settings" "$start/.claude/settings.local.json" \
     "$MDM" "$MANAGED/managed-settings.json" "$MANAGED"/managed-settings.d/*.json 2>/dev/null)
   while IFS= read -r kv; do
     case $kv in
@@ -132,7 +135,8 @@ SETTINGS
 # settings.json when none sets one. A project's settings.json is shared, so
 # its uncommitted settings.local.json takes this machine's PATH.
 gui_fix() {
-  [ "$PATH_FROM" = "$start/.claude/settings.json" ] && PATH_FROM=$start/.claude/settings.local.json
+  [ -n "$project_settings" ] && [ "$PATH_FROM" = "$project_settings" ] \
+    && PATH_FROM=$start/.claude/settings.local.json
   case $PATH_FROM in
     "$MDM" | "$MANAGED"/*)
       echo 'PATH comes from the managed settings in '"$PATH_FROM"', which override every other settings file: ask whoever manages this Mac to put that Node'"'"'s directory first.'

@@ -205,7 +205,11 @@ test("loom-status Node check applies the settings of the directory Claude Code s
     // A later file wins: the project's settings.json under its settings.local.json.
     write(path.join(project, ".claude"), "settings.json", { PATH: "/nowhere" });
     assert.doesNotMatch(at(project), /Found only/);
-    // Started in the home directory, its settings.local.json applies.
+    // Started in the home directory, the fix names the user's own settings.json.
+    write(path.join(f.dir, ".claude"), "settings.json", { LOOM_NODE_SYSTEM_DIRS: "", PATH: "/nowhere" });
+    const home = at(f.dir);
+    assert.ok(home.includes(`env block of ${path.join(f.dir, ".claude", "settings.json")} to`), home);
+    // Started there, its settings.local.json applies.
     write(path.join(f.dir, ".claude"), "settings.local.json", { PATH: f.bin });
     assert.doesNotMatch(at(f.dir), /Found only/);
     // A project's settings.json wins over the user's settings.json.
