@@ -271,6 +271,18 @@ def test_json_prints_the_text_the_evidence_the_check_and_what_is_replaced(
     assert plan["check"]["ok"] is True and "draft" not in plan["check"]
 
 
+def test_json_names_the_evidence_count_of_the_revision_replaced(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """As the plan of a folder's save does: the revision held cites one memory."""
+    _three(server)
+    assert _save("--apply", keys=KEYS[:1]) == 0
+    capsys.readouterr()
+    assert _save("--json") == 0
+    replaces = json.loads(capsys.readouterr().out)["replaces"]
+    assert (replaces["revision"], replaces["next"], replaces["evidence_count"]) == (1, 2, 1)
+
+
 @pytest.mark.parametrize("flags", [(), ("--apply",)], ids=["plan", "apply"])
 def test_a_server_that_ignores_from_memories_saves_nothing(
     server: Server,

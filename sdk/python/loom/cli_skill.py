@@ -1084,6 +1084,23 @@ def evidence_drop_line(got: dict[str, Any], evidence: list[dict[str, str]]) -> s
     return f"Revision {got.get('revision')} cites {cited}; this save cites {len(mine) or 'none'}."
 
 
+def replaced_plan(
+    args: argparse.Namespace, server: str | None, name: str, evidence: list[dict[str, str]]
+) -> tuple[dict[str, Any], str] | None:
+    """What a save of `name` would replace, with the count of the evidence that revision
+    cites, and the line of `evidence_drop_line`; None when the server does not serve a
+    read."""
+    read = _latest_read(args, server, name, evidence=True)
+    if read is None:
+        return None
+    latest, got = read
+    replaced = replaced_of(latest, got)
+    count = replaced_evidence_count(got)
+    if replaced and count is not None:
+        replaced["evidence_count"] = count
+    return replaced, evidence_drop_line(got, evidence)
+
+
 def replaces_lines(replaced: dict[str, Any]) -> list[str]:
     """The revision a new draft would be and the one it would replace, from the mapping
     of `_replaced`."""
@@ -1228,15 +1245,10 @@ def _plan(
     replaced: dict[str, Any] = {}
     dropped = ""
     if answer.get("ok"):
-        read = _latest_read(args, server, str(answer.get("name") or ""), evidence=True)
-        if read is None:
+        held = replaced_plan(args, server, str(answer.get("name") or ""), evidence)
+        if held is None:
             return 2
-        latest, got = read
-        replaced = replaced_of(latest, got)
-        count = replaced_evidence_count(got)
-        if replaced and count is not None:
-            replaced["evidence_count"] = count
-        dropped = evidence_drop_line(got, evidence)
+        replaced, dropped = held
     if args.json:
         report = {**answer, "findings": [*answer.get("findings", []), *local]}
         plan = {"check": report, "replaces": replaced or None}

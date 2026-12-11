@@ -144,12 +144,10 @@ def _plan(
     replaced: dict[str, Any] = {}
     dropped = ""
     if answer.get("ok"):
-        read = cli_skill._latest_read(args, server, str(answer.get("name") or ""), evidence=True)
-        if read is None:
+        held = cli_skill.replaced_plan(args, server, str(answer.get("name") or ""), evidence)
+        if held is None:
             return 2
-        latest, got = read
-        replaced = cli_skill.replaced_of(latest, got)
-        dropped = cli_skill.evidence_drop_line(got, evidence)
+        replaced, dropped = held
     if args.json:
         check = {k: v for k, v in answer.items() if k not in ("draft", "evidence")}
         plan = {"text": answer["draft"], "evidence": evidence, "check": check}
