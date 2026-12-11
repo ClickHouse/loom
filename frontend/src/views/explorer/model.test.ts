@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  fromTraverse,
+  edgeSource,
   emptyFilters,
+  fromTraverse,
   isProvenance,
   matchEntities,
   type Provenance,
@@ -97,8 +98,24 @@ describe("a walk that leaves from two spellings of the seed", () => {
     });
     expect(m.nodes.get("blemish")?.parent).toBe("mars");
     expect(m.nodes.get("blemish")?.path).toEqual(["mar", "blemish"]);
+    expect(edgeSource(m.nodes.get("blemish") as XNode)).toBe("mar");
+    expect(edgeSource(m.nodes.get("skin") as XNode)).toBe("blemish");
     expect(m.nodes.get("skin")?.parent).toBe("blemish");
     const drawn = visibleNodes(m, emptyFilters(), new Set(), new Set()).nodes.map((n) => n.entity);
     expect(drawn.sort()).toEqual(["blemish", "planet", "skin"]);
+    // A pin keeps the node's ancestors, not the spelling its chain left from.
+    m.nodes.set("mar", {
+      ...(m.nodes.get("skin") as XNode),
+      entity: "mar",
+      via_provenance: "facet",
+      parent: "blemish",
+    });
+    const pinned = visibleNodes(
+      m,
+      { ...emptyFilters(), provenance: new Set<Provenance>(["extracted"]) },
+      new Set(),
+      new Set(["blemish"]),
+    );
+    expect(pinned.nodes.map((n) => n.entity)).toEqual(["blemish"]);
   });
 });

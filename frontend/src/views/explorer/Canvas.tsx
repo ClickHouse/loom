@@ -496,7 +496,7 @@ export function Canvas({
     if (!target) return null;
     const n = byEntity.get(target);
     // The root stands for every spelling of the seed a path can start at.
-    return n && n.id !== "s" ? new Set<string>([placed.seed.entity, ...n.path]) : null;
+    return n && n.id !== "s" ? new Set<string>([placed.seed.entity, ...n.path.slice(1)]) : null;
   }, [selectedEntity, selectedEdge, placed, byEntity]);
 
   // ---- Hover: attributes on the DOM, never state.
@@ -530,7 +530,7 @@ export function Canvas({
         readout.hidden = false;
       }
       const ids: string[] = ['[data-id="s"]'];
-      for (const e of n.path) {
+      for (const e of n.path.slice(1)) {
         const m = byEntity.get(e);
         if (m && m.id !== "s") ids.push(`[data-id="${m.id}"]`, `[data-id="e${m.id}"]`);
       }

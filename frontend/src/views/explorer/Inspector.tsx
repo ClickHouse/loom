@@ -11,6 +11,7 @@ import { ListTime } from "../../components/ui/ListTime";
 import { useAbortableEffect } from "../../lib/hooks";
 import { colorFor, HOP_COLORS, HOP_EMPHASIS } from "./Canvas";
 import {
+  edgeSource,
   asOfInstant,
   relationLabel,
   shorten,
@@ -425,7 +426,7 @@ export function Inspector({
             <div className="min-w-0 flex-1">
               <SectionHeading level={2} label="Edge" />
               <div className="text-sm font-semibold font-mono break-words">
-                {edge.parent} — {c.entity}
+                {edgeSource(c) ?? edge.parent} — {c.entity}
               </div>
             </div>
             <IconButton label="Clear selection" onClick={() => onSelect(null)} icon="cross" size="sm" />
@@ -443,7 +444,9 @@ export function Inspector({
           </MetaRow>
           {c.via_relation && (
             <MetaRow label="direction" mono>
-              {c.via_direction === "in" ? `${c.entity} → ${edge.parent}` : `${edge.parent} → ${c.entity}`}
+              {c.via_direction === "in"
+                ? `${c.entity} → ${edgeSource(c) ?? edge.parent}`
+                : `${edgeSource(c) ?? edge.parent} → ${c.entity}`}
             </MetaRow>
           )}
           <MetaRow label="co-mentions">{c.via_co_occur}×</MetaRow>
@@ -477,7 +480,11 @@ export function Inspector({
           />
           <IconButton
             label="Copy the pair"
-            onClick={() => copy(`${edge.parent} ${c.via_relation ? relationLabel(c.via_relation) : "—"} ${c.entity}`)}
+            onClick={() =>
+              copy(
+                `${edgeSource(c) ?? edge.parent} ${c.via_relation ? relationLabel(c.via_relation) : "—"} ${c.entity}`,
+              )
+            }
             icon="copy"
             size="sm"
           />
@@ -555,10 +562,10 @@ export function Inspector({
     typed && n.via_relation ? (
       <>
         <DirectionIcon direction={n.via_direction} />
-        {relationLabel(n.via_relation)} with {n.parent}
+        {relationLabel(n.via_relation)} with {edgeSource(n)}
       </>
     ) : (
-      `co-mentioned ${n.via_co_occur}× with ${n.parent}`
+      `co-mentioned ${n.via_co_occur}× with ${edgeSource(n)}`
     );
   return (
     <Panel
