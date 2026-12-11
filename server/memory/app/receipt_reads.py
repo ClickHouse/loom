@@ -1,16 +1,21 @@
 """The reads of the served receipts that other modules call, each run by its statement
-of `server/memory/store/receipt_reads.py`: three of one item, which take the client, and
+of `server/memory/store/receipt_reads.py`: four of one item, which take the client, and
 the readers of every memory key of a namespace."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, time, timedelta
 from typing import Any
 
 from server.core.datetimes import naive_utc_now
 from server.memory.app.served_reads import RECALL_OPS
-from server.memory.domain.read_receipts import RevisionCounts, RunTally, ServedPair
+from server.memory.domain.read_receipts import (
+    ComparedRuns,
+    RevisionCounts,
+    RunTally,
+    ServedPair,
+)
 from server.memory.store import receipt_reads
 
 
@@ -76,6 +81,39 @@ async def run_tally(
         until=until,
         groups=groups,
         run_namespaces=run_namespaces,
+        listed=listed,
+    )
+
+
+async def run_comparison(
+    ch: Any,
+    org: str,
+    ns: str,
+    kind: str,
+    key: str,
+    *,
+    since: datetime,
+    until: datetime,
+    groups: Sequence[Sequence[tuple[int, str]]],
+    run_namespaces: Sequence[str],
+    task_set: Mapping[str, Sequence[str]],
+    listed: int,
+) -> list[ComparedRuns]:
+    """The run labels of the item's served reads in [`since`, `until`) for the two
+    `groups` of pairs, by the set of the groups each label was served, counted by the
+    run rows `run_namespaces` hold for them and `task_set` takes, with the `listed`
+    most frequent values of each run field."""
+    return await receipt_reads.run_comparison(
+        ch,
+        org,
+        ns,
+        kind,
+        key,
+        since=since,
+        until=until,
+        groups=groups,
+        run_namespaces=run_namespaces,
+        task_set=task_set,
         listed=listed,
     )
 

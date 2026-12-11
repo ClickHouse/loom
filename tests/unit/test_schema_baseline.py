@@ -231,8 +231,9 @@ def test_the_journal_files() -> None:
         "182_org_usage_counts_gate.sql",
         "183_sql_runs_view.sql",
         "184_usage_totals_by_bumped.sql",
-        "185_code_file_corpus_revision.sql",
-        "186_code_symbol_corpus_revision.sql",
+        "185_memory_spelling_word_indexes.sql",
+        "186_code_file_corpus_revision.sql",
+        "187_code_symbol_corpus_revision.sql",
     ]
 
 

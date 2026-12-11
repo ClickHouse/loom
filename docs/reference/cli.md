@@ -143,6 +143,15 @@ supported client it finds. See [MCP clients](../features/integrations/mcp-client
 `loom init` saves the token to `~/.loom/token` and the server, org and namespace
 to `~/.loom/config.json`, the file the client commands and the plugin hooks read.
 
+`loom memory-search` prints each hit's key and excerpt. Under a definition whose name
+another live definition of the namespace holds with different text it prints each
+other definition as an item with its own writer, `- [<other key> by=<writer>] <lead> <text>`,
+the text on one line cut at 160 characters. When a disputed definition's dispute object
+reads `incomplete`, the last printed of the definitions that share a key with it ends
+with `(disputed: the definitions of this name may not all be shown in full)`
+([reading the memory section](../features/unified-search.md#reading-the-memory-section));
+`--json-agent` carries each hit's `use_guidance` as served.
+
 ### Re-embed after changing the embedder
 
 ```bash

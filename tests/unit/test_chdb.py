@@ -23,6 +23,7 @@ from pydantic import ValidationError
 
 from server.core import ch, chdb
 from server.core.ch_errors import is_throw_if_refusal
+from server.observability.problems import COMPILER_TIER_SWITCHES
 from server.settings import Settings
 
 
@@ -79,6 +80,29 @@ def test_lite_keeps_the_copy_rule_schedule_at_its_interval() -> None:
     # Above the worker's interval a behind mark would lengthen the wait.
     with pytest.raises(ValidationError):
         behind(copy_rule_runs_behind_interval_seconds=901)
+
+
+def test_lite_runs_no_compiler_tier() -> None:
+    s = Settings(_env_file=None, storage="chdb")  # type: ignore[call-arg]
+    assert not any(getattr(s, switch) for switch in COMPILER_TIER_SWITCHES)
+    assert s.code_ingest_enabled and s.code_crossref_enabled  # no indexer binary needed
+
+
+@pytest.mark.parametrize("overrides", [{}, {"storage_authority": "postgres"}])
+def test_a_server_keeps_every_compiler_tier_default(overrides: dict[str, Any]) -> None:
+    s = Settings(_env_file=None, **overrides)  # type: ignore[call-arg]
+    assert all(getattr(s, switch) for switch in COMPILER_TIER_SWITCHES)
+
+
+def test_a_lite_user_turns_one_compiler_tier_back_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    def on(**over: Any) -> list[str]:
+        s = Settings(_env_file=None, storage="chdb", **over)  # type: ignore[call-arg]
+        return [switch for switch in COMPILER_TIER_SWITCHES if getattr(s, switch)]
+
+    monkeypatch.setenv("LOOM_CODE_SCIP_PY_DELTA_ENABLED", "true")
+    assert on() == ["code_scip_py_delta_enabled"]
+    monkeypatch.delenv("LOOM_CODE_SCIP_PY_DELTA_ENABLED")
+    assert on(code_scip_delta_enabled=True) == ["code_scip_delta_enabled"]
 
 
 def test_prepare_persists_the_system_database_once(tmp_path: Path) -> None:
@@ -1049,4 +1073,47 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
     finally:
         await client.execute("DROP TABLE IF EXISTS loom.memory_embeddings SYNC")
         await client.execute("DROP TABLE IF EXISTS loom.memory SYNC")
+        client.client.close()
+
+
+@_REAL_ENGINE
+async def test_the_sign_in_state_sweep_deletes_expired_keys_on_the_embedded_keeper(
+    engine: Path,
+) -> None:
+    """Loom Lite keeps sign-in state in the engine's own Keeper: the sweep's read and its
+    strict IN-list DELETEs work there, deleting the expired keys and keeping a fresh one."""
+    from server.auth import claims
+
+    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    client = _LiteReads(chdb.sync_client())
+    await client.execute(
+        "CREATE TABLE loom.signin_sweep (claim_key String, value String, expires_at UInt32) "
+        "ENGINE = KeeperMap('/loom/tests/signin_sweep', 1000) PRIMARY KEY claim_key"
+    )
+
+    class _OwnTable(_LiteReads):
+        async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            await super().execute(
+                sql.replace("loom.oauth_signin_state", "loom.signin_sweep"), params
+            )
+
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+            sql = sql.replace("loom.oauth_signin_state", "loom.signin_sweep")
+            return await super().query_all(sql, params)
+
+    try:
+        now = int(time.time())
+        await client.execute(
+            "INSERT INTO loom.signin_sweep SELECT concat('old:', toString(number)), 'x', "
+            f"{now - 60} FROM numbers(600)"
+        )
+        await client.execute(f"INSERT INTO loom.signin_sweep VALUES ('new:0', 'y', {now + 600})")
+        done = await claims.sweep_keys(_OwnTable(client.client), stop_at=time.monotonic() + 450)
+        assert done == claims.Swept(
+            expired_seen=600, batches_deleted=2, batches_voided=0, reads=1, stopped_short=0
+        )
+        rows = await client.query_all("SELECT claim_key FROM loom.signin_sweep")
+        assert [r["claim_key"] for r in rows] == ["new:0"]
+    finally:
+        await client.execute("DROP TABLE IF EXISTS loom.signin_sweep SYNC")
         client.client.close()

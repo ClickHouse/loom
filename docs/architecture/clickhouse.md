@@ -545,10 +545,12 @@ A part count that keeps rising almost always means merges are failing. A skip in
 merge cannot build fails every merge of that table until inserts get `TOO_MANY_PARTS`.
 Loom keeps such indexes out of merges with `exclude_materialize_skip_indexes_on_merge`
 (the text indexes `content_text` and `context_text` on `chunks`): inserted parts still
-build the index, merged parts do without it. The `clickhouse_parts` check of `ops.health`
-(`_clickhouse_parts_check`) reads `system.part_log` for failed `MergeParts` events in the
-last quarter hour and reports the error code and this repair; the exception's text
-stays in `system.part_log`. For the same reason
+build the index, merged parts do without it. The text indexes of `code_chunks` and
+`memory_embeddings` build in merges: on a `ReplacingMergeTree` read with `FINAL`, an
+index only unmerged parts carry would serve almost nothing. The `clickhouse_parts`
+check of `ops.health` (`_clickhouse_parts_check`) reads `system.part_log` for failed
+`MergeParts` events in the last quarter hour and reports the error code and this
+repair; the exception's text stays in `system.part_log`. For the same reason
 memory-content tables carry no rows TTL. The runbook is in
 [troubleshooting](../operations/troubleshooting.md).
 
@@ -1284,7 +1286,8 @@ cannot read is no index.
 
 **Which request reads one.** A request with a filter does not: `tags`,
 `since_seconds`, the document's date, `uri_prefix`, `session_ids`, `source_classes`,
-`formats`, `block_types` and the read of shared documents only. ClickHouse applies such
+`formats`, `block_types`, `match: "all"`, `contains` and the read of shared documents
+only. ClickHouse applies such
 a filter to the rows the graph returned, which gives a short page of the wrong rows,
 and a source prefix is a sort-key range, for which it scans the surviving ranges and
 does not open the graph. The set is closed by construction: a request is filtered when
@@ -1519,17 +1522,40 @@ both index tables, which share ClickHouse's index cache.
 
 ## Text indexes and lexical search
 
-| Table         | Index                        | Indexed expression | Tokenizer         |
-| ------------- | ---------------------------- | ------------------ | ----------------- |
-| `chunks`      | `content_text`               | `content_lc`       | `splitByNonAlpha` |
-| `chunks`      | `context_text`               | `context_lc`       | `splitByNonAlpha` |
-| `code_chunks` | `idx_code_chunks_content_ng` | `lower(content)`   | `ngrams(3)`       |
-| `code_chunks` | `idx_code_chunks_lexemes`    | `lexemes`          | `splitByNonAlpha` |
+| Table               | Index                        | Indexed expression      | Tokenizer         |
+| ------------------- | ---------------------------- | ----------------------- | ----------------- |
+| `chunks`            | `content_text`               | `content_lc`            | `splitByNonAlpha` |
+| `chunks`            | `context_text`               | `context_lc`            | `splitByNonAlpha` |
+| `code_chunks`       | `idx_code_chunks_content_ng` | `lower(content)`        | `ngrams(3)`       |
+| `code_chunks`       | `idx_code_chunks_lexemes`    | `lexemes`               | `splitByNonAlpha` |
+| `memory_embeddings` | `content_excerpt_cased_text` | `content_excerpt_cased` | `splitByNonAlpha` |
+| `memory_embeddings` | `content_excerpt_plain_text` | `content_excerpt_plain` | `splitByNonAlpha` |
 
-All four use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
+All six use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
 
-`memory_embeddings` and `memory_evidence` carry no text index: `hasAnyTokens` and
-`hasAllTokens` run on their lowercase columns after the key prefix narrows the read.
+The two `memory_embeddings` indexes serve `memory.search`'s spelling lookup
+(`server/memory/store/query_spellings.py`). Each indexes a `MATERIALIZED` column of the
+row's alphabetic words of four or more letters, lowercased: `content_excerpt_cased` the
+words written with a capital past the first letter (`DataLakeCatalog`, `JSON`), the
+spellings the lookup may pick, and `content_excerpt_plain` the rest, written in lowercase
+or with a leading capital. An identifier part such as `DATA` in `DATA_DIR` is no word of
+its own, so a posting list holds exactly the rows the lookup counts for a word. The lookup
+reads at most 64 rows of a word's identifier spellings, stopping at three eighths of
+`memory_search_spelling_lookup_timeout_s`, and at most one past half that many of its
+plain uses, refused above 65,536 rows. A refused read keeps the word as typed. A stopped
+read can too, and a rewrite it still makes is one the full counts make, though to a
+spelling that can differ from theirs when two identifier spellings of the word compete.
+Exact mode is off on these reads: a key's newer version may sit in a skipped granule, so
+the rows of every spelling that could lead are checked against each key's newest version
+in a read of key columns only, before the best spelling is chosen. The substring test is
+the only `PREWHERE` condition, so a part written before the columns existed computes them
+only for rows that hold the word.
+
+`content_excerpt_lc`, `content_excerpt_stem` and `content_excerpt_lemma` keep no text
+index, and `memory_evidence` none: the lexical legs OR these columns together, with a
+`memory_key` or cosine disjunct, so an index on one of them would keep every granule.
+`hasAnyTokens` and `hasAllTokens` run on the lowercase columns after the key prefix
+narrows the read.
 `memory_embeddings` also has `content_excerpt_stem` (`MATERIALIZED`, `stem(…, 'en')`) and
 `content_excerpt_lemma`, filled by `build_embedding_row` with the query side's lemmatizer,
 so no server-side dictionary is needed. The lexical legs match lowercase, stem and lemma
@@ -1809,8 +1835,9 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   grant, finished IdP round trip and session's current refresh token. A value changes
   only by a strict-mode compare-and-set: an `INSERT` for a new key, otherwise an
   `ALTER … UPDATE` conditioned on the value the writer read. Keys carry their
-  credential's expiry, and a sweep every five minutes drops the expired ones with one
-  `ALTER … DELETE`; all are Keeper key operations, not MergeTree mutations.
+  credential's expiry, and a sweep every five minutes deletes the expired ones 500 keys
+  to a strict `ALTER … DELETE`, so a key changed meanwhile delays only its own batch; all
+  are Keeper key operations, not MergeTree mutations.
 - **Grant change and account claims** are leases (`server.core.leases`): keys of
   `loom._migration_lock`. A grant change holds the grant's claim from its read to its
   write, so a concurrent change of the same grant waits for it. Its reads are sequentially

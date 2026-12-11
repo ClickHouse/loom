@@ -130,6 +130,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ORDER_RECENT_NEEDS_LEXICAL": ValidationError,
     "ORDER_RECENT_NO_RERANK": ValidationError,
     "ORDER_RECENT_NEEDS_A_WORD": ValidationError,
+    "TOO_MANY_TOKENS": ValidationError,  # a 422 a knowledge.search with `match: "all"` gets
     # the 422s the cursor of a knowledge.search ordered by date is refused with
     "CURSOR_INVALID": ValidationError,
     "CURSOR_VERSION_UNKNOWN": ValidationError,

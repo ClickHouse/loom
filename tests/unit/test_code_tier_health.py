@@ -432,6 +432,38 @@ def test_status_rows_carry_each_recorded_tier_with_its_own_lag() -> None:
     assert rows["ingest"].state == "ok" and rows["ingest"].lag_commits == 0
 
 
+@pytest.mark.parametrize(
+    ("storage", "shown"), [("chdb", ["clang"]), ("clickhouse", ["clang", "python"])]
+)
+def test_lite_status_and_as_of_leave_out_a_tier_it_switched_off(
+    monkeypatch: pytest.MonkeyPatch, storage: str, shown: list[str]
+) -> None:
+    from server.code.app.common import failing_tiers
+    from server.code.app.index_status import tier_health_rows
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", storage)
+    monkeypatch.setattr(settings, "code_scip_py_delta_enabled", False)
+    state = _state(
+        **{
+            f"tier_health:{tier}": tier_health.failed(None, tier, "harness exit 1: x", T0).to_json()
+            for tier in ("python", "clang")
+        }
+    )
+    assert sorted(r["tier"] for r in failing_tiers(state, None)) == shown
+    assert sorted(r.tier for r in tier_health_rows(state, {})) == shown
+
+
+def test_each_compiler_tier_is_written_by_a_switched_worker() -> None:
+    """`switched_off_tiers` hides a compiler tier's records by its writer's switch, so
+    each compiler tier's writer is one of the switches Lite and the chart turn off."""
+    from server.observability.problems import COMPILER_TIER_SWITCHES
+
+    tiers = (*tier_health.COMPILER_TIERS, "clang_full")
+    switches = {f"{recorder.RECORDED_BY[tier]}_enabled" for tier in tiers}
+    assert switches == set(COMPILER_TIER_SWITCHES)
+
+
 def test_a_fix_names_the_repository_url_over_a_bare_host() -> None:
     text = (
         "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"

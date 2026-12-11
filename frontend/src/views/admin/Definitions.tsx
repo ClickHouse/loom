@@ -10,7 +10,6 @@ import {
   listDefinitionDisputes,
   listDefinitions,
   NotADefinition,
-  type AppliesTo,
   type DefinitionClaim,
   type DefinitionDispute,
   type DefinitionDisputes,
@@ -33,6 +32,7 @@ import { ListTime } from "../../components/ui/ListTime";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { SkeletonCard, TableSkeleton } from "../../components/Skeleton";
+import { appliesTo } from "../../components/GuidanceLabel";
 import { toast } from "../../components/Toast";
 
 /** Why a shared definition lapsed and what brings it back, by the server's reason. A reason
@@ -221,11 +221,6 @@ function ClaimBody({ body }: { body: string | null }) {
     </div>
   );
 }
-
-/** The team and product a claim declares, as one line; a server that reads none declares none. */
-const appliesTo = (scope: AppliesTo | undefined) =>
-  [scope?.team && `team ${scope.team}`, scope?.product && `product ${scope.product}`].filter(Boolean).join(" · ") ||
-  "not declared";
 
 /** One definition that holds a disputed name: its key, its names as written, its text, what
  *  it applies to and the buttons that open it and declare that. No claim is marked as the
@@ -488,7 +483,7 @@ const standingOf = ({ state }: DefinitionDispute): Standing =>
 const BADGES = {
   alternatives: <Badge text="Alternatives" state="neutral" size="sm" />,
   allowed: <Badge text="Allowed" state="success" size="sm" />,
-  review: <Badge text="Needs review" state="warning" size="sm" />,
+  review: <Badge text="Disputed" state="warning" size="sm" />,
 };
 
 /** A dispute's badge. A memo over the standing: Click UI's Badge measures its text on every render. */

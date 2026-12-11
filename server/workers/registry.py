@@ -870,6 +870,13 @@ def enabled_worker_names() -> list[str]:
     return [row.name for row in _WORKERS if _is_enabled(row)]
 
 
+def runs_nowhere_else() -> bool:
+    """Whether a worker this process does not run runs nowhere. True under chDB, whose data
+    directory one process opens (Settings._check_chdb); false on a server, where a workers
+    pod may run what this process does not."""
+    return settings.storage == "chdb"
+
+
 def worker_spec(name: str) -> WorkerSpec:
     """The spec of worker `name`, whether or not this process runs it."""
     return _spec_for(next(row for row in _WORKERS if row.name == name))

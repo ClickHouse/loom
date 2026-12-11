@@ -18,6 +18,7 @@ The run does not exercise the following, and its result lists each under `covera
 - a curation pass, its retry after an interruption, a source that changed before the
   approval, and a guard against publishing twice
 - a run by a real agent, and the MCP transport
+- the seven extensions the [Coverage](#coverage) table names, none of which gates
 
 Until the first is exercised the result reads `qualified: false`, also when every
 check passes.
@@ -58,6 +59,10 @@ reporter are service accounts with `writer`; the reporter's token also names a
 namespace of its own. Nothing is turned on at the server, and the example sends no
 model credential: Loom embeds on the server.
 
+`run --case NAME` runs another case with the same inputs and tokens, and `run --help`
+lists each case with its stages. [Knowledge factory cases](knowledge-factory-cases.md)
+describes them. Without the flag the run is the case `correction`, this guide's loop.
+
 The run prints one line per stage, then the result document, which it also writes to
 `--result`. Each stage of the result lists the request ids of its calls, except the
 identity and capability reads of preflight.
@@ -71,7 +76,9 @@ identity and capability reads of preflight.
 | 4    | `unavailable` | The deployment does not serve an op or a request field the run needs             |
 
 A usage error names the options the command does not take and counts every other word
-without printing it: such a word may be a token.
+without printing it: such a word may be a token. A `--case` that names no case is a
+usage error that lists the cases. A run of another case than `correction` exits by its
+`status` as above, and its `qualified` is `null`.
 
 Before the first write, preflight names everything the run lacks, each as one entry of
 `stages[0].misses`. It checks the inputs, among them a base URL that is not an http or
@@ -242,20 +249,22 @@ With the names and ids of the result file, each read as the token named:
 
 ## The result document
 
-| Field          | Holds                                                                                                                                                                                                                                                                                         |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mode`         | `deterministic`: every role is scripted                                                                                                                                                                                                                                                       |
-| `status`       | `passed`, `failed`, `not_ready` or `unavailable`; `running` in a file whose run did not reach its end                                                                                                                                                                                         |
-| `qualified`    | True when the run passed and every gating coverage entry is exercised                                                                                                                                                                                                                         |
-| `run`          | The run's id and marker, the base URL without any `user:password@`, the org, the two namespaces and the three subjects                                                                                                                                                                        |
-| `stages`       | Each stage's status and request ids; a `revision` where the stage read one; for `report` the `handoff`, the target and the report id the reviewer hands the curator; for `setup` and `publication` the `copy` the promotion wrote; for the two runs `served` and the `revision` Loom recorded |
-| `runs`         | Per run: the report, the control question, `returned`, `client_reported`, `graded`                                                                                                                                                                                                            |
-| `links`        | Problem, correction, source, review, published revision, later run and outcome: a typed `ref`, `held_by` and the `read` that shows it                                                                                                                                                         |
-| `observations` | What a reader is served while a candidate awaits review; values of this path, not required behaviour                                                                                                                                                                                          |
-| `coverage`     | What this version exercises, and the capability each entry that is not exercised needs                                                                                                                                                                                                        |
-| `checks`       | Every check, with its stage and a detail; a refusal, a grade, the search during review and the audited promotion name their request id                                                                                                                                                        |
-| `ids`          | The source document's `doc_id`, the two promotion events and the report's id                                                                                                                                                                                                                  |
-| `cleanup`      | `not_run`, `completed` or `failed`; after a cleanup also `erasures` and `remains`                                                                                                                                                                                                             |
+| Field             | Holds                                                                                                                                                                                                                                                                                         |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mode`            | `deterministic`: every role is scripted                                                                                                                                                                                                                                                       |
+| `status`          | `passed`, `failed`, `not_ready` or `unavailable`; `running` in a file whose run did not reach its end                                                                                                                                                                                         |
+| `qualified`       | True when the run passed and every gating coverage entry is exercised; `null` for a run of another case than `correction`, whose entries alone gate                                                                                                                                           |
+| `case`            | The case the run ran: `correction` unless `--case` named another                                                                                                                                                                                                                              |
+| `stages_selected` | The opt-in stages the run selected; an empty list                                                                                                                                                                                                                                             |
+| `run`             | The run's id and marker, the base URL without any `user:password@`, the org, the two namespaces and the three subjects; in a case that creates collections, their names as `collections`                                                                                                      |
+| `stages`          | Each stage's status and request ids; a `revision` where the stage read one; for `report` the `handoff`, the target and the report id the reviewer hands the curator; for `setup` and `publication` the `copy` the promotion wrote; for the two runs `served` and the `revision` Loom recorded |
+| `runs`            | Per run: the report, the control question, `returned`, `client_reported`, `graded`                                                                                                                                                                                                            |
+| `links`           | Problem, correction, source, review, published revision, later run and outcome: a typed `ref`, `held_by` and the `read` that shows it                                                                                                                                                         |
+| `observations`    | What a reader is served while a candidate awaits review; values of this path, not required behaviour                                                                                                                                                                                          |
+| `coverage`        | What this run exercised, and for each entry it did not, the flag that runs it or the word for what is not built                                                                                                                                                                               |
+| `checks`          | Every check, with its stage and a detail; a refusal, a grade, the search during review and the audited promotion name their request id                                                                                                                                                        |
+| `ids`             | The source document's `doc_id`, the two promotion events and the report's id                                                                                                                                                                                                                  |
+| `cleanup`         | `not_run`, `completed` or `failed`; after a cleanup also `erasures` and `remains`                                                                                                                                                                                                             |
 
 A revision is the source row's `version_text` and `content_sha256` from one
 `memory.get`, with `read` saying which. The version is a decimal string: as a number it
@@ -315,16 +324,26 @@ means that it holds no count, not zero
 
 ## Coverage
 
-| Entry                                                                                                | Exercised | Needs                          |
-| ---------------------------------------------------------------------------------------------------- | --------- | ------------------------------ |
-| `run_1`, `report`, `investigation`, `review`, `publication`, `run_2`, `evidence`, `control_question` | yes       |                                |
-| `revision_receipts`, `repeated_report`                                                               | yes       |                                |
-| `curation_pass`, `interrupted_pass_retry`, `stale_source_refusal`, `duplicate_publication_guard`     | no        | A curation pass                |
-| `real_agent_run`                                                                                     | no        | An agent runner; does not gate |
-| `mcp_path`                                                                                           | no        | An MCP client; does not gate   |
+| Entry                                                                                                | Exercised by        | Needs                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_1`, `report`, `investigation`, `review`, `publication`, `run_2`, `evidence`, `control_question` | `--case correction` |                                                                                                                                                                       |
+| `revision_receipts`, `repeated_report`                                                               | `--case correction` |                                                                                                                                                                       |
+| `curation_pass`, `interrupted_pass_retry`, `stale_source_refusal`, `duplicate_publication_guard`     | nothing yet         | `curation_pass`: a curation pass                                                                                                                                      |
+| `real_agent_run`                                                                                     | nothing yet         | `agent_runner`: an agent runner; does not gate                                                                                                                        |
+| `mcp_path`                                                                                           | nothing yet         | `mcp_client`: an MCP client; does not gate                                                                                                                            |
+| `skills`                                                                                             | nothing yet         | `skill_stage`: a stage that uses [packaged skills](../features/skills.md); does not gate                                                                              |
+| `stewardship`                                                                                        | nothing yet         | `stewardship_stage`: a stage with a steward and a dated review ([stewardship](../features/memory/history-and-provenance.md#stewardship)); does not gate               |
+| `source_schema_check`                                                                                | nothing yet         | `registered_database_source`: a check of data-access guidance against a registered database source ([schema checks](../architecture/schema-checks.md)); does not gate |
+| `required_suite`                                                                                     | nothing yet         | `required_suite_stage`: a stage with a [regression suite](../features/regression-suites.md) required for the namespace; does not gate                                 |
+| `audience`                                                                                           | nothing yet         | `two_source_case`: a reply whose audience changes ([audience-scoped retrieval](audience-scoped-retrieval.md)); does not gate                                          |
+| `disputes`                                                                                           | nothing yet         | `dispute_case`: a case with [two definitions of one name](../concepts/identities-and-namespaces.md#definitions-that-differ); does not gate                            |
+| `use_guidance`                                                                                       | nothing yet         | `use_guidance_stage`: a stage that reads the [use guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance) of served items; does not gate     |
 
-The table is a constant of the example's version. An entry reads exercised only in the
-version that makes its calls and checks them, never at run time.
+An entry reads exercised in a run that ran its checks. In any other run its `needs`
+names the flag that runs it, such as `--case correction` in a run of another case, or
+the word for what is not built, the first word of the table's `Needs` cell. The example
+does not register a database source, so `source_schema_check` names one. Only the
+entries of the case `correction` gate `qualified`.
 
 ## Clean up, and what remains
 
@@ -337,7 +356,9 @@ python sdk/python/examples/knowledge_factory.py cleanup --result kf-result.json 
 reporter's tokens; it has no flag for the curator's. It erases the two namespaces of
 the run with `erasure.request`, each with the token that holds `admin` there, and
 waits for `erasure.status` to read `completed` with no residue
-([erasure](../features/memory/retention-and-erasure.md#erasure)).
+([erasure](../features/memory/retention-and-erasure.md#erasure)). After a run of a case
+that created collections it first deletes those, as
+[the cases page](knowledge-factory-cases.md#clean-up-and-what-remains) describes.
 
 It refuses, with no erasure request sent:
 
@@ -412,7 +433,9 @@ them runs in the agent host. In the example a script plays every part.
   `knowledge.reports.submit` and `knowledge.reports.update` answer 503. A run that
   reaches the `report` stage then ends `failed` there, after `setup` registered both
   namespaces, whose names are spent. Run the example once the rolling upgrade is done
-  ([rolling upgrades](../architecture/knowledge-reports.md#rolling-upgrades)).
+  ([rolling upgrades](../architecture/knowledge-reports.md#rolling-upgrades)). A run
+  of any case that ends `unavailable` or `failed` after `setup` lists the namespaces
+  and the collections it created in its result file, and `cleanup` removes them.
 - **The copy's version is read by a search.** `memory.promote` and `memory.lineage`
   answer no version of the shared copy, and `memory.get` serves the source row. The
   example reads the copy with a `memory.search` of the shared scope, so the read
@@ -436,7 +459,7 @@ them runs in the agent host. In the example a script plays every part.
   A reviewer signed in through an identity provider, and a token pinned to one user,
   are not covered by the example's tests.
 - **Preview ops.** The example calls these ops that the [status page](../reference/status.md) lists as preview:
-  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `run.reliance`, `run.grade`, `audit.list`, `erasure.status`, `erasure.list`
+  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `run.reliance`, `run.grade`, `audit.list`, `erasure.status`, `erasure.list`, and in the case `two-source` `collection.create`, `collection.list`, `collection.delete`
 
 ## Related
 
