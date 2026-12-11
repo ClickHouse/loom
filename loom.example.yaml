@@ -3919,6 +3919,24 @@ settings:
   # memory.get's and memory.bulk_get's usage counters can lag the totals. [restart]
   # usage_fold_interval_seconds: 300
 
+  # Seconds between usage-fold passes while the last one stopped at its time budget with
+  # rows left, instead of `usage_fold_interval_seconds`. [restart]
+  # usage_fold_behind_interval_seconds: 10
+
+  # Seconds the usage fold keeps re-reading behind the earliest read of its last pass: a
+  # usage event a replica shows later than this after it was stamped is folded only by
+  # its memory's next event (under the Postgres authority, by the reconcile walk). 1
+  # re-reads the boundary second alone. [live]
+  # usage_fold_visibility_lag_seconds: 120
+
+  # Seconds from the start of one usage reconcile walk to the start of the next, under
+  # the Postgres authority. [live]
+  # usage_reconcile_interval_seconds: 86400
+
+  # Rows of loom.memory_usage_totals' sort key one step of the usage reconcile walk
+  # reads. [live]
+  # usage_reconcile_slice_rows: 100000
+
   # Seconds between sweeps of the graph relink worker, which links each fact a memory
   # holds by its key's link alone to the memory's row (at least 60). [restart]
   # graph_relink_interval_s: 3600

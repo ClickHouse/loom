@@ -367,6 +367,17 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.memory.workers.usage_fold",
         "usage_fold_enabled",
         "usage_fold_interval_seconds",
+        behind_interval="usage_fold_behind_interval_seconds",
+    ),
+    # Raises the Postgres usage counter rows the fold passed short of their totals. A tick
+    # every 300 s; a walk starts once a `usage_reconcile_interval_seconds`. Off with the
+    # fold: the counters then freeze, as documented.
+    _Worker(
+        "usage_reconcile",
+        "server.memory.workers.usage_reconcile",
+        "usage_fold_enabled",
+        300,
+        runs_under="postgres",
     ),
     # A tick every 300 s; a namespace's pass is due once a `curator_cadence_seconds`.
     _Worker("curator", "server.memory.workers.curator", "curator_enabled", 300),
@@ -971,6 +982,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.memory.workers.usage_fold._fold_batch",
             "server.memory.workers.usage_fold.acted_pass",
         )
+    ),
+    "usage_reconcile": _picks(
+        "server.memory.workers.usage_reconcile.run_pass",
+        "server.memory.workers.usage_reconcile._step",
     ),
     "curator": _picks(
         "server.memory.store.curator.opted_in", "server.memory.workers.curator._tick"
