@@ -301,7 +301,8 @@ the publish revision brings that strategy back too: follow it the same way. Then
   it sealed keeps opening: after the rollout a `post-upgrade` Job runs `loom secrets
 reseal`, which seals the stored credentials, signing keys and rebuild recipes again under
   the new root (the publish Job checks first that it can, so a failing one publishes
-  nothing). The previous root only opens sealed values; it never verifies a token. Remove
+  nothing). It refuses while a model change is pending: let a rebuild finish, and retry or
+  discard a failed one in Admin › Models. The previous root only opens sealed values; it never verifies a token. Remove
   it in a later upgrade once `kubectl exec deploy/loom -- loom secrets reseal --check`
   exits 0. Until then it also counts the SSO sign-ins in flight (a code, a device grant,
   an approval or link awaiting its click) whose identity-provider token only the old root
