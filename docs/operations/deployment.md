@@ -467,7 +467,7 @@ tables there and `vector_codec_rebuild.py` refuses to run.
 
 With `LOOM_VECTOR_CODEC_REQUIRED` on, `loom migrate` and the boot migration refuse while
 new vector tables would be created plain, so a deployment can require the coded layout
-([vector codes on a cell](clickhouse-cloud.md#vector-codes-on-a-cell)).
+([vector codes on a multi-org deployment](clickhouse-cloud.md#vector-codes-on-a-multi-org-deployment)).
 
 If Loom was installed before the settings were on, or before the server ran 26.8, its
 vector tables are plain (or `entity_vectors` lacks its chain). Turning the settings on or

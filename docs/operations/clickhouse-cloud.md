@@ -126,17 +126,16 @@ service's `max_connections` leaves for Loom. Raising `webWorkers` needs
   already served, so the cache bounds how many chunks a service can index. No namespace
   has an index until its administrator sets the method.
 
-## A cell of a multi-org deployment
+## A multi-org deployment
 
 A cell that holds many orgs behind `loom router serve` ([cells](../architecture/cells.md))
 adds `deploy/helm/loom/values-cell.yaml` over the two overlays, as its header shows, and
 names its bucket with `--set settingsFile.document_s3_bucket=...`: the overlay leaves it
-empty, so a cell installed without one refuses to start. The cell's name and the router's
-URL are set per cell ([attaching a cell](cell-attach.md)). A ClickHouse-only deployment
-that holds many orgs with no router
-([with no router](../architecture/cells.md#with-no-router)) takes the overlay over the EKS
-one alone; the router's limit, the Postgres parameter and payload clearing below do not
-apply to it.
+empty, so an install without one refuses to start. The cell's name and the router's URL
+are set per cell ([attaching a cell](cell-attach.md)). A ClickHouse-only deployment that
+holds many orgs with no router ([with no router](../architecture/cells.md#with-no-router))
+takes the overlay over the EKS one alone and names its bucket the same way; the router's
+limit, the Postgres parameter and payload clearing below do not apply to it.
 
 ClickHouse advises keeping a table under about 1,000 partitions, and the tables that
 partition by org (`namespaces`, `user_state`, `namespace_grants` and the rest) hold one
@@ -167,16 +166,15 @@ org's default from `org.set_retention`, replaces them on both ledgers, so an org
 keeps memories 365 days keeps its op rows 365 days too. `namespace.audit`,
 `namespace.tune`, the mentor and `memory.inspect` read at most 90 days back, and the cost
 roll-up refolds two months. The [SQL surface](../reference/sql-surface.md),
-`pg_clickhouse` and `erasure.export` read the ledgers with no time bound, so on a cell
-they see 90 days, or a tenant's own window. Cost history stays in
-`agent_cost_rollup_daily`, which no retention reaches. At 50 million ops a day, and with
-no tenant above 90 days, a cell keeps about 4.5 billion rows rather than growing by 1.5
-billion a month. Rows expire in TTL merges, each of which rewrites the parts of a month's
-partition that it selects, and both tables allow a partition one a day
-(`merge_with_ttl_timeout`, 4 hours by default). A month whose rows expire over 30 days
-takes about 30 such merges, each rewriting what the partition still holds: about 15 row
-writes per expired row, or 750 million rows a day at that rate, against about 90 per row
-at the default.
+`pg_clickhouse` and `erasure.export` read the ledgers with no time bound, so they see 90
+days, or a tenant's own window. Cost history stays in `agent_cost_rollup_daily`, which no
+retention reaches. At 50 million ops a day, and with no tenant above 90 days, a deployment
+keeps about 4.5 billion rows rather than growing by 1.5 billion a month. Rows expire in
+TTL merges, each of which rewrites the parts of a month's partition that it selects, and
+both tables allow a partition one a day (`merge_with_ttl_timeout`, 4 hours by default). A
+month whose rows expire over 30 days takes about 30 such merges, each rewriting what the
+partition still holds: about 15 row writes per expired row, or 750 million rows a day at
+that rate, against about 90 per row at the default.
 
 Measured on ClickHouse 26.9 with 10 million rows of the ledger's definition in one
 partition, merged into one part, expiring over 600 s: with the timeout at 60 s the
@@ -185,10 +183,11 @@ took 51, which read 250 million and wrote 240 million. The merges grow with the 
 span over the timeout, and each reads about half the partition. Erasure, not retention,
 is the deletion guarantee: a row stays up to a day past its expiry.
 
-On a ClickHouse-only cell each namespace with its own `retention_days` or `warm_days` is
-a branch of every managed table's TTL, so their number is bounded by the server's
-`max_query_size`, a few thousand at the default, and `namespace.register` answers 409
-past it ([configured retention](../features/memory/retention-and-erasure.md#configured-retention)).
+On a ClickHouse-only deployment each namespace with its own `retention_days` or
+`warm_days` is a branch of every managed table's TTL, so their number is bounded by the
+server's `max_query_size`, a few thousand at the default, and `namespace.register` answers
+409 past it
+([configured retention](../features/memory/retention-and-erasure.md#configured-retention)).
 Count them with:
 
 ```sql
@@ -211,13 +210,13 @@ The default (`-1`) takes `maintenance_work_mem`, 64 MB. Up to Postgres 16 a vacu
 300 MB and at the default scans every index about five times; at 1 GB it scans each once.
 Loom's role cannot set it ([vacuum and wraparound](postgres.md#vacuum-and-wraparound)).
 
-A fresh cell installs with the overlay at once. A deployment that already serves takes the
-bucket in two upgrades ([rolling upgrades](../architecture/rolling-upgrades.md), rule 9):
-first one with the overlay, the bucket and
-`--set settingsFile.document_object_store=clickhouse`, so every replica can read and erase
-bucket objects, then, once that rollout has finished, one without that override, which
-leaves the overlay's `s3`. A replica without the bucket answers a new original's download
-410, and in a user's erasure deletes its row but not its object.
+A fresh deployment installs with the overlay and the bucket at once. A deployment that
+already serves takes the bucket in two upgrades ([rolling
+upgrades](../architecture/rolling-upgrades.md), rule 9): first one with the overlay, the
+bucket and `--set settingsFile.document_object_store=clickhouse`, so every replica can
+read and erase bucket objects, then, once that rollout has finished, one without that
+override, which leaves the overlay's `s3`. A replica without the bucket answers a new
+original's download 410, and in a user's erasure deletes its row but not its object.
 `loom knowledge migrate-originals` moves the older originals afterwards
 ([where originals are stored](../features/knowledge.md#where-originals-are-stored)).
 Run the vector codes check below before adopting the overlay.
@@ -259,12 +258,12 @@ than one horizon after a build with it serves alone
 restore, the chart's override stops it
 ([the runbook](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)).
 
-### Vector codes on a cell
+### Vector codes on a multi-org deployment
 
-The overlay stores a cell's vectors coded and keeps its reads at full precision until they
-are measured. It does so in both modes: the coded tables, the codes-first reads and the
-200 ms budget of a full-precision search are all in ClickHouse, whether or not Postgres
-holds live memory. A deployment without the overlay keeps the defaults.
+The overlay stores a deployment's vectors coded and keeps its reads at full precision
+until they are measured. It does so in both modes: the coded tables, the codes-first reads
+and the 200 ms budget of a full-precision search are all in ClickHouse, whether or not
+Postgres holds live memory. A deployment without the overlay keeps the defaults.
 
 - `vector_codec_required: true` makes `loom migrate`, and so the boot migration, refuse
   before any statement while new vector tables would be created plain: a plain table is
@@ -289,8 +288,8 @@ already serves, run the same check first; on exit 1, either code its vector tabl
 ([recommended settings](deployment.md#recommended-clickhouse-settings)) or adopt the
 overlay with `vector_codec_required: false` in the deployment's own values file, below.
 Otherwise the next release that carries a migration fails the boot migration on every new
-pod and the rollout stalls. A coded cell whose server loses the codec setting refuses the
-same way at its next migration; turning it back on clears it.
+pod and the rollout stalls. A coded deployment whose server loses the codec setting
+refuses the same way at its next migration; turning it back on clears it.
 
 The hold ends one deployment at a time (on cells, one cell at a time), when a run of
 `scripts/ops/vector_codes_recall.py` without `--org` exits 0 on that deployment ([measure
