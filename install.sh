@@ -705,15 +705,16 @@ main() {
     [ "$major" -ge 18 ]
   }
 
-  # Whether `claude plugin list` (saved in claude.plugins) shows plugin $1 and
-  # does not say it is disabled: the Status line under its name, read before
-  # the next plugin's name.
+  # Whether `claude plugin list` (saved in claude.plugins) shows plugin $1 in
+  # a block that does not say it is disabled: the Status line under its name,
+  # read before the next plugin's name. One id can be listed once per scope;
+  # any enabled block counts, and a block with no Status line counts as enabled.
   claude_plugin_on() {
     awk -v id="$1" '
-      !seen && $NF == id { seen = 1; next }
-      seen && /Status:/ { exit($0 ~ /disabled/) }
-      seen && /@/ && !/:/ { exit 0 }
-      END { if (!seen) exit 1 }
+      $NF == id { if (cur) on = 1; cur = 1; next }
+      cur && /Status:/ { if ($0 !~ /disabled/) on = 1; cur = 0; next }
+      cur && /@/ && !/:/ { on = 1; cur = 0 }
+      END { if (cur) on = 1; exit !on }
     ' "$tmp_dir/claude.plugins"
   }
 

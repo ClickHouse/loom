@@ -1374,8 +1374,10 @@ def test_a_disabled_loom_at_loom_is_not_kept(install, installer_env: dict[str, s
             "  ❯ loom@loom\\n    Status: ✘ disabled\\n  ❯ clickhouse-loom@loom\\n    Status: ✔ enabled",
             False,
         ),
+        # one id listed per scope: an enabled block after a disabled one still loads
+        ("  ❯ loom@loom\\n    Status: ✘ disabled\\n  ❯ loom@loom\\n    Status: ✔ enabled", True),
     ],
-    ids=["no-status-line", "disabled-before-enabled"],
+    ids=["no-status-line", "disabled-before-enabled", "two-scopes"],
 )
 def test_the_status_read_is_loom_at_loom_own(
     install, installer_env: dict[str, str], listing: str, kept: bool
