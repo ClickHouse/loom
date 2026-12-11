@@ -169,9 +169,10 @@ def check_budget() -> None:
     # webWorkers unset: 3 pods of MAX_WORKERS processes.
     unset = deployments(*CLOUD, *sets("webWorkers="))["loom"]
     assert annotation(unset) == (3 * MAX_WORKERS * 8, MAX_WORKERS * 8), annotation(unset)
-    # The cloud overlay: 3 pods of 2 processes and two workers pods, 74 in all. A rollout
-    # adds the old web pods' 48 and no workers pod (the StatefulSet stops each before
-    # starting its replacement), a hook Job 8 and the operator reserve 16.
+    # The cloud overlay over the EKS one: 3 pods of 2 processes and the EKS overlay's two
+    # workers pods, 74 in all. A rollout adds the old web pods' 48 and no workers pod (the
+    # StatefulSet stops each before starting its replacement), a hook Job 8 and the operator
+    # reserve 16.
     cloud = deployments(*CLOUD, *sets("networkPolicy.enabled=false"))
     assert annotation(cloud["loom"]) == (48, 16), annotation(cloud["loom"])
     assert annotation(cloud["loom-workers"]) == (26, 13), annotation(cloud["loom-workers"])
