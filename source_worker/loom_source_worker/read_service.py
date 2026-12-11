@@ -18,6 +18,7 @@ from ._syntax import MAX_METADATA_BYTES
 from .protocol import (
     AccountBinding,
     AccountGrant,
+    CapabilityReport,
     ConnectionBinding,
     ReadBinding,
     ReadGrant,
@@ -79,6 +80,10 @@ class BoundReader(Protocol):
         deadline: float,
     ) -> Listing: ...
 
+    async def capabilities(
+        self, *, authorize: CurrentAccess, deadline: float
+    ) -> CapabilityReport: ...
+
 
 class ReadBackend(Protocol):
     async def resolve(self, binding: ReadBinding | AccountBinding) -> BoundReader: ...
@@ -98,6 +103,12 @@ class ReadResult:
 class ListingResult:
     request_id: UUID
     listing: Listing
+
+
+@dataclass(frozen=True, repr=False)
+class CapabilitiesResult:
+    request_id: UUID
+    report: CapabilityReport
 
 
 @dataclass(frozen=True)
@@ -239,24 +250,51 @@ class ReadService:
     async def admitted_listing(self, token: str) -> AsyncIterator[tuple[ListingResult, float]]:
         """Yield one page of the account's resources and its monotonic deadline, keeping
         the slot through delivery. The grant names the operation, the query and the
-        cursor; a read grant is refused."""
-        try:
-            grant, expires_at = verify_account_grant(
-                token, issuer=self._issuer, worker_id=self._worker_id, key=self._verifier
-            )
-        except ReadGrantRefused:
-            raise ReadFailure("denied") from None
+        cursor; a read grant and a capabilities grant are refused."""
+        grant, expires_at = self._account_grant(token)
+        operation = grant.operation
+        if operation == "capabilities":
+            raise ReadFailure("denied")
 
         async def page(
             reader: BoundReader, authorize: CurrentAccess, deadline: float
         ) -> ListingResult:
             listing = await reader.list_page(
-                grant.operation, grant.query, grant.cursor, authorize=authorize, deadline=deadline
+                operation, grant.query, grant.cursor, authorize=authorize, deadline=deadline
             )
             return ListingResult(grant.request_id, listing)
 
         async with self._admitted(grant, expires_at, page) as admitted:
             yield admitted
+
+    @asynccontextmanager
+    async def admitted_capabilities(
+        self, token: str
+    ) -> AsyncIterator[tuple[CapabilitiesResult, float]]:
+        """Yield what the account's server offers and the monotonic deadline, keeping the
+        slot through delivery. Only a capabilities grant is served: a read grant, a
+        listing grant and a search grant are refused."""
+        grant, expires_at = self._account_grant(token)
+        if grant.operation != "capabilities":
+            raise ReadFailure("denied")
+
+        async def report(
+            reader: BoundReader, authorize: CurrentAccess, deadline: float
+        ) -> CapabilitiesResult:
+            offered = await reader.capabilities(authorize=authorize, deadline=deadline)
+            return CapabilitiesResult(grant.request_id, offered)
+
+        async with self._admitted(grant, expires_at, report) as admitted:
+            yield admitted
+
+    def _account_grant(self, token: str) -> tuple[AccountGrant, int]:
+        """A verified account grant and its expiry; any other token is `denied`."""
+        try:
+            return verify_account_grant(
+                token, issuer=self._issuer, worker_id=self._worker_id, key=self._verifier
+            )
+        except ReadGrantRefused:
+            raise ReadFailure("denied") from None
 
     def _check_document(self, binding: ReadBinding, document: Document) -> str:
         if document.resource_id != binding.resource_id:
