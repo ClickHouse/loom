@@ -146,9 +146,6 @@ def test_the_fence_is_a_lease_writes_fence_per_namespace(monkeypatch: pytest.Mon
     assert taken == [
         (["code_go_rows:o%2Fx/n%20s", "code_go_rows:o/n"], store_base.GO_ROWS_FENCE_WAIT_S)
     ]
-    # a send under the fence ends before its holder can expire: the fence's TTL
-    ttl = lease_writes.lease_ttl_s(rmt_carry.send_bound_s())
-    assert store_base.go_row_lands_within().total_seconds() == pytest.approx(ttl)
 
 
 @pytest.mark.asyncio

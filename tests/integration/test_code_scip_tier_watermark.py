@@ -349,10 +349,12 @@ async def test_a_go_file_the_fast_tier_writes_while_a_batch_applies_reads_stale(
     _fast_tier_writes(ch_client, org, ns, [GO_B], _ago(60))
     await _upload(repo, org, ns, C2, GO_B)
     read = CodeRepo.paths_written_after
+    reads: list[None] = []
 
     async def then_a_changes(self: CodeRepo, *args: Any, **kw: Any) -> list[str]:
         written = await read(self, *args, **kw)
-        if kw.get("since") is not None:  # the read in the fence
+        reads.append(None)
+        if len(reads) == 2:  # the read in the fence
             _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(0))
         return written
 
@@ -428,10 +430,12 @@ async def test_a_go_file_row_insert_waits_for_the_batch_that_holds_its_fence(
     repo, row = await _a_changes_after_b_uploads(ch_client, monkeypatch, org, ns)
     read = CodeRepo.paths_written_after
     inside, go_on = asyncio.Event(), asyncio.Event()
+    reads: list[None] = []
 
     async def held(self: CodeRepo, *args: Any, **kw: Any) -> list[str]:
         written = await read(self, *args, **kw)
-        if kw.get("since") is not None:  # the read in the fence
+        reads.append(None)
+        if len(reads) == 2:  # the read in the fence
             inside.set()
             await go_on.wait()
         return written
@@ -455,15 +459,19 @@ async def test_a_go_file_row_that_lands_after_a_batchs_first_read_is_marked_in_i
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The batch's first read of the files to mark runs before its fence; a row stamped
-    before that read whose insert lands after it is read in the fence, and marked."""
+    before that read whose insert lands after it is read in the fence, and marked, however
+    long before the read it was stamped (a writer with a longer write timeout than the
+    apply worker's holds its fence longer)."""
     org, ns = unique_org("scip-go-upload-second-read"), "code-go-upload-second-read"
     repo, _ = await _a_changes_after_b_uploads(ch_client, monkeypatch, org, ns)
     read = CodeRepo.paths_written_after
+    reads: list[None] = []
 
     async def then_a_lands(self: CodeRepo, *args: Any, **kw: Any) -> list[str]:
         written = await read(self, *args, **kw)
-        if kw.get("since") is None:
-            _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(0) - timedelta(seconds=30))
+        reads.append(None)
+        if len(reads) == 1:
+            _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(10))
         return written
 
     with monkeypatch.context() as patch:

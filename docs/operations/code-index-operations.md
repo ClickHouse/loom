@@ -1650,13 +1650,12 @@ indexed it again): a file of a module the producer could not build, or of one wh
 batch has not applied yet. Such a file already reads stale, and the mark keeps it so
 after the batch moves the watermark. The fast tier stamps a live Go file's row and
 inserts it inside the namespace's Go-rows fence, however long before that it built the
-row. After its first read of the files to mark, the batch takes the same fence, reads
-again the rows stamped since a fence's lifetime (142 seconds at the default write
-timeout) before the first read, which holds every row that landed after it, and writes
-the watermark before it gives the fence up, holding to two seconds before the second it
-took the fence in. So a row the batch's reads miss reads newer than the watermark. This
-holds while the hosts' clocks agree within a second and no writer runs with a longer
-`LOOM_CH_TIMEOUT_WRITE_S` than the apply worker. A batch that cannot take the fence
+row. After its first read of the files to mark, the batch takes the same fence and
+reads them again, when every Go row inserted before it took the fence has landed or can
+no longer land, and writes the watermark before it gives the fence up, holding to two
+seconds before the second it took the fence in. So a row the batch's reads miss reads
+newer than the watermark. This holds while the hosts' clocks agree within a second. A
+batch that cannot take the fence
 within 30 seconds stays pending, with the namespace's later Go batches, and the next
 pass applies them again (`batches_held` in the pass's outcome). An insert the server did
 not answer leaves the fence to expire (`lease_writes: fences left to expire` in the

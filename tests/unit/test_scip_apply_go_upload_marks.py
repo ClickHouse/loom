@@ -90,14 +90,12 @@ class _Uploads:
         ns: str,
         key: str,
         suffixes: tuple[str, ...],
-        *,
-        since: datetime | None = None,
     ) -> list[str]:
         assert (key, suffixes) == ("scip_commit_go", SUFFIXES["go"])
-        self.calls.append(("read since" if since else "read", self.fenced))
+        self.calls.append(("read", self.fenced))
         written = self.written if sequential_reads_active() else self.written_before
-        if since is not None:
-            written = self.late
+        if self.fenced:
+            written = [*written, *self.late]
         return [p for p in written if p.lower().endswith(suffixes)]
 
     async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
@@ -232,7 +230,7 @@ async def test_a_go_batch_stamps_the_watermark_with_the_second_before_its_fence(
     # row it inserts after the fence 12:00:07 or later
     assert repo.stamps == [datetime(2026, 12, 1, 12, 0, 6)]
     fenced = repo.calls.index(("clock", True))
-    assert repo.calls[fenced + 1] == ("read since", True)
+    assert repo.calls[fenced + 1] == ("read", True)
 
 
 @pytest.mark.asyncio
@@ -240,30 +238,16 @@ async def test_a_go_batch_marks_in_its_fence_a_row_that_landed_after_its_first_r
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The first read runs outside the fence, so a Go row can land after it; the read in
-    the fence takes the rows stamped since a fence's TTL before the first read, and the
-    watermark moves only after it."""
-    ttl = store_base.go_row_lands_within()
+    the fence sees it, whenever it was stamped, and the watermark moves only after it."""
     repo = _Uploads([_module_b()], rows={"a/x.go", "a/late.go"}, written=["a/x.go"])
     repo.late = ["a/late.go"]
-    since: list[datetime | None] = []
-    read = repo.paths_written_after
-
-    async def recording(*args: Any, **kw: Any) -> list[str]:
-        since.append(kw.get("since"))
-        return await read(*args, **kw)
-
-    repo.paths_written_after = recording  # type: ignore[method-assign]
-    started = datetime(2026, 12, 1, 12, 0, 5)
-    monkeypatch.setattr(scip_apply, "naive_utc_now_seconds", lambda: started)
     assert not (await _run(monkeypatch, repo)).errors
-    assert since == [None, started - ttl - scip_apply.CLOCK_MARGIN]
-    assert scip_apply.CLOCK_MARGIN == timedelta(seconds=2)
     assert repo.writes == [
         ("marks", {"scip_stale:go:a/x.go": C}),
         ("marks", {"scip_stale:go:a/late.go": C}),
         ("scip_commit_go", C),
     ]
-    in_fence = repo.calls[repo.calls.index(("read since", True)) :]
+    in_fence = repo.calls[repo.calls.index(("read", True)) :]
     assert all(held for _, held in in_fence) and ("scip_commit_go", True) in in_fence
 
 

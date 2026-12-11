@@ -9,7 +9,7 @@ import contextlib
 import math
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
@@ -52,15 +52,6 @@ def go_rows_fence(
 
     names = [f"code_go_rows:{quote(org, safe='')}/{quote(ns, safe='')}" for org, ns in namespaces]
     return lease_writes.fenced_many(names, ch=ch, wait_s=GO_ROWS_FENCE_WAIT_S)
-
-
-def go_row_lands_within() -> timedelta:
-    """How long after its stamp a Go row inserted under its fence can still land: the
-    fence's TTL, since `lease_writes` ends every send under a fence before its holder can
-    expire."""
-    from server.core import lease_writes, rmt_carry
-
-    return timedelta(seconds=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()))
 
 
 def _is_live_go(row: dict[str, Any]) -> bool:

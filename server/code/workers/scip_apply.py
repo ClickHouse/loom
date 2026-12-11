@@ -13,7 +13,7 @@ import contextlib
 import hashlib
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 import pydantic
@@ -168,16 +168,13 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
     and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in: a Go
     row the fast tier inserts after that is stamped after it (`insert_rows`). False, the
     batch left pending, when it cannot take the fence."""
-    from server.code.store.index.base import go_row_lands_within, go_rows_fence
+    from server.code.store.index.base import go_rows_fence
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
     commit, producer = _fixed_str(batch.get("commit_sha")), str(batch.get("producer") or "")
     holds_to = None
     async with contextlib.AsyncExitStack() as stack:
         if tier == "go":
-            # a row the first read misses landed after it began, so within its fence's
-            # TTL of its stamp: the read in the fence takes the rows stamped since then
-            since = naive_utc_now_seconds() - go_row_lands_within() - CLOCK_MARGIN
             await _mark_unlisted(repo, org, ns, delta)
             try:
                 await stack.enter_async_context(go_rows_fence([(org, ns)]))
@@ -185,7 +182,9 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
                 logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
                 return False
             holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
-            await _mark_unlisted(repo, org, ns, delta, since=since)
+            # each Go row inserted before the fence was taken has landed or can no longer
+            # land (`go_rows_fence`), so this read sees every one the first missed
+            await _mark_unlisted(repo, org, ns, delta)
         await repo.upsert_scip_batch(
             org,
             ns,
@@ -211,27 +210,22 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
     return True
 
 
-async def _mark_unlisted(
-    repo: CodeRepo, org: str, ns: str, delta: ScipDelta, *, since: datetime | None = None
-) -> None:
+async def _mark_unlisted(repo: CodeRepo, org: str, ns: str, delta: ScipDelta) -> None:
     """The Go producer uploads a batch per module it builds (`run_go_monorepo_delta.sh`),
     so the watermark a batch moves vouches only for the files it lists. Before it moves,
     mark stale, at the batch's commit, each Go file with compiler rows that the batch does
-    not list and that reads stale by age (`paths_written_after`, only rows newer than
-    `since` with it): a file of a module the producer could not build, or of one whose
-    batch has not applied yet. A delta that applies the file ends the mark, and a mark in
-    force stands. The reads see what the batches before this one wrote, or they would
-    mark the files those applied. A file an earlier batch applied that the fast tier
-    wrote again since is marked too."""
+    not list and that reads stale by age (`paths_written_after`): a file of a module the
+    producer could not build, or of one whose batch has not applied yet. A delta that
+    applies the file ends the mark, and a mark in force stands. The reads see what the
+    batches before this one wrote, or they would mark the files those applied. A file an
+    earlier batch applied that the fast tier wrote again since is marked too."""
     from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.domain.index.state import SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
 
     listed = {f.path for f in delta.files} | {*delta.deleted_files, *delta.skipped_files}
     with own_write_reads():
-        written = await repo.paths_written_after(
-            org, ns, watermark_key_for("go"), SUFFIXES["go"], since=since
-        )
+        written = await repo.paths_written_after(org, ns, watermark_key_for("go"), SUFFIXES["go"])
         unlisted = [p for p in written if p not in listed]
         to_mark = await repo.scip_covered_paths(org, ns, unlisted)
         if to_mark:
