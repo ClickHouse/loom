@@ -49,7 +49,8 @@ edges of the entities its writer declared, never its text.
    `kit` and `Billing Services` is `billing service`, while `Texas`, `United States`, `Tomas`, `Kubernetes` and
    `Postgres` keep their "s". A name that is also an ordinary plural folds unless it is a place, a natural object
    or an acronym: `Gates` and `Windows` are `gate` and `window`, while `Wales`, `AIDS` and the full name `Bill Gates`
-   are kept. A word the lexicon does not know keeps its "s" too (`repos`, `webhooks`). A
+   are kept. The lexicon holds names in lower case, so a name that ends in such a word keeps its "s" as well
+   (`hearing aids`). A word the lexicon does not know keeps its "s" too (`repos`, `webhooks`). A
    `commit:<sha>` or `error:<name>` name is an identifier, canonicalised the same way but never
    singularised: `error:Timeouts`, or the same name in backticks or quotes, is the node `error:timeouts`. A blank or
    markup right after the colon (`Error: the build failed`, ``error:`Timeouts` ``) makes it prose. Pronouns,
@@ -276,8 +277,8 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
   did when both were stored `luca`.
 - **A new value closes an older one only under the same spelling of the subject.** A single-valued fact about `Tomas`
   leaves open the value a row holds for `toma`, and one about `repos` the value held for `repo`: a spelling that a
-  lookup also tries is no proof of one entity. `facts.list` by the name returns both values until the older row
-  expires or is deleted.
+  lookup also tries is no proof of one entity. `facts.list` by the name returns both values until the row that
+  states the older one is superseded, expires or is deleted.
 
 ## Related
 

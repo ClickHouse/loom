@@ -148,6 +148,9 @@ def test_the_kept_names_are_the_67_measured() -> None:
         # The name ends in a proper noun the lexicon lists, after an article or a phrase.
         "the Netherlands",
         "city of Las Vegas",
+        # An acronym the lexicon lists, and a plural that ends in its lower-case spelling.
+        "AIDS",
+        "hearing aids",
         # A code identifier whose last segment is no English noun.
         "Part::setColumnsSizes",
     ],
