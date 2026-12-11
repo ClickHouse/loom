@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 from server.auth import authz
@@ -202,10 +203,9 @@ async def _register(
                 f"{repo} @ {branch} is {namespace}, already in use here (join it if it is indexed)",
                 code="REPO_EXISTS",
             )
-        from server.identity.app.registration import kept_restriction, namespace_row
+        from server.identity.app.registration import kept_restriction, namespace_row, soft_deleted
 
         row = await namespace_row(org, namespace)
-        taken_back = row is not None and row.get("active") is False
         if kept := kept_restriction(row):  # widening is code.repo.set_access's, confirmed
             classification = "restricted"
             join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
@@ -217,6 +217,13 @@ async def _register(
             from server.identity.app.registration import grant_self_admin
 
             await grant_self_admin(org, namespace, subject)
+        if soft_deleted(row):  # before the entry, so a failed write leaves an add to retry
+            from server.code.app.index.registry import register_taken_back
+
+            named = SimpleNamespace(org=org, namespace=namespace, repo=repo, git_branch=branch)
+            await register_taken_back(
+                named, row, restricted=classification == "restricted", join_policy=join_policy
+            )
         await reg.insert_entry(
             org=org,
             namespace=namespace,
@@ -239,21 +246,12 @@ async def _register(
             (c for c in registry_repos() if c.org == org and c.namespace == namespace),
             None,
         )
-        written = False
         if cfg is not None:
-            # synced after the claim
-            written = await ensure_registered(
-                cfg, sync=False, account_held=True, taken_back=taken_back
-            )
+            await ensure_registered(cfg, sync=False, account_held=True)  # synced after the claim
     if cfg is not None:  # outside the account claim, as the fan-out's own claims wait
         await sync_maintainers(cfg, get_client())
     code_repo = CodeRepo()
     await set_stage(code_repo, org, namespace, "queued", remote_head=remote_head[:12])
-    if taken_back and not written:  # no pass writes a soft-deleted row again
-        raise LoomServerError(
-            f"{repo} @ {branch} is added and queued, but {namespace} is still deleted: an "
-            "admin of it registers it with namespace.register and active: true"
-        )
     return CodeRepoAddOutput(
         org=org,
         namespace=namespace,

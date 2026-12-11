@@ -1,8 +1,8 @@
 """A repository or tracker source that takes a name back from a soft-deleted directory
-row registers it again: the row is live, built as a first row from this add, never behind
-the soft-deleted one, with the retention, review rule, cost caps and capture choice the
-name had, and a restriction the name held stays. Every other caller of the directory
-writers leaves a soft-deleted row as it is."""
+row writes it again before its entry or source: live, built as a first row from this add,
+never behind the soft-deleted one, with the retention, review rule, cost caps and capture
+choice the name had, and a restriction the name held stays. Every other caller of the
+directory writers leaves a soft-deleted row as it is."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import pytest
 import server.code.app.index.registry as registry
 import server.identity.app.namespace_classification as nc
 import server.tracker.app.registry as tracker_registry
-from server.core.errors import LoomServerError, ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
 from tests.unit.code_fixtures import repo_config
 
 LATER = datetime.now(UTC).replace(microsecond=0, tzinfo=None) + timedelta(hours=1)
@@ -95,69 +95,62 @@ def _reset() -> Any:
     nc.reset()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("access", "classification", "join_policy"),
+ROWS = pytest.mark.parametrize(
+    ("row", "kept"),
     [
-        (ACCESS, "standard", "open"),
-        (
-            {**ACCESS, "classification": "restricted", "join_policy": "closed"},
-            "restricted",
-            "closed",
-        ),
+        (_deleted(classification="restricted"), "approval"),
+        (_deleted(classification="restricted", join_policy="closed"), "closed"),
+        (_deleted(), ""),
+        (_deleted(classification="restricted", active=True), ""),  # in use: refused
+        (None, ""),
     ],
-    ids=["standard entry", "restricted entry"],
+    ids=["restricted", "restricted closed", "standard", "active", "never registered"],
 )
-async def test_a_code_name_taken_back_is_registered_again_as_a_first_row(
-    access: dict[str, Any], classification: str, join_policy: str
-) -> None:
-    client = _Client(_deleted(), access)
-    assert await registry.ensure_registered(
-        _cfg(), ch=client, sync=False, account_held=True, taken_back=True
-    )
-    (row,) = client.inserted
-    assert _first_row(row) == {
+
+
+def _stub_rows(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None) -> _Client:
+    """The directory answers `row`; returns the client every write goes to."""
+    from contextlib import asynccontextmanager
+
+    async def _row(org: str, namespace: str, **_k: Any) -> dict[str, Any] | None:
+        return row
+
+    @asynccontextmanager
+    async def _held(org: str, namespace: str) -> Any:
+        yield
+
+    client = _Client(row, None)
+    monkeypatch.setattr("server.identity.app.registration.namespace_row", _row)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    monkeypatch.setattr("server.auth.grant_claims.admins_change", _held)
+    return client
+
+
+def _written(**want: Any) -> dict[str, Any]:
+    """The first row a take-back writes over the soft-deleted `_deleted()` rows."""
+    return {
         **KEPT,
-        "org": "acme",
-        "namespace": "code-p",
         "owner_email": "",
-        "description": registry.describe(_cfg()),
-        "tags": ["code"],
         "active": True,
-        "kind": "code",
         "visibility": "private",
-        "classification": classification,
-        "join_policy": join_policy,
         "updated_at": LATER,  # never behind the soft-deleted row
+        **want,
     }
 
 
 @pytest.mark.asyncio
 async def test_an_ingest_pass_leaves_a_soft_deleted_code_row_deleted() -> None:
     client = _Client(_deleted(), ACCESS)
-    assert not await registry._write_row(_cfg(), client)
+    assert not await registry.ensure_registered(_cfg(), ch=client, sync=False)
     assert client.inserted == []
 
 
-@pytest.mark.asyncio
-async def test_a_take_back_registers_again_a_name_this_process_registered_before() -> None:
-    assert await registry.ensure_registered(
-        _cfg(), ch=_Client(None, ACCESS), sync=False, account_held=True
-    )
-    assert ("acme", "code-p") in registry._DONE
-    client = _Client(_deleted(), ACCESS)
-    assert await registry.ensure_registered(
-        _cfg(), ch=client, sync=False, account_held=True, taken_back=True
-    )
-    assert [r["active"] for r in client.inserted] == [True]
-
-
-def _stub_code_add(monkeypatch: pytest.MonkeyPatch, ensure: AsyncMock) -> dict[str, AsyncMock]:
-    """Stubs `repo_admin._register`'s writes for acme/p; returns them by name."""
+def _stub_code_add(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]:
+    """Stubs `repo_admin._register`'s other writes for acme/p; returns them by name."""
     from server.code.app import repo_admin
     from server.code.app.index import bootstrap
 
-    stubs = {"entry": AsyncMock(), "stage": AsyncMock(), "sync": AsyncMock(), "ensure": ensure}
+    stubs = {"entry": AsyncMock(), "stage": AsyncMock(), "sync": AsyncMock()}
     cfg = SimpleNamespace(org="acme", namespace="code-p")
     monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
@@ -166,7 +159,7 @@ def _stub_code_add(monkeypatch: pytest.MonkeyPatch, ensure: AsyncMock) -> dict[s
     monkeypatch.setattr(repo_admin.reg, "insert_entry", stubs["entry"])
     monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", AsyncMock())
     monkeypatch.setattr(repo_admin, "registry_repos", lambda: [cfg])
-    monkeypatch.setattr(registry, "ensure_registered", ensure)
+    monkeypatch.setattr(registry, "ensure_registered", AsyncMock(return_value=False))
     monkeypatch.setattr(registry, "sync_maintainers", stubs["sync"])
     monkeypatch.setattr(bootstrap, "set_stage", stubs["stage"])
     return stubs
@@ -192,26 +185,51 @@ async def _code_add(join_policy: str = "open") -> Any:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("row", [_deleted(), None], ids=["taken back", "never registered"])
-async def test_an_add_whose_directory_write_fails_is_queued(
-    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None
+@pytest.mark.parametrize("asked", ["open", "closed"])
+@ROWS
+async def test_a_repository_taken_back_is_written_again_keeping_its_restriction(
+    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None, kept: str, asked: str
 ) -> None:
-    """The add stores, syncs and queues the repository either way; a name never registered
-    is written by the next ingest pass, and a take-back, which no pass writes again,
-    answers with the remedy."""
+    """Only a soft-deleted row is written again, from the add, with the narrower join rule
+    a restriction it held keeps; the entry and the answer say the same."""
+    client = _stub_rows(monkeypatch, row)
+    stubs = _stub_code_add(monkeypatch)
+    out = await _code_add(asked)
+    narrower = "closed" if "closed" in (kept, asked) else "approval"
+    classification, join_policy = ("restricted", narrower) if kept else ("standard", asked)
+    (call,) = stubs["entry"].await_args_list
+    assert (call.kwargs["classification"], call.kwargs["join_policy"]) == (
+        classification,
+        join_policy,
+    )
+    assert (out.classification, out.join_policy) == (classification, join_policy)
+    if row is None or row["active"]:
+        assert client.inserted == []
+        return
+    (written,) = client.inserted
+    assert _first_row(written) == _written(
+        org="acme",
+        namespace="code-p",
+        description=registry.describe(_cfg()),
+        tags=["code"],
+        kind="code",
+        classification=classification,
+        join_policy=join_policy,
+    )
 
-    async def _row(org: str, namespace: str, **_k: Any) -> dict[str, Any] | None:
-        return row
 
-    monkeypatch.setattr("server.identity.app.registration.namespace_row", _row)
-    stubs = _stub_code_add(monkeypatch, AsyncMock(return_value=False))
-    if row is None:
-        assert (await _code_add()).index_stage == "queued"
-    else:
-        with pytest.raises(LoomServerError, match="namespace.register and active: true"):
-            await _code_add()
+@pytest.mark.asyncio
+async def test_a_failed_take_back_write_refuses_the_add_before_its_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No pass writes a soft-deleted row again: the write comes before the entry, so a
+    failure leaves nothing a retry of the add trips on."""
+    _stub_rows(monkeypatch, _deleted()).fail = True
+    stubs = _stub_code_add(monkeypatch)
+    with pytest.raises(BackendUnavailableError, match="retry shortly"):
+        await _code_add()
     for name in ("entry", "sync", "stage"):
-        stubs[name].assert_awaited_once()
+        stubs[name].assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -266,56 +284,41 @@ async def test_a_tracker_take_back_registers_again_a_name_this_process_registere
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("asked", ["open", "closed"])
-@pytest.mark.parametrize(
-    ("row", "kept"),
-    [
-        (_deleted(classification="restricted"), "approval"),
-        (_deleted(classification="restricted", join_policy="closed"), "closed"),
-        (_deleted(), ""),
-        (_deleted(classification="restricted", active=True), ""),  # in use: refused
-        (None, ""),
-    ],
-    ids=["restricted", "restricted closed", "standard", "active", "never registered"],
-)
-async def test_a_name_taken_back_keeps_its_restriction(
-    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None, kept: str, asked: str
+@ROWS
+async def test_a_tracker_name_taken_back_keeps_its_restriction(
+    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None, kept: str
 ) -> None:
-    """A repository's entry and answer turn restricted, keeping the narrower join rule; a
-    tracker source is refused a standard namespace there, as its restriction decides what
-    it reads, and takes a restricted one with a closed rule kept. Only a soft-deleted row
-    is a take-back."""
+    """A standard namespace over a restricted soft-deleted name is refused, as a tracker
+    namespace's restriction decides what its source reads; a restricted one is written
+    again keeping a closed rule, and the answer and a dry run say the same."""
     from server.tracker.app import sources
 
-    async def _row(org: str, namespace: str, **_k: Any) -> dict[str, Any] | None:
-        return row
-
-    monkeypatch.setattr("server.identity.app.registration.namespace_row", _row)
-    deleted = row if row is not None and row["active"] is False else None
+    client = _stub_rows(monkeypatch, row)
     monkeypatch.setattr(sources, "_namespace_taken", AsyncMock(return_value=False))
+    deleted = row if row is not None and row["active"] is False else None
     standard = {"namespace": "tracker-ops", "repos": [], "restricted": False, "join_policy": ""}
     if kept:
         with pytest.raises(ValidationError, match="restricted: true"):
-            await sources._refuse_taken("acme", standard)
+            await sources._admit_namespace("acme", standard)
     else:
-        assert await sources._refuse_taken("acme", standard) is deleted
+        assert await sources._admit_namespace("acme", standard) is deleted
     restricted = {**standard, "restricted": True}
-    taken = {"tracker-ops": await sources._refuse_taken("acme", restricted)}
-    assert taken["tracker-ops"] is deleted
-    tracker_entry = AsyncMock(return_value=True)
-    monkeypatch.setattr(tracker_registry, "ensure_tracker_registered", tracker_entry)
-    (answer,) = await sources._register_namespaces("acme", [restricted], taken)
-    assert answer == sources._planned_namespaces([restricted], taken)[0]
-    assert answer["join_policy"] == tracker_entry.await_args_list[0].kwargs["join_policy"]
-    assert answer["join_policy"] == ("closed" if kept == "closed" else "approval")
-    assert tracker_entry.await_args_list[0].kwargs["taken_back"] is (deleted is not None)
-
-    stubs = _stub_code_add(monkeypatch, AsyncMock(return_value=True))
-    out = await _code_add(asked)
-    narrower = "closed" if "closed" in (kept, asked) else "approval"
-    want = ("restricted", narrower) if kept else ("standard", asked)
-    (call,) = stubs["entry"].await_args_list
-    got = call.kwargs
-    assert (got["classification"], got["join_policy"]) == want
-    assert (out.classification, out.join_policy) == want
-    assert stubs["ensure"].await_args_list[0].kwargs["taken_back"] is (deleted is not None)
+    taken_back = {"tracker-ops": await sources._admit_namespace("acme", restricted)}
+    assert taken_back["tracker-ops"] is deleted
+    (answer,) = await sources._register_namespaces("acme", [restricted], taken_back)
+    assert [answer] == sources._planned_namespaces([restricted], taken_back)
+    join_policy = "closed" if kept == "closed" else "approval"
+    assert (answer["classification"], answer["join_policy"]) == ("restricted", join_policy)
+    if deleted is None:
+        assert [r["active"] for r in client.inserted] == ([True] if row is None else [])
+        return
+    (written,) = client.inserted
+    assert _first_row(written) == _written(
+        org="acme",
+        namespace="tracker-ops",
+        description="tracker record, read live (issues, PRs, triage, risk; read-only reference data)",
+        tags=["tracker"],
+        kind="tracker",
+        classification="restricted",
+        join_policy=join_policy,
+    )

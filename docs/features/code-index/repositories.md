@@ -383,7 +383,8 @@ with `kind: "code"`.
 ingest pass or `loom code init` makes it active again. An admin of the namespace
 reactivates it with `namespace.register` and `active: true`. Once no entry holds the name
 (`code.repo.remove`), `code.repo.add` or `code.repo.add_branch` by an admin of it registers
-it again as new, live, keeping a restriction and a `closed` rule it had.
+it again as new, live, before it stores the entry, keeping a restriction it had, a `closed`
+rule included.
 
 Both `namespace.register` calls send `tags` and `owner_email` as `namespace.get` returns
 them (`["code"]` and empty for a row the registry wrote). On a restricted row, each takes

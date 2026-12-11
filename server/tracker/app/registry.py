@@ -45,11 +45,11 @@ async def ensure_tracker_registered(
 
     client = ch or get_client()
     restricted = classification == "restricted"
-    from server.identity.app.registration import namespace_row
+    from server.identity.app.registration import namespace_row, soft_deleted
 
     row = await namespace_row(org, namespace, ch=client)
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    if row is not None and not (taken_back and row.get("active") is False):
+    if row is not None and not (taken_back and soft_deleted(row)):
         if restricted and str(row.get("classification") or "standard") != "restricted":
             narrowed = dict(row)
             narrowed.update(classification="restricted", visibility="private", updated_at=now)

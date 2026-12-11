@@ -14,10 +14,10 @@ row not restricted is narrowed when the entry is restricted and no access row sa
 otherwise; an operator entry's restricted row is widened when a standard access row is
 newer than it (the maintainer's own decision; a page branch's is widened only by
 `code.repo.set_access`). A newer access row is required because
-`code.repo.set_access` writes the directory row first. An add that took the name
-back from a soft-deleted row (`taken_back`) registers it as a first row; no other caller
-brings a deleted row back. The ingest pass sets the entry's mirror and checkouts to
-`repo_dir_mode`, not here.
+`code.repo.set_access` writes the directory row first. An add that takes a name back
+from its soft-deleted row writes it again before the entry (`register_taken_back`); no
+other caller brings a deleted row back. The ingest pass sets the entry's mirror and
+checkouts to `repo_dir_mode`, not here.
 """
 
 from __future__ import annotations
@@ -55,24 +55,17 @@ async def sync_maintainers(cfg: Any, client: Any) -> None:
 
 
 async def ensure_registered(
-    cfg: Any,
-    *,
-    ch: Any | None = None,
-    sync: bool = True,
-    account_held: bool = False,
-    taken_back: bool = False,
+    cfg: Any, *, ch: Any | None = None, sync: bool = True, account_held: bool = False
 ) -> bool:
     """Idempotent. Returns True when a row was inserted this call. `sync=False` leaves the
     maintainers' fan-out, whose claims wait, to a caller that runs `sync_maintainers` once
     its own claim is released. `account_held`: the caller holds the namespace's account
-    claim. `taken_back`: the caller took the name back from its soft-deleted row
-    (`registration.namespace_claimable`), so that row is registered again, even for a name
-    this process registered; no pass writes it again, so the caller answers a False."""
+    claim."""
     from server.auth.grant_claims import account_change, admins_change
     from server.core.ch import get_client
 
     key = (cfg.org, cfg.namespace)
-    if key in _DONE and not taken_back:
+    if key in _DONE:
         if sync and key not in _SYNCED:
             await sync_maintainers(cfg, ch or get_client())
         return False
@@ -83,7 +76,7 @@ async def ensure_registered(
         # narrowing or sees it.
         account = nullcontext() if account_held else account_change(cfg.org, cfg.namespace)
         async with account, admins_change(cfg.org, cfg.namespace):
-            inserted = await _write_row(cfg, client, taken_back=taken_back)
+            inserted = await _write_row(cfg, client)
         _DONE.add(key)
         if sync:
             await sync_maintainers(cfg, client)
@@ -134,6 +127,24 @@ async def insert_first_row(
         await client.insert("loom.namespaces", [row])
 
 
+async def register_taken_back(
+    cfg: Any, replaces: dict[str, Any], *, restricted: bool, join_policy: str
+) -> None:
+    """Write again the soft-deleted row `replaces` of a name an add took back, before the
+    add stores its entry: no pass writes a soft-deleted row again, so a failed write refuses
+    the add while a retry can still take the name. The caller holds the account claim."""
+    from server.auth.grant_claims import admins_change
+    from server.core.ch import get_client
+    from server.identity.app.namespace_classification import note_restricted
+
+    async with admins_change(cfg.org, cfg.namespace):
+        await insert_first_row(
+            cfg, get_client(), restricted=restricted, join_policy=join_policy, replaces=replaces
+        )
+    if restricted:
+        note_restricted(cfg.org, cfg.namespace)
+
+
 async def _access_row(cfg: Any, client: Any) -> dict[str, Any] | None:
     """The namespace's registry row read now; None for an inactive one, which a removed
     branch added from the page leaves behind and which decides nothing."""
@@ -143,14 +154,7 @@ async def _access_row(cfg: Any, client: Any) -> dict[str, Any] | None:
     return row if row is not None and row.get("active") is not False else None
 
 
-async def _register_first_row(
-    cfg: Any,
-    client: Any,
-    *,
-    restricted: bool,
-    public: bool,
-    replaces: dict[str, Any] | None = None,
-) -> None:
+async def _register_first_row(cfg: Any, client: Any, *, restricted: bool, public: bool) -> None:
     """The first directory row: the registry row read now decides over this process's
     snapshot of it (`restricted`, `public`), which decides only when there is none."""
     from server.identity.app.namespace_classification import note_restricted
@@ -162,9 +166,7 @@ async def _register_first_row(
         join_policy = str(access.get("join_policy") or "approval")
         if restricted and join_policy == "open":
             join_policy = "approval"  # registered restricted, never open
-    await insert_first_row(
-        cfg, client, restricted=restricted, join_policy=join_policy, replaces=replaces
-    )
+    await insert_first_row(cfg, client, restricted=restricted, join_policy=join_policy)
     if restricted:
         note_restricted(cfg.org, cfg.namespace)
     logger.info(
@@ -175,7 +177,7 @@ async def _register_first_row(
     )
 
 
-async def _write_row(cfg: Any, client: Any, *, taken_back: bool = False) -> bool:
+async def _write_row(cfg: Any, client: Any) -> bool:
     """`ensure_registered`'s directory write; True when a row was inserted."""
     from server.auth.authz import identity_write
     from server.identity.app.namespace_classification import note_restricted
@@ -187,8 +189,8 @@ async def _write_row(cfg: Any, client: Any, *, taken_back: bool = False) -> bool
     # (ReplacingMergeTree: a partial row resets what it omits).
     row = await namespace_row(cfg.org, cfg.namespace, ch=client)
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    if row is None or (taken_back and row.get("active") is False):
-        await _register_first_row(cfg, client, restricted=restricted, public=public, replaces=row)
+    if row is None:
+        await _register_first_row(cfg, client, restricted=restricted, public=public)
         return True
     classification = str(row.get("classification") or "standard")
     opening = public and classification == "standard" and str(row.get("join_policy")) != "open"

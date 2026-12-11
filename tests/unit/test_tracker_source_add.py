@@ -488,6 +488,55 @@ async def test_the_registrants_grants_are_written_before_the_source(_cfg, monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_name_taken_back_is_written_again_before_the_source(
+    _cfg: Any, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """No pass writes a soft-deleted row again, so a take-back's directory row comes
+    before the source: a failed write stores no source, and the add can be retried."""
+    from datetime import datetime
+    from unittest.mock import AsyncMock
+
+    import server.tracker.app.sources as sources_app
+
+    _cfg.namespace_rows.append(
+        {
+            "org": ORG,
+            "namespace": "tracker-clickstack",
+            "active": False,
+            "classification": "standard",
+            "join_policy": "open",
+            "updated_at": datetime(2026, 1, 1),
+        }
+    )
+    monkeypatch.setattr(sources_app, "_namespace_taken", AsyncMock(return_value=False))
+    order: list[Any] = []
+    real_register, real_insert = reg.ensure_tracker_registered, rs.insert_source
+
+    async def _register(org: str, namespace: str, **k: Any) -> bool:
+        order.append((namespace, k["taken_back"]))
+        if fails:
+            raise RuntimeError("insert failed")
+        return await real_register(org, namespace, **k)
+
+    async def _insert(*a: Any, **k: Any) -> None:
+        order.append("source")
+        await real_insert(*a, **k)
+
+    monkeypatch.setattr(reg, "ensure_tracker_registered", _register)
+    monkeypatch.setattr(rs, "insert_source", _insert)
+    if fails:
+        with pytest.raises(RuntimeError):
+            await handle_tracker_source_add(_add_input())
+        assert order == [("tracker-clickstack", True)]
+        assert "loom.qa_sources" not in _cfg.inserted
+        return
+    await handle_tracker_source_add(_add_input())
+    assert order[:2] == [("tracker-clickstack", True), "source"]
+    assert ("tracker-stack-private", False) in order[2:]
+
+
+@pytest.mark.asyncio
 async def test_add_lets_the_registrant_choose_approval_for_a_public_namespace(_cfg) -> None:
     out = await handle_tracker_source_add(
         _add_input(

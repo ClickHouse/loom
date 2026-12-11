@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, TypeGuard
 
 from server.core.errors import AuthInsufficientError
 from server.core.repo_base import _CHClient
@@ -26,13 +26,17 @@ async def namespace_row(
     return await namespaces_repo.fetch_row(org, namespace, ch=ch)
 
 
+def soft_deleted(row: dict[str, Any] | None) -> TypeGuard[dict[str, Any]]:
+    """Whether a directory row is soft-deleted: an add that registers its name takes it
+    back (`namespace_claimable`)."""
+    return row is not None and row.get("active") is False
+
+
 def kept_restriction(row: dict[str, Any] | None) -> str:
     """The join rule a name taken back from its soft-deleted `row` keeps with the
     restriction, `closed` or `approval`; '' when `row` is no soft-deleted restricted row.
     The data and grants under the name stay with it, so a take-back never widens it."""
-    if row is None or row.get("active") is not False:
-        return ""
-    if str(row.get("classification")) != "restricted":
+    if not soft_deleted(row) or str(row.get("classification")) != "restricted":
         return ""
     return "closed" if str(row.get("join_policy")) == "closed" else "approval"
 
@@ -179,11 +183,12 @@ __all__ = [
     "admin_grantee",
     "classifications",
     "grant_self_admin",
-    "kept_restriction",
     "kept_policy",
+    "kept_restriction",
     "namespace_claimable",
     "namespace_retention_days",
     "namespace_row",
     "not_admin_error",
     "refused_as_in_use",
+    "soft_deleted",
 ]
