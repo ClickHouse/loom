@@ -299,6 +299,8 @@ def _register_world(monkeypatch: pytest.MonkeyPatch, *, taken: bool) -> tuple[li
     monkeypatch.setattr(registry, "sync_maintainers", _async_none)
     monkeypatch.setattr(bootstrap, "set_stage", _stage)
     monkeypatch.setattr("server.identity.app.registration.grant_self_admin", _async_none)
+    # No namespace row of this name, as the claim reads it before the entry is stored.
+    monkeypatch.setattr("server.identity.app.registration.namespace_row", _async_none)
     return events, repo_admin
 
 
