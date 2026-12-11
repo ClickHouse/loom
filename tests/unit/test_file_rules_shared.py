@@ -1415,24 +1415,83 @@ async def test_a_failed_take_up_read_answers_the_home_rows(
 async def test_a_row_the_caller_wrote_in_a_taken_up_namespace_is_read_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the read of the caller's other namespaces also reads a taken-up
-    namespace the request reads: the caller's row there would be answered twice."""
+    """Fails when a row the caller wrote in a taken-up namespace is answered twice, or as
+    a team rule and not as the caller's own row, or when another writer's row of that
+    namespace is lost with it."""
     ch = _TakenCH(
         {
             "records": [_row("lesson", "`run` retries on code 115.", actor=_ME)],
-            "team-pay": [_team_rule(actor=_ME)],
+            "team-pay": [_team_rule(actor=_ME), _team_rule("rules/theirs", confidence=0.5)],
         }
     )
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     _fan_out(monkeypatch, "all_mine", ["records", "team-pay"])
     _take_up(monkeypatch, ["team-pay"])
     out = await mff.handle_memory_for_file(_request(include_taken_up=True))
+    # The caller's other namespaces are read as without the flag, a taken-up one included.
     own = [c for c in ch.calls if "any_actor" in c]
-    assert [c["nss"] for c in own] == [["records"]]
+    assert {tuple(c["nss"]) for c in own} == {("records", "team-pay")}
     assert [(h.namespace, h.memory_key) for h in out.hits] == [
-        ("records", "lesson"),
         ("team-pay", "rules/no-card-data"),
+        ("records", "lesson"),
+        ("team-pay", "rules/theirs"),
     ]
+    mine, lesson, theirs = out.rendered.splitlines()[1:4]
+    assert mine.startswith('- rules/no-card-data (namespace "team-pay") [constraint]: Payments')
+    assert lesson.startswith('- lesson (namespace "records"): ')
+    assert theirs.startswith('- Team rule (namespace "team-pay", by lee, ')
+    assert out.rendered.count("rules/no-card-data") == 1
+
+
+@pytest.mark.asyncio
+async def test_the_callers_own_rows_in_a_taken_up_namespace_print_the_same_with_the_flag(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when the flag takes a namespace of the caller out of the read of their own
+    rows: a third row of it is lost, or its rows print as team rules and become binding."""
+    mine = [_row(f"lesson{i}", f"Lesson {i} of this file.", actor=_ME) for i in range(3)]
+    _fan_out(monkeypatch, "all_mine", ["records"])
+    _take_up(monkeypatch, ["records"])
+    answers = []
+    for flag in (False, True):
+        monkeypatch.setattr(mff, "get_client", lambda: _TakenCH({"records": mine}))
+        answers.append(await mff.handle_memory_for_file(_request(include_taken_up=flag)))
+    plain, flagged = answers
+    assert [h.memory_key for h in plain.hits] == ["lesson0", "lesson1", "lesson2"]
+    assert (
+        plain.rendered.splitlines()[1] == '- lesson0 (namespace "records"): Lesson 0 of this file.'
+    )
+    assert flagged.hits == plain.hits and flagged.total == 3
+    assert flagged.rendered == plain.rendered and flagged.truncated is plain.truncated
+    assert flagged.printed == plain.printed
+    assert [p.binding for p in flagged.printed] == [False, False, False]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_take_up_read_answers_the_home_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a take-up read that does not answer holds the lookup, loses the home
+    rows or is not reported."""
+    import asyncio
+
+    from server.identity.app import namespace_membership
+    from server.observability import degradations
+
+    async def slow(org: str, home: str) -> list[str]:
+        await asyncio.sleep(30)
+        return ["team-pay"]
+
+    ch = _TakenCH({"session": [_row("mine", "v")], "team-pay": [_team_rule()]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    monkeypatch.setattr(namespace_membership, "taken_up_memory_namespaces", slow)
+    monkeypatch.setattr(mff, "_TAKEN_UP_SECONDS", 0.05)
+    degradations.begin()
+    async with asyncio.timeout(5):
+        out = await mff.handle_memory_for_file(_request(include_taken_up=True))
+    assert [h.memory_key for h in out.hits] == ["mine"] and _taken(ch) == []
+    assert out.namespaces_skipped == []
+    assert _noted() == ["memory.for_file: taken_up_unread (TimeoutError)"]
 
 
 def test_extra_namespaces_is_bounded() -> None:

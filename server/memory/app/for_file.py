@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from collections import defaultdict
-from collections.abc import Awaitable, Collection
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -56,13 +56,14 @@ _VALUE_BYTES = 600
 # coding plugins give the whole lookup one second.
 # not a setting: the bound of an additive read, under the plugins' own
 _OWN_ROWS_SECONDS = 0.5
-# The taken-up namespaces one request reads, the take-up bound of the context pack and
-# the search, and the rows kept of each: six capped lines at most on top of the block.
+# The taken-up namespaces one request reads and the rows kept of each: six capped lines
+# at most on top of the block.
 # not a setting: the take-up bound the context pack and the search read by
 _TAKEN_UP_NAMESPACES = 3
 # not a setting: with the namespace bound, what the block can grow by
 _TAKEN_UP_ROWS = 2
-# How long the one read of the taken-up namespaces may take, here and on ClickHouse.
+# How long the read of what the caller took up may take, and then the one read of those
+# namespaces, here and on ClickHouse.
 # not a setting: the bound of an additive read, under the plugins' own
 _TAKEN_UP_SECONDS = 0.5
 _LINE_CHARS = 220
@@ -968,7 +969,7 @@ async def _merged_rows(
 
 
 async def _own_rows(
-    input: MemoryForFileInput, path: str, taken: Awaitable[tuple[list[str], list[str]]]
+    input: MemoryForFileInput, path: str
 ) -> tuple[list[dict[str, Any]], int] | None:
     """(rows, dropped): the rows for the file that the caller wrote in other namespaces of
     their own, marked `own`, in the block's order, and how many of the selected rows the
@@ -982,15 +983,12 @@ async def _own_rows(
     Only the caller's own writes: another person's row in a shared namespace is a team's,
     and a team's rows are read from the namespaces the request names. None when no such
     namespace is read; no rows and no drop also when the read fails or takes longer than
-    `_OWN_ROWS_SECONDS`: it only adds to the request's own. The taken-up namespaces this
-    request reads (`taken`, from `_taken_up_names`) are left out: a row the caller wrote
-    in one is answered once, as that namespace's."""
+    `_OWN_ROWS_SECONDS`: it only adds to the request's own."""
     tags = [t for t in input.tags or [] if t.startswith("repo:")]
     if not tags or settings.memory_search_default_namespace_scope != "all_mine":
         return None
-    read, _ = await taken
     try:
-        return await asyncio.wait_for(_read_own(input, path, tags, read), _OWN_ROWS_SECONDS)
+        return await asyncio.wait_for(_read_own(input, path, tags), _OWN_ROWS_SECONDS)
     except TimeoutError as e:
         degradations.partial("memory.for_file", "other_namespaces_dropped", e)
         log.debug("memory.for_file: the caller's other namespaces ran past their bound")
@@ -1001,18 +999,17 @@ async def _own_rows(
 
 
 async def _read_own(
-    input: MemoryForFileInput, path: str, tags: list[str], taken: list[str]
+    input: MemoryForFileInput, path: str, tags: list[str]
 ) -> tuple[list[dict[str, Any]], int] | None:
     """One statement over the caller's other namespaces for the rows that name the file,
     beside the read of their links to code in it, then one for the rows those links
     reach, whatever the number of namespaces: the rows past the head filter, and how many
-    it dropped. None with no such namespace, or with a token that names no principal.
-    `taken` are the taken-up namespaces the request reads by itself."""
+    it dropped. None with no such namespace, or with a token that names no principal."""
     from server.auth.fanout import namespaces_to_search
     from server.memory.app.provenance import writer_actor
     from server.memory.app.search.trace import reader_actors
 
-    named = {input.namespace, *_extra_names(input), *taken}
+    named = {input.namespace, *_extra_names(input)}
     read = (await namespaces_to_search(input.org, input.namespace, "all_mine")).read
     mine = [ns for ns in read if ns not in named]
     # A token's rows are its principal's, with auth on or off. A call with no principal
@@ -1086,14 +1083,17 @@ async def _taken_up_names(input: MemoryForFileInput) -> tuple[list[str], list[st
     the search read by (`taken_up_memory_namespaces`): the request names none of them.
     The namespaces the request reads by name are left out. None without the flag, and
     none for a request narrowed to one user or session, with no take-up read made; none
-    when that read fails, which only adds to the request's own."""
+    when that read fails or takes longer than `_TAKEN_UP_SECONDS`, which only adds to
+    the request's own."""
     from server.identity.app.namespace_membership import taken_up_memory_namespaces
     from server.identity.app.request_scope import request_narrowed
 
     if not input.include_taken_up or request_narrowed():
         return [], []
     try:
-        taken = await taken_up_memory_namespaces(input.org, input.namespace)
+        taken = await asyncio.wait_for(
+            taken_up_memory_namespaces(input.org, input.namespace), _TAKEN_UP_SECONDS
+        )
     except Exception as e:  # noqa: BLE001 — additive; the request's own namespaces stand
         degradations.partial("memory.for_file", "taken_up_unread", e)
         log.warning("memory.for_file: the take-up read failed: %r", e)
@@ -1104,25 +1104,29 @@ async def _taken_up_names(input: MemoryForFileInput) -> tuple[list[str], list[st
 
 
 async def _taken_up_rows(
-    input: MemoryForFileInput, path: str, taken: Awaitable[tuple[list[str], list[str]]]
-) -> tuple[list[dict[str, Any]], int]:
-    """(rows, dropped): the rows for the file of the taken-up namespaces the request reads
-    (`taken`, from `_taken_up_names`), marked `taken_up`, namespace by namespace in the
-    take-up order, and how many of them the head filter dropped. No rows and no drop when
-    the read fails or takes longer than `_TAKEN_UP_SECONDS`: it only adds to the
-    request's own, and the answer's `degraded` says the taken-up rows are missing."""
-    namespaces, _ = await taken
+    input: MemoryForFileInput, path: str
+) -> tuple[list[dict[str, Any]], int, list[str]]:
+    """(rows, dropped, skipped): the rows for the file of the taken-up namespaces the
+    request reads (`_taken_up_names`), marked `taken_up`, namespace by namespace in the
+    take-up order, how many of them the head filter dropped, and the taken-up namespaces
+    left unread. No rows and no drop when the read fails or takes longer than
+    `_TAKEN_UP_SECONDS`: it only adds to the request's own, and the answer's `degraded`
+    says the taken-up rows are missing."""
+    namespaces, skipped = await _taken_up_names(input)
     if not namespaces:
-        return [], 0
+        return [], 0, skipped
     try:
-        return await asyncio.wait_for(_read_taken_up(input, path, namespaces), _TAKEN_UP_SECONDS)
+        rows, dropped = await asyncio.wait_for(
+            _read_taken_up(input, path, namespaces), _TAKEN_UP_SECONDS
+        )
+        return rows, dropped, skipped
     except TimeoutError as e:
         degradations.partial("memory.for_file", "taken_up_dropped", e)
         log.debug("memory.for_file: the taken-up namespaces ran past their bound")
     except Exception as e:  # noqa: BLE001 — additive; the request's own namespaces stand
         degradations.partial("memory.for_file", "taken_up_dropped", e)
         log.warning("memory.for_file: the taken-up namespaces skipped: %r", e)
-    return [], 0
+    return [], 0, skipped
 
 
 async def _read_taken_up(
@@ -1324,21 +1328,19 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         # The rows the caller wrote in their other namespaces are read beside the request's
         # own and take the places `top_k` leaves after them: a wider read never costs a row
         # the narrower one served. The rows of the taken-up namespaces are read beside both
-        # and follow them, on top of `top_k`; which namespaces those are is resolved once.
-        taken = asyncio.ensure_future(_taken_up_names(input))
-        try:
-            (rows, _skipped, stale_dropped), others, (team, team_dropped) = await asyncio.gather(
-                _merged_rows(input, path),
-                _own_rows(input, path, taken),
-                _taken_up_rows(input, path, taken),
-            )
-        finally:
-            taken.cancel()  # a no-op once read; the own read's error leaves it running
+        # and follow them, on top of `top_k`.
+        merged, others, (team, team_dropped, unread) = await asyncio.gather(
+            _merged_rows(input, path), _own_rows(input, path), _taken_up_rows(input, path)
+        )
+    rows, _skipped, stale_dropped = merged
     if others is not None:
         note_budget_shape("own_namespaces")
         own, own_dropped = others
         rows = rows + own[: max(int(input.top_k) - len(rows), 0)]
         stale_dropped += own_dropped
+    # A row the caller wrote in a taken-up namespace is answered once, as their own row.
+    answered = {_row_id(r) for r in rows}
+    team = [r for r in team if _row_id(r) not in answered]
     rows, stale_dropped = rows + team, stale_dropped + team_dropped
     await guided_file_rows(input.org, rows)
     # The rows the answer carries, past the head filter (`current_file_rows`): a row it
@@ -1375,5 +1377,5 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
             for h in shown
         ],
         stale_dropped=stale_dropped,
-        namespaces_skipped=taken.result()[1],
+        namespaces_skipped=unread,
     )

@@ -111,10 +111,21 @@ class _Teams:
         for namespace in namespaces:
             self.s.ok(self.s.member, "namespace.mark_seen", {"namespace": namespace})
 
-    def for_file(self, token: str | None = None, **more: Any) -> dict[str, Any]:
-        """The member's lookup of the file from the home namespace, with the flag."""
+    def asked(self, token: str | None = None, **more: Any) -> dict[str, Any]:
+        """One lookup by the member of the file from the home namespace, with the flag."""
         body = {"namespace": self.s.home, "path": FILE, "include_taken_up": True}
         return self.s.ok(token or self.s.member, "memory.for_file", {**body, **more})
+
+    def for_file(self, token: str | None = None, **more: Any) -> dict[str, Any]:
+        """The member's lookup, once it read what the member took up. A lookup whose
+        take-up read or taken-up rows were cut at their bound says so in `degraded` and
+        is asked again: its taken-up rows are missing whatever the namespaces hold."""
+
+        def read() -> dict[str, Any] | None:
+            out = self.asked(token, **more)
+            return None if any("taken_up_" in note for note in out.get("degraded", [])) else out
+
+        return wait_until(read, max_wait=30.0, description="a lookup that read the take-up")
 
     def served(self, wanted: set[tuple[str, str]], **more: Any) -> dict[str, Any]:
         """The member's lookup, once its hits are the rows `wanted` (namespace, key)."""
@@ -294,8 +305,8 @@ def test_the_callers_own_row_in_a_taken_up_namespace_appears_once(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
     """Fails when, on a deployment whose default reads every namespace of the caller, a
-    row the member wrote in a taken-up namespace is answered twice: as the member's own
-    row from elsewhere and as the namespace's."""
+    row the member wrote in a taken-up namespace is answered twice, or the flag turns the
+    member's own line into a team rule's."""
     team = _teams(control_plane_url, mint_test_token, role="writer")
     s = team.s
     row = {"namespace": s.team, "agent": "a", "memory_key": "rules/mine", "value": RULE}
@@ -317,10 +328,10 @@ def test_the_callers_own_row_in_a_taken_up_namespace_appears_once(
         # Without the flag the row is the member's own from another namespace.
         plain = team.served(wanted, tags=["repo:this"], include_taken_up=False)
         assert f'- rules/mine (namespace "{s.team}")' in plain["rendered"]
+        # With it the row is answered once, on the same line.
         out = team.served(wanted, tags=["repo:this"])
-        assert out["total"] == 1
-        assert f'- Team rule (namespace "{s.team}", by ' in out["rendered"]
-        assert out["rendered"].count("rules/mine") == 1
+        assert out["total"] == 1 and out["rendered"] == plain["rendered"]
+        assert out["rendered"].count("rules/mine") == 1 and "Team rule" not in out["rendered"]
     finally:
         cleared = default_scope(clear=True)
         assert cleared.status_code == 200, cleared.text
@@ -413,7 +424,7 @@ def test_three_more_reads_keep_p95_under_twice_the_read_without_the_flag(
         taken: list[float] = []
         for n in range(_WARM_UP + _MEASURED):
             started = time.perf_counter()
-            out = teams.for_file(include_taken_up=flag)
+            out = teams.asked(include_taken_up=flag)  # one lookup each, cut or not
             if n < _WARM_UP:
                 continue
             taken.append((time.perf_counter() - started) * 1000)
