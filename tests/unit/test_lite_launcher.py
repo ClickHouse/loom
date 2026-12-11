@@ -665,6 +665,13 @@ def test_the_banner_names_ask_ais_model_as_the_server_holds_it(
     assert lite._held_assistant(start, "http://127.0.0.1:7781") is start
 
 
+def _restored(tmp_path: Path) -> Path:
+    """A data directory as a Lite start leaves it, with the engine's metadata/."""
+    data = tmp_path / "lite"
+    (data / "metadata").mkdir(parents=True)
+    return data
+
+
 def _restore_cleanup(
     monkeypatch: pytest.MonkeyPatch, data: Path, *, apply: bool = False, codes: tuple[int, ...] = ()
 ) -> tuple[list[tuple[list[str], dict[str, str]]], int]:
@@ -696,8 +703,7 @@ def _restore_cleanup(
 def test_the_restore_cleanup_migrates_then_cleans_under_lites_settings_and_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, apply: bool
 ) -> None:
-    data = tmp_path / "lite"
-    data.mkdir()
+    data = _restored(tmp_path)
     key = lite.secret(data)
     ran, code = _restore_cleanup(monkeypatch, data, apply=apply)
     assert code == 0
@@ -715,8 +721,7 @@ def test_the_restore_cleanup_migrates_then_cleans_under_lites_settings_and_key(
 def test_the_restore_cleanup_stops_at_the_first_failing_step(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    data = tmp_path / "lite"
-    data.mkdir()
+    data = _restored(tmp_path)
     lite.secret(data)
     ran, code = _restore_cleanup(monkeypatch, data, apply=True, codes=(1,))
     assert code == 1 and [argv[-1] for argv, _ in ran] == ["migrate"]
@@ -727,8 +732,7 @@ def test_the_restore_cleanup_stops_at_the_first_failing_step(
 def test_the_restore_cleanup_refuses_a_held_directory(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    data = tmp_path / "lite"
-    data.mkdir()
+    data = _restored(tmp_path)
     lite.secret(data)
     other = lite._lock(data)
     try:
@@ -746,12 +750,28 @@ def test_the_restore_cleanup_refuses_a_held_directory(
 def test_the_restore_cleanup_refuses_a_directory_without_its_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    data = tmp_path / "lite"
-    data.mkdir()
+    data = _restored(tmp_path)
     ran, code = _restore_cleanup(monkeypatch, data)
     assert (ran, code) == ([], 2)
     assert "has no loom.key" in capsys.readouterr().err
     assert not (data / lite.SECRET_FILE).exists()  # no new key that opens nothing
+
+
+@pytest.mark.parametrize("made", [False, True])
+def test_the_restore_cleanup_refuses_a_directory_lite_never_started_on(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    made: bool,
+) -> None:
+    # A wrong --path, even one holding a key, would get a new empty store.
+    data = tmp_path / "lite"
+    if made:
+        data.mkdir()
+        lite.secret(data)
+    ran, code = _restore_cleanup(monkeypatch, data)
+    assert (ran, code) == ([], 2)
+    assert "is not a Loom Lite data directory" in capsys.readouterr().err
 
 
 def test_apply_without_the_restore_cleanup_is_refused(

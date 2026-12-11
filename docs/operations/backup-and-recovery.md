@@ -202,12 +202,12 @@ keep the deployment stopped and rerun after resolving the cause. Owners establis
 connections again. Remote revocation is bounded and best effort after all local cleanup.
 
 A deployment holding any source worker history refuses `loom reconcile`, dry run or
-`--apply`, before it holds anything, and `loom restore-cleanup`, dry run included, and
-no rerun clears the refusal: an owner's erasure of their worker sources after the
-restore point is not in the erasure ledger, and this cleanup removes no worker row, so
-it would bring erased rows back ([document
-sources](../architecture/document-sources.md)). A worker history that cannot be read
-refuses the same way, and a rerun clears it once ClickHouse answers.
+`--apply`, before it holds anything, and `loom restore-cleanup`, dry run included, and no
+rerun clears the refusal: an owner's erasure of their worker sources after the restore
+point is not in the erasure ledger, and this cleanup removes no worker row, so it would
+bring erased rows back ([document sources](../architecture/document-sources.md)). A
+worker history that cannot be read refuses the same way, and a rerun clears it once
+ClickHouse answers.
 
 This step does not certify erasure of every mirror document, chunk, head or original.
 The [mirror restore procedure](../architecture/document-sources.md#rolling-upgrades)
@@ -712,18 +712,33 @@ removed since. The restore ends both before any client reaches it:
 
 1. While the current directory still starts, record what to issue again. For each org it
    holds (the sign-up org, `LOOM_SELF_SIGNUP_ORG`, `dev` by default, and any org an
-   import brought in), read the refusals (`blacklist.list`), the erasures
-   (`erasure.list`), the grants (`grants.list`) and the audit since the backup
-   (`audit.list` with `since`, every page). Read as the caller that sees the whole org:
-   with sign-in off, any caller; with it on, an org admin whose namespace claim is `*`.
-   Another member sees only its own namespaces, and a restricted namespace the admin
-   holds no grant for is read by name by its own admin. The audit names the memories and
-   documents an op removed, but it keeps a refusal's pattern and an erasure's scope
-   value only as digests, and its rows are written best effort, so the values come from
-   the current state and from the writer's own record of what it removed; the audit is a
-   cross-check. When the current directory is lost, the writer's record is all there is.
-2. Stop Lite and check that no process holds the directory, as for a backup. Move the
-   directory aside, copy the backup to its path with `cp -a`, and put its settings back.
+   import brought in), list its namespaces (`namespace.list`, every page) and read in
+   each the refusals (`blacklist.list`) and the grants (`grants.list`, every page); then
+   read the org's erasures (`erasure.list`) and its audit since the backup (`audit.list`
+   with `since`, every page). Read as the caller that sees the whole org: with sign-in
+   off, any caller; with it on, an org admin whose namespace claim is `*`. Another
+   member sees only its own namespaces, and a restricted namespace the admin holds no
+   grant for is not listed: its own admin reads it by name. The audit names the
+   memories and documents an op removed, but it keeps a refusal's pattern and an
+   erasure's scope value only as digests, and its rows are written best effort, so the
+   values come from the current state and from the writer's own record of what it
+   removed; the audit is a cross-check. When the current directory is lost, the writer's
+   record is all there is.
+2. Stop Lite and check that no process holds the directory, as for a backup. With sign-in
+   on, record the token revocations too: `loom revoke-token --list --json` prints every
+   unexpired one, run on the directory with the settings file Lite reads (a
+   `LOOM_ENV_FILE` you set in place of `loom.env`); it needs no root secret. The `loom`
+   command comes with Lite, and uvx runs it as
+   `uvx --python 3.13 --from clickhouse-loom-lite loom`:
+
+   ```bash
+   LOOM_STORAGE=chdb LOOM_CHDB_PATH=~/.loom/lite LOOM_ENV_FILE=~/.loom/lite/loom.env \
+     loom revoke-token --list --json
+   ```
+
+   Move the directory aside, copy the backup to its path with `cp -a`, and put its
+   settings back.
+
 3. With Lite still stopped, run the restore cleanup, then the same with `--apply`. The
    `loom lite` command takes the same flags:
 
@@ -732,7 +747,7 @@ removed since. The restore ends both before any client reaches it:
    clickhouse-loom-lite --path ~/.loom/lite --restore-cleanup --apply
    ```
 
-   It applies this release's migrations to the copy first, as a start would, then runs
+   It migrates the copy to this release first, dry run included, as a start would, then runs
    [the ClickHouse-only cleanup](#connected-account-authority-after-a-restore) under
    Lite's settings and `loom.key`: the connections and crawl sources that came back stop
    working, and their owners connect and register them again. It refuses while another
@@ -743,10 +758,19 @@ removed since. The restore ends both before any client reaches it:
    cannot restore it. A Lite that turned mirrored sources on follows the [mirror restore
    procedure](../architecture/document-sources.md#rolling-upgrades) before serving.
 
+   Then, with sign-in on, issue again under the same settings each token revocation
+   recorded in step 2 as it was written, so no token revoked after the backup verifies
+   when the copy starts: `loom revoke-token` with its jti or subject and its
+   `issued_before` and `expires_at` ([revoke and
+   rotate](../guides/tokens-and-grants.md#revoke-and-rotate)). One the copy already
+   holds writes nothing. A row of kind `org_admin` is an org admin removal, issued again
+   in the next step.
+
 4. Start the copy with its workers off, on a port no client is configured for, and issue
-   again every delete, erasure, refusal and revocation recorded in step 1: the same
-   delete, an `erasure.request` with the same scope, a `blacklist.add` with the same
-   pattern, a `grants.revoke`.
+   again every delete, erasure, refusal and grant revocation recorded in step 1: the
+   same delete, an `erasure.request` with the same scope, a `blacklist.add` with the same
+   pattern, a `grants.revoke`, and for each `org_admin` row of step 2 an `org.update`
+   with the same `remove_org_admin`.
 
    ```bash
    LOOM_BACKGROUND_WORKERS=off clickhouse-loom-lite --path ~/.loom/lite --port 7799

@@ -316,13 +316,15 @@ def restore_cleanup(args: argparse.Namespace) -> int:
     """`loom lite --restore-cleanup`: on a stopped Lite's data directory, apply this
     release's migrations, then `loom restore-cleanup` (with `--apply` when given), each a
     child under the settings and key the server would get. The cleanup runs on the
-    schema it was written for, and a copy restored from an older release is migrated as
-    its next start would migrate it. Nothing is served."""
+    schema it was written for, so a dry run migrates the copy too, as its next start
+    would. Nothing is served."""
     settings = _settings(args)
     if settings is None:
         return 2
     data = Path(settings.chdb_path).expanduser().resolve()
-    if not data.is_dir():
+    # Every Lite start writes metadata/ (server.core.chdb.prepare); a directory without
+    # it would get a new, empty store that the cleanup finds nothing in.
+    if not (data / "metadata").is_dir():
         print(f"✗ {data} is not a Loom Lite data directory", file=sys.stderr)
         return 2
     lock = _lock(data)

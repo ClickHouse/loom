@@ -71,12 +71,11 @@ def _add_restore_cleanup_parser(sub: Any) -> None:
 def _cmd_restore_cleanup(args: argparse.Namespace) -> int:
     async def _go(ch: Any) -> int:
         await _restore_private_sources(ch, apply=not args.dry_run)
-        print(
-            "dry run: no connection or crawl authority was changed"
-            if args.dry_run
-            else "connected-account and crawl restore cleanup completed; connections and "
-            "crawl sources must be registered again"
-        )
+        if not args.dry_run:
+            print(
+                "connected-account and crawl restore cleanup completed; connections and "
+                "crawl sources must be registered again"
+            )
         return 0
 
     try:
@@ -86,8 +85,8 @@ def _cmd_restore_cleanup(args: argparse.Namespace) -> int:
 
         step = "check" if args.dry_run else "cleanup"
         print(
-            f"loom restore-cleanup: connected-account or crawl restore {step} failed: "
-            f"{failure_text(e)}; keep the deployment stopped",
+            f"connected-account or crawl restore {step} failed: {failure_text(e)}; "
+            "keep the deployment stopped",
             file=sys.stderr,
         )
         return 1

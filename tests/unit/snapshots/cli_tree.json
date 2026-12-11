@@ -12543,7 +12543,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "With Lite stopped, after restoring its data directory from a backup: apply this release's migrations, then run `loom restore-cleanup` on it under Lite's settings and key. Dry run unless --apply; serves nothing",
+       "help": "With Lite stopped, after restoring its data directory from a backup: apply this release's migrations, then run `loom restore-cleanup` on it under Lite's settings and key. The cleanup is a dry run unless --apply, and the migrations apply either way; serves nothing",
        "metavar": null
       },
       {

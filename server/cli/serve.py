@@ -138,7 +138,8 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         action="store_true",
         help="With Lite stopped, after restoring its data directory from a backup: apply "
         "this release's migrations, then run `loom restore-cleanup` on it under Lite's "
-        "settings and key. Dry run unless --apply; serves nothing",
+        "settings and key. The cleanup is a dry run unless --apply, and the migrations "
+        "apply either way; serves nothing",
     )
     p_lite.add_argument(
         "--apply", action="store_true", help="With --restore-cleanup: apply the cleanup"

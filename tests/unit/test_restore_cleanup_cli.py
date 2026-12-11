@@ -15,11 +15,16 @@ from server.knowledge.domain.restore import RestoreRefused
 def test_the_command_runs_both_cleanups_under_its_gate(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool
 ) -> None:
+    from server.knowledge.app import connected_restore, crawl_restore
+
     runs: list[tuple[str, bool]] = []
     gates: list[Any] = []
 
-    async def cleanup(ch: Any, *, apply: bool) -> None:
-        runs.append(("cleanup", apply))
+    def recorder(name: str) -> Any:
+        async def restore_all(*, apply: bool, ch: Any) -> None:
+            runs.append((name, apply))
+
+        return restore_all
 
     def connected(run: Any, *, org_free: Any) -> int:
         import asyncio
@@ -27,13 +32,16 @@ def test_the_command_runs_both_cleanups_under_its_gate(
         gates.append(org_free)
         return asyncio.run(run(object()))
 
-    monkeypatch.setattr(restore, "_restore_private_sources", cleanup)
+    monkeypatch.setattr(connected_restore, "restore_all", recorder("connected"))
+    monkeypatch.setattr(crawl_restore, "restore_all", recorder("crawl"))
     monkeypatch.setattr(restore, "run_connected", connected)
     assert app.main(["restore-cleanup", *(["--apply"] if apply else [])]) == 0
-    assert runs == [("cleanup", apply)]
+    assert runs == [("connected", apply), ("crawl", apply)]
     assert [g.kind for g in gates] == ["write" if apply else "read"]
-    out = capsys.readouterr().out
-    assert ("cleanup completed" in out) is apply and ("dry run" in out) is not apply
+    captured = capsys.readouterr()
+    assert ("cleanup completed" in captured.out) is apply
+    # A dry run ends with the CLI's one dry-run line.
+    assert ("dry run" in captured.err) is not apply and "dry run" not in captured.out
 
 
 @pytest.mark.parametrize(

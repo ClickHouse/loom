@@ -435,7 +435,7 @@
  ],
  "loom lite": [
   "usage: loom lite [-h] [--port PORT] [--path PATH] [--open] [--restore-cleanup] [--apply]",
-  "options: -h, --help show this help message and exit --port PORT Loopback port to serve on (default: 7777) --path PATH Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite) --open Open the dashboard in a browser once it is up --restore-cleanup With Lite stopped, after restoring its data directory from a backup: apply this release's migrations, then run `loom restore-cleanup` on it under Lite's settings and key. Dry run unless --apply; serves nothing --apply With --restore-cleanup: apply the cleanup"
+  "options: -h, --help show this help message and exit --port PORT Loopback port to serve on (default: 7777) --path PATH Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite) --open Open the dashboard in a browser once it is up --restore-cleanup With Lite stopped, after restoring its data directory from a backup: apply this release's migrations, then run `loom restore-cleanup` on it under Lite's settings and key. The cleanup is a dry run unless --apply, and the migrations apply either way; serves nothing --apply With --restore-cleanup: apply the cleanup"
  ],
  "loom migrate": [
   "usage: loom migrate [-h] [--status] [--dry-run] [--strict] [--target TARGET] [--migrations-dir MIGRATIONS_DIR]",
