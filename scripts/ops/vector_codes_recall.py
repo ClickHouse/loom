@@ -204,6 +204,20 @@ CODED_READS: tuple[Read, ...] = (
         filter_from=("server/memory/store/past_time_search.py:vector_leg", _FACT_WHERE),
     ),
     Read(
+        name="anchor_pool",
+        file="server/memory/app/search/sql.py",
+        function="anchor_pool_sql",
+        table="loom.memory_embeddings",
+        final=True,
+        # a default search's pool; the request's entities and dates only narrow the rows
+        # it ranks, so the namespace is the most it reads
+        limit=30,
+        multiplier=_MULTIPLIER,
+        alias="e",
+        read_filter=_FACT_FILTER,
+        filter_from=("server/memory/app/search/sql.py:_anchor_pool_where", _FACT_WHERE),
+    ),
+    Read(
         name="memory_set_peer_scan",
         file="server/memory/store/conflict_candidates.py",
         function="_peer_candidates_sql",

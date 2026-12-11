@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core.tag_sql import tag_predicate
+from server.core.vectors.search_settings import vector_search_settings
 from server.memory.app.search_tag_filter import request_hard_tags as _request_hard_tags
 from server.memory.app.served_superseded import served_flags as _served
 from server.memory.domain.search_sql import (
@@ -101,30 +102,49 @@ def _anchor_pool_where(input: Any, params: dict[str, Any]) -> list[str]:
 def anchor_pool_sql(where_sql: str) -> str:
     """The entity / temporal anchor pool's statement: tags selected, plus the row's identity
     and scope so the post-fusion belt can judge the row in process. `where_sql` is
-    `_anchor_pool_where` plus the anchor terms."""
+    `_anchor_pool_where` plus the anchor terms.
+
+    The inner read ranks by the bare distance alone, the one sort the codes-first read
+    serves (`vector_search_settings`); the outer one puts rows that tie on distance in row
+    order. Exact, the inner read takes every row that ties with the pool's last and the
+    outer one cuts the pool, so rows that hold one value are taken in row order. The
+    codes-first read does not serve `WITH TIES`, and it returns the rows its codes kept:
+    of rows that hold one value any number can be missing, wherever they rank, as on
+    every codes-first read. Those it returns come in row order."""
+    codes_sql = vector_search_settings(table="loom.memory_embeddings")
+    if codes_sql:
+        taken, pool = "{limit:UInt32}", ""
+    else:
+        taken, pool = "{limit:UInt32} WITH TIES", "LIMIT {limit:UInt32}"
     return f"""
-                SELECT e.memory_key AS memory_key,
-                       e.memory_type AS memory_type,
-                       e.content_excerpt AS content_excerpt,
-                       1.0 - cosineDistance(e.embedding, {{qv:Array(Float32)}}) AS similarity,
-                       toString(coalesce(e.temporal_anchor, toDateTime(0))) AS temporal_anchor,
-                       e.temporal_confidence AS temporal_confidence,
-                       toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
-                       e.session_id AS session_id,
-                       ifNull(e.source_resource_id, '') AS source_resource_id,
-                       e.tags AS tags,
-                       e.agent AS agent,
-                       e.user_id AS user_id,
-                       e.version AS version,
-                       e.status AS status,
-                       e.content_sha256 AS content_sha256,
-                       e.scope AS scope
-                FROM loom.memory_embeddings AS e FINAL
-                WHERE {where_sql}
+                SELECT *
+                FROM (
+                    SELECT e.memory_key AS memory_key,
+                           e.memory_type AS memory_type,
+                           e.content_excerpt AS content_excerpt,
+                           cosineDistance(e.embedding, {{qv:Array(Float32)}}) AS distance,
+                           1.0 - distance AS similarity,
+                           toString(coalesce(e.temporal_anchor, toDateTime(0))) AS temporal_anchor,
+                           e.temporal_confidence AS temporal_confidence,
+                           toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
+                           e.session_id AS session_id,
+                           ifNull(e.source_resource_id, '') AS source_resource_id,
+                           e.tags AS tags,
+                           e.agent AS agent,
+                           e.user_id AS user_id,
+                           e.version AS version,
+                           e.status AS status,
+                           e.content_sha256 AS content_sha256,
+                           e.scope AS scope
+                    FROM loom.memory_embeddings AS e FINAL
+                    WHERE {where_sql}
+                    ORDER BY distance ASC
+                    LIMIT {taken}
+                )
                 -- rows that hold one value tie on distance: take them in row order
-                ORDER BY cosineDistance(e.embedding, {{qv:Array(Float32)}}) ASC,
-                         e.agent, e.user_id, e.session_id, e.memory_key
-                LIMIT {{limit:UInt32}}
+                ORDER BY distance ASC, agent, user_id, session_id, memory_key
+                {pool}
+                {codes_sql}
             """
 
 

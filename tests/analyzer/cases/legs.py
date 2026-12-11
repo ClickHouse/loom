@@ -1002,6 +1002,8 @@ def cases() -> list[Case]:
                 "agent": (False, True),
                 "run_id": (False, True),
                 "tags": (False, True),
+                # codes first, and the exact form that takes the pool's ties
+                "vector_search_quantized_codes": (True, False),
             },
         ),
         Case(

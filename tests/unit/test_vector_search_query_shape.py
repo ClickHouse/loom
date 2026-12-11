@@ -35,6 +35,9 @@ _EXPECTED_ORDER_BY = {
     # than edges — which forfeits the rewrite by design. See the comment there;
     # the table is one namespace's entity edges, too small to warrant an index.
     "server/memory/app/search/ann_entity_boosts.py": ["ORDER BY distance ASC"],
+    # The anchor pool's inner read: the distance alone, then the LIMIT. Its row order
+    # for rows that tie on distance is the outer read's, over the rows this one took.
+    "server/memory/app/search/sql.py": ["ORDER BY distance ASC\n"],
 }
 
 
