@@ -660,14 +660,12 @@ export function Runs() {
     setDetail(null);
     setViewParam("run", null);
   };
-  // Back or Forward to an entry of this page: the run it names, or none, and the page
-  // drawn again, so the list is the one the entry's `served_key` names.
-  const [, setMoves] = useState(0);
+  // Back or Forward to an entry of this page: the run it names, or none (`useUrlParam` below
+  // draws the page again, so the list is the one the entry's `served_key` names).
   useEffect(() => {
     const sync = () => {
       openerRef.current = null;
       setOpened(linkedRun);
-      setMoves((n) => n + 1);
     };
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
