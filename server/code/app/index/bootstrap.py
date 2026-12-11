@@ -30,13 +30,13 @@ import time
 from pathlib import Path
 from typing import Any
 
+from server.code.app.index.holds import INGEST_HOLDS
 from server.code.app.index.mirror_locks import (
     fetch_lock,
     lock_file,
     partial_mirror,
     partial_temp_dir,
 )
-from server.code.app.index.pass_stream import INGEST_HOLDS
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, repo_dir_mode, set_repo_dir_mode
 from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed
 from server.code.domain.index.state import (

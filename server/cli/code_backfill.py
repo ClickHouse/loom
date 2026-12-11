@@ -22,8 +22,7 @@ from server.cli import code_backfill_workers
 from server.cli._ch import connect_code_plane
 from server.cli.code_maintenance import _compact_after_bulk
 from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
-from server.code.app.index.pass_stream import INGEST_HOLDS
-from server.code.store.index.base import GoRowsHeld
+from server.code.app.index.holds import INGEST_HOLDS
 from server.core.background import gather_or_cancel
 from server.llm import customer
 
@@ -224,10 +223,8 @@ class _Run:
                     callers_namespace=str(getattr(args, "callers_from", "") or ""),
                     parsed=reads.parsed.get(path),
                 )
-            except customer.HOLDS:
-                raise  # the org's model calls are held: the run stops, its cursor kept
-            except GoRowsHeld:
-                raise  # a Go file row's write is held: so is the round
+            except INGEST_HOLDS:
+                raise  # a held model call or Go-rows fence: the run stops, its cursor kept
             except Exception as e:  # noqa: BLE001 — per-file, keep going
                 counters["errors"] += 1
                 print(f"  ! {path}: {type(e).__name__}: {e}", file=sys.stderr)

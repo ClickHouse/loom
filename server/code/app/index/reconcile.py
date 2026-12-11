@@ -34,7 +34,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
-from server.code.app.index.pass_stream import INGEST_HOLDS
+from server.code.app.index.holds import INGEST_HOLDS
 from server.code.domain.extract.extractor_stamp import STAGES
 from server.core.background import gather_or_cancel
 from server.core.errors import caller_text

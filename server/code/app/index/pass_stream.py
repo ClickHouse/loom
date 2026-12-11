@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from server.auth.context import current_caller
+from server.code.app.index.holds import INGEST_HOLDS
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
@@ -16,7 +17,6 @@ from server.code.app.index.pass_budget import (
     git_text_source,
 )
 from server.code.app.index.pass_commit import _ingest_commit
-from server.code.store.index.base import GoRowsHeld
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -24,10 +24,6 @@ from server.workers import pass_context
 from server.workers.status import set_worker_identity
 
 logger = logging.getLogger("loom.workers.code_ingest")
-
-# What holds an entry for the pass without failing it, its watermark unmoved: a held
-# model call, or a Go file row's insert whose Go-rows fence is held (`GoRowsHeld`).
-INGEST_HOLDS: tuple[type[Exception], ...] = (*customer.HOLDS, GoRowsHeld)
 
 
 # `<base>..<sha>:<files durable>` — how far a commit too big

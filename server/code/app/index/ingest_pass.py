@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
 from server.code.app.index import erasing, history_bound, tier_lags
+from server.code.app.index.holds import INGEST_HOLDS
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
@@ -35,7 +36,7 @@ from server.code.app.index.pass_budget import (
     rotate_to,
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
-from server.code.app.index.pass_stream import INGEST_HOLDS, ingest_round_robin
+from server.code.app.index.pass_stream import ingest_round_robin
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.core import org_registry
 from server.core.errors import caller_text
