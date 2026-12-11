@@ -82,22 +82,35 @@ class _ScriptedLLM:
         return SimpleNamespace(text=json.dumps({"peers": entries}))
 
 
-async def _set(org: str, session: str, key: str, value: str, user: str = USER, **kw: Any) -> str:
+async def _set(
+    org: str,
+    session: str,
+    key: str,
+    value: str,
+    user: str = USER,
+    *,
+    stored_user: str | None = None,
+    **kw: Any,
+) -> str:
+    """One `memory.set`. With `stored_user` the handler is given the input under that
+    user as it stands, for a row under the empty user: the wire model reads an empty
+    user as `-`, so no request writes such a row, and rows stored under it remain."""
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app.write import handle_memory_set
 
-    out = await handle_memory_set(
-        MemorySetInput(
-            org=org,
-            namespace=NS,
-            agent="bot",
-            user_id=user,
-            session_id=session,
-            memory_key=key,
-            value=value,
-            **kw,
-        )
+    sent = MemorySetInput(
+        org=org,
+        namespace=NS,
+        agent="bot",
+        user_id=user,
+        session_id=session,
+        memory_key=key,
+        value=value,
+        **kw,
     )
+    if stored_user is not None:
+        sent.user_id = stored_user
+    out = await handle_memory_set(sent)
     return str(out.memory_id)
 
 
@@ -696,7 +709,7 @@ async def test_an_org_under_erasure_is_left_out_of_the_queue(
 async def test_an_empty_user_is_the_anonymous_user_and_owes_no_other_session(
     ch, wired, monkeypatch, path
 ) -> None:
-    """A write sent with user_id "" is stored as sent, and the anonymous user's rules
+    """A write sent with user_id "" is stored under `-`, the anonymous user, whose rules
     hold for it: the same key from another session is owed no judgement."""
     from server.embedding import get_embedder
     from server.memory.api.models_bulk import MemoryBulkSetInput
@@ -744,7 +757,7 @@ async def test_an_empty_user_is_the_anonymous_user_and_owes_no_other_session(
         " AND tombstoned_at IS NULL SETTINGS select_sequential_consistency = 1",
         params={"org": org},
     )
-    assert {r["user_id"] for r in rows} == {""}
+    assert {r["user_id"] for r in rows} == {"-"}
     assert {r["session_id"]: r["mark"] for r in rows} == {"s1": None, "s2": None}
 
 
@@ -772,13 +785,13 @@ async def test_a_named_users_rewrite_in_its_own_session_is_owed_nothing(
 
 
 async def test_the_anonymous_users_two_spellings_are_one_subject(ch, wired, monkeypatch) -> None:
-    """One agent's rows under user '-' and under a user_id sent empty are one subject:
-    each is the other's peer in the cluster."""
+    """One agent's rows under user '-' and under the empty user are one subject: each
+    is the other's peer in the cluster."""
     from server.memory.store import conflict_resolver as queue
 
     org, _ = wired
     await _set(org, "s1", "office_city", "The office is in Paris", user="-")
-    await _set(org, "s1", "office_location", "The office moved to Rome", user="")
+    await _set(org, "s1", "office_location", "The office moved to Rome", stored_user="")
     await _place(ch, org, "s1", "office_city", _vec((90, 1.0)), owed=False, user="-")
     await _place(ch, org, "s1", "office_location", _vec((90, 0.8), (91, 0.6)), owed=True, user="")
     (row,) = [r for r in await queue.owed_rows(limit=50) if r["org"] == org]
@@ -793,7 +806,7 @@ async def test_a_spelling_twin_of_the_row_is_its_peer(ch, wired, monkeypatch) ->
     from server.memory.store import conflict_resolver as queue
 
     org, _ = wired
-    await _set(org, "-", "office", "The office is in Paris", user="")
+    await _set(org, "-", "office", "The office is in Paris", stored_user="")
     await _set(org, "-", "office", "The office moved to Rome", user="-")
     await _place(ch, org, "-", "office", _vec((92, 1.0)), owed=False, user="")
     await _place(ch, org, "-", "office", _vec((92, 0.8), (93, 0.6)), owed=True, user="-")

@@ -11,7 +11,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.past_time import Coverage
-from server.memory.api.models_common import _Identity
+from server.memory.api.models_common import IdentityName, _Identity
 from server.memory.domain.definition_check import LapseReason
 from server.memory.domain.use_guidance import UseGuidance
 
@@ -29,8 +29,8 @@ class MemoryPromoteInput(BaseModel):
     org: str
     namespace: str
     agent: str
-    user_id: str = Field(default="-")
-    session_id: str = Field(default="-")
+    user_id: IdentityName = Field(default="-")
+    session_id: IdentityName = Field(default="-")
     memory_key: str  # source key in loom.memory
     target_key: str | None = None  # default = memory_key
     # Why it was promoted; stored on the shared row and returned by memory.lineage.
@@ -345,9 +345,9 @@ class MemoryCopyToInput(BaseModel):
         "most-recently-written row for the key (namespace-wide).",
     )
     # The source row's user id, part of the identity the key is looked up under.
-    from_user_id: str = Field(default="-")
+    from_user_id: IdentityName = Field(default="-")
     # The source row's session id, part of the identity the key is looked up under.
-    from_session_id: str = Field(default="-")
+    from_session_id: IdentityName = Field(default="-")
     to_namespace: str = Field(..., description="Target namespace. Caller must hold WRITER on it.")
     target_key: str | None = Field(
         default=None,

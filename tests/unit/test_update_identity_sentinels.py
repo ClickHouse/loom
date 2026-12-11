@@ -9,34 +9,50 @@ from typing import Any
 
 import pytest
 
+from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import (
     MemoryGetInput,
     MemoryListInput,
     MemorySetInput,
     MemoryUpdateInput,
 )
+from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryPromoteInput
 from server.memory.api.models_temporal import MemoryHistoryInput
 from server.memory.app import update as update_mod
 
+_SCOPE = {"org": "o", "namespace": "ns", "agent": "a"}
+
 
 @pytest.mark.parametrize(
-    ("model", "more"),
+    ("model", "scope", "user", "session"),
     [
-        (MemorySetInput, {"memory_key": "k", "value": "v"}),
-        (MemoryGetInput, {"memory_key": "k"}),
-        (MemoryHistoryInput, {"memory_key": "k"}),
-        (MemoryListInput, {}),
+        (MemorySetInput, {**_SCOPE, "memory_key": "k", "value": "v"}, "user_id", "session_id"),
+        (MemoryGetInput, {**_SCOPE, "memory_key": "k"}, "user_id", "session_id"),
+        (MemoryHistoryInput, {**_SCOPE, "memory_key": "k"}, "user_id", "session_id"),
+        (MemoryListInput, _SCOPE, "user_id", "session_id"),
+        # A model that declares the two fields again keeps the rule.
+        (ContextPackInput, _SCOPE, "user_id", "session_id"),
+        (MemoryPromoteInput, {**_SCOPE, "memory_key": "k"}, "user_id", "session_id"),
+        (
+            MemoryCopyToInput,
+            {"from_org": "o", "from_namespace": "ns", "memory_key": "k", "to_namespace": "t"},
+            "from_user_id",
+            "from_session_id",
+        ),
     ],
 )
-def test_an_empty_user_or_session_is_the_absent_one(model: Any, more: dict[str, Any]) -> None:
+def test_an_empty_user_or_session_is_the_absent_one(
+    model: Any, scope: dict[str, Any], user: str, session: str
+) -> None:
     """A write that sends an empty `user_id` or `session_id` stores the row under `-`,
-    and a read that sends one asks for `-`. A write that kept the empty string stored
-    a row `memory.history`, which reads a version's user as `-`, never listed."""
-    scope = {"org": "o", "namespace": "ns", "agent": "a", **more}
-    sent = model(**scope, user_id="", session_id="")
-    assert (sent.user_id, sent.session_id) == ("-", "-")
-    named = model(**scope, user_id="u1", session_id=" ")
-    assert (named.user_id, named.session_id) == ("u1", " ")
+    and an op that addresses the row by its identity asks for `-` when it is sent one:
+    a read, a promotion, and a copy by the source row's user and session. A write that
+    kept the empty string stored a row `memory.history`, which reads a version's user as
+    `-`, never listed."""
+    sent = model(**scope, **{user: "", session: ""})
+    assert (getattr(sent, user), getattr(sent, session)) == ("-", "-")
+    named = model(**scope, **{user: "u1", session: " "})
+    assert (getattr(named, user), getattr(named, session)) == ("u1", " ")
 
 
 async def _resolution_params(**identity: str) -> dict[str, Any]:
