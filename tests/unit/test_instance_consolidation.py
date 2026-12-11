@@ -3654,5 +3654,10 @@ def test_a_landed_row_names_its_verifier_and_locker_as_the_plan_maps_them() -> N
         ("process:consolidation", "", ("process:consolidation", "")),  # a pipeline's own
         ("a note", "human:alice", ("a note", "human:alice-legacy")),  # no subject named
     ):
-        row = imp._row(run, d, _head("notes", "k", verified_by=verified, locked_by=locked))
+        row = imp._row(
+            run,
+            d,
+            _head("notes", "k", verified_by=verified, locked_by=locked, capture_origin="codex"),
+        )
         assert (row.verified_by, row.locked_by) == want, verified
+        assert "capture_origin" not in row.model_dump()

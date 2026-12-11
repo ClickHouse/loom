@@ -16,6 +16,8 @@ export async function createToken(opts: {
   ttl_days: number | null;
   /** A list's save target, one of its memory namespaces it writes; not sent with `*`. */
   saves_to?: string;
+  /** Signed server-issued provenance for a single-namespace coding-agent credential. */
+  capture_origin?: "claude-code" | "codex";
 }): Promise<TokenCreated> {
   const r = await post<Partial<TokenCreated> & Pick<TokenCreated, "token" | "name" | "namespaces">>(
     "/v1/me/service_accounts.create",

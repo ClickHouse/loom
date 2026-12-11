@@ -2854,6 +2854,8 @@ CREATE TABLE IF NOT EXISTS loom.memory
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
+    `capture_origin` LowCardinality(String) DEFAULT '',
+    `capture_sha256` String DEFAULT '',
     INDEX type_skip memory_type TYPE set(8) GRANULARITY 4,
     INDEX pinned_skip pinned TYPE set(2) GRANULARITY 4,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -3705,6 +3707,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
+    `capture_origin` LowCardinality(String) DEFAULT '',
+    `capture_sha256` String DEFAULT '',
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_key
@@ -4057,7 +4061,9 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `reminder_inbox` String DEFAULT '',
     `retention_changed_at` DateTime64(3) DEFAULT 0,
     `retention_lowered_at` DateTime64(3) DEFAULT 0,
-    `retention_lengthened_at` DateTime64(3) DEFAULT 0
+    `retention_lengthened_at` DateTime64(3) DEFAULT 0,
+    `captured_conflict_policy` LowCardinality(String) DEFAULT 'manual_review',
+    `captured_conflict_confidence` Float64 DEFAULT 0.98
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -7081,7 +7087,9 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `expire_reason` String,
     `retention_days` UInt16,
     `org_retention_days` UInt16,
-    `warm_days` UInt16
+    `warm_days` UInt16,
+    `capture_origin` LowCardinality(String),
+    `capture_sha256` String
 )
 AS SELECT
     org,
@@ -7148,7 +7156,9 @@ AS SELECT
     expire_reason,
     retention_days,
     org_retention_days,
-    warm_days
+    warm_days,
+    capture_origin,
+    capture_sha256
 FROM loom.memory;
 
 -- loom.session_brief_revisions_mv

@@ -3767,6 +3767,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::ConflictsResolveOutput>, crate::CallFailure> {
         self.call("conflicts.resolve", &request, options).await
     }
+    /// Call `conflicts.bulk_accept`.
+    pub async fn conflicts_bulk_accept(
+        &self,
+        request: crate::ConflictsBulkAcceptInput,
+    ) -> Result<crate::ConflictsBulkAcceptOutput, crate::Error> {
+        self.conflicts_bulk_accept_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `conflicts.bulk_accept` with per-request options and metadata.
+    pub async fn conflicts_bulk_accept_with_options(
+        &self,
+        request: crate::ConflictsBulkAcceptInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ConflictsBulkAcceptOutput>, crate::CallFailure> {
+        self.call("conflicts.bulk_accept", &request, options).await
+    }
     /// Call `conflicts.allowlist_list`.
     pub async fn conflicts_allowlist_list(
         &self,
