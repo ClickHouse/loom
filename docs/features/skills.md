@@ -485,7 +485,7 @@ description: "Deploys: what to check before and after"
 No deploy starts after noon on a Friday.
 ```
 
-**What is refused.** Each memory is read as your token reads it, whichever agent wrote it. One memory that cannot be used builds no draft: the command lists every such memory on standard error and exits 1 with nothing saved.
+**What is refused.** Each memory is read as your token reads it, whichever agent wrote it, and a memory past its expiry reads as gone, as `memory.get` reads it. One memory that cannot be used builds no draft: the command lists every such memory on standard error and exits 1 with nothing saved.
 
 | Code                      | The line printed                                                                                                                           | Why                                                                                             |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |

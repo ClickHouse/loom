@@ -194,6 +194,7 @@ class Skills:
         *,
         sensitivity: str = "",
         user_id: str = "-",
+        expires_at: datetime | None = None,
     ) -> str:
         """A memory `namespace` holds under `key`, which exists as evidence; its id."""
         memory_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{namespace}/{key}"))
@@ -203,6 +204,7 @@ class Skills:
             value=value,
             sensitivity=sensitivity,
             user_id=user_id,
+            expires_at=expires_at,
         )
         self.memories.add((namespace, memory_id))
         return memory_id

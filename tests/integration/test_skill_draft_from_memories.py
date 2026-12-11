@@ -5,8 +5,9 @@ These tests fail when the text is not built from the stored values, when the evi
 names another row than the one read, when a save of the answer is not a draft that
 cites those rows, when the render stores a skill row, when a memory in a namespace the
 caller cannot read answers another note than a memory that does not exist, when a row
-labelled `high` or filed under a user reaches a draft, when a token narrowed to one
-user builds a draft, or when the values an answer carried leave no exposure row.
+labelled `high` or filed under a user reaches a draft, when a memory past its expiry
+fills a draft, when a token narrowed to one user builds a draft, or when the values an
+answer carried leave no exposure row.
 
 Runs against a real Control Plane + ClickHouse (LOOM_BASE_URL, LOOM_CH_*).
 """
@@ -227,6 +228,26 @@ async def test_a_high_row_and_a_users_row_fill_no_draft(bench: _Bench) -> None:
     assert high == f"{bench.cited}/held is labelled high: a skill draft does not copy it"
     assert users.startswith(f"{bench.cited}/mine is filed under a user: ")
     assert "4417" not in str(answer) and "night shift" not in str(answer)
+
+
+async def test_a_memory_past_its_expiry_fills_no_draft(bench: _Bench) -> None:
+    """`memory.get` reads a row past its expiry as gone, also before the expiry sweep
+    removes it. Fails if a draft copies such a row, or if its refusal differs from a
+    missing memory's."""
+    await bench.memory("kept", "Readable.")
+    await bench.memory("lapsed", "Valid for one second.", ttl_seconds=1)
+    asked = [(bench.cited, "kept"), (bench.cited, "lapsed")]
+
+    async def refused() -> dict[str, Any] | None:
+        answer = await bench.draft(bench.author, *asked)
+        return answer if answer["refusals"] else None
+
+    answer = await eventually(refused, description="the memory's expiry")
+    assert (answer["ok"], answer["draft"], answer["evidence"]) == (False, "", [])
+    assert [(n["code"], n["message"]) for n in answer["refusals"]] == [
+        ("memory_not_found", f"no memory {bench.cited}/lapsed that this token reads"),
+    ]
+    assert "Valid for one second" not in str(answer)
 
 
 async def test_a_token_narrowed_to_a_user_builds_no_draft(bench: _Bench) -> None:

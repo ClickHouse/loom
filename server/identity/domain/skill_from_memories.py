@@ -56,7 +56,7 @@ def _name_line(name: str) -> str:
     plain = f"name: {name}"
     try:
         loads_as_given = yaml.safe_load(plain) == {"name": name}
-    except (yaml.YAMLError, ValueError):
+    except Exception:  # noqa: BLE001 — a name YAML cannot load as given is written quoted, whatever the parser raises
         loads_as_given = False
     return plain if loads_as_given else _quoted_line("name", name)
 

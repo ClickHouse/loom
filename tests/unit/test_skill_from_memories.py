@@ -3,14 +3,15 @@
 These tests fail when the template drifts from the text below, when the built text
 does not pass the package check, when the evidence names a key or another row's id,
 when a memory the caller cannot read answers another note than one that does not
-exist, when a row labelled `high` or filed under a user reaches a draft, when one
-refused memory still builds a draft, when a namespace is read twice or one the caller
-cannot read is read at all, or when an answer that carries no draft records an
-exposure.
+exist, when a row labelled `high`, filed under a user or past its expiry reaches a
+draft, when a name the YAML parser cannot load raises, when one refused memory still
+builds a draft, when a namespace is read twice or one the caller cannot read is read
+at all, or when an answer that carries no draft records an exposure.
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ from pydantic import ValidationError
 
 from server.core.paths import REPO_ROOT
 from server.identity.api.models_skills import SkillCheckInput, SkillCheckOutput
+from server.identity.app import skill_from_memories
 from server.identity.app.skills import handle_skill_check
 from server.identity.domain import skill_format
 from server.identity.domain.skill_from_memories import render
@@ -167,6 +169,25 @@ async def test_a_high_row_and_a_users_row_fill_no_draft(
     assert store.exposed == []
 
 
+async def test_a_memory_past_its_expiry_answers_as_a_missing_one(
+    store: Skills, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`memory.get` reads an expired row as gone. Fails if a draft copies one that the
+    expiry sweep has not removed yet."""
+    now = datetime(2030, 1, 1, 12)
+    monkeypatch.setattr(skill_from_memories, "naive_utc_now", lambda: now)
+    store.remember("team", "kept", "Readable.", expires_at=now + timedelta(seconds=1))
+    store.remember("team", "lapsed", "Past its window.", expires_at=now)
+    answer = await _check("team/kept", "team/lapsed")
+    assert (answer.ok, answer.draft, answer.evidence) == (False, "", [])
+    assert [(n.code, n.message) for n in answer.refusals] == [
+        ("memory_not_found", "no memory team/lapsed that this token reads"),
+    ]
+    assert store.exposed == []
+    # A row inside its window fills a draft.
+    assert (await _check("team/kept")).draft.endswith("## kept\n\nReadable.\n")
+
+
 async def test_memories_of_two_namespaces_are_one_read_each(store: Skills) -> None:
     store.remember("team", "a", "A.")
     store.remember("ops", "b", "B.")
@@ -193,6 +214,17 @@ async def test_a_name_with_a_comment_mark_names_no_other_skill(store: Skills) ->
     skill `deploy`."""
     store.remember("team", "a", "A.")
     answer = await _check("team/a", name="deploy #rules")
+    assert (answer.ok, answer.name) == (False, "")
+    assert [n.code for n in answer.refusals] == ["name_invalid"]
+
+
+async def test_a_name_of_nested_brackets_is_answered_with_its_refusal(store: Skills) -> None:
+    """The YAML parser raises `RecursionError` on the plain line. Fails if that leaves
+    the op in place of a report."""
+    name = "[" * 512
+    assert render(name, "d", []).startswith('---\nname: "[[[')
+    store.remember("team", "a", "A.")
+    answer = await _check("team/a", name=name)
     assert (answer.ok, answer.name) == (False, "")
     assert [n.code for n in answer.refusals] == ["name_invalid"]
 

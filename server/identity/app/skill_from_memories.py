@@ -5,7 +5,8 @@ caller needs the viewer role on that namespace (`authz.row_in_scope`), and the r
 the one `memory.bulk_get` answers under the wildcard agent inside the request's read
 scope (`rows_by_keys`), one read a namespace. A memory that does not exist and one the
 caller cannot read give the same note, so an answer says nothing of a row its caller
-cannot read. A row labelled `high` and a row filed under a user fill no draft
+cannot read. A memory past its expiry gives that note too: `memory.get` reads it as
+gone. A row labelled `high` and a row filed under a user fill no draft
 (`skill_from_memories.refusal`). One refused memory builds no draft. A token narrowed
 to one user or session is refused before the handler, as for every `skill.check`.
 
@@ -20,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
+from server.core.datetimes import naive_utc_now
 from server.identity.api.models_skills import SkillDraftEvidence, SkillMemoryRef, SkillNote
 from server.identity.domain import skill_from_memories as template
 from server.memory.app.exposure_ledger import record_exposure
@@ -55,7 +57,8 @@ async def _rows(org: str, refs: Sequence[SkillMemoryRef]) -> dict[tuple[str, str
 
 
 def _refusal(row: Any | None) -> str:
-    if row is None:
+    # A row past `expires_at` reads as gone, as `memory.get` reads it.
+    if row is None or (row.expires_at and row.expires_at.replace(tzinfo=None) <= naive_utc_now()):
         return template.NOT_FOUND
     return template.refusal(sensitivity=str(row.sensitivity or ""), user_id=str(row.user_id or ""))
 
