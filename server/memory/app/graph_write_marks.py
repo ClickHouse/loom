@@ -12,6 +12,15 @@ read by every process and stamped by the ClickHouse server's clock:
 - any other graph write (a graph mutation, an insert into a graph table): recorded
   within `_FLUSH_S`, one flush at a time, the writes of a burst together. The inserts
   reach `observe_insert`, which `server/wiring.py` registers on the ClickHouse client.
+- a change to what a memory row holds. A walk follows a pair only while a live row names
+  it at its current value (`store.graph_support`), so a row that stops holding, holds
+  again or holds another value moves the graph with no insert into a graph table. An
+  insert into `loom.memory` of a row that holds no edge (deleted, retired, rejected,
+  proposed, expired, ended) reaches `observe_insert`; a write that leaves a holder with
+  another value or makes a row a holder again calls `note_rows` where it writes. A
+  write that retires nothing and changes no value records nothing, so remembered walks
+  stay. A row that expires by time is no write: a remembered walk can serve its pairs
+  until the walk's own lifetime ends.
 
 A walk takes its stamp from the server's clock in its first read, before it reads the
 graph, so no two hosts' clocks are compared. A write of this process not recorded yet
@@ -23,11 +32,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Iterable, Mapping
 from datetime import datetime
 from typing import Any
 
 from server.core.background import TaskSet
+from server.memory.app.graph_holders import holds_edges
 from server.memory.store import graph_projections
 
 log = logging.getLogger("loom.graph_write_marks")
@@ -64,6 +74,9 @@ GRAPH_TABLES = frozenset(
     }
 )
 
+# A row of it that holds no edge marks its namespace's graph as written.
+MEMORY_TABLE = "loom.memory"
+
 
 def namespaces_of_rows(table: str, rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
     """(org, namespace) pairs a graph-table insert touches; empty for other tables or rows
@@ -80,8 +93,18 @@ def namespaces_of_rows(table: str, rows: list[dict[str, Any]]) -> set[tuple[str,
 
 
 def observe_insert(table: str, rows: list[dict[str, Any]]) -> None:
-    """After a successful insert: note a graph write for the entity-graph tables."""
+    """After a successful insert: note a graph write for the entity-graph tables, and
+    for the `loom.memory` rows that hold no edge."""
     for org, ns in namespaces_of_rows(table, rows):
+        note_write(org, ns)
+    if table == MEMORY_TABLE:
+        note_rows(r for r in rows if not holds_edges(r))
+
+
+def note_rows(rows: Iterable[Mapping[str, Any]]) -> None:
+    """A graph write to the namespace of each of `rows` (`loom.memory` rows): what they
+    hold changed. Never raises."""
+    for org, ns in {(str(r.get("org") or ""), str(r.get("namespace") or "")) for r in rows}:
         note_write(org, ns)
 
 
@@ -291,6 +314,7 @@ __all__ = [
     "end_pending",
     "flush_now",
     "last_write",
+    "note_rows",
     "note_write",
     "track",
 ]

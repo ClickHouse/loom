@@ -1,0 +1,570 @@
+"""A walk over co-occurrence pairs and a path follow a pair only while a live row names
+both of its entities at its current value, against ClickHouse. Each test writes through
+the handlers in its own org and reads the walk the handler returns; the relink pass is
+reported as having gone past every namespace unless a test says otherwise."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from datetime import timedelta
+from typing import Any
+
+import httpx
+import pytest
+
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
+from server.core.datetimes import naive_utc_now
+from server.core.hashing import sha256_value
+from server.memory.domain.graph_relink import Cursor
+from server.operations.base import Role
+from tests.integration._memory import retire_reversibly
+from tests.integration._resources import past_rate_limit, unique_org
+
+NS = "walk-support"
+ROTA, DESK = ["alice", "dev"], ["alice", "erin"]
+# How long a test waits for a read to change, seconds.
+_WAIT_S = 15.0
+
+
+@pytest.fixture
+async def ch() -> Any:
+    from server.core.ch import get_client
+
+    c = get_client()
+    await c.connect()
+    yield c
+    await c.disconnect()
+
+
+@pytest.fixture
+def org() -> str:
+    return unique_org("walk-support")
+
+
+@pytest.fixture
+def swept(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """The relink worker's cursor as this process reads it: one finished sweep. A test
+    sets `["cursor"]` to another place."""
+    from server.memory.app import graph_support
+    from server.workers import status_store
+
+    stored = {"cursor": Cursor(1).text()}
+
+    async def cursor_row(worker: str, **_: Any) -> str:
+        assert worker == "graph_relink"
+        return stored["cursor"]
+
+    monkeypatch.setattr(status_store, "resume_cursor", cursor_row)
+    monkeypatch.setattr(graph_support, "_REFRESH_SECONDS", 0.0)
+    graph_support.forget()
+    yield stored
+    graph_support.forget()
+
+
+@pytest.fixture(autouse=True)
+def fresh_marks(swept: dict[str, str], ch: Any) -> Any:
+    from server.memory.app import facts, graph_write_marks
+
+    graph_write_marks._reset_for_tests()
+    facts.reset_traverse_cache()
+    yield
+    facts.reset_traverse_cache()
+
+
+async def _set(org: str, key: str, value: str, entities: list[str], **more: Any) -> Any:
+    """One `memory.set` naming `entities`, its graph projection landed."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import after_write
+    from server.memory.app.write import handle_memory_set
+
+    out = await handle_memory_set(
+        MemorySetInput(
+            org=org,
+            namespace=NS,
+            agent="bot",
+            memory_key=key,
+            value=value,
+            entities=entities,
+            **more,
+        )
+    )
+    await after_write.drain()
+    return out
+
+
+async def _bulk(org: str, *entries: dict[str, Any]) -> None:
+    """One `memory.bulk_set` of `entries`, its graph projection landed."""
+    from server.memory.api.models_bulk import MemoryBulkSetInput
+    from server.memory.app import after_write
+    from server.memory.app.bulk_set import handle_memory_bulk_set
+
+    await handle_memory_bulk_set(
+        MemoryBulkSetInput(org=org, namespace=NS, agent="bot", entries=list(entries))
+    )
+    await after_write.drain()
+
+
+async def _delete(org: str, key: str) -> None:
+    from server.memory.api.models_crud import MemoryDeleteInput
+    from server.memory.app.handlers import handle_memory_delete
+
+    out = await handle_memory_delete(
+        MemoryDeleteInput(org=org, namespace=NS, agent="bot", memory_key=key)
+    )
+    assert out.tombstoned
+
+
+async def _walk(org: str, seed: str = "alice", *, remembered: bool = False, **args: Any) -> Any:
+    """`facts.traverse` from `seed`; read anew unless `remembered` walks may answer."""
+    from server.memory.api.models_facts import FactsTraverseInput
+    from server.memory.app import facts
+
+    if not remembered:
+        facts.reset_traverse_cache()
+    return await facts.handle_facts_traverse(
+        FactsTraverseInput(org=org, namespace=NS, seed_entity=seed, **args)
+    )
+
+
+async def _reached(org: str, seed: str = "alice", **args: Any) -> set[str]:
+    return {n.entity for n in (await _walk(org, seed, **args)).nodes}
+
+
+async def _until(read: Any, accept: Any) -> Any:
+    """The first answer of `read()` that `accept` takes, or the last one after
+    `_WAIT_S`."""
+    deadline = asyncio.get_running_loop().time() + _WAIT_S
+    while True:
+        got = await read()
+        if accept(got) or asyncio.get_running_loop().time() >= deadline:
+            return got
+        await asyncio.sleep(0.2)
+
+
+async def test_a_walk_does_not_reach_an_entity_only_a_deleted_row_named(org) -> None:
+    # Fails when a pair outlives the only row that named it: the walk reaches cara.
+    await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
+    await _set(org, "mentoring", "Alice mentors Cara every Friday", ["alice", "cara"])
+    assert await _reached(org) == {"bob", "cara"}
+
+    await _delete(org, "mentoring")
+    assert await _reached(org) == {"bob"}
+
+
+async def test_a_seed_whose_pairs_all_lost_their_row_returns_no_node(org) -> None:
+    # Fails when an unsupported pair is still walked, or reported as a cut-off walk.
+    await _set(org, "desk", "Dana sits beside Erin", ["dana", "erin"])
+    assert await _reached(org, "dana") == {"erin"}
+
+    await _delete(org, "desk")
+    walk = await _walk(org, "dana")
+    assert (walk.nodes, walk.truncated) == ([], False)
+
+
+async def test_a_walk_does_not_reach_at_any_hop_an_entity_only_the_replaced_value_named(
+    org,
+) -> None:
+    # Fails when a revision leaves the pairs of the value it replaced: bob still leads
+    # to cara at the second hop.
+    from server.memory.api.models_crud import MemoryUpdateByIdInput
+    from server.memory.app import after_write
+    from server.memory.app.update import handle_memory_update_by_id
+
+    written = await _set(
+        org,
+        "team",
+        "Alice works with Bob and manages Cara",
+        ["alice", "bob", "cara"],
+        relations=[("alice", "works_with", "bob"), ("alice", "manages", "cara")],
+    )
+    assert await _reached(org, max_hops=2) == {"bob", "cara"}
+
+    out = await handle_memory_update_by_id(
+        MemoryUpdateByIdInput(
+            org=org,
+            namespace=NS,
+            memory_id=written.memory_id,
+            value="Alice works with Bob",
+            relations=[("alice", "works_with", "bob")],
+        )
+    )
+    assert out.updated
+    await after_write.drain()
+    assert await _reached(org, max_hops=2) == {"bob"}
+    assert await _reached(org, "cara", max_hops=2) == set()
+
+
+async def test_a_walk_keeps_a_pair_another_live_row_names(org) -> None:
+    # Fails when a delete stops a pair a second row still names.
+    await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
+    await _set(org, "lunch", "Bob and Alice share a lunch table", ["alice", "bob"])
+    await _delete(org, "pairing")
+    assert await _reached(org) == {"bob"}
+
+    await _delete(org, "lunch")
+    assert await _reached(org) == set()
+
+
+async def test_a_rows_pairs_stop_at_its_expiry_before_any_sweep(org, ch) -> None:
+    # Fails when an expired row's pairs wait for the expiry sweep to retire the row.
+    from server.memory.api.models_crud import MemoryTouchInput
+    from server.memory.app.handlers import handle_memory_touch
+
+    await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
+    assert await _reached(org) == {"bob"}
+
+    await handle_memory_touch(
+        MemoryTouchInput(org=org, namespace=NS, agent="bot", memory_key="pairing", ttl_seconds=1)
+    )
+    assert await _until(lambda: _reached(org), lambda reached: not reached) == set()
+    # No sweep ran: the row is still there, live but for its expiry.
+    (row,) = await ch.query_all(
+        "SELECT status, tombstoned_at, expires_at FROM loom.memory FINAL"
+        " WHERE org = {org:String} AND memory_key = 'pairing'"
+        " SETTINGS select_sequential_consistency = 1",
+        params={"org": org},
+    )
+    assert (row["status"], row["tombstoned_at"]) == ("active", None)
+    assert row["expires_at"] is not None
+
+
+async def test_a_restored_row_brings_its_pairs_back(org) -> None:
+    # Fails when a retirement ends a pair for good, or a restore leaves it unwalked.
+    from server.memory.api.models_crud import MemoryDeleteInput, MemoryRestoreInput
+    from server.memory.app import after_write
+    from server.memory.app.restore import handle_memory_restore
+
+    await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
+    await retire_reversibly(
+        MemoryDeleteInput(org=org, namespace=NS, agent="bot", memory_key="pairing")
+    )
+    assert await _reached(org) == set()
+
+    undone = await handle_memory_restore(
+        MemoryRestoreInput(org=org, namespace=NS, agent="bot", memory_key="pairing")
+    )
+    assert undone.restored
+    await after_write.drain()
+    assert await _reached(org) == {"bob"}
+
+
+def _sign_in(org: str, subject: str, role: Role) -> None:
+    set_current_auth(
+        AuthInfo(
+            subject=subject, org=org, namespaces=(NS,), roles=(role,), is_service_account=False
+        )
+    )
+
+
+async def test_a_pending_proposals_pairs_are_not_walked_until_it_is_accepted(org) -> None:
+    # Fails when a proposal nobody accepted reaches the graph a walk reads, or an
+    # accepted one stays out of it.
+    from server.memory.api.models_proposals import MemoryProposalDecideInput
+    from server.memory.app import after_write
+    from server.memory.app.proposals_ops import handle_memory_proposal_decide
+
+    said = "Alice pairs with Bob on reviews"
+    _sign_in(org, "walk-support-proposer", Role.WRITER)  # a proposal names its proposer
+    try:
+        await _set(org, "pairing", said, ["alice", "bob"], proposed=True)
+    finally:
+        set_current_auth(None)
+    assert await _reached(org) == set()
+
+    _sign_in(org, "walk-support-admin", Role.ADMIN)  # another person accepts it
+    try:
+        out = await handle_memory_proposal_decide(
+            MemoryProposalDecideInput(
+                org=org,
+                namespace=NS,
+                memory_keys=["pairing"],
+                decision="accept",
+                approved_sha256={"pairing": sha256_value(said)},
+            )
+        )
+    finally:
+        set_current_auth(None)
+    assert out.decided == 1, out.results
+    await after_write.drain()
+    assert await _until(lambda: _reached(org), lambda reached: reached) == {"bob"}
+
+
+async def _path(org: str, a: str, b: str, **args: Any) -> Any:
+    from server.memory.api.models_facts import FactsPathInput
+    from server.memory.app.facts import handle_facts_path
+
+    return await handle_facts_path(
+        FactsPathInput(org=org, namespace=NS, entity_a=a, entity_b=b, **args)
+    )
+
+
+async def test_a_path_does_not_cross_a_pair_only_a_deleted_row_named(org) -> None:
+    # Fails when a path crosses a pair whose only row was deleted.
+    await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
+    await _set(org, "mentoring", "Bob mentors Cara every Friday", ["bob", "cara"])
+    found = await _path(org, "alice", "cara")
+    assert (found.found, found.path) == (True, ["alice", "bob", "cara"])
+
+    await _delete(org, "mentoring")
+    lost = await _path(org, "alice", "cara")
+    assert (lost.found, lost.path, lost.truncated) == (False, [], False)
+    kept = await _path(org, "alice", "bob")
+    assert (kept.found, kept.path) == (True, ["alice", "bob"])
+
+
+async def test_a_past_time_walk_never_follows_a_deleted_rows_pair(org) -> None:
+    # Fails when `as_of` serves a pair of a deleted row, or holds a pair with a recorded
+    # end to a row that is live now: such a pair needs a row that named it and was not
+    # deleted, and a pair with no recorded end a live row now.
+    from server.memory.api.models_crud import MemoryTouchInput
+    from server.memory.app.handlers import handle_memory_touch
+
+    now = naive_utc_now()
+    began, during, ends = (now + timedelta(days=d) for d in (-30, -20, 1))
+    dated = {"valid_at": began, "valid_to": ends}
+    await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
+    await _set(org, "mentoring", "Alice mentors Cara every Friday", ["alice", "cara"])
+    # A bulk write dates its pairs with the entry's validity: both end tomorrow.
+    await _bulk(
+        org,
+        {"memory_key": "rota", "value": "Alice shares a rota with Dev", "entities": ROTA} | dated,
+        {"memory_key": "desk", "value": "Alice sits beside Erin", "entities": DESK} | dated,
+    )
+    assert await _reached(org) == {"bob", "cara", "dev", "erin"}
+    assert await _reached(org, as_of=during) == {"bob", "cara", "dev", "erin"}
+
+    await _delete(org, "mentoring")
+    await _delete(org, "desk")
+    # The rota's row expires: it is no holder now, and it was not deleted.
+    await handle_memory_touch(
+        MemoryTouchInput(org=org, namespace=NS, agent="bot", memory_key="rota", ttl_seconds=1)
+    )
+    assert await _until(lambda: _reached(org), lambda reached: "dev" not in reached) == {"bob"}
+    assert await _reached(org, as_of=during) == {"bob", "dev"}
+    # After the recorded end of the rota's pair, no time serves it.
+    assert await _reached(org, as_of=now + timedelta(days=2)) == {"bob"}
+
+
+async def _remembered(org: str, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """A walk from alice this process remembers. Returns the count of walks read from
+    ClickHouse, which the caller reads again later."""
+    from server.memory.app import facts
+    from server.settings import settings
+
+    # No replication window: a walk right after a write is remembered.
+    monkeypatch.setattr(settings, "ch_read_your_writes_window_s", 0.0)
+    read = [0]
+    uncached = facts._handle_facts_traverse_uncached
+
+    async def counted(input: Any) -> Any:
+        read[0] += 1
+        return await uncached(input)
+
+    monkeypatch.setattr(facts, "_handle_facts_traverse_uncached", counted)
+
+    async def reads() -> int:
+        before = read[0]
+        await _walk(org, remembered=True)
+        return read[0] - before
+
+    # A walk is answered from the one before it once no write is in flight.
+    assert await _until(reads, lambda count: count == 0) == 0
+    return read
+
+
+async def test_a_write_that_retires_nothing_keeps_the_remembered_walk(
+    org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when every memory write retires the namespace's remembered walks, and when a
+    # revision or a delete leaves one in place.
+    from server.memory.api.models_crud import MemoryTouchInput
+    from server.memory.app import graph_write_marks
+    from server.memory.app.handlers import handle_memory_touch
+
+    await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
+    await _set(org, "mentoring", "Alice mentors Cara every Friday", ["alice", "cara"])
+    read = await _remembered(org, monkeypatch)
+    before = read[0]
+
+    # A first write that names one entity, and a new expiry: no pair, no retirement.
+    await _set(org, "note", "The office closes at six", ["office"])
+    await handle_memory_touch(
+        MemoryTouchInput(org=org, namespace=NS, agent="bot", memory_key="pairing", ttl_seconds=3600)
+    )
+    await graph_write_marks.flush_now()
+    walk = await _walk(org, remembered=True)
+    assert ({n.entity for n in walk.nodes}, read[0]) == ({"bob", "cara"}, before)
+
+    # A revision to a value that names no pair writes no graph row either.
+    await _set(org, "mentoring", "Fridays are for reading", [])
+    walk = await _walk(org, remembered=True)
+    assert ({n.entity for n in walk.nodes}, read[0]) == ({"bob"}, before + 1)
+
+    await _delete(org, "pairing")
+    walk = await _walk(org, remembered=True)
+    assert (walk.nodes, read[0]) == ([], before + 2)
+
+
+async def test_a_delete_drops_the_remembered_walk_on_another_process(
+    org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a delete one process serves leaves the walk another one remembered:
+    # this process remembers the walk and the server deletes the row.
+    base_url = os.environ.get("LOOM_BASE_URL") or pytest.skip("needs LOOM_BASE_URL")
+    await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
+    await _set(org, "mentoring", "Alice mentors Cara every Friday", ["alice", "cara"])
+    read = await _remembered(org, monkeypatch)
+    before = read[0]
+
+    async with httpx.AsyncClient(base_url=base_url, timeout=60.0) as http:
+        answer = await past_rate_limit(
+            lambda: http.post(
+                "/v1/memory.delete",
+                json={"org": org, "namespace": NS, "agent": "bot", "memory_key": "mentoring"},
+            )
+        )
+    assert answer.status_code == 200 and answer.json()["tombstoned"], answer.text
+
+    async def walked() -> set[str]:
+        return {n.entity for n in (await _walk(org, remembered=True)).nodes}
+
+    # The server records the write within its flush interval; no read here drops the
+    # remembered walk but the one of that mark.
+    assert await _until(walked, lambda reached: "cara" not in reached) == {"bob"}
+    assert read[0] == before + 1
+
+
+async def test_a_walk_returns_no_node_of_a_row_whose_delete_died_after_its_tombstone(
+    org, ch
+) -> None:
+    # Fails when hiding a deleted row's pairs needs anything a delete does after its
+    # tombstone: here the tombstone is all that was written, and no mark was recorded.
+    import server.memory.store as memory_repo
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app import graph_write_marks
+    from server.memory.app.handlers import _write_tombstone_row
+    from server.memory.store.rows import Identity, version_over
+
+    await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
+    await _set(org, "mentoring", "Alice mentors Cara every Friday", ["alice", "cara"])
+    head = await memory_repo.get_by_key(
+        Identity(org=org, namespace=NS, agent="bot", user_id="-", session_id="-"),
+        "mentoring",
+        fresh=True,
+        strong=True,
+        scope=WHOLE_NAMESPACE,
+        ch=ch,
+    )
+    assert head is not None
+    await _write_tombstone_row(head, version=version_over(head), refuse_value=True)
+    graph_write_marks._reset_for_tests()  # the process died before it recorded a mark
+
+    assert await _reached(org) == {"bob"}
+
+
+async def test_no_walk_returns_a_node_whose_only_row_was_deleted_before_it_began(org) -> None:
+    # Fails when a walk that begins after a delete answered still returns the deleted
+    # row's entity: from a remembered walk, or from a pair that outlived its row.
+    spokes = [f"spoke{i:02d}" for i in range(40)]
+    await _bulk(
+        org,
+        *(
+            {"memory_key": f"k-{spoke}", "value": f"Alice files report {spoke}"}
+            | {"entities": ["alice", spoke]}
+            for spoke in spokes
+        ),
+    )
+    assert await _reached(org, top_k_per_hop=100) == set(spokes)
+    deleted: set[str] = set()
+
+    async def delete(spoke: str) -> set[str]:
+        await _delete(org, f"k-{spoke}")
+        deleted.add(spoke)
+        return set()
+
+    async def walk() -> set[str]:
+        gone = set(deleted)  # answered before this walk began
+        walk = await _walk(org, remembered=True, top_k_per_hop=100)
+        return gone & {n.entity for n in walk.nodes}
+
+    # Forty deletes and forty walks of one namespace, eight calls at a time.
+    served: set[str] = set()
+    for at in range(0, len(spokes), 4):
+        calls = [call for spoke in spokes[at : at + 4] for call in (delete(spoke), walk())]
+        served = served.union(*await asyncio.gather(*calls))
+    assert served == set()
+    assert await _reached(org, top_k_per_hop=100) == set()
+
+
+async def test_a_namespace_the_backfill_has_not_reached_walks_as_before(org, swept) -> None:
+    # Fails when a namespace whose older values are not linked yet is read by row links.
+    from server.memory.app import graph_support
+
+    await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
+    await _set(org, "mentoring", "Alice mentors Cara every Friday", ["alice", "cara"])
+    await _delete(org, "mentoring")
+    assert await _reached(org) == {"bob"}
+
+    # The first sweep stands at this namespace: it has not gone past it.
+    swept["cursor"] = Cursor(0, org, NS).text()
+    graph_support.forget()
+    assert await _reached(org) == {"bob", "cara"}
+    found = await _path(org, "alice", "cara")
+    assert (found.found, found.path) == (True, ["alice", "cara"])
+
+
+async def _link_rows_read(ch: Any, org: str, namespace: str, *, by_fact: bool) -> int:
+    """The rows one read of the pairs `alice` supports reads, from `system.query_log`."""
+    from server.core.ch import query_tag
+    from server.memory.store.graph_support import supported_pairs_sql
+
+    tag = f"walk-support {namespace} {by_fact} {org}"
+    hub = "SELECT 'alice' AS a, arrayJoin({spokes:Array(String)}) AS b"
+    with query_tag(tag):
+        await ch.query_all(
+            f"SELECT entity_a, entity_b FROM ({supported_pairs_sql(hub)})"
+            f" SETTINGS optimize_use_projections = {int(by_fact)}",
+            params={"org": org, "ns": namespace, "spokes": [f"spoke{i:03d}" for i in range(20)]},
+        )
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
+    (row,) = await ch.query_all(
+        "SELECT max(read_rows) AS read_rows FROM system.query_log"
+        " WHERE position(log_comment, {tag:String}) > 0 AND type = 'QueryFinish'"
+        " AND event_time > now() - INTERVAL 10 MINUTE",
+        params={"tag": tag},
+    )
+    return int(row["read_rows"])
+
+
+async def test_a_walk_from_a_hub_reads_no_more_link_rows_as_the_namespace_grows(org, ch) -> None:
+    # Fails when the support test reads the namespace's links and not the hub's pairs:
+    # with the links' by-fact order switched off, the same read grows with the namespace.
+    import uuid
+
+    async def fill(namespace: str, others: int) -> None:
+        # The links of `others` pairs no read asks for, around the hub's twenty.
+        rows = [
+            {
+                "org": org,
+                "namespace": namespace,
+                "memory_id": str(uuid.UUID(int=i + 1)),
+                "user_id": "-",
+                "content_sha256": f"{i:064x}",
+                "entity_a": ("alice", f"spoke{i:03d}") if i < 20 else (f"m{i:07d}", f"n{i:07d}"),
+            }
+            for i in range(others + 20)
+        ]
+        for row in rows:
+            row["entity_a"], row["entity_b"] = row["entity_a"]
+        await ch.insert("loom.entity_edge_rows", rows)
+
+    await fill("small", 40_000)
+    await fill("large", 400_000)
+    small = await _link_rows_read(ch, org, "small", by_fact=True)
+    large = await _link_rows_read(ch, org, "large", by_fact=True)
+    # One index granule is the least a read can read; the bar is twice the small read.
+    assert large <= 2 * max(small, 8192), (small, large)
+    unkeyed = await _link_rows_read(ch, org, "large", by_fact=False)
+    assert unkeyed > 2 * max(small, 8192), (small, large, unkeyed)

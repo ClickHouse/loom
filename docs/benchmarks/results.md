@@ -2096,6 +2096,30 @@ about twice that (294,913 and 2,275,589). `memory.search` reads 41 to 45 MB a ca
 of it from the search documents (`loom.memory_embeddings`), which are as many in both
 fixtures.
 
+**Pairs read under the support rule.** An unlabeled `facts.traverse` and a `facts.path`
+over pairs keep a pair only while a live row names it
+([entity graph](../features/entity-graph.md)). Each hop and each path frontier reads the
+links of the pairs it reached, by pair, and the heads of the rows those links name. On
+`hub-small`, held to a run of the same machine that follows every open pair (the
+namespace as it reads before the relink worker's first sweep has gone past it):
+
+| Read                          | `read_rows`, every open pair | `read_rows` | `read_bytes` |      p50 | p50 ratio |       p95 | p95 ratio |
+| ----------------------------- | ---------------------------: | ----------: | -----------: | -------: | --------: | --------: | --------: |
+| `facts.traverse from the hub` |                      348,195 |     405,404 |   14,384,363 | 432.7 ms |      1.13 | 1039.7 ms |      1.41 |
+| `facts.traverse`              |                      415,751 |     447,738 |   16,617,822 | 528.0 ms |      1.30 | 1043.8 ms |      1.10 |
+| `facts.path`                  |                      321,745 |     360,844 |   13,259,636 | 406.8 ms |      1.82 |  990.5 ms |      1.26 |
+
+`facts.traverse` from the hub is inside the bar. `facts.traverse` from another entity is
+over it on p50, and so is `facts.path`, which sends up to three frontiers a call. One
+statement at a time (the median of 9 runs of the statement alone, on the same machine): a
+hop from the hub reads 263,700 rows in 193 ms with the test and 130,001 in 74 ms without, a
+hop from another entity 194,324 rows in 149 ms and 138,193 in 52 ms, and a path frontier
+from another entity 174,323 rows in 116 ms and 118,192 in 50 ms. The test adds about 75 ms
+to a statement that reaches one pair: the cost is the two keyed reads, not the rows. The
+large fixtures were not run, so the rows rule of the bar is not applied here; a test holds
+the link read to the pairs asked for
+(`test_a_walk_from_a_hub_reads_no_more_link_rows_as_the_namespace_grows`).
+
 Reproduce, on a ClickHouse started for the run, with a server from source with background
 workers off and the fake providers. The fixtures are registered as bench namespaces: a
 server that runs the `namespace_gc` worker erases one left without a write for

@@ -171,6 +171,37 @@ namespace a three-hop walk can exceed the ClickHouse memory limit. Trimming per 
 Each node reports `hop`, `cumulative_weight`, `via_co_occur`, `path` (the chain from the seed), `valid_from` /
 `valid_to`, `degree`, and `community_id` when communities exist. Nodes are ordered by hop, then weight.
 
+**What a walk over pairs follows.** A walk without `labeled` or `relations` follows a pair only while a live row
+names both of its entities in its current value: a row that is not deleted, has a live status, has not expired and
+whose validity has not ended, linked to the pair at the value it holds now (`loom.entity_edge_rows`). The read
+decides it, and a retirement writes nothing to the graph:
+
+- A delete, an expiry (from the second it passes, before any sweep), a rejection, a supersession and an ended
+  validity stop the pairs only that row named. A pair another live row names stays.
+- A restored row's pairs are walked again, and a proposal's pairs are walked once it is accepted.
+- After a revision the row's pairs are those of the new value.
+
+The test runs on the pairs a hop read, before the per-parent trim, so a parent whose strongest pairs lost their rows
+still yields its weaker ones. A seed whose pairs all lost their rows returns no node, with `truncated: false`. A
+pair's `via_co_occur` still counts a retired row's observations while another row keeps the pair. Under the Postgres
+memory authority the test reads ClickHouse's copy of the row, so a delete shows once it is published.
+
+With `as_of`, a pair's recorded interval is tested at `as_of` and its rows are tested now. An observation with no
+recorded end counts while a live row names the pair now. An observation with a recorded end counts while a row that
+named the pair, at any of its values, is neither deleted nor rejected nor a proposal nobody accepted. A deleted row's
+pairs are served at no time.
+
+A namespace that holds values written before rows were linked to pairs follows every open pair until the first sweep
+of the `graph_relink` worker has gone past it ([workers](../reference/workers.md)). A walk over typed triples
+(`labeled`, `relations`) follows every open triple.
+
+**Remembered walks.** A walk is remembered for `LOOM_MEMORY_FACTS_TRAVERSE_TTL_S` (60 seconds) per seed and
+arguments, and dropped when the namespace's graph is written. An insert into a graph table records a write. So does
+a memory write that changes what a row holds: a delete or any other retirement, a rejection, a proposal, a revision,
+a restore, a rollback, a demotion by the expiry sweep and an accepted proposal. A memory write that retires nothing
+and changes no value records none, so the remembered walks stay. A row that expires by time is no write: a
+remembered walk can serve its pairs until the walk's own lifetime ends.
+
 **Hubs.** Generic entities ("user", "pr") co-occur with everything. A hub is reported (`hub: true`, listed in `hubs`)
 but not expanded. The seed always expands, so seed from a hub to see its neighbourhood. `hub_share` is the default
 rule because it does not depend on the namespace's degree scale. `hub_degree` is namespace-specific; read the degree
@@ -179,7 +210,9 @@ tail before setting it.
 ### `facts.path`
 
 A bounded bidirectional breadth-first search over the same edges, meeting in the middle. `max_hops` (1–4, default 3)
-bounds the total length. The answer is `found`, `path` and `edges` with each pair's `co_occur` and validity.
+bounds the total length. The answer is `found`, `path` and `edges` with each pair's `co_occur` and validity. A path
+over pairs crosses a pair under the test a walk follows it by, now and with `as_of`, and reads with sequential
+consistency inside the replication window after the namespace's last graph write, as a walk does.
 `truncated=true` means the answer may be incomplete. `found=false` with `truncated=false` means no connection within
 `max_hops`.
 
@@ -243,9 +276,11 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
 - **The graph is only as good as the entities.** Rows without entities add no edges until the `entity_extractor`
   worker reaches them.
 - **Walks are bounded.** Read `truncated` before concluding two entities are not connected.
-- **Edges can lag a superseded row.** `facts.list(include_source_status=true)` shows triples still open.
+- **Triples can lag a superseded row.** `facts.list(include_source_status=true)` shows triples still open. A walk
+  or a path over pairs does not lag: it follows a pair only while a live row names it.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
-- **The graph keeps no history.** `as_of` filters the graph as it is projected today. An answer to a
+- **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
+  `as_of`, and which rows stand behind a pair is read now. An answer to a
   call that sent it carries a `coverage` block whose graph kind is at level `today_only`, whose gap is
   `todays` and whose `complete` is false. The graph reads have no `known_as_of`: sending it is refused
   with `PAST_TIME_UNSUPPORTED` ([past-time reads](memory/past-time-reads.md#reads-that-filter-todays-state-by-a-date)).

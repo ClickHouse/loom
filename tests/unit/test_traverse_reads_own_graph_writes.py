@@ -553,3 +553,53 @@ def test_a_path_waits_for_the_projections_in_flight_like_a_walk(monkeypatch) -> 
     with pytest.raises(RuntimeError, match="stop at the walk"):
         asyncio.run(facts.handle_facts_path(path))
     assert calls == ["wait o/n", "walk"]
+
+
+_LIVE_ROW: dict[str, Any] = {
+    "org": "o",
+    "namespace": "n",
+    "status": "active",
+    "tombstoned_at": None,
+    "expires_at": None,
+    "valid_to": None,
+}
+
+
+@pytest.mark.asyncio
+async def test_a_memory_insert_records_a_graph_write_only_for_a_row_that_holds_no_edge(
+    server: _Server,
+) -> None:
+    # Fails when every memory write retires its namespace's remembered walks, or when a
+    # row that stopped holding its pairs leaves them in place.
+    soon, gone = (datetime.now(UTC).replace(tzinfo=None) + timedelta(days=d) for d in (1, -1))
+    for holder in (_LIVE_ROW, {**_LIVE_ROW, "status": "duplicate", "expires_at": soon}):
+        gwm.observe_insert("loom.memory", [holder])
+        await gwm.drain(timeout_s=2.0)
+    assert server.log == []
+
+    retired = (
+        {"tombstoned_at": gone},
+        {"status": "superseded"},
+        {"status": "rejected"},
+        {"status": "proposed"},
+        {"expires_at": gone},
+        {"valid_to": gone},
+    )
+    for change in retired:
+        gwm.observe_insert("loom.memory", [_LIVE_ROW, {**_LIVE_ROW, **change}])
+        await gwm.drain(timeout_s=2.0)
+    assert server.log == ["write"] * len(retired)
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_changes_what_live_rows_hold_records_one_graph_write_a_namespace(
+    server: _Server,
+) -> None:
+    # Fails when a revision, a restore or a rollback (rows that are live after the
+    # write, which the insert observer passes over) leaves the remembered walks.
+    gwm.note_rows([_LIVE_ROW, _LIVE_ROW, {**_LIVE_ROW, "namespace": "m"}])
+    assert gwm._unrecorded == {("o", "n"), ("o", "m")}
+    await gwm.drain(timeout_s=2.0)
+    assert server.log == ["write"]
+    gwm.note_rows([{"org": "", "namespace": "n"}, {"org": "o"}])  # no scope, no write
+    assert gwm._unrecorded == set()

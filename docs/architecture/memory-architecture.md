@@ -882,6 +882,30 @@ it (`memory.proposal_decide`) writes none: they are graphed once a later write s
 them. A rejection, by `memory.proposal_decide` or `memory.reject` (of any row), only
 flips the status: it ends none of the row's edges or triples.
 
+A read decides which co-occurrence pairs a walk follows; no retirement closes one. An
+unlabeled `facts.traverse` and a `facts.path` over pairs keep a pair only while a row
+links it (`loom.entity_edge_rows`) at the value the row holds now and that row is an edge
+holder (`EDGE_HOLDER_SQL`: live, not deleted, not expired, its `valid_to` not passed).
+One fragment (`server/memory/store/graph_support.py`) holds the test. A hop or a path
+frontier reads its pairs from `loom.entity_edges`, then reads the links of exactly those
+pairs through the link table's `by_fact` projection and the heads of the rows those links
+name, and drops the pairs with no such row before it ranks them. So a delete, an expiry
+at the second it passes, a rejection, a supersession and an ended validity stop a row's
+pairs with the statements those writes already issue, a pair another live row names
+stays, a restored row's pairs return, and a revision's pairs are those of its new value.
+The read ends and deletes nothing: an edge row keeps its interval and its weight. With
+`as_of` the interval is tested at that time and the rows now: an observation with no
+recorded end needs the pair supported now, and one with a recorded end needs a row that
+named the pair, at any value, that is not deleted, rejected or an unaccepted proposal.
+A namespace is read this way once the relink worker's first sweep has gone past it
+(`graph_support.applies`, read from the worker's `loom.worker_status` row and kept per
+process); before that it follows every open pair. A remembered walk is dropped by the
+graph write mark: the insert observer records one for an insert into `loom.memory` of a
+row that holds no edge, and a revision, a restore, a rollback page, an expiry pass and an
+accepted proposal record one where they write (`graph_write_marks.note_rows`). A write
+that retires nothing and changes no value records none. Under the Postgres memory
+authority the test reads the published copy of the row.
+
 A `high` row holds the edges of the entities on the row and nothing else of the graph.
 Its value is never mined: `memory.set` and `memory.bulk_set` project only the edges of
 the entities a `high` row's writer declared, and the edge rules (`edge_holder_sql`) count
