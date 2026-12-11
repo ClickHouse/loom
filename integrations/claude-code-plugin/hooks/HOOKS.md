@@ -586,7 +586,17 @@ in.
   before the edit, the server's text unchanged inside a recalled-data block
   whose tags carry an id only this install can compute, and after the block,
   in the plugin's words, how to remove a wrong team rule and read rows left
-  out (each only when the server's text ends with that footer). The block's
+  out (each only when the server's text ends with that footer). Every
+  request carries `include_taken_up: true`, so the server adds the file rules
+  of the memory namespaces the person took up, which the request does not
+  name: each prints inside the block on one line that names its namespace
+  and author, `- Team rule (namespace "team-pay", by lee, 3 days ago) …`,
+  and is `binding`. The removal guidance names where to delete: the
+  team-rules namespace by name, `<the namespace its line names>` when the
+  server's footer says so and the checkout has no team-rules namespace, and
+  `<the namespace its line names, else "<team-rules namespace>">` when it
+  says so and the checkout has one. A server that does not know the flag
+  names it in `ignored_args` and answers as it does without it. The block's
   fixed text is its two tags, its note and the server's first line, which
   names the file; the note names shared namespaces only when the block holds
   a row of the team-rules namespace, and another member's row in the person's

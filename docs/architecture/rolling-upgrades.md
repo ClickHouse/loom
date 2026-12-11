@@ -3463,7 +3463,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_pg_refusal_hints.py` checks N's side, and the
      mixed-version gate does not check this rule.
 
-186. **Captured provenance and the captured conflict policy** (migration 185:
+186. **Every word and an exact string on a search** (`match` and `contains` on
+     `knowledge.search`; no migration): N keeps the chunks that hold every word of the
+     query (`match: "all"`) or the string of `contains`, and refuses a `match: "all"`
+     query of more than 32 words with 422 `TOO_MANY_TOKENS`. N-1 does not know the
+     fields: it answers as it does without them and names each in `ignored_args`, so a
+     page from an N-1 replica is not filtered and N-1 refuses no query for its length.
+     Sent `order: "recent"` with `contains` and a query that holds no word, a build that
+     orders by date and does not read `contains` refuses the call with 422
+     `ORDER_RECENT_NEEDS_A_WORD`. A client that filters during a rollout reads
+     `ignored_args` on each answer and sends the call again until no answer names the
+     fields; the Python client's `search` and `search_page` raise on such an answer. A
+     cursor's digest holds each of the two fields the request sets, so a build that
+     reads cursors and not these fields refuses with `CURSOR_FILTERS_CHANGED` the cursor
+     N issued for such a request, and N refuses that build's; a request that sets
+     neither pages across both. The change adds no column, no gate holds the rollout,
+     and after a rollback N-1 ignores the fields again.
+     `tests/unit/test_search_match_contains.py` and
+     `tests/unit/test_sdk_knowledge_date_filters.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+187. **Captured provenance and the captured conflict policy** (migration 186:
      `capture_origin` and `capture_sha256` on `loom.memory` and `loom.memory_versions`,
      `captured_conflict_policy` and `captured_conflict_confidence` on `loom.namespaces`;
      `capture_origin` on `me.service_accounts.create`; the op `conflicts.bulk_accept`).
@@ -3635,7 +3655,7 @@ provider identities, sealed credentials and source history still need canonical-
 cleanup and its census. Namespace or end-user erasure cannot substitute for that exact
 owner key. `loom reconcile --apply` ends connection authority before publication for
 either restored store. On a ClickHouse-only deployment, stop all serving processes,
-restore the configured stores, then run `python dev/restore_connected_accounts.py` first
+restore the configured stores, then run `loom restore-cleanup` first
 without flags and then with `--apply`. It refuses recent worker activity and never
 remaps a scratch restore target into the deployment client. Both paths fence all
 historical connection keys and verify physical owner-history deletion. Complete the

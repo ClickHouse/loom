@@ -553,6 +553,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.ingest_status": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.inspect": (

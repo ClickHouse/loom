@@ -3205,6 +3205,8 @@
           "until",
           "order",
           "cursor",
+          "match",
+          "contains",
           "extra"
         ],
         "search_page": [
@@ -3218,6 +3220,8 @@
           "until",
           "order",
           "cursor",
+          "match",
+          "contains",
           "extra"
         ],
         "synthesize": [

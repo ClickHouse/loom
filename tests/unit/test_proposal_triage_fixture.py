@@ -2,6 +2,8 @@
 every code `memory.proposal_decide` documents, every advice reason has a rule that says
 which served fields back it (`tests/fixtures/proposal_triage_rules.py`), and the results
 page states the figures of the set's labels (`tests/fixtures/proposal_triage_table.py`).
+The set's `recommendations` hold one case for each change a recommendation follows, and
+the page lists them.
 `tests/integration/test_proposal_triage_set.py` decides the set against a server."""
 
 from __future__ import annotations
@@ -14,9 +16,19 @@ from typing import Any
 import pytest
 
 from server.memory.domain import proposal_triage as triage
+from server.memory.domain.curator_prompts import EVIDENCE_CHANGED, PROPOSAL_CHANGED
 from server.memory.domain.proposal_advice import REASON_TITLES, STALE_AFTER_DAYS, advise
 from tests.fixtures.proposal_triage_rules import RULES, unbacked
-from tests.fixtures.proposal_triage_table import BATCH, ONE_KEY, Table, read_page, table
+from tests.fixtures.proposal_triage_table import (
+    BATCH,
+    CHANGES,
+    ONE_KEY,
+    Table,
+    read_page,
+    read_recommendations,
+    recommendation_rows,
+    table,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SET: dict[str, Any] = json.loads(
@@ -279,3 +291,44 @@ def test_a_page_row_that_is_not_a_count_is_refused() -> None:
     for why, text in broken.items():
         with pytest.raises(ValueError, match=why):
             read_page(text)
+
+
+# The fields a recommendation case states of the answer, by its `change`.
+_EXPECTS = {
+    "edit": {"withheld", "advice", "advice_reason", "set_aside", "calls"},
+    "guide": {"withheld", "calls"},
+    "none": {"served", "calls"},
+    "reader": {"source_state", "refs", "advice_reason", "calls"},
+}
+
+
+def test_the_four_recommendation_cases_are_labelled() -> None:
+    """Fails when one of the four changes has no case or more than one, when a case
+    lacks a field of its `expect` or states one its test does not read, or when a label
+    names a withheld reason or an advice reason the server does not give."""
+    cases = SET["recommendations"]
+    assert sorted(case["change"] for case in cases) == sorted(_EXPECTS)
+    assert set(CHANGES) == set(_EXPECTS)
+    assert len({case["id"] for case in cases}) == len(cases)
+    described = SET["recommendation_fields"]
+    assert set(described) == {"change", "expect"}
+    for case in cases:
+        assert set(case) == {"id", "about", "change", "expect"}, case["id"]
+        expect = case["expect"]
+        assert set(expect) == _EXPECTS[case["change"]], case["id"]
+        if "advice_reason" in expect:
+            assert expect["advice_reason"] in REASON_TITLES, case["id"]
+        # The set says what each change and each stated field means.
+        assert f"`{case['change']}`" in described["change"], case["id"]
+        assert [at for at in expect if f"`{at}`" not in described["expect"]] == [], case["id"]
+    # The two withheld cases tell a changed text from a changed guide.
+    assert {case["expect"]["withheld"] for case in cases if "withheld" in case["expect"]} == {
+        PROPOSAL_CHANGED,
+        EVIDENCE_CHANGED,
+    }
+
+
+def test_the_results_page_lists_the_recommendation_cases() -> None:
+    """Fails when a recommendation case is added or labelled anew and the page keeps its
+    rows, or when a row of the page says something the labels do not."""
+    assert read_recommendations(PAGE.read_text("utf-8")) == recommendation_rows(SET)

@@ -70,7 +70,10 @@ commands, what a pass proves, what the run does not exercise and the cleanup.
 
 The folder `knowledge_factory_fixture/two-source/` holds a two-source reporting case, a
 `case.json` and three documents, that `knowledge_factory_two_source.py` loads and checks;
-another harness can read `case.json` as it stands.
+another harness can read `case.json` as it stands. `run --case two-source` creates the
+case's three collections, loads them and grants the reader, and `cleanup` deletes them:
+the [cases page](../../../docs/guides/knowledge-factory-cases.md) has the command and
+what the result holds.
 
 ## software_factory_memory.py
 
