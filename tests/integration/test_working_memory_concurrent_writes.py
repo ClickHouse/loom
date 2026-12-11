@@ -19,6 +19,8 @@ from tests.integration._resources import unique_org
 
 
 async def _call(c: httpx.AsyncClient, tok: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+    # A lease that is never released fails the test here instead of hanging it.
+    deadline = time.monotonic() + 30
     while True:
         r = await c.post(f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {tok}"})
         if r.status_code != 503:
@@ -26,6 +28,7 @@ async def _call(c: httpx.AsyncClient, tok: str, op: str, body: dict[str, Any]) -
             return r.json()
         detail = r.json()["detail"]
         assert detail["outcome_unknown"] is False, detail
+        assert time.monotonic() < deadline, ("still refused after 30 s", op, detail)
         await asyncio.sleep(float(detail.get("retry_after_s") or 1))
 
 

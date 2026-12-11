@@ -448,10 +448,10 @@ async def test_a_failed_send_leaves_the_block_lease_to_expire_and_logs_its_id(
     assert _LEASE in memory_insert_keeper.keys
 
 
-@pytest.mark.parametrize("op", ["replace", "set"])
+@pytest.mark.parametrize("op", ["replace", "append"])
 async def test_a_failed_check_sends_nothing_inside_the_lease(monkeypatch, op) -> None:
     ch = StubCH()
-    ch.query_one_returns.append(_head())
+    ch.query_one_returns.append(_head(content="x" * 8))
     _patch_ch(monkeypatch, ch)
     _record_lease(monkeypatch, ch)
 
@@ -461,10 +461,24 @@ async def test_a_failed_check_sends_nothing_inside_the_lease(monkeypatch, op) ->
                 WorkingMemoryReplaceInput(**_IDENTITY, old="absent", new="new")
             )
         else:
-            await wm_handlers.handle_working_memory_set(_set_input(content="x" * 9, char_limit=8))
+            await wm_handlers.handle_working_memory_append(
+                WorkingMemoryAppendInput(**_IDENTITY, addition="y" * DEFAULT_CHAR_LIMIT)
+            )
 
     assert refused.value.status_code == 422
     assert ch.events == [("take", _LEASE, 0.0), ("read", True, False), ("release",)]
+
+
+async def test_a_set_over_its_own_limit_is_refused_before_the_lease(monkeypatch) -> None:
+    ch = StubCH()
+    _patch_ch(monkeypatch, ch)
+    _record_lease(monkeypatch, ch)
+
+    with pytest.raises(HTTPException) as refused:
+        await wm_handlers.handle_working_memory_set(_set_input(content="x" * 9, char_limit=8))
+
+    assert refused.value.detail["code"] == "WORKING_MEMORY_LIMIT_EXCEEDED"
+    assert ch.events == []
 
 
 @pytest.mark.parametrize("op", _OPS)

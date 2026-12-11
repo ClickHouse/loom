@@ -97,7 +97,7 @@ def test_working_memory_head_and_render_read_consistently(monkeypatch: pytest.Mo
     ch = _RecCH(one=head, rows=[head])
     monkeypatch.setattr(wm, "get_client", lambda: ch)
 
-    asyncio.run(wm._get_row(_wm_input(), "b"))
+    asyncio.run(wm._top_row(_wm_input()))
     asyncio.run(wm.handle_working_memory_render(_wm_input()))
     assert ch.seen == [True, True]
 

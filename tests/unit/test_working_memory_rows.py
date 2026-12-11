@@ -16,6 +16,7 @@ from server.memory.api.models_working_memory import (
     WorkingMemorySetInput,
 )
 from server.memory.app import working_memory as wm
+from server.memory.store import rows as store_rows
 
 _ID = {"org": "o", "namespace": "ns", "agent": "ag", "block_key": "plan"}
 
@@ -31,14 +32,10 @@ class _CH:
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
         self.reads += 1
-        live = [r for r in self.rows if r["block_key"] == params["key"]]
-        if not live:
+        versions = [r for r in self.rows if r["block_key"] == params["key"]]
+        if not versions:
             return None
-        head = max(live, key=lambda r: r["version"])
-        # `get` filters tombstones after FINAL; a writer reads the top row as it is.
-        if "tombstoned_at IS NULL" in sql and head["tombstoned_at"] is not None:
-            return None
-        return dict(head)
+        return dict(max(versions, key=lambda r: r["version"]))
 
 
 @pytest.fixture
@@ -53,7 +50,9 @@ def env(monkeypatch: pytest.MonkeyPatch) -> tuple[_CH, dict[str, datetime]]:
 
     monkeypatch.setattr(wm, "get_client", lambda: ch)
     monkeypatch.setattr(wm, "_now", _tick)
+    # A block's first write draws `next_version` here; later writes through `version_over`.
     monkeypatch.setattr(wm, "next_version", lambda: next(counter))
+    monkeypatch.setattr(store_rows, "next_version", lambda: next(counter))
     return ch, clock
 
 
@@ -95,4 +94,5 @@ async def test_a_write_after_a_delete_starts_a_new_created_at(env) -> None:
     await wm.handle_working_memory_append(WorkingMemoryAppendInput(**_ID, addition="b"))
     assert ch.rows[2]["content"] == "b"
     assert ch.rows[2]["created_at"] > ch.rows[0]["created_at"]
-    assert ch.rows[2]["version"] > ch.rows[1]["version"]
+    # Each write stamps two above the top row it read, the tombstone included.
+    assert [r["version"] for r in ch.rows] == [1, 3, 5]

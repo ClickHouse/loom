@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.core import lease_writes
-from server.core.ch import get_client
+from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient
@@ -105,25 +105,27 @@ def _in_read_scope(input: Any) -> bool:
     return row_in_read_scope(scope, input.user_id, input.session_id)
 
 
-async def _get_row(input: Any, block_key: str) -> dict[str, Any] | None:
-    """The block's live head, the read `get` answers: it must see the caller's own
-    last write."""
-    from server.core.ch import own_write_reads
-
-    ch = get_client()
-    params = {**_params(input), "key": block_key}
+async def _top_row(input: Any) -> dict[str, Any] | None:
+    """The block's newest row, a tombstone included: a write stamps its version above
+    it, so a tombstone from a writer whose clock runs ahead cannot hide the write. The
+    read sees the caller's own last write."""
     with own_write_reads():
-        return await ch.query_one(
+        return await get_client().query_one(
             f"""
-            SELECT block_key, content, char_limit, version, created_at, updated_at
+            SELECT block_key, content, char_limit, version, created_at, updated_at,
+                   tombstoned_at
             FROM loom.working_memory FINAL
             WHERE {_scope_where()}
               AND block_key = {{key:String}}
-              AND tombstoned_at IS NULL
             LIMIT 1
             """,
-            params=params,
+            params={**_params(input), "key": input.block_key},
         )
+
+
+def _live(top: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The block's live head: its top row unless that is a tombstone."""
+    return top if top is not None and top.get("tombstoned_at") is None else None
 
 
 async def handle_working_memory_get(
@@ -131,7 +133,7 @@ async def handle_working_memory_get(
 ) -> WorkingMemoryGetOutput:
     if not _in_read_scope(input):
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
-    row = await _get_row(input, input.block_key)
+    row = _live(await _top_row(input))
     if row is None:
         return WorkingMemoryGetOutput(found=False, block_key=input.block_key)
     content = str(row.get("content") or "")
@@ -167,40 +169,23 @@ def _lease_name(input: Any) -> str:
         input.run_id,
         input.block_key,
     ]
-    encoded = json.dumps(key, ensure_ascii=True, separators=(",", ":")).encode()
+    encoded = json.dumps(key, separators=(",", ":")).encode()
     return "working_memory/" + hashlib.sha256(encoded).hexdigest() + "/0"
 
 
-async def _top_row(input: Any) -> dict[str, Any] | None:
-    """The block's newest row, a tombstone included: a write stamps its version above
-    it, so a tombstone from a writer whose clock runs ahead cannot hide the write."""
-    from server.core.ch import own_write_reads
-
-    with own_write_reads():
-        return await get_client().query_one(
-            f"""
-            SELECT block_key, content, char_limit, version, created_at, updated_at,
-                   tombstoned_at
-            FROM loom.working_memory FINAL
-            WHERE {_scope_where()}
-              AND block_key = {{key:String}}
-            LIMIT 1
-            """,
-            params={**_params(input), "key": input.block_key},
-        )
-
-
 # The new content and char_limit from the live head (None for a missing or deleted
-# block), or None to write nothing.
-Change = Callable[[dict[str, Any] | None], tuple[str, int] | None]
+# block). It raises to write nothing.
+Change = Callable[[dict[str, Any] | None], tuple[str, int]]
 
 
-async def _write_block(
-    input: Any, change: Change, *, tombstone: bool = False
-) -> dict[str, Any] | None:
+class _NoBlock(Exception):
+    """Raised by `delete`'s change when the block has no live head."""
+
+
+async def _write_block(input: Any, change: Change, *, tombstone: bool = False) -> dict[str, Any]:
     """Write one version row of the block from its live head, with the block's lease held
     from the read to the end of the insert, so concurrent writes to one block each build
-    on the last. Returns the row written, or None when `change` wrote nothing.
+    on the last. Returns the row written.
 
     A write whose send may have landed answers 503 with `outcome_unknown` and leaves the
     lease to expire, so nothing reads the block before that send has landed or stopped.
@@ -210,13 +195,8 @@ async def _write_block(
             [_lease_name(input)], ch=_lease_client(get_client()), wait_s=_admission_wait_s()
         ) as uncertain:
             top = await _top_row(input)
-            head = top if top is not None and top.get("tombstoned_at") is None else None
-            changed = change(head)
-            if changed is None:
-                return None
-            content, char_limit = changed
-            if not tombstone:
-                _trim_to_limit(content, char_limit)
+            head = _live(top)
+            content, char_limit = change(head)
             now = _now()
             row = {
                 **_row_identity(input),
@@ -235,8 +215,7 @@ async def _write_block(
                 # a shared flush still makes a part per namespace, and a flush that spans
                 # more than 100 namespaces fails for every insert in it.
                 await get_client().insert("loom.working_memory", [row])
-            except Exception as e:
-                # Whatever failed, the insert may have landed: say so, never a plain error.
+            except Exception as e:  # any failure after the send may have landed
                 raise BackendUnavailableError(
                     "the working-memory write may have landed; read the block before resending",
                     operation="working_memory",
@@ -265,23 +244,14 @@ def _char_limit(head: dict[str, Any]) -> int:
     return int(head.get("char_limit") or DEFAULT_CHAR_LIMIT)
 
 
-def _block_not_found(block_key: str) -> HTTPException:
-    return HTTPException(
-        status_code=404,
-        detail={
-            "code": "WORKING_MEMORY_BLOCK_NOT_FOUND",
-            "message": f"working-memory block {block_key!r} does not exist",
-        },
-    )
-
-
 async def handle_working_memory_set(
     input: WorkingMemorySetInput,
 ) -> WorkingMemoryMutationOutput:
     """Write the block's content as given."""
     char_limit = int(input.char_limit or DEFAULT_CHAR_LIMIT)
+    # The size does not depend on the head, so it is checked before the lease.
+    _trim_to_limit(input.content, char_limit)
     row = await _write_block(input, lambda head: (input.content, char_limit))
-    assert row is not None  # `change` always writes
     return _mutation_output(row)
 
 
@@ -292,12 +262,14 @@ async def handle_working_memory_append(
 
     def change(head: dict[str, Any] | None) -> tuple[str, int]:
         if head is None:
-            return input.addition, DEFAULT_CHAR_LIMIT
-        content = str(head.get("content") or "") + input.separator + input.addition
-        return content, _char_limit(head)
+            content, char_limit = input.addition, DEFAULT_CHAR_LIMIT
+        else:
+            content = str(head.get("content") or "") + input.separator + input.addition
+            char_limit = _char_limit(head)
+        _trim_to_limit(content, char_limit)
+        return content, char_limit
 
     row = await _write_block(input, change)
-    assert row is not None  # `change` always writes
     return _mutation_output(row)
 
 
@@ -308,7 +280,13 @@ async def handle_working_memory_replace(
 
     def change(head: dict[str, Any] | None) -> tuple[str, int]:
         if head is None:
-            raise _block_not_found(input.block_key)
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "code": "WORKING_MEMORY_BLOCK_NOT_FOUND",
+                    "message": f"working-memory block {input.block_key!r} does not exist",
+                },
+            )
         content = str(head.get("content") or "")
         if input.old not in content:
             raise HTTPException(
@@ -318,10 +296,12 @@ async def handle_working_memory_replace(
                     "message": f"substring {input.old!r} not found in {input.block_key!r}",
                 },
             )
-        return content.replace(input.old, input.new), _char_limit(head)
+        content = content.replace(input.old, input.new)
+        char_limit = _char_limit(head)
+        _trim_to_limit(content, char_limit)
+        return content, char_limit
 
     row = await _write_block(input, change)
-    assert row is not None  # `change` always writes
     return _mutation_output(row)
 
 
@@ -330,13 +310,16 @@ async def handle_working_memory_delete(
 ) -> WorkingMemoryDeleteOutput:
     """Write a tombstone over the live head; a missing block is not deleted."""
 
-    def change(head: dict[str, Any] | None) -> tuple[str, int] | None:
+    def change(head: dict[str, Any] | None) -> tuple[str, int]:
         if head is None:
-            return None
+            raise _NoBlock
         return str(head.get("content") or ""), _char_limit(head)
 
-    row = await _write_block(input, change, tombstone=True)
-    return WorkingMemoryDeleteOutput(deleted=row is not None, block_key=input.block_key)
+    try:
+        await _write_block(input, change, tombstone=True)
+    except _NoBlock:
+        return WorkingMemoryDeleteOutput(deleted=False, block_key=input.block_key)
+    return WorkingMemoryDeleteOutput(deleted=True, block_key=input.block_key)
 
 
 async def handle_working_memory_render(
@@ -350,8 +333,6 @@ async def handle_working_memory_render(
     if input.block_keys:
         where.append("block_key IN {keys:Array(String)}")
         params["keys"] = list(input.block_keys)
-    from server.core.ch import own_write_reads
-
     with own_write_reads():  # must see the note written a call ago
         rows = await ch.query_all(
             f"""
