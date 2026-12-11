@@ -1997,6 +1997,10 @@
               "body",
               "options"
             ],
+            "compare_revisions": [
+              "body",
+              "options"
+            ],
             "complete": [
               "body",
               "options"
@@ -3197,6 +3201,8 @@
           "until",
           "order",
           "cursor",
+          "match",
+          "contains",
           "extra"
         ],
         "search_page": [
@@ -3210,6 +3216,8 @@
           "until",
           "order",
           "cursor",
+          "match",
+          "contains",
           "extra"
         ],
         "synthesize": [
@@ -4044,6 +4052,16 @@
           "metadata",
           "budget_usd",
           "budget_seconds"
+        ],
+        "compare_revisions": [
+          "key",
+          "baseline",
+          "compared",
+          "kind",
+          "task_set",
+          "run_namespaces",
+          "since",
+          "until"
         ],
         "complete": [
           "run_id",

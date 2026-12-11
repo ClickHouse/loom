@@ -559,6 +559,7 @@ def _query_at(
     from server.knowledge.domain.date_range import date_range
     from server.knowledge.domain.exact_keys import query_keys
 
+    words = knowledge_bm25.tokenize(input.query)
     return search.HybridSearchQuery(
         org=input.org,
         namespaces=(input.namespace,),
@@ -574,7 +575,9 @@ def _query_at(
         source_classes=list(input.source_classes),
         formats=list(input.formats),
         block_types=list(input.block_types),
-        tokens=knowledge_bm25.tokenize(input.query) if input.search_mode != "semantic" else [],
+        every_token=words if input.match == "all" else [],
+        contains=input.contains or "",
+        tokens=words if input.search_mode != "semantic" else [],
         keys=query_keys(input.query) if input.search_mode == "hybrid" else [],
         record_ns=asked.k,
     )

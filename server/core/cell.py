@@ -351,15 +351,14 @@ def rows_read() -> bool:
 
 def marked() -> bool | None:
     """Whether this process's pooled sessions keep the tenancy marker, as the last read
-    found it (`refresh`); None until a read lands, so under the ClickHouse authority, where
-    nothing is read, always None."""
+    found it (`refresh`); None until a read lands."""
     return _view.marked
 
 
 def reported_mode() -> str:
     """The state a heartbeat reports as its tenancy mode: the state the last read rows make
     (`open`, `recording`, `enforced` or `partial`; a later cell's `recording` reads
-    `enforced`), '' only before a read lands or in a process that never reads them."""
+    `enforced`), '' only before the first read lands."""
     return _view.state() if rows_read() else ""
 
 
