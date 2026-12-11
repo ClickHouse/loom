@@ -72,6 +72,28 @@ refusal (`AUTH_INSUFFICIENT`).
 | `proposer_unknown`  | 1    |
 | `value_refused`     | 1    |
 
+## A recommendation follows its inputs
+
+The set's `recommendations` are four cases of what a reviewer is served for one
+proposal: the model's opinion in `curator.status` and the advice and the stated source
+in `memory.proposals`. Each row is one case: what changes, what the answer says after
+the change, and the model calls made after it. The model is a scripted one, so the
+cases say when an opinion is served or withheld and what that costs; they do not
+measure whether an opinion is right.
+
+| Case                | What changes                                                       | What the answer says                                                                                         | Model calls after the change |
+| ------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ | ---------------------------- |
+| `edit_withholds`    | the writer proposes other text under the key                       | no verdict, withheld as `proposal_changed`; advice empty; reason `proposal_changed`; 2 graded runs set aside | 0                            |
+| `guide_withholds`   | the namespace's guide gets a new revision                          | no verdict, withheld as `evidence_changed`                                                                   | 0                            |
+| `unchanged_reuses`  | nothing                                                            | the stored verdict                                                                                           | 0                            |
+| `unreadable_source` | a person who cannot read the cited conversation lists the proposal | source `unavailable` with 0 references; reason `source_unavailable`                                          | 0                            |
+
+The same run of `tests/integration/test_proposal_triage_set.py` checks the four cases,
+with the curator's pass run in the test process on the server's store.
+`tests/unit/test_proposal_triage_fixture.py` fails when this table differs from the
+labels. The first three cases run against a server under the ClickHouse memory
+authority and are skipped under the Postgres one.
+
 ## What this does not measure
 
 - **A reviewer's time.** A call count says what a script sends, not how long a person
