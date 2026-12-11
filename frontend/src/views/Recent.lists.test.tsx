@@ -8,6 +8,7 @@ import { readPlace, rememberPlace, restorePlace } from "../lib/place";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { Recent } from "./Recent";
 import { ToastViewport } from "../components/Toast";
+import { axeViolations } from "../test/axe";
 
 // The Memories list against the list rules: one count, in the toolbar; the toolbar in
 // every state, with the one state pattern under it; an Agent and a Status select in
@@ -852,5 +853,72 @@ describe("Memories status filters over the whole namespace", () => {
     await waitFor(() => expect(screen.queryByText("the newer active value")).toBeNull());
     expect(screen.getAllByText("shared-key")).toHaveLength(1);
     expect(toolbar()).toHaveTextContent("2 matches");
+  });
+});
+
+// "Verified by another person" is the search's filter. With nothing typed the page shows no
+// row and judges none itself: a listed row names no writer's actor.
+describe("Memories list under Verified by another person", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    resetNamespaceRoleCache();
+    vi.mocked(listMemories).mockResolvedValue({ entries: ROWS, total: 1234, today: 2, truncated: false });
+    useStore.setState({
+      authed: true,
+      whoami: owner,
+      myNamespaces: [row],
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+      view: "memories",
+      inspectedMemoryKey: null,
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  });
+
+  it("with no query the choice asks for a search and shows no row", async () => {
+    render(<Recent />);
+    await screen.findByText("d/plain");
+    expect(screen.getByRole("navigation", { name: "Memories pages" })).toBeInTheDocument();
+    await pick("Status", "reviewed");
+
+    expect(await screen.findByText("Search to see the memories another person verified")).toBeInTheDocument();
+    expect(screen.getByText("This filter is applied by the search.")).toBeInTheDocument();
+    // Not even the row a person verified: the page cannot tell its verifier from its writer.
+    expect(shown()).toEqual([]);
+    // No pager, no count and nothing to select.
+    expect(screen.queryByRole("navigation", { name: "Memories pages" })).toBeNull();
+    expect(toolbar()).not.toHaveTextContent(/match|of 1,234/);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(within(toolbar()).getByRole("button", { name: "Status" })).toHaveTextContent("Verified by another person");
+    // Clear filters goes back to the live list.
+    await userEvent.click(within(toolbar()).getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(shown()).toEqual(ROWS.map((r) => r.memory_key)));
+  });
+
+  it("the state that asks for a search passes axe", async () => {
+    const { container } = render(<Recent />);
+    await screen.findByText("d/plain");
+    await pick("Status", "reviewed");
+    await screen.findByText("Search to see the memories another person verified");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("the choice reads the list as live and sends no new field", async () => {
+    render(<Recent />);
+    await screen.findByText("d/plain");
+    const before = vi.mocked(listMemories).mock.calls.length;
+    await pick("Status", "reviewed");
+    await screen.findByText("Search to see the memories another person verified");
+
+    // The choice starts no filtered read: no read of the newest 1,000, and no status flag.
+    for (const [, limit, opts] of vi.mocked(listMemories).mock.calls.slice(before)) {
+      expect(limit).not.toBe(1000);
+      expect(opts?.pinnedOnly ?? false).toBe(false);
+      expect(opts?.conflictedOnly ?? false).toBe(false);
+      expect(JSON.stringify(opts ?? {})).not.toMatch(/review/i);
+    }
   });
 });

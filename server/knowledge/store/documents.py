@@ -611,12 +611,14 @@ async def _revision_rows(
 
 class DocumentHead(NamedTuple):
     """A document's row version, its stored `content_sha256` ('' on a row stored
-    without one), the user it belongs to ('-' for the namespace's own) and whether the
-    head is a deleted one, which only a read that asks for deleted heads returns."""
+    without one), the user it belongs to ('-' for the namespace's own), the revision
+    its text was last written as and whether the head is a deleted one, which only a
+    read that asks for deleted heads returns."""
 
     version: int
     content_sha256: str
     user_id: str
+    revision: int
     deleted: bool = False
 
 
@@ -643,7 +645,7 @@ async def document_heads(
     ch = ch or _default_client()
     authority = pg.enabled()
     rows = await ch.query_all(
-        "SELECT source_uri, version, content_sha256, user_id,"
+        "SELECT source_uri, version, content_sha256, user_id, revision,"
         " superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND source_uri IN {uris:Array(String)}"
@@ -656,6 +658,7 @@ async def document_heads(
             int(r["version"]),
             hash_text(r["content_sha256"]),
             str(r["user_id"]),
+            int(r["revision"]),
             bool(r["deleted"]),
         )
         for r in rows
@@ -670,7 +673,7 @@ async def document_heads(
             # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
             if uri not in newest or newest[uri].version < head.version:
                 newest[uri] = DocumentHead(
-                    head.version, head.content_sha256, head.user_id, head.deleted
+                    head.version, head.content_sha256, head.user_id, head.revision, head.deleted
                 )
     return {uri: head for uri, head in newest.items() if deleted or not head.deleted}
 
@@ -773,6 +776,7 @@ async def list_with_chunk_counts(
     *,
     include_superseded: bool = False,
     tag_filter: TagFilter | None = None,
+    tags_none: Sequence[str] = (),
     dated: DateRange | None = None,
     uri_prefixes: list[str] | None = None,
     order: str = "ingested",
@@ -782,7 +786,8 @@ async def list_with_chunk_counts(
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """Paginated listing of the documents of one or more namespaces, newest first,
-    with per-doc live-chunk counts. `dated` keeps the documents whose `dated_at` (the
+    with per-doc live-chunk counts. `tags_none` leaves out a document carrying any one
+    of its tags, as written. `dated` keeps the documents whose `dated_at` (the
     source's date, or the write time of a document without one) is inside the range.
     `exclude` sets its values in the statement's parameters and returns a term over
     `namespace` and `source_uri` that the documents read must also hold; '' adds none.
@@ -805,6 +810,10 @@ async def list_with_chunk_counts(
         extra_where += " AND superseded_at IS NULL"
     if tag_filter is not None:
         extra_where += f" AND {tag_where(tag_filter, params)}"
+    left_out = [t for t in tags_none if t]
+    if left_out:
+        extra_where += " AND NOT hasAny(tags, {tags_none:Array(String)})"
+        params["tags_none"] = left_out
     if dated is not None and dated.since is not None:
         extra_where += " AND dated_at >= {dated_since:DateTime}"
         params["dated_since"] = dated.since

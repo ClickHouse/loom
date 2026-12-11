@@ -2651,7 +2651,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_suite_results
     `baseline` Array(LowCardinality(String)),
     `config` Map(LowCardinality(String), String),
     `runner` String,
-    `recorded_at` DateTime64(3, 'UTC')
+    `recorded_at` DateTime64(3, 'UTC'),
+    `target_kind` LowCardinality(String) DEFAULT 'memory'
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, memory_key, suite, recorded_at)
@@ -2671,7 +2672,10 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_suites
     `cases` String,
     `written_by` String,
     `written_at` DateTime64(3, 'UTC'),
-    `required` Int8 DEFAULT -1
+    `required` Int8 DEFAULT -1,
+    `source_uris` Array(String) DEFAULT [],
+    `source_uri_prefixes` Array(String) DEFAULT [],
+    `documents_stated` Int8 DEFAULT -1
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, suite, revision)
@@ -4076,7 +4080,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `retention_lowered_at` DateTime64(3) DEFAULT 0,
     `retention_lengthened_at` DateTime64(3) DEFAULT 0,
     `captured_conflict_policy` LowCardinality(String) DEFAULT 'manual_review',
-    `captured_conflict_confidence` Float64 DEFAULT 0.98
+    `captured_conflict_confidence` Float64 DEFAULT 0.98,
+    `review_policy` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -5020,7 +5025,8 @@ CREATE TABLE IF NOT EXISTS loom.stewardship_events
     `result` Enum8('' = 0, 'confirmed' = 1, 'correction_requested' = 2, 'needs_evidence' = 3),
     `sha256` String DEFAULT '',
     `target_version` UInt64 DEFAULT 0,
-    `actor` String
+    `actor` String,
+    `target_revision` Int64 DEFAULT -1
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, target_kind, target_key, agent, at)

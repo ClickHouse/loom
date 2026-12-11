@@ -268,6 +268,31 @@ restricted repository's documents are as restricted as its code. `code.search` s
 returns the same files' sections for someone reading code; no search op reads both
 stores, so no file answers twice.
 
+### On the repository's card
+
+The dashboard's **Repositories** page shows the option on an opened repository, under
+its attached documents, as **Markdown files as documents**:
+
+- A maintainer of the repository sets the switch, the paths (one glob to a line, at most 20) and the link template, whose three placeholders are named under the field, and
+  saves them together with `code.repo.set_documents`. A refusal is shown under the form
+  in the server's words, and the form keeps what was typed.
+- Turning the switch off asks for confirmation first: the next pass retires the
+  documents made from the repository's files, which removes them from search.
+- While the option is on, the section says how many files are documents and at which
+  commit, and how many the bound left out. Before the first pass that brings the files
+  over it says the next pass does.
+- A reader of the repository sees the same state with the switch disabled and the role
+  it needs. A server that does not serve the option shows no section.
+
+The repository's list of attached documents leaves the file documents out. The card's
+list and the `docs` section of `code.context_pack` call `knowledge.list` with
+[`tags_none`](../knowledge.md#leaving-tagged-documents-out-of-a-list) set to
+`["source-kind:repo_file"]`, so they hold what people attached, and the card's
+**Remove** is never offered on a document the next pass would write again. While the
+option is on the card says under the list that the Markdown files are searched as
+documents and are not listed there. `knowledge.list` on the trunk namespace without the
+field lists both kinds, and a search finds both.
+
 ## Repository profiles and compiler preflight
 
 Every entry reports a `profile` and `provider` in `code.index_status`. `generic` drives
@@ -355,9 +380,12 @@ with `kind: "code"`.
 
 `namespace.delete` keeps a repository's directory row, inactive: `namespace.browse` and
 `namespace.join` skip it, and `code.repos` lists it only to a caller who may read it. No
-ingest pass, `loom code init` or `code.repo.*` call makes it active again, an add over the
-deleted name included. An admin of the namespace reactivates it with `namespace.register`
-and `active: true`.
+ingest pass or `loom code init` makes it active again. An admin of the namespace
+reactivates it with `namespace.register` and `active: true`. Once no entry holds the name
+(`code.repo.remove`), `code.repo.add` or `code.repo.add_branch` by an admin of it registers
+it again as new, live, before it stores the entry, keeping a restriction it had, a `closed`
+rule included. A soft-deleted namespace of another kind under the name is in use to them
+(`REPO_EXISTS`).
 
 Both `namespace.register` calls send `tags` and `owner_email` as `namespace.get` returns
 them (`["code"]` and empty for a row the registry wrote). On a restricted row, each takes
@@ -377,7 +405,7 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 | A self-service card stays at `error`                     | read `stage_detail` in `code.repos`; a failed clone retries next pass (timeout `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | A private self-service repository stops fetching         | `LOOM_JWT_SECRET` was rotated; re-enter the token                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | An entry is missing from `code.repos`                    | check `loom.code.repos_config_errors`; `code.repos` lists only what the caller may read, plus permitted request-only and adoption rows with `readable: false`. To a caller who may not read it, an entry is listed only once its namespace has an active directory row and, to a caller with no grant or request there, its rule is not `closed` (a flat admin still sees a standard one); a restricted one only as [who can read](#who-can-read) says. A failed read of the directory rows or of the repository's maintainers hides such an entry, and a failed read of the caller's grants hides one listed only for the caller's own grant or request, until a later read succeeds |
-| A deleted repository namespace cannot be found or joined | `namespace.delete` keeps its directory row, inactive, and nothing the code index runs makes it active again: an admin of the namespace reactivates it with `namespace.register` ([who can read](#who-can-read))                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| A deleted repository namespace cannot be found or joined | `namespace.delete` keeps its directory row, inactive, and no ingest pass makes it active again: an admin of the namespace reactivates it with `namespace.register`, or adds the repository again once no entry holds the name ([who can read](#who-can-read))                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Revoking or lowering an admin answers busy               | a revoke on a code namespace first re-reads `loom.code_repos`, so it sees the branches added here from another process, and answers busy while that read fails; retry once the read succeeds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | A restricted branch added here has no admin              | its admins were all copies from branches added here, which the sync revokes; grant admin on one of the repository's operator entries (with none, the operator lists a branch of it in `LOOM_CODE_REPOS_JSON` first)                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | A new maintainer lacks the other branches                | the admin grant was made before this process read `loom.code_repos` (that process logs `not synced` the first time); the next admin grant or approval on a branch of the repository, or a branch added, copies it; or grant it again                                                                                                                                                                                                                                                                                                                                                                                                                                                  |

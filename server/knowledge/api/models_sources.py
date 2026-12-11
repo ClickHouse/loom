@@ -16,6 +16,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
+from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
 from server.knowledge.domain.sources import (
     MAX_DEPTH,
     MAX_ITEMS,
@@ -76,6 +77,25 @@ class KnowledgeSourceSync(BaseModel):
         default="",
         description="When the source's copies were last retired because its connection had "
         "not been verified within the bound, ISO UTC; empty when never.",
+    )
+    last_full_at: str = Field(
+        default="",
+        description="Only for a source assigned to a worker subject: when a turn that lists "
+        "every document last completed its listing, ISO UTC; empty when none has, and "
+        "while such a listing has started and not completed.",
+    )
+    absent_held: int = Field(
+        default=0,
+        description="Only for a source assigned to a worker subject: how many copies its "
+        "last full listing no longer named and did not retire, because they were more than "
+        "the share one turn may retire. They stay searchable until "
+        "`knowledge.source.sync_now` with `accept_absent` accepts the loss, or a full "
+        "listing names them again. 0 when none is held.",
+    )
+    copies: int = Field(
+        default=0,
+        description="With `absent_held` above 0: the copies the source held when that "
+        "listing was measured. 0 otherwise.",
     )
     silent: bool = Field(
         default=False,
@@ -352,6 +372,9 @@ class KnowledgeSourceEntry(BaseModel):
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
+    # How many documents the source's exclusion list keeps out of it
+    # (`knowledge.source.exclude`); 0 for a list that cannot be read.
+    excluded: int = 0
 
 
 class KnowledgeSourceListInput(BaseModel):
@@ -721,6 +744,20 @@ class KnowledgeSourceDocument(BaseModel):
     source_revision: str = ""
     # When the copy was ingested, ISO UTC.
     ingested_at: str = ""
+    # The upstream's id of the document, as an exclusion of it would keep it: the id
+    # the copy's metadata names, else the address; '' for a mirrored source's document.
+    document_id: str = ""
+
+
+class KnowledgeSourceExclusion(BaseModel):
+    # The address of the copy that was excluded: what `remove` of
+    # `knowledge.source.exclude` names to let the document back in.
+    source_uri: str
+    # The upstream's id of the document; for a source that reads the upstream itself,
+    # the address.
+    document_id: str = ""
+    # The copy's title when it was excluded.
+    title: str = ""
 
 
 class KnowledgeSourceInspectOutput(BaseModel):
@@ -797,6 +834,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # The assignment of a source assigned to a worker subject, as the subject that
     # assigned it wrote it; None for any other caller and every other source.
     assignment: KnowledgeSourceAssignment | None = None
+    # The documents the source's exclusion list keeps out of it, in the order they
+    # were excluded, at most 1,000; [] for a list that cannot be read.
+    exclusions: list[KnowledgeSourceExclusion] = Field(default_factory=list)
 
 
 class KnowledgeSourceCheckInput(BaseModel):
@@ -907,6 +947,44 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     copies: str = Field(default="", description=_COPIES)
 
 
+class KnowledgeSourceExcludeInput(BaseModel):
+    """Keep documents of one source out of it, or let them back in. `add` and `remove`
+    name documents by address, the `source_uri` of the source's copy, 1 to 100 over both
+    lists. Each address in `add` must hold a live copy of this source, or be on the
+    list already: the copy is retired at once. `remove` drops entries and records a full
+    sync request, so the documents return at the source's next full turn. The list holds
+    at most 1,000 documents and 256 KiB. A call on a list that cannot be read writes it
+    again from `add` alone. It serves a source whose copies live in the namespace itself.
+    One assigned to a worker subject stores a listed document no more, and only the
+    subject that assigned it or a platform admin may change its list
+    (SOURCE_MANAGED_BY_REGISTRANT for anyone else). One every reader of the namespace
+    reads is changed by a namespace admin, and the sync worker stores a listed document
+    no more."""
+
+    org: str = Field(..., description="The org.")
+    namespace: str = Field(..., description="The namespace the source's documents live in.")
+    name: str = Field(..., description="The source name.")
+    add: list[_Link] = Field(
+        default_factory=list,
+        max_length=MAX_ADDRESSES,
+        description="Addresses (`source_uri`) of the source's copies to exclude; default none.",
+    )
+    remove: list[_Link] = Field(
+        default_factory=list,
+        max_length=MAX_ADDRESSES,
+        description="Addresses of excluded documents to let back in; default none.",
+    )
+
+
+class KnowledgeSourceExcludeOutput(BaseModel):
+    # The source the list belongs to.
+    name: str
+    # How many documents the list holds now.
+    excluded: int = 0
+    # The addresses of the copies this call retired.
+    retired: list[str] = Field(default_factory=list)
+
+
 class KnowledgeSourceSyncNowInput(BaseModel):
     """Record a request to sync one document source in its sync state. Nothing is
     fetched on the request. The request worker starts the turn of a source shared with
@@ -921,7 +999,11 @@ class KnowledgeSourceSyncNowInput(BaseModel):
     copies takes it from its owner, with writer, or a namespace admin, one waiting at a
     time: its next turn in the sync worker's pass reads every selected resource once,
     `full` is ignored, and a `live` one stores nothing to refresh (BAD_CONFIG). A paused
-    worker source of either kind answers SOURCE_PAUSED."""
+    worker source of either kind answers SOURCE_PAUSED. `accept_absent` accepts the
+    retirement an assigned source's turn held (`sync.absent_held`): it always records a
+    request of its own, in place of one that waits, and only the subject that assigned
+    the source or a platform admin may send it (SOURCE_MANAGED_BY_REGISTRANT for anyone
+    else)."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -930,6 +1012,13 @@ class KnowledgeSourceSyncNowInput(BaseModel):
         False,
         description="Ask for a pass that lists every document, not only those changed "
         "since the last pass.",
+    )
+    accept_absent: bool = Field(
+        False,
+        description="Ask for a full turn that may retire every copy the source's listing "
+        "no longer names, whatever share of the source they are: the one turn that starts "
+        "with this request. Default false. A source that is not assigned to a worker "
+        "subject holds no retirement and takes it as `full`.",
     )
 
 

@@ -534,6 +534,8 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await sources.assigned_stored_at(
         ORG, NS, item.source_id, [f"source-doc:{item.source_id}:" + "a" * 64], ch=ch
     )
+    # The copy at one address, as a put reads it: whether its chunks are live.
+    await sources.document_at(ORG, NS, f"source-doc:{item.source_id}:" + "a" * 64, ch=ch)
     # The copy age scan: every org's active assigned sources, from the start and from a
     # cursor.
     await sources.assigned_sources_page(("", "", ""), ch=ch)
@@ -552,6 +554,22 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await sources.trust_made(
         ORG, NS, prefix="machine:", claim_tag="machine:agent-signup:claimed", ch=ch
     )
+
+
+async def _source_exclusions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.knowledge.store import source_exclusions as lists
+    from server.knowledge.store import sources
+
+    # The lists of a namespace's sources in one read by key, and one list's write.
+    await lists.read(ORG, NS, ["decks", "runbooks"], ch=ch)
+    await lists.write(
+        ORG, NS, "decks", source_id="00000000-0000-0000-0000-000000000001", detail="", ch=ch
+    )
+    # The copies an exclusion names, each a point of the documents' sort key inside
+    # (org, namespace): an assigned source's by its key range, any other's by its tag.
+    uri = "source-doc:00000000-0000-0000-0000-000000000001:" + "a" * 64
+    await sources.copies_named(ORG, NS, [uri], prefix=uri[:-64], ch=ch)
+    await sources.copies_named(ORG, NS, ["https://docs.example.com/d/1"], tag="source:decks", ch=ch)
 
 
 async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -646,6 +664,12 @@ def cases() -> list[Case]:
             "workers.source_requests",
             "server.knowledge.store.source_requests",
             _source_requests,
+            {},
+        ),
+        Case(
+            "workers.source_exclusions",
+            "server.knowledge.store.source_exclusions",
+            _source_exclusions,
             {},
         ),
         Case(

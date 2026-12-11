@@ -359,6 +359,53 @@ async def test_concurrent_refusals_share_one_reread(monkeypatch: pytest.MonkeyPa
     assert len(ch.calls) - n == 1
 
 
+def _probe_cancelled_by_its_loop(ch: _FakeCH) -> None:
+    """A statement starts the background probe of a stale reading, and its loop closes
+    before ClickHouse answers: the loop cancels the probe. A process that runs one event
+    loop after another (a CLI command, a test) keeps this state between them."""
+    answered = ch.query_all
+
+    async def unanswered(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        await asyncio.Event().wait()
+        return []
+
+    async def statement_then_close() -> None:
+        vector_codes_state.codes_apply("loom.chunks")
+
+    ch.query_all = unanswered  # type: ignore[method-assign]
+    asyncio.run(statement_then_close())
+    ch.query_all = answered  # type: ignore[method-assign]
+    assert vector_codes_state._state.refresh is not None
+    assert vector_codes_state._state.refresh.cancelled()
+
+
+def test_a_write_after_a_closed_loop_is_judged_on_a_probe_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _FakeCH(coded=[("chunks", "embedding")], patches={}, width=1024)
+    asyncio.run(vector_codes_state.probe(ch))
+    _age_reading(monkeypatch)
+    _probe_cancelled_by_its_loop(ch)
+    ch.width = 3072  # rebuilt outside Loom
+    asyncio.run(vector_codes_state.refuse_width("chunks", 3072))
+    assert vector_codes_state.stored_width("chunks", "embedding") == 3072
+
+
+def test_a_read_after_a_closed_loop_probes_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = _FakeCH(coded=[("chunks", "embedding")], patches={"chunks": 0})
+    asyncio.run(vector_codes_state.probe(ch))
+    _age_reading(monkeypatch)
+    _probe_cancelled_by_its_loop(ch)
+    ch.patches["chunks"] = 2
+
+    async def read() -> None:
+        vector_codes_state.codes_apply("loom.chunks")
+        await _the_refresh()
+
+    asyncio.run(read())
+    assert patch_parts.last_reading("loom.chunks") == 2
+
+
 @pytest.mark.asyncio
 async def test_connect_probes_once_per_process(monkeypatch: pytest.MonkeyPatch) -> None:
     """A bench importing the services must build chunk reads with the flag,

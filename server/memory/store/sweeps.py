@@ -13,7 +13,13 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.repair_walk import Key, KeySlice, key_of
 from server.memory.store.key_slices import slice_where
-from server.memory.store.rows import MemoryRow, _hydrate, identity_key, next_version
+from server.memory.store.rows import (
+    IDENTITY_COLUMNS,
+    MemoryRow,
+    _hydrate,
+    identity_key,
+    next_version,
+)
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, _SEQUENTIAL, attested_sql
 
 _NOT_TTL_MANAGED = (
@@ -31,6 +37,16 @@ _NOT_LOCKED_AGAINST_EXPIRY = (
     " AND (lock_mode = 'read_only'"
     " OR (lock_mode = 'no_delete' AND on_expire NOT IN ('demote', 'anonymize'))))"
 )
+
+# loom.memory's sort key: what FINAL collapses on, and what a keyed read names
+# so the primary index prunes it.
+_MEMORY_KEY = ", ".join(IDENTITY_COLUMNS)
+
+# The keys a subquery may hand the primary index. ClickHouse prepares such a set
+# for the index at a cost that grows faster than the set (9.3 s and 859 MiB for
+# 200,000 keys); past this many it filters by the set unpruned.
+# not a setting: follows the cost of ClickHouse's index set, not a deployment's load
+_INDEX_SET_MAX_KEYS = 10_000
 
 
 async def find_expired_candidates(
@@ -66,35 +82,69 @@ async def find_expired_candidates(
         extra += " AND namespace = {ns_filter:String}"
         params["ns_filter"] = namespace_filter
     extra += org_registry.ch_refused_sql("org", refused, params)
-    # Ask whether anything has expired before reading the sixty-column
-    # projection under FINAL. The probe is narrow (two
-    # columns) and not FINAL: a live version that qualifies is a physical
+    due = f"""tombstoned_at IS NULL
+          AND expires_at IS NOT NULL
+          AND expires_at <= now(){extra}"""
+    # Ask whether anything has expired before any read under FINAL. The probe
+    # is narrow and not FINAL: a live version that qualifies is a physical
     # row, so an empty probe means an empty sweep; a superseded version that
-    # still qualifies only costs the full read that follows.
+    # still qualifies only costs the reads that follow.
     probe = await ch.query_all(
         f"""
         SELECT 1
         FROM loom.memory
-        WHERE tombstoned_at IS NULL
-          AND expires_at IS NOT NULL
-          AND expires_at <= now(){extra}
+        WHERE {due}
         LIMIT 1
         """,
         params={k: v for k, v in params.items() if k != "lim"},
     )
     if not probe:
         return []
+    # The batch is read by key. Under FINAL the WHERE applies after the merge,
+    # and ClickHouse reads the projection's other columns for the kept rows
+    # alone only by lazy materialization, which it skips while the table
+    # carries a patch part (a retention restamp writes one on loom.memory): a
+    # statement that filters the projection then reads every stored value of
+    # the table for one batch. This one names the batch's keys first, each
+    # level restricted by the full sort key of the one inside it, so the
+    # primary index prunes a FINAL read to the granules of its keys:
+    #   holders  no FINAL, the probe's columns over the table: the keys that
+    #            hold a qualifying physical row. Every due head is one (see
+    #            the probe), and so is a version a pass superseded that waits
+    #            for its merge.
+    #   heads    FINAL, narrow columns: of the holders' heads the ones still
+    #            due, oldest expiry first, at most the batch. A superseded
+    #            version is dropped here, before the LIMIT, so however many
+    #            wait for a merge they take no slot from a due row. Past
+    #            _INDEX_SET_MAX_KEYS holders (the batch, when that is larger)
+    #            this read is not pruned: it takes the narrow columns of the
+    #            table.
+    #   rows     FINAL over the batch's keys: the projection.
     rows = await ch.query_all(
         _MEMORY_FINAL_PROJECTION
         + f"""
-        WHERE tombstoned_at IS NULL
-          AND expires_at IS NOT NULL
-          AND expires_at <= now(){extra}
+        WHERE ({_MEMORY_KEY}) IN (
+            SELECT {_MEMORY_KEY}
+            FROM loom.memory FINAL
+            WHERE ({_MEMORY_KEY}) IN (
+                SELECT {_MEMORY_KEY}
+                FROM loom.memory
+                WHERE {due}
+            )
+              AND {due}
+            ORDER BY expires_at ASC
+            LIMIT {{lim:UInt32}}
+        )
+          AND {due}
         ORDER BY expires_at ASC
         LIMIT {{lim:UInt32}}
         {_SEQUENTIAL}
         """,
         params=params,
+        # The batch's own keys always prune the read of its rows.
+        settings={
+            "use_index_for_in_with_subqueries_max_values": max(int(batch_size), _INDEX_SET_MAX_KEYS)
+        },
     )
     return [_hydrate(r) for r in rows]
 

@@ -1124,6 +1124,10 @@
               "body",
               "options"
             ],
+            "source_exclude": [
+              "body",
+              "options"
+            ],
             "source_inspect": [
               "body",
               "options"
@@ -1213,6 +1217,10 @@
               "options"
             ],
             "source_worker_register": [
+              "body",
+              "options"
+            ],
+            "source_worker_resources": [
               "body",
               "options"
             ],
@@ -2682,6 +2690,7 @@
           "only_sections",
           "include_decisions",
           "namespace_scope",
+          "reviewed_only",
           "user_id",
           "session_id",
           "run_id",

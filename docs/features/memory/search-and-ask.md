@@ -274,6 +274,11 @@ depends on the filter checks that list. `loom memory-search --reviewed-only` sen
 `bodies: "full"` with the field, checks that list, prints no hit and exits 1 when the
 field is in it.
 
+`search.query` and `context.pack` take the field too: each runs this search with it and
+names the sections it did not search or left out
+([`loom_search`](../unified-search.md#reviewed-rows-only),
+[`context.pack`](../unified-search.md#a-pack-of-reviewed-rows-only)).
+
 ### Kinds
 
 A row's kind is the name in its `kind:<name>` tag (`kind:false_positive`,
@@ -524,7 +529,7 @@ When the retrieved memories hold a definition whose name another definition of t
 namespace also holds, the answering model is told to state each definition it is given
 and to prefer none. It is given the other definitions the hit's
 `use_guidance.definition_dispute` lists (at most three, each cut at 600 characters), each
-under its own key, marked as disputed, as an alternative for another team or product, or
+under its own key, marked as disputed, as an alternative for another team, product or period, or
 as applying too, is told when that list is incomplete, and is told that a later date does
 not make one definition replace another. The same holds for a `conflicted` definition
 and for one that could not be compared, which includes every definition a token narrowed

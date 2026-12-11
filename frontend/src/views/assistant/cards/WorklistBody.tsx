@@ -9,7 +9,7 @@ import { sentenceCase } from "../../../lib/format";
 import { kindLabel as reportKindLabel, stateLabel as reportStateLabel } from "../../../lib/reportWords";
 import { isNamespaceAdmin } from "../../../lib/role";
 import { useStore, type View } from "../../../lib/state";
-import { stateLabel } from "../../../lib/stewardship";
+import { problemLabel, stateLabel, stewardName } from "../../../lib/stewardship";
 import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
 import { reviewQuery, revisionState } from "../../skills/revision";
 import { CardKey, useCardLinked } from "./linked";
@@ -18,14 +18,17 @@ import { useCardSection } from "./section";
 /**
  * The worklist card's body: what `namespace.worklist` lists as waiting for a person's
  * decision, one section per kind that holds a waiting thing, in the answer's order. A
- * memory row names its key and its writer, and says how often its key was recalled; an
- * entry, which is not a memory row, names its label, its state and since when it waits.
- * Neither carries a value. A conflict or a stale verification opens in the memory drawer
- * under the writer's identity; a proposal, a review and a disputed definition open their
- * address in the Review queue, a report opens the queue's Reports tab at the report, and a
- * skill draft opens its skill's page on Changes. A kind the answer did not read for the
- * caller is one line with no number. The card settles nothing: it links to where a person
- * does.
+ * memory row names its key, its writer and its steward, and says how often its key was
+ * served and how the runs it was served to were graded; an entry, which is not a memory
+ * row, names its label, its state and since when it waits. Every number is a field of the
+ * answer: the card adds, subtracts and compares none, and shows a null as words, never 0.
+ * Neither carries a value. A conflict, a fact whose evidence changed or a stale
+ * verification opens in the memory drawer under the writer's identity; a proposal, a
+ * review and a disputed definition open their address in the Review queue, a report opens
+ * the queue's Reports tab at the report, a drafted answer opens its Learnings tab at the
+ * candidate, and a skill draft opens its skill's page on Changes. A kind the answer did
+ * not read for the caller is one line with no number. The card settles nothing: it links
+ * to where a person does.
  */
 
 /** Where an entry opens: the page, its query and the link's accessible name. */
@@ -56,8 +59,33 @@ const DISPUTE_STATE: Record<string, string> = {
   confirmed: "Disagreement confirmed",
 };
 
+/** What happened to the document a fact cites, in words; a state a later server answers
+ *  shows as its own words. */
+const EVIDENCE_STATE: Record<string, string> = {
+  source_changed: "Source changed",
+  source_gone: "Source gone",
+};
+
+/** A memory row's state in words; null for a row that carries none. */
+const itemState = (state: string | undefined): string | null =>
+  state ? (Object.hasOwn(EVIDENCE_STATE, state) ? EVIDENCE_STATE[state] : kindWords(state)) : null;
+
 const KINDS: Record<string, KindSpec> = {
   conflict: { label: "Conflicts", opens: "drawer" },
+  curator_draft: {
+    // The Review queue's words for them, and its Learnings tab at the candidate: the
+    // address the Curator tab's list of drafted answers opens.
+    label: "Drafted answers",
+    link: (e) =>
+      e.ref
+        ? {
+            view: "admin:review_queue",
+            query: { tab: "learnings", candidate: e.ref },
+            name: `Open the drafted answer ${e.label} in the Review queue`,
+          }
+        : null,
+    stateWords: () => "Waiting for review",
+  },
   definition_dispute: {
     label: "Disputed definitions",
     // The Definitions tab, its differing names filtered to the dispute's first name.
@@ -68,6 +96,7 @@ const KINDS: Record<string, KindSpec> = {
     }),
     stateWords: (state) => (Object.hasOwn(DISPUTE_STATE, state) ? DISPUTE_STATE[state] : kindWords(state)),
   },
+  evidence_changed: { label: "Evidence changed", opens: "drawer" },
   proposal: { label: "Proposals", opens: "proposal" },
   report: {
     label: "Reports",
@@ -151,6 +180,49 @@ const ROWS: ShowMoreRows<KindRow> = {
 /** An answer's list field; a missing one, or one that is not a list, is empty. */
 const listOf = <T,>(value: T[] | undefined): T[] => (Array.isArray(value) ? value : []);
 
+/** Who looks after a row, in the Stewardship tab's words; null for an answer without the
+ *  field. An empty steward is "none", and a null one was not read. */
+function stewardLine(
+  row: Pick<WorklistItem, "steward" | "responsible" | "steward_problem">,
+  answer: NamespaceWorklist,
+): string | null {
+  const { steward, responsible, steward_problem: problem } = row;
+  if (steward === undefined) return null;
+  if (steward === null) return "Steward: not available";
+  if (steward === "") {
+    const fallback = answer.fallback_steward;
+    return fallback && !answer.fallback_problem
+      ? `No steward; the namespace's fallback is ${stewardName(fallback)}`
+      : "No steward";
+  }
+  const said = [`Steward ${stewardName(steward)}`];
+  if (problem) said.push(problemLabel(problem));
+  if (!responsible) said.push("nobody can act");
+  else if (responsible !== steward) said.push(`falls to ${stewardName(responsible)}`);
+  return said.join(" · ");
+}
+
+/** The runs a row's key was served to, by whether the answer could read them; null for
+ *  an answer that says nothing of runs. A number the server did not read is words. */
+function runsPart(item: WorklistItem, evidence: NamespaceWorklist["runs_evidence"]): string | null {
+  if (evidence === "not_recorded") return "runs: not recorded";
+  if (evidence === "unavailable") return "runs: not available";
+  const { runs, grades, runs_readable: readable, runs_examined: examined } = item;
+  if (evidence !== "recorded" || runs == null) return null;
+  if (runs === 0) return "no run";
+  const count = `${runs.toLocaleString()} ${runs === 1 ? "run" : "runs"}`;
+  if (!grades || readable == null || examined == null) return count;
+  const said = [
+    `${count}: ${grades.pass.toLocaleString()} passed, ${grades.fail.toLocaleString()} failed, ${grades.ungraded.toLocaleString()} ungraded of ${readable.toLocaleString()} readable here`,
+  ];
+  if (item.runs_sampled) said.push(`(newest ${examined.toLocaleString()} examined)`);
+  if (readable !== examined)
+    said.push(
+      `· ${readable.toLocaleString()} of ${examined.toLocaleString()} examined runs are stored in this namespace`,
+    );
+  return said.join(" ");
+}
+
 /** `namespace` is the conversation's, which the rows were read in: the link to the admin's
  *  page shows only to an admin of it. */
 export function WorklistBody({ result, namespace }: { result: NamespaceWorklist; namespace: string }) {
@@ -193,10 +265,20 @@ export function WorklistBody({ result, namespace }: { result: NamespaceWorklist;
               kind={k}
               namespace={namespace}
               rows={rowsOf(k.kind)}
+              answer={result}
               // With no served read recorded, a count of 0 is not the row's own.
               served={result.served_recorded ? period : null}
             />
           ))}
+          {/* What each number counts, with the server's own sentence on what it covers. */}
+          <div className="space-y-0.5 text-xs text-text-muted leading-relaxed" data-legend>
+            <p>Served counts reads that returned the key. {result.served_covers}</p>
+            <p>
+              Runs counts the runs those reads belonged to; passed, failed and ungraded are the grades of the runs
+              stored in this namespace. {result.graded_covers}
+            </p>
+            <p>Used and harm are what agents reported about the row itself, over all time.</p>
+          </div>
         </>
       )}
       {notListed.map((k) => (
@@ -204,7 +286,7 @@ export function WorklistBody({ result, namespace }: { result: NamespaceWorklist;
       ))}
       {waiting.length > 0 && (
         <p className="text-xs text-text-muted leading-relaxed">
-          Learnings and duplicates are decided in the Review queue and are not listed here.
+          Learnings other than drafted answers and duplicates are decided in the Review queue and are not listed here.
         </p>
       )}
       {admin ? (
@@ -244,11 +326,14 @@ function KindSection({
   kind: k,
   namespace,
   rows,
+  answer,
   served,
 }: {
   kind: WorklistKind;
   namespace: string;
   rows: KindRow[];
+  /** The whole answer: a row reads the fallback steward and the run evidence from it. */
+  answer: NamespaceWorklist;
   served: string | null;
 }) {
   const { prefix, level } = useCardSection();
@@ -263,9 +348,23 @@ function KindSection({
       <ul ref={list} className="space-y-1.5" aria-label={label}>
         {shown.map((row) =>
           "item" in row ? (
-            <Row key={row.key} rowKey={row.key} item={row.item} opens={spec?.opens ?? null} served={served} />
+            <Row
+              key={row.key}
+              rowKey={row.key}
+              item={row.item}
+              opens={spec?.opens ?? null}
+              answer={answer}
+              served={served}
+            />
           ) : (
-            <EntryRow key={row.key} rowKey={row.key} entry={row.entry} spec={spec} namespace={namespace} />
+            <EntryRow
+              key={row.key}
+              rowKey={row.key}
+              entry={row.entry}
+              spec={spec}
+              namespace={namespace}
+              answer={answer}
+            />
           ),
         )}
       </ul>
@@ -282,26 +381,41 @@ function Row({
   rowKey,
   item,
   opens,
+  answer,
   served,
 }: {
   rowKey: string;
   item: WorklistItem;
   /** Where the key opens; null for a kind the card does not know. */
   opens: "drawer" | "proposal" | null;
+  answer: NamespaceWorklist;
   /** The window the served count covers, in words; null when no served read is recorded. */
   served: string | null;
 }) {
   const inspect = useStore((s) => s.inspect);
   const linked = useCardLinked();
-  const facts: ReactNode[] = [];
-  if (served !== null)
-    facts.push(
-      item.served_count > 0
-        ? `Recalled ${item.served_count.toLocaleString()}× by ${item.served_agents.toLocaleString()} ${
-            item.served_agents === 1 ? "agent" : "agents"
-          } in ${served}`
-        : `No agent read in ${served}`,
+  const total = answer.served_total;
+  // The window's numbers, which are the key's: its served reads, then the runs they
+  // belonged to.
+  const windowed: ReactNode[] = [];
+  if (served !== null) {
+    const by = `by ${item.served_agents.toLocaleString()} ${item.served_agents === 1 ? "agent" : "agents"}`;
+    windowed.push(
+      item.served_count === 0
+        ? `No agent read in ${served}`
+        : total == null
+          ? `Recalled ${item.served_count.toLocaleString()}× ${by} in ${served}`
+          : `Served ${item.served_count.toLocaleString()}× ${by}, of the namespace's ${total.toLocaleString()} reads in ${served}`,
     );
+  }
+  const runs = runsPart(item, answer.runs_evidence);
+  if (runs !== null) windowed.push(runs);
+  const steward = stewardLine(item, answer);
+  // What the kind found on the row: it starts the line that holds the row's own facts.
+  const state = itemState(item.state);
+  const found: ReactNode[] = state === null ? [] : [state];
+  // The row's own numbers, over all time.
+  const facts: ReactNode[] = [];
   if (item.used_count > 0 || item.harm_count > 0)
     facts.push(
       `used ${item.used_count.toLocaleString()}×, harm ${item.harm_count.toLocaleString()}× (this row, all time)`,
@@ -343,22 +457,59 @@ function Row({
         ) : (
           <span className="font-mono text-xs break-all text-text">{item.memory_key}</span>
         )}
+        {linked && !!item.runs && (
+          // The drawer opens under the row's writer identity on the section that lists
+          // the runs the person may read; the section makes its own read.
+          <Link
+            component="button"
+            type="button"
+            size="sm"
+            className="min-h-9 pointer-coarse:min-h-11"
+            onClick={() => {
+              useStore.setState({ inspectedSection: "served" });
+              inspect(item.memory_key, { agent: item.agent, userId: item.user_id, sessionId: item.session_id });
+            }}
+            aria-label={`Runs ${item.memory_key} was served to`}
+          >
+            Runs
+          </Link>
+        )}
         <AgentBadge agent={item.agent} />
         {item.user_id !== "-" && <NameBadge name={`user ${item.user_id}`} />}
         {item.session_id !== "-" && <NameBadge name={`session ${item.session_id}`} />}
         {item.sensitivity === "high" && <Badge text="high sensitivity" state="neutral" size="sm" />}
       </div>
+      {steward !== null && (
+        <p className="text-xs text-text-muted break-all" data-steward>
+          {steward}
+        </p>
+      )}
       {/* The version is a nanosecond stamp a JavaScript number cannot hold exactly: the row's
-          writer tells two copies of a key apart. */}
-      <p className="text-xs text-text-muted tabular">
-        {facts.map((fact, i) => (
-          <span key={i}>
-            {i > 0 && " · "}
-            {fact}
-          </span>
-        ))}
-      </p>
+          writer tells two copies of a key apart. An answer that says nothing of the
+          namespace's reads or of runs keeps its numbers on one line. */}
+      {total == null && answer.runs_evidence == null ? (
+        <Facts facts={[...found, ...windowed, ...facts]} />
+      ) : (
+        <>
+          {windowed.length > 0 && <Facts facts={windowed} />}
+          <Facts facts={[...found, ...facts]} />
+        </>
+      )}
     </li>
+  );
+}
+
+/** One line of a row's facts, a middle dot between two. */
+function Facts({ facts }: { facts: ReactNode[] }) {
+  return (
+    <p className="text-xs text-text-muted tabular">
+      {facts.map((fact, i) => (
+        <span key={i}>
+          {i > 0 && " · "}
+          {fact}
+        </span>
+      ))}
+    </p>
   );
 }
 
@@ -371,13 +522,18 @@ function EntryRow({
   entry,
   spec,
   namespace,
+  answer,
 }: {
   rowKey: string;
   entry: WorklistEntry;
   spec: KindSpec | null;
   namespace: string;
+  answer: NamespaceWorklist;
 }) {
   const linked = useCardLinked();
+  // Stewardship addresses a memory or a document: an entry of another target has no line.
+  const steward =
+    entry.target_kind === "memory" || entry.target_kind === "document" ? stewardLine(entry, answer) : null;
   const link = spec?.link?.(entry, namespace) ?? null;
   const fact = spec?.fact?.(entry) ?? null;
   const label = spec?.labelWords?.(entry.label) ?? entry.label;
@@ -405,6 +561,11 @@ function EntryRow({
         )}
         {!!entry.agent && entry.agent !== "-" && <AgentBadge agent={entry.agent} />}
       </div>
+      {steward !== null && (
+        <p className="text-xs text-text-muted break-all" data-steward>
+          {steward}
+        </p>
+      )}
       <p className="text-xs text-text-muted tabular">
         {fact !== null && `${fact} · `}
         {spec?.stateWords?.(entry.state) ?? kindWords(entry.state)} · waiting since{" "}

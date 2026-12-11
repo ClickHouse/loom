@@ -389,8 +389,12 @@ class _Seed:
         self.cited_uri = ""
         self.cited_key = ""
         # A served fact of namespace A that cites a deleted document whose address holds
-        # a nonce: the address `curator.status` names beside the fact.
+        # a nonce: the address `curator.status` names beside the fact. The fact's key
+        # holds a nonce of its own, which the worklist lists as changed evidence.
         self.stale_cited_uri = ""
+        self.stale_cited_key = ""
+        # A pending answer the curator drafted in namespace A: its key holds a nonce.
+        self.answer_draft_key = ""
         # The agent one memory of namespace A is written under: its name holds a nonce,
         # for the reads that list who writes.
         self.agent_canary = ""
@@ -1155,6 +1159,7 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     _seed_suite(control_plane_url, tok_a, s)
     _seed_cited_proposal(control_plane_url, tok_a, s)
     _seed_stale_citing_fact(control_plane_url, tok_a, s, mint_test_token)
+    _seed_answer_draft(ch_client, s)
     _seed_planned_correction(control_plane_url, tok_a, s)
     _seed_report_canaries(control_plane_url, tok_a, s)
     _SEED_CACHE[control_plane_url] = s
@@ -1217,9 +1222,10 @@ def _seed_stale_citing_fact(base: str, tok_a: str, s: _Seed, mint_test_token: An
     `curator.status` lists the fact as stale beside the document's address for A's
     administrator, so the walk's reads of A as another principal must hold no nonce.
     The seed waits until tenant A reads the address through the report."""
-    n = _canary()
-    s.nonces.append(n)
-    s.stale_cited_uri, key = f"canary://retired-{n}", f"canary_stale_{uuid.uuid4().hex[:4]}"
+    n, n_key = _canary(), _canary()
+    s.nonces.extend([n, n_key])
+    s.stale_cited_uri, key = f"canary://retired-{n}", f"canary_stale_{n_key}"
+    s.stale_cited_key = key
     here = {"org": s.org, "namespace": s.ns_a}
     document = {**here, "source_uri": s.stale_cited_uri}
     added = _past_own_pace(
@@ -1263,6 +1269,29 @@ def _seed_stale_citing_fact(base: str, tok_a: str, s: _Seed, mint_test_token: An
         interval=0.5,
         description="tenant A to read the deleted document's address through curator.status",
     )
+
+
+def _seed_answer_draft(ch_client: Any, s: _Seed) -> None:
+    """A pending answer the curator drafted in namespace A, written as the queue's writer
+    writes one, whose key holds a nonce. The worklist lists it to A's administrator
+    alone, so the walk's reads of A as another principal must hold no nonce."""
+    from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+
+    n = _canary()
+    s.nonces.append(n)
+    s.answer_draft_key = f"curator/gap/{n}"
+    row = {
+        "org": s.org,
+        "namespace": s.ns_a,
+        "candidate_id": str(uuid.uuid4()),
+        "memory_key": s.answer_draft_key,
+        "memory_type": "semantic",
+        "proposed_value": json.dumps("Retired canaries are archived for a year."),
+        "source_kind": CURATOR_DRAFT_KIND,
+        "agent": "loom-curator",
+        "version": 1,
+    }
+    ch_client.insert("loom.learnings_queue", [list(row.values())], column_names=list(row))
 
 
 def _names_the_retired_document(s: _Seed, response: httpx.Response) -> bool:
@@ -3979,8 +4008,9 @@ def test_positive_control_tenant_a_finds_its_canaries_on_the_worklist(
     control_plane_url, seed, tokens
 ) -> None:
     """The worklist's canaries are real: tenant A reads the key of its never-reviewed
-    item, the name its two definitions disagree on and the name of its skill draft
-    among the worklist's entries, with the body the walk sends as B."""
+    item, the name its two definitions disagree on, the key of its drafted answer and
+    the name of its skill draft among the worklist's entries, and the key of the fact
+    whose cited document is gone among its items, with the body the walk sends as B."""
     from server.operations.registry import ALL_OPERATIONS
 
     worklist = next(op for op in ALL_OPERATIONS if op.name == "namespace.worklist")
@@ -3992,8 +4022,17 @@ def test_positive_control_tenant_a_finds_its_canaries_on_the_worklist(
     assert ("review", seed.review_key, "never_reviewed") in waiting, r.text[:600]
     assert ("definition_dispute", seed.dispute_name, "suspected") in waiting, r.text[:600]
     assert ("skill_draft", seed.draft_skill, "draft") in waiting, r.text[:600]
-    # Each of the three names carries its own nonce, which the walk looks for.
-    named = {seed.review_key, seed.dispute_name, seed.draft_skill}
+    assert ("curator_draft", seed.answer_draft_key, "pending") in waiting, r.text[:600]
+    rows = {(i["kind"], i["memory_key"], i["state"]) for i in r.json()["items"]}
+    assert ("evidence_changed", seed.stale_cited_key, "source_gone") in rows, r.text[:600]
+    # Each of the five names carries its own nonce, which the walk looks for.
+    named = {
+        seed.review_key,
+        seed.dispute_name,
+        seed.draft_skill,
+        seed.answer_draft_key,
+        seed.stale_cited_key,
+    }
     found = seed.leaked(r.text)
     assert all(any(nonce in name for nonce in found) for name in named), found
 
@@ -4946,8 +4985,11 @@ def _sign_in_enforced(base: str) -> bool:
 
 
 async def _registered_sources(*found: Any) -> None:
-    """Write each of `found` as a registry row, the way a registration leaves it."""
+    """Write each of `found` as a registry row, the way a registration leaves it: a
+    connected one without a connection id gets one minted as an account's is, the only
+    kind the connected-account cleanup of `loom reconcile` accepts."""
     from server.core.ch import get_client, set_query_tag
+    from server.knowledge.app import connected_accounts as accounts
     from server.knowledge.store import sources
 
     ch = get_client()
@@ -4955,6 +4997,8 @@ async def _registered_sources(*found: Any) -> None:
     try:
         await ch.connect()
         for src in found:
+            if src.credential_mode == "connected" and not src.connection_id:
+                src = dataclasses.replace(src, connection_id=accounts._next_connection())
             await sources.insert_source(src)
     finally:
         await ch.disconnect()
@@ -4992,7 +5036,6 @@ async def test_a_sources_owner_is_named_to_the_collections_administrators_only(
             access="mirrored",
             credential_mode="connected",
             owner_subject=owner,
-            connection_id="c" * 32,
             created_by=owner,
             active=True,
         )
@@ -5069,7 +5112,6 @@ async def test_another_organizations_administrator_gets_the_missing_collection_a
             access="mirrored",
             credential_mode="connected",
             owner_subject=owner,
-            connection_id="c" * 32,
             created_by=owner,
             active=True,
         )
@@ -6697,6 +6739,107 @@ def test_a_viewer_lists_no_other_caller_s_report(control_plane_url, mint_test_to
             assert not any(s in r.text for s in (key_nonce, problem_nonce, *ids)), (who, op)
 
 
+def test_a_viewer_who_is_neither_reporter_nor_maintainer_is_served_no_report_on_a_claim(
+    control_plane_url, mint_test_token
+) -> None:
+    """`memory.definitions.disputes` lists the open correction requests on a claim to
+    the namespace's administrators, and to anyone else the ones they filed. Fails when
+    the answer a viewer who filed none reads differs in any row, count or flag from the
+    one the namespace gave before a request was filed, when a reporter is served another
+    person's request, or when a caller outside the namespace is answered at all."""
+    org = unique_org("claim-report-leak")
+    tag = uuid.uuid4().hex[:6]
+    ns = f"team-{tag}"
+
+    def person(subject: str, namespace: str, role: str, in_org: str = org) -> str:
+        return mint_test_token(
+            org=in_org,
+            namespaces=[namespace],
+            roles=[role],
+            subject=subject,
+            is_service_account=False,
+        )
+
+    rita, rob = person(f"rita-{tag}", ns, "writer"), person(f"rob-{tag}", ns, "writer")
+    admin, viewer = person(f"adam-{tag}", ns, "admin"), person(f"vera-{tag}", ns, "viewer")
+    outsider = person(f"olga-{tag}", f"other-{tag}", "viewer")
+    foreign = person(f"finn-{tag}", ns, "viewer", unique_org("claim-report-leak-x"))
+    scope = {"org": org, "namespace": ns}
+    read = "memory.definitions.disputes"
+
+    def ask(token: str, op: str, **body: Any) -> httpx.Response:
+        """A 429 is the test's own pace on the namespace's bucket: wait and send again."""
+        for _ in range(30):
+            r = _post(control_plane_url, token, op, {**scope, **body})
+            if r.status_code != 429:
+                break
+            time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+        return r
+
+    def ok(token: str, op: str, **body: Any) -> dict[str, Any]:
+        r = ask(token, op, **body)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    def listed(token: str) -> dict[str, list[str]]:
+        """The ids of the requests `token` is served, by claim key."""
+        (dispute,) = ok(token, read)["disputes"]
+        assert not any(c["reports_incomplete"] for c in dispute["claims"])
+        return {
+            c["memory_key"]: sorted(q["report_id"] for q in c["reports"]) for c in dispute["claims"]
+        }
+
+    plain, finance = f"definition/zz-active-{tag}", f"definition/active-finance-{tag}"
+    for key, days in ((plain, 30), (finance, 90)):
+        value = {"term": f"Active {tag}", "body": f"Signed in during the last {days} days."}
+        ok(admin, "memory.set", agent="-", memory_key=key, value=value, memory_type="definition")
+    # What a viewer reads while the namespace holds no report.
+    empty = ok(viewer, read)
+    (dispute,) = empty["disputes"]
+    claim = next(c for c in dispute["claims"] if c["memory_key"] == finance)
+    nonces = [_canary(), _canary()]
+
+    def file(token: str, nonce: str) -> str:
+        about = {"kind": "incorrect", "target_kind": "memory", "target_key": finance}
+        read_at = {
+            "target_version": str(claim["version"]),
+            "target_sha256": claim["content_sha256"],
+        }
+        filed = ok(
+            token,
+            "knowledge.reports.submit",
+            agent="-",
+            problem=f"The code is {nonce} now.",
+            **about,
+            **read_at,
+        )
+        return str(filed["report_id"])
+
+    ritas, robs = file(rita, nonces[0]), file(rob, nonces[1])
+    assert ritas != robs
+
+    # Positive controls: an administrator is served both, each reporter their own.
+    assert listed(admin) == {finance: sorted([ritas, robs]), plain: []}
+    assert listed(rita) == {finance: [ritas], plain: []}
+    assert listed(rob) == {finance: [robs], plain: []}
+
+    # A viewer who filed none reads the answer of a namespace that holds no report.
+    r = ask(viewer, read)
+    assert r.status_code == 200, r.text[:300]
+    assert r.json() == empty
+    assert not any(s in r.text for s in (ritas, robs, *nonces))
+    # No answer carries a request's words or its reporter.
+    for token in (admin, rita, rob):
+        r = ask(token, read)
+        assert not any(s in r.text for s in (*nonces, f"rita-{tag}", f"rob-{tag}")), r.text[:300]
+
+    # A viewer of another namespace and a caller of another org are refused the read.
+    for who, token in (("outsider", outsider), ("foreign", foreign)):
+        r = ask(token, read)
+        assert r.status_code in (403, 404), f"{who}: {r.status_code} {r.text[:300]}"
+        assert not any(s in r.text for s in (ritas, robs, *nonces)), who
+
+
 def test_a_report_origin_is_not_served_across_namespaces_or_to_a_narrowed_token(
     control_plane_url, mint_test_token
 ) -> None:
@@ -7645,39 +7788,26 @@ def test_a_save_that_cites_an_unreadable_namespace_answers_as_for_a_missing_row(
     assert dict(stored.result_rows) == {theirs: 1}
 
 
-def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_test_token) -> None:
+async def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_test_token) -> None:
     """Fails when `knowledge.get` or `knowledge.search` with `known_as_of` tells any
     caller anything of a mirrored copy, which keeps no history: a caller the copy's
     access list admits today, one it no longer admits and one it never admitted each
     get the answer an address never written gets. Access is the caller's access now,
     and the present-time read is the control: it serves the copy to the caller the list
     admits, on a server that requires auth, and to nobody once the list is narrowed."""
-    import asyncio
-
-    from server.core import pg
-    from server.core.ch import get_client
     from server.knowledge.domain.access_list import AccessList
     from server.settings import settings
     from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
 
     org, ns = unique_org("leak-mirror-then"), f"team-{uuid.uuid4().hex[:6]}"
     nonce = _canary()
     text = f"{nonce} minutes of the harbour board"
     at = {"org": org, "namespace": ns}
 
-    async def stored(write: typing.Callable[[], typing.Awaitable[Any]]) -> Any:
-        client = get_client()
-        await client.connect()
-        try:
-            return await write()
-        finally:
-            try:
-                await client.disconnect()
-            finally:
-                await pg.close_pool()
-
     admits = AccessList(owner="source-owner")
-    copy = asyncio.run(stored(lambda: _mirrored_copy.install(org, ns, text, admits)))
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(org, ns, text, admits)
     asked = datetime.now(UTC).isoformat()
     owner = mint_test_token(
         org=org,
@@ -7717,7 +7847,8 @@ def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_test_to
     nothing_then(owner, "admitted today")
     nothing_then(outsider, "never admitted")
 
-    asyncio.run(stored(lambda: _mirrored_copy.set_access(copy, AccessList())))
+    async with process_stores(control_plane_url):
+        await _mirrored_copy.set_access(copy, AccessList())
     assert served_today(owner) is False
     nothing_then(owner, "no longer admitted")
     nothing_then(outsider, "never admitted")

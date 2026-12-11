@@ -7,7 +7,7 @@ Usage:
     loom migrate --dry-run           # what would apply, with SHA-256 and ledger drift
     loom migrate --dry-run --strict  # as above; exit 1 on ledger-only rows or drift
     loom migrate --target N          # apply through migration N only
-    python -m server.core.schema.migrate   # the same, from Make and CI
+    python -m server.cli migrate     # the same, from Make and CI
 
 Invariants:
 - A file is recorded (filename + SHA-256) only after every statement ran and
@@ -106,8 +106,7 @@ def client(
         **connection_kwargs(),
         # A statement waits for its mutation on every replica; the read
         # timeout must outlast that wait, which the runner bounds itself.
-        send_receive_timeout=receive_timeout_s
-        or max(300, int(settings.migrate_mutation_wait_s) + 60),
+        send_receive_timeout=receive_timeout_s or max(300, settings.migrate_mutation_wait_s + 60),
         connect_timeout=connect_timeout_s,
         query_retries=2 if retries else 0,
         autogenerate_session_id=session,
@@ -816,8 +815,8 @@ def _run_file(
     mutations = FileMutations(
         ch,
         level=sync.level,
-        wait_s=float(_s.migrate_mutation_wait_s),
-        cluster=str(_s.ch_cluster or ""),
+        wait_s=_s.migrate_mutation_wait_s,
+        cluster=_s.ch_cluster,
     )
     _apply_file(
         ch,
@@ -980,9 +979,19 @@ def _check_server(args: argparse.Namespace) -> None:
         print(f"  ! {warning}", file=sys.stderr)
 
 
-def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
+def _unfenced(apply: Callable[[], int]) -> int:
+    return apply()
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    check_server: bool = True,
+    fence: Callable[[Callable[[], int]], int] = _unfenced,
+) -> int:
     """The `loom migrate` command. `check_server=False` for the server's boot,
-    which ran the ClickHouse preflight before its first connect."""
+    which ran the ClickHouse preflight before its first connect. `fence` runs the
+    apply of pending files (`loom migrate`'s provider fence; a boot fences before)."""
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1085,11 +1094,14 @@ def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
     # The apply path is serialised across containers by the KeeperMap lock; the file lock in
     # server/main.py stays the intra-container fast path.
     try:
-        return _apply_under_lease(ch, files, to_apply)
+        return fence(lambda: _apply_under_lease(ch, files, to_apply))
     except KeeperRequired as e:
         print(f"  ✗ {e}", file=sys.stderr)
         return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(
+        "run `loom migrate` (`python -m server.cli migrate`): it applies the files under "
+        "the provider fence"
+    )

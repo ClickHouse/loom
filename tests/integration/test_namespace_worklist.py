@@ -5,7 +5,11 @@ under stewardship whose review needs a person are entries of the `review` kind, 
 order `stewardship.list` keeps; the names whose definitions disagree are entries of the
 `definition_dispute` kind, and the skill drafts that wait for an admin are entries of
 the `skill_draft` kind, listed to a writer; the open problem reports are entries of
-the `report` kind, listed to an admin, the oldest filed first.
+the `report` kind, listed to an admin, the oldest filed first. The served facts whose
+cited document holds other text or is gone are items of the `evidence_changed` kind,
+each with which of the two as its `state`; the curator's drafted answers that wait for
+review are entries of the `curator_draft` kind, listed to an admin, the oldest proposed
+first and without their text.
 
 Rows that need no embedding are inserted directly; a read whose rule is under test is a
 real `memory.search`. Served rows are background inserts, so a test that reads one
@@ -16,6 +20,7 @@ Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
@@ -28,9 +33,14 @@ from typing import Any
 import httpx
 import pytest
 
+from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES
+from server.memory.app.worklist import DRAFT_COUNT_CAP
 from server.memory.domain import trust
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.stewardship import MAX_ITEMS
+from server.memory.domain.worklist import EVIDENCE_CHANGED, GRADED_COVERS, RUNS_EXAMINED
+from server.memory.store.curator import SCAN_CAP
 from server.memory.store.rows import version_time
 from server.memory.store.sql import attested_sql
 from server.settings import settings
@@ -48,12 +58,37 @@ STALE = "stale_verification"
 DISPUTE = "definition_dispute"
 DRAFT = "skill_draft"
 REPORT = "report"
+CHANGED = EVIDENCE_CHANGED
+ANSWER = "curator_draft"
+# What a drafted answer written directly holds that no worklist answer may carry.
+ANSWER_WORDS = (
+    "Returns are accepted within 30 days of delivery.",
+    "A model wrote this answer from the cited document.",
+    "handbook/returns",
+    "gap-returns",
+)
+# A shared document that facts cite, its text, and other text for it.
+CITED_DOC = "kb://refunds.md"
+CITED_TEXT = "The refund window for annual plans is thirty days from the day of purchase."
+OTHER_TEXT = "Annual plans are refunded within fourteen days of the day of purchase."
 # What a report written directly holds that no worklist answer may carry.
 REPORT_WORDS = ("The stored text is wrong.", "reporter@example.test")
+# The steward fields of an entry stewardship names nobody for.
+NO_STEWARD = {"steward": "", "responsible": "", "steward_problem": ""}
 # The team each of two definitions of one name says it applies to.
 SALES, SUPPORT = {"applies_to": {"team": "sales"}}, {"applies_to": {"team": "support"}}
 # Two content hashes, as the columns hold one: 64 hex digits.
 SHA_A, SHA_B = "a" * 64, "b" * 64
+# The pointer a drafted answer holds to the passage it was written from.
+ANSWER_POINTER = {
+    "kind": "document",
+    "key": ANSWER_WORDS[2],
+    "version": 3,
+    "sha256": SHA_A,
+    "recheck": [f"0:24:{SHA_B}"],
+    "run_id": "cur-0000000001",
+    "redraft_of": "",
+}
 
 
 class _Tenant:
@@ -207,6 +242,100 @@ class _Tenant:
         )
         return ids
 
+    def answer_drafts(self, count: int, **columns: Any) -> list[str]:
+        """`count` pending drafted answers of the curator written directly in one insert,
+        as the queue's writer writes one, each under its own key and proposed a second
+        after the one before. `columns` sets columns by name on every row; a callable is
+        given the draft's number. Returns the candidate ids, the oldest proposed first;
+        an id says nothing of the order."""
+        ids = [str(uuid.uuid4()) for _ in range(count)]
+        rows = [
+            {
+                "candidate_id": candidate_id,
+                "org": self.org,
+                "namespace": self.ns,
+                "memory_key": f"curator/gap/question-{n:04d}",
+                "memory_type": "semantic",
+                "proposed_value": json.dumps(ANSWER_WORDS[0]),
+                "supporter_count": 3,
+                "confidence_avg": 0.0,
+                "supporters": [],
+                "rationale": ANSWER_WORDS[1],
+                "status": "pending",
+                "proposed_at": BASE_AT + timedelta(seconds=n),
+                "version": 1,
+                "source_kind": CURATOR_DRAFT_KIND,
+                "source_resource_id": ANSWER_WORDS[3],
+                "agent": "loom-curator",
+                "evidence": json.dumps(ANSWER_POINTER),
+            }
+            for n, candidate_id in enumerate(ids)
+        ]
+        rows = [
+            {**row, **{name: c(n) if callable(c) else c for name, c in columns.items()}}
+            for n, row in enumerate(rows)
+        ]
+        self.ch.insert(
+            "loom.learnings_queue",
+            [list(row.values()) for row in rows],
+            column_names=list(rows[0]),
+        )
+        return ids
+
+    def citing(self, count: int, uri: str, *, prefix: str = "citing") -> list[str]:
+        """`count` served, namespace-wide facts written directly in one insert, each
+        graded `cited` with one stored reference to the document at `uri` under a
+        document hash no revision of it holds: the citing rule reads each as changed
+        while the namespace holds the document, and as gone when it does not. Returns
+        the keys, the oldest write first."""
+        reference = {
+            "kind": "document",
+            "key": uri,
+            "version": 1,
+            "sha256": SHA_A,
+            "doc_sha256": SHA_B,
+            "recheck": [],
+            "missed": 0,
+        }
+        evidence = citation_pointer.wrap([reference])
+        keys = [f"{prefix}/{n:05d}" for n in range(count)]
+        stamp = time.time_ns()
+        self.ch.insert(
+            "loom.memory",
+            [
+                [
+                    self.org,
+                    self.ns,
+                    "bot",
+                    "-",
+                    "-",
+                    "semantic",
+                    key,
+                    json.dumps(f"Fact {n} of {prefix}."),
+                    stamp + n,
+                    "active",
+                    "cited",
+                    evidence,
+                ]
+                for n, key in enumerate(keys)
+            ],
+            column_names=[
+                "org",
+                "namespace",
+                "agent",
+                "user_id",
+                "session_id",
+                "memory_type",
+                "memory_key",
+                "value",
+                "version",
+                "status",
+                "grounding",
+                "evidence",
+            ],
+        )
+        return keys
+
     def row(
         self,
         key: str,
@@ -273,6 +402,42 @@ class _Tenant:
             "loom.memory_served_daily",
             [[self.org, self.ns, memory_id, agent, day or at.date(), n, at]],
             column_names=["org", "namespace", "memory_id", "agent", "day", "served", "last_at"],
+        )
+
+    def run_receipts(self, keys: list[str], runs: int, *, per_run: int = 1) -> None:
+        """Read receipts written directly: each of `keys` served `per_run` times to each
+        of `runs` runs, `run-<n>`, spread over the last hour."""
+        self.ch.command(
+            """
+            INSERT INTO loom.read_receipts
+                (ts, org, namespace, kind, item_key, operation, run_id, actor)
+            SELECT now() - 60 - number % 3600, {org:String}, {ns:String}, 'memory',
+                   {keys:Array(String)}[1 + number % {n:UInt32}], 'memory.search',
+                   concat('run-', toString(intDiv(number, {n:UInt32}) % {runs:UInt32})),
+                   'sa:reader'
+            FROM numbers({rows:UInt64})
+            """,
+            parameters={
+                "org": self.org,
+                "ns": self.ns,
+                "keys": keys,
+                "n": len(keys),
+                "runs": runs,
+                "rows": len(keys) * runs * per_run,
+            },
+        )
+
+    def graded_runs(self, runs: int) -> None:
+        """Run rows written directly: `run-<n>` for each of `runs`, graded pass, fail
+        and not at all in turn."""
+        self.ch.command(
+            """
+            INSERT INTO loom.agent_runs (org, namespace, agent, run_id, goal, status, grade)
+            SELECT {org:String}, {ns:String}, 'bot', concat('run-', toString(number)), 'g',
+                   'completed', ['pass', 'fail', ''][1 + number % 3]
+            FROM numbers({runs:UInt64})
+            """,
+            parameters={"org": self.org, "ns": self.ns, "runs": runs},
         )
 
     def stewarded(self, count: int) -> None:
@@ -547,10 +712,12 @@ def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
     assert [k["kind"] for k in out["kinds"]] == [
         "conflict",
         DISPUTE,
+        CHANGED,
         REPORT,
         STALE,
         REVIEW,
         "proposal",
+        ANSWER,
         DRAFT,
     ]
     assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (3, True)
@@ -583,6 +750,8 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         DISPUTE: 0,
         DRAFT: 0,
         REPORT: 0,
+        CHANGED: 0,
+        ANSWER: 0,
     }
 
     # A settled conflict is a newer version under another status; a deleted one a tombstone.
@@ -614,6 +783,8 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         DISPUTE: 0,
         DRAFT: 0,
         REPORT: 0,
+        CHANGED: 0,
+        ANSWER: 0,
     }
     assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [
         ("conflict", kept),
@@ -626,10 +797,12 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
     assert [(k["kind"], k["total"], k["truncated"]) for k in out["kinds"]] == [
         ("conflict", 0, False),
         (DISPUTE, 0, False),
+        (CHANGED, 0, False),
         (REPORT, 0, False),
         (STALE, 0, False),
         (REVIEW, 0, False),
         ("proposal", 0, False),
+        (ANSWER, 0, False),
         (DRAFT, 0, False),
     ]
     assert out["items"] == [] and out["served_recorded"] is False
@@ -638,13 +811,18 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
     assert (out["entries"], out["not_listed"], out["unknown_kinds"]) == ([], [], [])
     assert all(k["capped"] is False for k in out["kinds"])
     # Every reader lists every kind but the skill drafts, which are their writers', and
-    # the reports, which are their admins'.
+    # the reports and the curator's drafted answers, which are their admins'.
     assert {
         k["kind"]: k["listing_role"] for k in out["kinds"] if k["listing_role"] != "viewer"
-    } == {DRAFT: "writer", REPORT: "admin"}
+    } == {DRAFT: "writer", REPORT: "admin", ANSWER: "admin"}
     assert (out["org"], out["namespace"], out["window_days"]) == (tenant.org, NS, 30)
     assert all(k["reason"] and k["settle_op"] for k in out["kinds"])
     assert "key lookups" in out["served_covers"]
+    # With no item the answer still says what it could read: no served read, run numbers
+    # recorded, what a grade covers, and no fallback steward.
+    assert (out["served_total"], out["runs_evidence"]) == (0, "recorded")
+    assert out["graded_covers"] == GRADED_COVERS
+    assert (out["fallback_steward"], out["fallback_problem"]) == ("", "")
 
 
 def test_served_recorded_is_false_when_the_namespace_served_nothing(tenant: _Tenant) -> None:
@@ -777,10 +955,12 @@ def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> N
     assert [(k["kind"], k["total"]) for k in out["kinds"]] == [
         ("conflict", 1),
         (DISPUTE, 0),
+        (CHANGED, 0),
         (REPORT, 0),
         (STALE, 1),
         (REVIEW, 0),
         ("proposal", 1),
+        (ANSWER, 0),
         (DRAFT, 0),
     ]
 
@@ -840,6 +1020,8 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
         DISPUTE: 0,
         DRAFT: 0,
         REPORT: 0,
+        CHANGED: 0,
+        ANSWER: 0,
     }
     # Background rows land after the answer: a counted read of the sentinel is awaited, so
     # a row the worklist call had written would have landed too.
@@ -867,6 +1049,7 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
     conflicts = [tenant.row(f"conflict/{i}", "conflicted") for i in range(3)]
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
     whole = {"conflict": 3, "proposal": 2, STALE: 0, REVIEW: 0, DISPUTE: 0, DRAFT: 0, REPORT: 0}
+    whole |= {CHANGED: 0, ANSWER: 0}
     # An empty list counts every kind and lists none.
     out = tenant.worklist(kinds=[], limit=2)
     assert _totals(out) == whole
@@ -899,6 +1082,17 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
     tenant.skills(drafted, 20)
     # The open reports every read counts and lists the oldest of.
     tenant.reports(reported)
+    # More facts that cite a changed document than the citing rule scans, and one more
+    # drafted answer than a read counts: every read judges the newest of the first and
+    # stops its count of the second, and both kinds answer a floor.
+    tenant.call("knowledge.add", {"source_uri": CITED_DOC, "content": CITED_TEXT})
+    changed = set(tenant.citing(SCAN_CAP + 100, CITED_DOC))
+    tenant.answer_drafts(DRAFT_COUNT_CAP + 1)
+    # Every listed key was served to more runs than one read examines, each with a run
+    # row: every read counts the runs and looks for the newest run rows of each key.
+    served_runs = RUNS_EXAMINED + 10
+    tenant.run_receipts([f"stress/{n}" for n in range(seeded)], served_runs)
+    tenant.graded_runs(served_runs)
     # Forty members of the namespace, each with a token of its own: no two reads are
     # one caller's.
     members = [tenant.token_for("admin", f"member-{n}") for n in range(readers)]
@@ -926,7 +1120,7 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
         # A read during the writes counts the rows that landed, never more than were written.
         assert 0 <= totals["conflict"] <= per_kind and 0 <= totals["proposal"] <= per_kind
         assert totals[STALE] == 0
-        assert len(r.json()["items"]) <= 2 * 100
+        assert len(r.json()["items"]) <= 3 * 100
     timings = sorted(ms for _, ms in answers)
     p99 = timings[min(len(timings) - 1, round(0.99 * len(timings)))]
     # Once the writes are done the count is exact.
@@ -942,8 +1136,27 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
         REVIEW: stewarded,
         DRAFT: drafted,
         REPORT: reported,
+        # The newest facts the citing rule scanned, and the drafts counted up to the cap.
+        CHANGED: SCAN_CAP,
+        ANSWER: DRAFT_COUNT_CAP,
     }
-    assert len(out["items"]) == seeded
+    assert (_kinds(out)[CHANGED]["capped"], _kinds(out)[ANSWER]["capped"]) == (True, True)
+    listed_changed = _items(out, CHANGED)
+    assert len(listed_changed) == 100 and {i["memory_key"] for i in listed_changed} <= changed
+    assert {i["state"] for i in listed_changed} == {"source_changed"}
+    assert len([e for e in out["entries"] if e["kind"] == ANSWER]) == 100
+    written = [i for i in out["items"] if i["kind"] != CHANGED]
+    assert len(written) == seeded
+    # Every item counts its key's runs whole and grades the newest of them.
+    assert out["runs_evidence"] == "recorded"
+    for item in written:
+        assert (item["runs"], item["runs_examined"], item["runs_readable"]) == (
+            served_runs,
+            RUNS_EXAMINED,
+            RUNS_EXAMINED,
+        ), item
+        assert item["runs_sampled"] is True
+        assert sum(item["grades"].values()) == RUNS_EXAMINED
     # One read of every kind alone is held to OP_BUDGETS_P99_MS as declared. Forty at once
     # wait for each other's reads and for the cores: they are held to it times
     # latency_budget_multiplier.
@@ -1015,7 +1228,7 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
     """Fails when an item whose confirmed review ran out is not an entry, when the entry
-    carries anything but the item's address, state and time, or when it stays listed
+    carries anything but the item's address, state, time and steward, or when it stays listed
     after a person confirmed the content again."""
     team = _Team(control_plane_url, mint_test_token, "worklist-review")
     late, never = "glossary/sla", "glossary/slo"
@@ -1038,9 +1251,10 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "viewer",
     )
     assert out["items"] == []
-    # A viewer reads every kind but the one an admin lists and the one a writer lists.
+    # A viewer reads every kind but the two an admin lists and the one a writer lists.
     assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
         (REPORT, "role"),
+        (ANSWER, "role"),
         (DRAFT, "role"),
     ]
     # The list's order: by state, so the item with no review comes before the late one.
@@ -1057,6 +1271,10 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "revision": None,
         "state": "overdue",
         "label": late,
+        # Its steward holds a grant, so the steward is the one who should act.
+        "steward": ANA,
+        "responsible": ANA,
+        "steward_problem": "",
     }
     # It waits since its confirmed review ran out, 100 days ago; the other since its
     # assignment.
@@ -1218,6 +1436,7 @@ def test_a_suspected_dispute_is_listed_and_leaves_when_one_claim_is_revised(
         "revision": None,
         "state": "suspected",
         "label": "active user",
+        **NO_STEWARD,
     }
     claims = _claims(tenant, "active user")
     assert set(claims) == {"definition/active-user", "definition/active-user-finance"}
@@ -1362,9 +1581,13 @@ def test_an_open_skill_draft_is_listed_to_a_writer_and_leaves_when_decided(
         "admin",
         "writer",
     )
-    # A writer reads every kind but the reports, which an admin lists.
+    # A writer reads every kind but the reports and the curator's drafted answers, which
+    # an admin lists.
     assert out["items"] == []
-    assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [(REPORT, "role")]
+    assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
+        (REPORT, "role"),
+        (ANSWER, "role"),
+    ]
     listed = {
         s["name"]: s["open_draft"]
         for s in tenant.call("skill.list", {"kind": "team", "state": "all"}, author)["skills"]
@@ -1382,6 +1605,7 @@ def test_an_open_skill_draft_is_listed_to_a_writer_and_leaves_when_decided(
             "revision": saved[name]["revision"],
             "state": "draft",
             "label": name,
+            **NO_STEWARD,
         }
         assert _since(waiting_since) == _since(listed[name]["saved_at"])
     # The oldest save first.
@@ -1427,6 +1651,7 @@ def test_a_viewer_gets_the_skill_draft_kind_in_not_listed(tenant: _Tenant) -> No
         assert DRAFT not in _kinds(out)
         assert out["not_listed"] == [
             {"kind": REPORT, "cause": "role", "listing_role": "admin", "code": ""},
+            {"kind": ANSWER, "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": DRAFT, "cause": "role", "listing_role": "writer", "code": ""},
         ]
         assert out["entries"] == [] and name not in str(out)
@@ -1515,8 +1740,11 @@ def test_a_draft_saved_during_the_read_never_fails_it(
     drafted = {(name, revision) for _, name, revision in saved}
     for r in answers:
         out = r.json()
-        # No read failed: the one kind not listed is the reports, above a writer's role.
-        assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [(REPORT, "role")]
+        # No read failed: the kinds not listed are the two above a writer's role.
+        assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
+            (REPORT, "role"),
+            (ANSWER, "role"),
+        ]
         assert 1 <= _kinds(out)[DRAFT]["total"] <= skills
         assert {(e["target_key"], e["revision"]) for e in out["entries"]} <= drafted
     # Once the saves are done each skill's last save is its draft.
@@ -1580,6 +1808,8 @@ def test_open_reports_are_listed_to_an_admin_oldest_first(tenant: _Tenant) -> No
             "revision": None,
             "state": OPEN_STATES[n % len(OPEN_STATES)],
             "label": "incorrect",
+            # The reported key has no assignment.
+            **NO_STEWARD,
         }
         # Since the report was filed, not since it last changed.
         assert _since(waiting_since) == BASE_AT + timedelta(seconds=n)
@@ -1761,3 +1991,786 @@ def test_reports_filed_and_resolved_during_the_read_never_fail_it(
         filings // 2,
         {"taken"},
     )
+
+
+def _search(tenant: _Tenant, query: str, *, run: str = "", **extra: Any) -> list[str]:
+    """The keys one `memory.search` by the agent `bot` returned, read under `run`."""
+    headers = {"Authorization": f"Bearer {tenant.token}"}
+    if run:
+        headers["X-Loom-Run-Id"] = run
+    body = {"org": tenant.org, "namespace": tenant.ns, "agent": "bot", "query": query, "top_k": 1}
+    r = tenant.http.post("/v1/memory.search", json={**body, **extra}, headers=headers)
+    assert r.status_code == 200, r.text[:400]
+    return [h["memory_key"] for h in r.json()["results"]]
+
+
+def _run(tenant: _Tenant, run_id: str, *, grade: str = "", ns: str = "", token: str = "") -> None:
+    """Open and close a run under `run_id`, in the tenant's namespace or in `ns`, and
+    grade it when `grade` is given."""
+    scope = {"namespace": ns} if ns else {}
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("run.begin", {"agent": "bot", "goal": "answer a billing question"}),
+        ("run.complete", {"status": "completed"}),
+    ]
+    if grade:
+        calls.append(("run.grade", {"grade": grade, "source": "ci"}))
+    for op, body in calls:
+        tenant.call(op, {"run_id": run_id, **scope, **body}, token)
+
+
+def _receipts(tenant: _Tenant, key: str) -> tuple[int, int]:
+    """The receipts the record holds of a memory key, and the run labels among them."""
+    rows = tenant.ch.query(
+        "SELECT count(), uniqExactIf(run_id, run_id != '-') FROM loom.read_receipts"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'memory'"
+        " AND item_key = {key:String}",
+        parameters={"org": tenant.org, "ns": tenant.ns, "key": key},
+    ).result_rows
+    return int(rows[0][0]), int(rows[0][1])
+
+
+RUN_FIELDS = ("runs", "runs_examined", "runs_readable", "grades", "runs_sampled")
+
+
+def test_three_runs_one_passed_one_failed_one_ungraded_are_counted_apart(tenant: _Tenant) -> None:
+    """Fails unless the key's runs are the three runs it was served to, a read under no
+    run and a dashboard read under a run of its own left out, each run's grade is counted
+    once, and the served, used and harm numbers are what they were before the grades."""
+    key, text = "billing/export", "the billing export is regenerated on the first of each month"
+    mid = tenant.remember(key, text)["memory_id"]
+    # One read under no run.
+    tenant.read_until_served(key, text, mid)
+    tag = uuid.uuid4().hex[:8]
+    runs = {grade: f"run-{grade or 'ungraded'}-{tag}" for grade in ("pass", "fail", "")}
+    for run_id in runs.values():
+        tenant.call("run.begin", {"run_id": run_id, "agent": "bot", "goal": "answer"})
+        assert _search(tenant, text, run=run_id) == [key]
+        tenant.call("run.complete", {"run_id": run_id, "status": "completed"})
+    # The dashboard looks at the row under a run label of its own.
+    assert _search(tenant, text, run=f"run-inspect-{tag}", consumer="loom-ui") == [key]
+    wait_until(lambda: _receipts(tenant, key) == (5, 4), description="five receipts land")
+    wait_until(lambda: tenant.served_total(mid) == 4, description="four served reads land")
+    at = datetime.now(UTC).replace(microsecond=0)
+    tenant.ch.insert(
+        "loom.memory_usage_totals",
+        [[mid, tenant.org, NS, 0, 0, 1, 1, at, at]],
+        column_names=[
+            "memory_id",
+            "org",
+            "namespace",
+            "evidence_count",
+            "recall_count",
+            "used_count",
+            "harm_count",
+            "last_recalled_at",
+            "bumped_at",
+        ],
+    )
+    tenant.mark(key, "conflicted")
+
+    out = tenant.worklist()
+    [before] = _items(out, "conflict")
+    assert (out["runs_evidence"], out["served_total"]) == ("recorded", 4)
+    assert [before[f] for f in RUN_FIELDS] == [
+        3,
+        3,
+        3,
+        {"pass": 0, "fail": 0, "ungraded": 3},
+        False,
+    ]
+    assert (before["served_count"], before["used_count"], before["harm_count"]) == (4, 1, 1)
+
+    for grade in ("pass", "fail"):
+        tenant.call("run.grade", {"run_id": runs[grade], "grade": grade, "source": "ci"})
+    out = tenant.worklist()
+    [after] = _items(out, "conflict")
+    assert after["runs"] == 3
+    assert after["grades"] == {"pass": 1, "fail": 1, "ungraded": 1}
+    counts = ("served_count", "served_agents", "last_served_at", "used_count", "harm_count")
+    assert {f: after[f] for f in counts} == {f: before[f] for f in counts}
+    # The answer holds counts only: no run is named.
+    assert tag not in json.dumps(out)
+
+
+def test_a_run_stored_in_another_namespace_takes_no_grade(tenant: _Tenant) -> None:
+    """Fails unless a run whose row is in another namespace is examined and not
+    readable, takes no grade, and is named nowhere in the answer."""
+    key = "deploy/window"
+    tenant.row(key, "conflicted")
+    tenant.run_receipts([key], 2)
+    other = f"elsewhere-{uuid.uuid4().hex[:8]}"
+    elsewhere = tenant._mint(org=tenant.org, namespaces=[other], roles=["writer"])
+    _run(tenant, "run-0", grade="pass")
+    # The other run was served the key from this namespace and is stored, and failed,
+    # in a namespace this call does not address.
+    _run(tenant, "run-1", grade="fail", ns=other, token=elsewhere)
+    out = tenant.worklist()
+    [item] = _items(out, "conflict")
+    assert [item[f] for f in RUN_FIELDS] == [
+        2,
+        2,
+        1,
+        {"pass": 1, "fail": 0, "ungraded": 0},
+        False,
+    ]
+    assert item["runs_readable"] < item["runs_examined"]
+    said = json.dumps(out)
+    assert "run-0" not in said and "run-1" not in said and other not in said
+
+
+def _conflicted(ch: Any, team: _Team, key: str) -> None:
+    """A newer version of the team's row under `key`, marked as conflicted."""
+    ch.command(
+        "INSERT INTO loom.memory SELECT * REPLACE ('conflicted' AS status, "
+        "version + 1 AS version) FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
+        parameters={"org": team.org, "ns": team.ns, "key": key},
+    )
+
+
+BO = "bo@example.com"
+
+
+def test_an_item_names_its_steward_and_the_one_who_should_act(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """Fails unless a waiting row and its review entry name the assigned steward, what
+    keeps it from acting once its grant is revoked, and the fallback steward as the one
+    who should act; and unless a row with no assignment names nobody."""
+    team = _Team(control_plane_url, mint_test_token, "worklist-steward")
+    assigned, plain = "glossary/sla", "glossary/slo"
+    for key in (assigned, plain):
+        team.remember(key)
+        _conflicted(ch_client, team, key)
+    for person in (ANA, BO):
+        team.grant(person)
+    team.assign(assigned, steward=ANA, review_every_days=90)
+    team.call("stewardship.assign", target_kind="namespace", steward=BO)
+
+    def stewards(row: dict[str, Any]) -> tuple[Any, Any, Any]:
+        return row["steward"], row["responsible"], row["steward_problem"]
+
+    out = team.call("namespace.worklist")
+    by_key = {i["memory_key"]: i for i in _items(out, "conflict")}
+    assert stewards(by_key[assigned]) == (ANA, ANA, "")
+    assert stewards(by_key[plain]) == ("", "", "")
+
+    team.call("grants.revoke", subject=ANA)
+    # Every viewer of the namespace reads the stewards, as `stewardship.list` serves them.
+    viewer = mint_test_token(org=team.org, namespaces=[team.ns], roles=["viewer"], subject="reader")
+    out = team.call("namespace.worklist", viewer)
+    by_key = {i["memory_key"]: i for i in _items(out, "conflict")}
+    assert stewards(by_key[assigned]) == (ANA, BO, "steward_no_grant")
+    assert stewards(by_key[plain]) == ("", "", "")
+    [entry] = [e for e in out["entries"] if e["kind"] == REVIEW]
+    assert (entry["target_key"], stewards(entry)) == (assigned, (ANA, BO, "steward_no_grant"))
+    listed = team.item(assigned)
+    assert stewards(by_key[assigned]) == (
+        listed["steward"],
+        listed["responsible"],
+        listed["problem"],
+    )
+
+
+def test_the_answer_names_the_fallback_steward(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """Fails unless the answer names the namespace's fallback steward, with an empty
+    problem while it can act and the problem's word once it cannot, on a namespace
+    where nothing waits."""
+    team = _Team(control_plane_url, mint_test_token, "worklist-fallback")
+    out = team.call("namespace.worklist")
+    assert (out["fallback_steward"], out["fallback_problem"]) == ("", "")
+    team.grant(BO)
+    team.call("stewardship.assign", target_kind="namespace", steward=BO)
+    out = team.call("namespace.worklist")
+    assert (out["fallback_steward"], out["fallback_problem"]) == (BO, "")
+    assert (out["items"], out["entries"]) == ([], [])
+    team.call("grants.revoke", subject=BO)
+    out = team.call("namespace.worklist")
+    assert (out["fallback_steward"], out["fallback_problem"]) == (BO, "steward_no_grant")
+    listed = team.call("stewardship.list")
+    assert (listed["fallback_steward"], listed["fallback_problem"]) == (BO, "steward_no_grant")
+
+
+def test_served_total_is_the_namespaces_reads_in_the_window(tenant: _Tenant) -> None:
+    """Fails unless `served_total` is the sum of the daily served rows over the window,
+    of listed and unlisted keys alike, a read older than the window left out."""
+    listed = tenant.row("deploy/window", "conflicted")
+    unlisted = tenant.row("backup/schedule", "active")
+    today = datetime.now(UTC).date()
+    tenant.served(listed, 3)
+    tenant.served(unlisted, 5, agent="s")
+    tenant.served(unlisted, 2, day=today - timedelta(days=6))
+    # The seventh day before today is outside a window of seven days, today included.
+    tenant.served(unlisted, 6, day=today - timedelta(days=7))
+    tenant.served(listed, 9, day=today - timedelta(days=40))
+    out = tenant.worklist(window_days=7)
+    [item] = _items(out, "conflict")
+    assert (item["served_count"], out["served_total"], out["served_recorded"]) == (3, 10, True)
+    in_window = tenant.ch.query(
+        "SELECT sum(served) FROM loom.memory_served_daily WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND day > {since:Date}",
+        parameters={"org": tenant.org, "ns": tenant.ns, "since": today - timedelta(days=7)},
+    ).result_rows[0][0]
+    assert out["served_total"] == int(in_window)
+    assert tenant.worklist(window_days=90)["served_total"] == 25
+
+
+# What the stress test seeds: the receipts of the listed keys and of the namespace's
+# other keys, which the run read must not reach.
+_HOT_KEYS, _HOT_RUNS, _HOT_PER_RUN = 100, RUNS_EXAMINED + 10, 40
+_COLD_RECEIPTS = 1_000_000 - _HOT_KEYS * _HOT_RUNS * _HOT_PER_RUN
+
+
+def _run_read_rows(org: str, ns: str, keys: list[str], since: datetime) -> tuple[int, int]:
+    """The rows the run read answers for `keys`, and the rows its statements read, by
+    `system.query_log`."""
+    from server.core.ch import CHClient, set_query_tag
+    from server.memory.store import receipt_reads
+
+    async def measured() -> tuple[int, int]:
+        ch = CHClient()
+        await ch.connect()
+        tag = f"it.worklist_runs.{uuid.uuid4().hex[:8]}"
+        set_query_tag(tag)
+        try:
+            answered = await receipt_reads.runs_behind_keys(
+                org, ns, keys, since=since, examined=RUNS_EXAMINED, ch=ch
+            )
+            await ch.execute("SYSTEM FLUSH LOGS query_log")
+            logged = await ch.query_all(
+                """
+                SELECT read_rows
+                FROM system.query_log
+                WHERE type = 'QueryFinish' AND has(tables, 'loom.read_receipts')
+                  AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))
+                """,
+                params={"tag": tag, "tag_sp": f"{tag} "},  # a statement digest may follow
+            )
+        finally:
+            set_query_tag("")
+            await ch.disconnect()
+        assert logged, "the run read is not in the query log"
+        return len(answered), sum(int(q["read_rows"]) for q in logged)
+
+    return asyncio.run(measured())
+
+
+@pytest.mark.usefixtures("ch_target_required")
+def test_a_hundred_keys_over_ninety_days_of_receipts_answer_inside_the_budget(
+    lone_tenant: _Tenant,
+) -> None:
+    """One million receipts of one namespace over 85 days: 100 listed keys served to 60
+    runs each, the rest of other keys. Fails on an error status, on a run count that is
+    not exact, on a call above the op's budget, or when the run read reads as many
+    rows as the namespace's receipts."""
+    tenant = lone_tenant
+    keys = [f"hot/key-{n:03d}" for n in range(_HOT_KEYS)]
+    at = BASE_AT
+    tenant.ch.insert(
+        "loom.memory",
+        [
+            [tenant.org, tenant.ns, "bot", "-", "-", key, "semantic", "v", 1, at, at, mid, status]
+            for key, mid, status in ((k, str(uuid.uuid4()), "conflicted") for k in keys)
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "memory_key",
+            "memory_type",
+            "value",
+            "version",
+            "created_at",
+            "updated_at",
+            "memory_id",
+            "status",
+        ],
+    )
+    params = {"org": tenant.org, "ns": tenant.ns, "keys": keys, "n": _HOT_KEYS}
+    spread = "now() - 60 - (number * 7919) % (85 * 86400)"
+    tenant.ch.command(
+        f"""
+        INSERT INTO loom.read_receipts
+            (ts, org, namespace, kind, item_key, operation, run_id, actor)
+        SELECT {spread}, {{org:String}}, {{ns:String}}, 'memory',
+               {{keys:Array(String)}}[1 + number % {{n:UInt32}}], 'memory.search',
+               concat('run-', toString(intDiv(number, {{n:UInt32}}) % {_HOT_RUNS})), 'sa:reader'
+        FROM numbers({_HOT_KEYS * _HOT_RUNS * _HOT_PER_RUN})
+        """,
+        parameters=params,
+    )
+    # The other keys sort on both sides of the listed ones.
+    tenant.ch.command(
+        f"""
+        INSERT INTO loom.read_receipts
+            (ts, org, namespace, kind, item_key, operation, run_id, actor)
+        SELECT {spread}, {{org:String}}, {{ns:String}}, 'memory',
+               concat(if(number % 2 = 0, 'cold/', 'warm/'), 'item-', toString(number % 5000)),
+               'memory.search', concat('other-', toString(number % 300)), 'sa:reader'
+        FROM numbers({_COLD_RECEIPTS})
+        """,
+        parameters=params,
+    )
+    tenant.graded_runs(_HOT_RUNS)
+
+    took = []
+    for _ in range(5):
+        started = time.perf_counter()
+        r = tenant.post("namespace.worklist", {"kinds": ["conflict"], "limit": 100})
+        took.append((time.perf_counter() - started) * 1000)
+        assert r.status_code == 200, r.text
+        out = r.json()
+        assert (out["runs_evidence"], len(out["items"])) == ("recorded", _HOT_KEYS)
+        for item in out["items"]:
+            assert (item["runs"], item["runs_examined"], item["runs_readable"]) == (
+                _HOT_RUNS,
+                RUNS_EXAMINED,
+                RUNS_EXAMINED,
+            ), item
+            assert item["runs_sampled"] is True
+            assert sum(item["grades"].values()) == RUNS_EXAMINED
+    took.sort()
+    since = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(days=90)
+    answered, read_rows = _run_read_rows(tenant.org, tenant.ns, keys, since)
+    print(
+        f"\nworklist-runs p50={took[len(took) // 2]:.0f}ms max={took[-1]:.0f}ms "
+        f"read_rows={read_rows} of 1,000,000 receipts"
+    )
+    assert answered == _HOT_KEYS
+    # The listed keys' ranges, never the namespace's receipts.
+    assert read_rows < 1_000_000, read_rows
+    budget = OP_BUDGETS_P99_MS["namespace.worklist"]
+    # Five calls of one caller: the slowest stands for the p99.
+    assert took[-1] <= budget, took
+
+
+def test_run_rows_deleted_during_the_read_never_fail_it(tenant: _Tenant) -> None:
+    """Twenty reads while the run rows of the listed keys are deleted. Fails on an error
+    status, on run numbers that were not read, on a grade total that is not the readable
+    runs, or when a deleted run still counts as readable once the deletes are done."""
+    keys, runs, readers = [f"served/{n}" for n in range(10)], 30, 20
+    for key in keys:
+        tenant.row(key, "conflicted")
+    tenant.run_receipts(keys, runs)
+    tenant.graded_runs(runs)
+    deleting = threading.Event()
+
+    def delete() -> None:
+        for start in range(0, runs, 5):
+            gone = [f"run-{n}" for n in range(start, start + 5)]
+            deadline = time.monotonic() + 120
+            while True:
+                try:
+                    tenant.ch.command(
+                        "DELETE FROM loom.agent_runs WHERE org = {org:String}"
+                        " AND namespace = {ns:String} AND run_id IN {runs:Array(String)}",
+                        parameters={"org": tenant.org, "ns": tenant.ns, "runs": gone},
+                    )
+                    break
+                except Exception:  # noqa: BLE001 — a merge beside the delete refuses it; retry
+                    assert time.monotonic() < deadline, "the delete was refused for two minutes"
+            deleting.set()
+
+    def read() -> httpx.Response:
+        return tenant.post("namespace.worklist", {"kinds": ["conflict"]})
+
+    with ThreadPoolExecutor(max_workers=readers + 1) as pool:
+        deleter = pool.submit(delete)
+        # The reads start once the first run rows are gone, while the rest are deleted.
+        assert deleting.wait(timeout=120)
+        answers = [f.result() for f in [pool.submit(read) for _ in range(readers)]]
+        deleter.result()
+    assert [r.status_code for r in answers] == [200] * readers
+    for r in [*answers, read()]:
+        out = r.json()
+        assert (out["runs_evidence"], len(out["items"])) == ("recorded", len(keys))
+        for item in out["items"]:
+            # A deleted run is still a run the key was served to, and is examined.
+            assert (item["runs"], item["runs_examined"]) == (runs, runs), item
+            assert 0 <= item["runs_readable"] <= runs - 5
+            assert sum(item["grades"].values()) == item["runs_readable"], item
+    # Once the deletes are done no run is readable and none has a grade.
+    for item in read().json()["items"]:
+        assert (item["runs_readable"], item["grades"]) == (
+            0,
+            {"pass": 0, "fail": 0, "ungraded": 0},
+        )
+
+
+# ---------------------------------------------------------------- changed evidence
+
+ANNUAL = "An annual plan is refunded within thirty days of the day it was bought."
+ROTA_DOC = "kb://oncall.md"
+ROTA_TEXT = "The on-call rota is handed to the next engineer every Thursday at noon."
+HANDOVER = "The on-call engineer changes on Thursdays at noon."
+
+
+def _changed(tenant: _Tenant, token: str = "", **body: Any) -> dict[str, Any]:
+    out: dict[str, Any] = tenant.call("namespace.worklist", {"kinds": [CHANGED], **body}, token)
+    return out
+
+
+def _document(tenant: _Tenant, uri: str, content: str, **more: Any) -> None:
+    """Write the shared document at `uri`: its first text, or other text over it."""
+    tenant.call("knowledge.add", {"source_uri": uri, "content": content, **more})
+
+
+def _cited(tenant: _Tenant, key: str, value: str, uri: str, quote: str) -> str:
+    """A served fact that an accepted proposal wrote with a citation that quotes the
+    document at `uri` as it stands; the fact's id."""
+    ((revision,),) = tenant.ch.query(
+        "SELECT revision FROM loom.documents FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND source_uri = {uri:String}",
+        parameters={"org": tenant.org, "ns": tenant.ns, "uri": uri},
+    ).result_rows
+    proposed = tenant.call(
+        "memory.set",
+        {
+            "agent": "bot",
+            "memory_key": key,
+            "value": value,
+            "proposed": True,
+            "citations": [{"ref": {"key": uri, "version": revision}, "quote": quote}],
+        },
+    )
+    assert proposed["status"] == "proposed", proposed
+    # A person accepts: an acceptance by a service account is refused.
+    reviewer = tenant.mint(subject="reviewer@example.test", is_service_account=False)
+    (proposal,) = tenant.call("memory.proposals", {"memory_keys": [key]}, reviewer)["proposals"]
+    decided = tenant.call(
+        "memory.proposal_decide",
+        {
+            "memory_keys": [key],
+            "decision": "accept",
+            "approved_sha256": {key: proposal["content_sha256"]},
+        },
+        reviewer,
+    )
+    assert decided["decided"] == 1, decided
+    return str(proposal["memory_id"])
+
+
+def test_a_fact_citing_a_replaced_revision_is_listed_as_source_changed(tenant: _Tenant) -> None:
+    """Fails when a fact is not an item with that state once its document holds other
+    text, when it is listed before, when an item names the document, or when a second
+    such fact that was served is not listed before one that was not."""
+    _document(tenant, CITED_DOC, CITED_TEXT)
+    _document(tenant, ROTA_DOC, ROTA_TEXT)
+    unserved = _cited(tenant, "refunds/annual", ANNUAL, CITED_DOC, CITED_TEXT)
+    served = _cited(tenant, "oncall/handover", HANDOVER, ROTA_DOC, ROTA_TEXT)
+    out = _changed(tenant)
+    assert (_kinds(out)[CHANGED]["total"], out["items"]) == (0, [])
+
+    _document(tenant, CITED_DOC, OTHER_TEXT)
+    _document(tenant, ROTA_DOC, "The on-call rota is handed over every Monday morning.")
+    tenant.served(served, 4)
+    out = _changed(tenant)
+    kind = _kinds(out)[CHANGED]
+    assert (kind["total"], kind["truncated"], kind["capped"]) == (2, False, False)
+    assert (kind["settle_op"], kind["settle_role"], kind["listing_role"]) == (
+        "memory.update_by_id",
+        "writer",
+        "viewer",
+    )
+    listed = [
+        (i["kind"], i["memory_key"], i["memory_id"], i["state"], i["served_count"])
+        for i in out["items"]
+    ]
+    assert listed == [
+        (CHANGED, "oncall/handover", served, "source_changed", 4),
+        (CHANGED, "refunds/annual", unserved, "source_changed", 0),
+    ]
+    assert (out["entries"], out["not_listed"]) == ([], [])
+    # An item names a memory row and no document: no address, text or hash of one.
+    shown = str(out)
+    for held in (CITED_DOC, ROTA_DOC, "fourteen days", "Monday morning", ANNUAL):
+        assert held not in shown, held
+    # Every reader of the namespace lists the kind.
+    viewer = tenant.token_for("viewer", "sa:reader")
+    assert [i["memory_id"] for i in _changed(tenant, viewer)["items"]] == [served, unserved]
+    # Not named, the kind is counted and lists nothing; no other kind's item has a state.
+    tenant.row("deploy/window", "conflicted")
+    out = tenant.worklist(kinds=["conflict"])
+    assert _totals(out)[CHANGED] == 2
+    assert [(i["kind"], i["state"]) for i in out["items"]] == [("conflict", "")]
+
+
+def test_a_fact_citing_a_deleted_document_is_listed_as_source_gone(tenant: _Tenant) -> None:
+    """Fails when a fact whose cited document was deleted is not listed, or reads as
+    changed."""
+    _document(tenant, CITED_DOC, CITED_TEXT)
+    fact = _cited(tenant, "refunds/annual", ANNUAL, CITED_DOC, CITED_TEXT)
+    tenant.call("knowledge.delete", {"source_uri": CITED_DOC})
+    out = _changed(tenant)
+    assert [(i["memory_id"], i["memory_key"], i["state"]) for i in out["items"]] == [
+        (fact, "refunds/annual", "source_gone")
+    ]
+    assert (_kinds(out)[CHANGED]["total"], _kinds(out)[CHANGED]["capped"]) == (1, False)
+    assert CITED_DOC not in str(out)
+
+
+def test_a_fact_citing_the_current_revision_is_not_listed(tenant: _Tenant) -> None:
+    """Fails when a fact is listed while its document holds the title and text it cited,
+    also after the same title and text were written again."""
+    _document(tenant, CITED_DOC, CITED_TEXT, title="Refunds")
+    _cited(tenant, "refunds/annual", ANNUAL, CITED_DOC, CITED_TEXT)
+    out = tenant.worklist()
+    assert (_totals(out)[CHANGED], _items(out, CHANGED), out["not_listed"]) == (0, [], [])
+    # A later revision with the title and text the fact cited.
+    _document(tenant, CITED_DOC, CITED_TEXT, title="Refunds")
+    out = tenant.worklist()
+    assert (_totals(out)[CHANGED], _items(out, CHANGED)) == (0, [])
+    # Other text lists the fact, and the first text written back takes it off the list.
+    _document(tenant, CITED_DOC, OTHER_TEXT, title="Refunds")
+    assert [i["state"] for i in _changed(tenant)["items"]] == ["source_changed"]
+    _document(tenant, CITED_DOC, CITED_TEXT, title="Refunds")
+    out = _changed(tenant)
+    assert (_totals(out)[CHANGED], out["items"]) == (0, [])
+
+
+def test_changed_evidence_leaves_the_list_when_the_facts_text_is_saved(tenant: _Tenant) -> None:
+    """Fails when a save of the unchanged text leaves the item listed, or when a save of
+    the tags alone removes it."""
+    _document(tenant, CITED_DOC, CITED_TEXT)
+    fact = _cited(tenant, "refunds/annual", ANNUAL, CITED_DOC, CITED_TEXT)
+    _document(tenant, CITED_DOC, OTHER_TEXT)
+    assert [i["memory_id"] for i in _changed(tenant)["items"]] == [fact]
+
+    tagged = tenant.call("memory.update_by_id", {"memory_id": fact, "tags": ["reviewed"]})
+    assert tagged["updated"] is True
+    out = _changed(tenant)
+    assert [(i["memory_id"], i["state"]) for i in out["items"]] == [(fact, "source_changed")]
+
+    saved = tenant.call("memory.update_by_id", {"memory_id": fact, "value": ANNUAL})
+    assert saved["updated"] is True
+    out = _changed(tenant)
+    assert (_kinds(out)[CHANGED]["total"], out["items"], out["not_listed"]) == (0, [], [])
+
+
+def test_more_citing_rows_than_the_scan_cap_answer_capped_inside_the_budget(
+    tenant: _Tenant,
+) -> None:
+    """One hundred more facts that cite a changed document than the citing rule scans.
+    Fails on an error status, on a kind that answers an exact total for facts it did not
+    all judge, on a listed row that is not one of the newest seeded, or on a call slower
+    than the op's budget."""
+    _document(tenant, CITED_DOC, CITED_TEXT)
+    keys = tenant.citing(SCAN_CAP + 100, CITED_DOC)
+    took = []
+    for _ in range(20):
+        started = time.perf_counter()
+        r = tenant.post("namespace.worklist", {"kinds": [CHANGED], "limit": 100})
+        took.append((time.perf_counter() - started) * 1000)
+        assert r.status_code == 200, r.text
+        out = r.json()
+        kind = _kinds(out)[CHANGED]
+        assert (kind["capped"], kind["truncated"], out["not_listed"]) == (True, True, [])
+        # A floor: the facts the scan judged, every one of them stale.
+        assert kind["total"] == SCAN_CAP
+        listed = [i["memory_key"] for i in out["items"]]
+        # The scan reads the last written: the hundred oldest are outside it.
+        assert len(listed) == 100 and set(listed) <= set(keys[100:])
+        assert {i["state"] for i in out["items"]} == {"source_changed"}
+    took.sort()
+    median = took[len(took) // 2]
+    print(f"\nworklist-citing-cap p50={median:.0f}ms max={took[-1]:.0f}ms")
+    budget = OP_BUDGETS_P99_MS["namespace.worklist"]
+    # Twenty calls of one caller: the slowest stands for the p99.
+    assert took[-1] <= budget, took
+
+
+# ---------------------------------------------------------------- the curator's drafts
+
+
+def _answers(tenant: _Tenant, token: str = "", **body: Any) -> dict[str, Any]:
+    out: dict[str, Any] = tenant.call("namespace.worklist", {"kinds": [ANSWER], **body}, token)
+    return out
+
+
+def test_a_pending_curator_draft_is_listed_to_an_admin_only(tenant: _Tenant) -> None:
+    """Fails when the admin does not get the entry with its candidate id and key, when
+    an entry carries a word of the draft, or when a writer or a viewer of the namespace
+    gets a row in `kinds`, a total or an entry."""
+    (cid,) = tenant.answer_drafts(1)
+    key = "curator/gap/question-0000"
+    out = _answers(tenant)
+    kind = _kinds(out)[ANSWER]
+    assert (kind["total"], kind["truncated"], kind["capped"]) == (1, False, False)
+    assert (kind["settle_op"], kind["settle_role"], kind["listing_role"]) == (
+        "learnings.review",
+        "admin",
+        "admin",
+    )
+    (entry,) = out["entries"]
+    waiting_since = entry.pop("waiting_since")
+    assert entry == {
+        "kind": ANSWER,
+        "target_kind": "memory",
+        "target_key": key,
+        "agent": "loom-curator",
+        "ref": cid,
+        "revision": None,
+        "state": "pending",
+        "label": key,
+        **NO_STEWARD,
+    }
+    assert _since(waiting_since) == BASE_AT
+    assert (out["items"], out["not_listed"]) == ([], [])
+    # No entry carries the draft's text, rationale, evidence or question.
+    shown = str(out)
+    assert not [held for held in ANSWER_WORDS if held in shown]
+
+    withheld = {"kind": ANSWER, "cause": "role", "listing_role": "admin", "code": ""}
+    for token in (tenant.token_for("writer", "sa:author"), tenant.token_for("viewer", "sa:reader")):
+        for asked in ({}, {"kinds": [ANSWER]}, {"kinds": []}):
+            out = tenant.call("namespace.worklist", asked, token)
+            assert ANSWER not in _kinds(out)
+            assert withheld in out["not_listed"]
+            assert out["entries"] == []
+            shown = str(out)
+            assert not [held for held in (cid, "curator/gap", *ANSWER_WORDS) if held in shown]
+
+
+def test_a_decided_draft_leaves_the_list(tenant: _Tenant) -> None:
+    """One draft accepted by its hash, one rejected with a reason. Fails when either is
+    still listed or counted."""
+    accepted, rejected, waiting = tenant.answer_drafts(3)
+    out = _answers(tenant)
+    assert [e["ref"] for e in out["entries"]] == [accepted, rejected, waiting]
+    # A person accepts a draft, by the hash the review queue served.
+    reviewer = tenant.mint(subject="reviewer@example.test", is_service_account=False)
+    pending = tenant.call("learnings.list", {"status": "pending"}, reviewer)["rows"]
+    sha = {r["candidate_id"]: r["content_sha256"] for r in pending}
+    done = tenant.call(
+        "learnings.review",
+        {"candidate_id": accepted, "decision": "promote", "approved_sha256": sha[accepted]},
+        reviewer,
+    )
+    assert done["new_status"] == "promoted", done
+    out = _answers(tenant)
+    assert [e["ref"] for e in out["entries"]] == [rejected, waiting]
+    assert _kinds(out)[ANSWER]["total"] == 2
+    # The accepted draft is a fact now, and is not listed as changed evidence: its
+    # reference holds no document hash to compare.
+    assert _totals(out)[CHANGED] == 0
+
+    done = tenant.call(
+        "learnings.review",
+        {"candidate_id": rejected, "decision": "reject", "reason": "not what the handbook says"},
+        reviewer,
+    )
+    assert done["new_status"] == "rejected", done
+    out = _answers(tenant)
+    assert [e["ref"] for e in out["entries"]] == [waiting]
+    assert (_kinds(out)[ANSWER]["total"], out["not_listed"]) == (1, [])
+
+
+def test_the_oldest_curator_draft_is_listed_when_more_wait_than_the_limit(
+    tenant: _Tenant,
+) -> None:
+    """Fails when the draft that waited longest is cut by the limit, or when a kind that
+    holds more than it lists does not say so."""
+    limit = 2
+    # The draft written last was proposed first.
+    ids = tenant.answer_drafts(
+        limit + 1, proposed_at=lambda n: BASE_AT + timedelta(minutes=limit - n)
+    )
+    oldest_first = ids[::-1]
+    out = _answers(tenant, limit=limit)
+    assert [e["ref"] for e in out["entries"]] == oldest_first[:limit]
+    kind = _kinds(out)[ANSWER]
+    assert (kind["total"], kind["truncated"], kind["capped"]) == (limit + 1, True, False)
+    whole = _answers(tenant, limit=limit + 1)
+    assert [e["ref"] for e in whole["entries"]] == oldest_first
+    assert _kinds(whole)[ANSWER]["truncated"] is False
+    # Counted only: no entry.
+    counted = tenant.worklist(kinds=[])
+    assert (_totals(counted)[ANSWER], counted["entries"]) == (limit + 1, [])
+
+
+def test_a_draft_whose_text_an_erasure_blanked_is_neither_listed_nor_counted(
+    tenant: _Tenant,
+) -> None:
+    """Fails when a pending draft that holds no text is an entry or is counted: nothing
+    of it is left to review."""
+    blanked, held = tenant.answer_drafts(2)
+    assert _kinds(_answers(tenant))[ANSWER]["total"] == 2
+    # The row an erasure of the draft's text leaves: pending, with every text blank.
+    tenant.answer_drafts(
+        1, candidate_id=blanked, version=2, proposed_value="", rationale="", evidence=""
+    )
+    out = _answers(tenant)
+    assert [e["ref"] for e in out["entries"]] == [held]
+    assert (_kinds(out)[ANSWER]["total"], out["not_listed"]) == (1, [])
+    assert blanked not in str(out)
+
+
+def test_a_draft_written_during_the_read_never_fails_it(
+    lone_tenant: _Tenant, control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """Fifty drafts written one after another, every second one then rejected, while
+    twenty reads run at once. Fails on a read or a decision that is not answered 200, on
+    a read where the kind is not listed, or on an entry for a draft that was decided
+    before the read began."""
+    drafts, readers = 50, 20
+    tenant = lone_tenant
+    # The decisions and the reads share the namespace's `default` bucket: the operator's
+    # override raises it on this namespace, which no other test holds.
+    platform = mint_test_token(org="*", roles=["platform_admin"], subject="worklist-operator")
+    raised = httpx.post(
+        f"{control_plane_url}/v1/admin/ratelimit.set",
+        json={"namespace": tenant.ns, "op_class": "default", "capacity": 2000, "rate": 200},
+        headers={"Authorization": f"Bearer {platform}"},
+        timeout=30.0,
+    )
+    assert raised.status_code == 200, raised.text
+    overrides_adopted_sync()
+    writing = threading.Event()
+    written: list[str] = []
+    # Candidate id → when its rejection was answered.
+    decided: dict[str, float] = {}
+
+    def write() -> list[int]:
+        answered = []
+        for n in range(drafts):
+            (cid,) = tenant.answer_drafts(
+                1,
+                memory_key=f"curator/gap/question-{n:04d}",
+                proposed_at=BASE_AT + timedelta(seconds=n),
+            )
+            written.append(cid)
+            if n % 2:
+                body = {"candidate_id": cid, "decision": "reject", "reason": "not this answer"}
+                answered.append(tenant.post("learnings.review", body).status_code)
+                decided[cid] = time.monotonic()
+            writing.set()
+        return answered
+
+    def read() -> tuple[float, httpx.Response]:
+        started = time.monotonic()
+        return started, tenant.post("namespace.worklist", {"kinds": [ANSWER], "limit": 100})
+
+    with ThreadPoolExecutor(max_workers=readers + 1) as pool:
+        writer = pool.submit(write)
+        # The reads start once the first draft landed, all at once, while the rest land.
+        assert writing.wait(timeout=120)
+        answers = [f.result() for f in [pool.submit(read) for _ in range(readers)]]
+        answered = writer.result()
+    assert answered == [200] * (drafts // 2)
+    assert [r.status_code for _, r in answers] == [200] * readers
+    for started, r in answers:
+        out = r.json()
+        assert out["not_listed"] == [], out["not_listed"]
+        refs = [e["ref"] for e in out["entries"]]
+        assert set(refs) <= set(written)
+        assert 0 <= _kinds(out)[ANSWER]["total"] <= drafts
+        # A draft whose rejection was answered before the read was sent is not listed.
+        assert not [ref for ref in refs if decided.get(ref, started) < started]
+    # Once the writes are done the drafts nobody decided wait, the oldest first.
+    out = _answers(tenant, limit=100)
+    assert [e["ref"] for e in out["entries"]] == written[::2]
+    assert _kinds(out)[ANSWER]["total"] == drafts // 2

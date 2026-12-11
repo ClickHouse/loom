@@ -34,6 +34,7 @@ from server.memory.store.fact_graph import (
     _HUB_DEGREE_SQL,
     STRONGEST_PROVENANCE_SQL,
     _edge_set_sql,
+    _path_frontier_sql,
     _traverse_hop_sql,
 )
 from server.observability import degradations
@@ -368,6 +369,28 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     return FactsRelatedOutput(entity=spellings[0], related=related)
 
 
+async def _pairs_need_support(org: str, namespace: str) -> bool:
+    """Whether a read over co-occurrence pairs follows a pair only while a row stands
+    behind it (`store.graph_support`): once the relink pass has linked the namespace's
+    older values. Before that the namespace reads every open pair. Raises when the
+    pass's cursor cannot be read: the read fails, as on any failed statement."""
+    from server.memory.app import graph_support
+
+    return await graph_support.applies(org, namespace)
+
+
+async def _support_window(org: str, namespace: str) -> dict[str, int]:
+    """The retention window a read that tests support applies to the rows behind a
+    pair: the `days` of the window in force on the namespace's memory
+    (`past_time.window_days`) and the epoch second `now_s` it is tested at. Empty with
+    no window. A row past the window supports nothing, as its versions have left or are
+    due to."""
+    from server.memory.app import past_time
+
+    days = await past_time.window_days(org, namespace)
+    return {"days": days, "now_s": int(utc_now().timestamp())} if days else {}
+
+
 async def _after_own_projections(org: str, ns: str) -> tuple[datetime | None, datetime]:
     """Wait (at most `memory_facts_projection_wait_s`) for the graph projections of
     (org, ns) in flight, so a walk sees the edges a write just made. Returns
@@ -534,11 +557,18 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
         # inflected verb (`works_at` is stored `work_at`).
         params["rels"] = [_query_relation(r) for r in input.relations if r.strip()]
         relation_predicate = "AND relation IN {rels:Array(String)}"
+    typed = bool(input.labeled or input.relations)
+    supported = not typed and await _pairs_need_support(input.org, input.namespace)
+    window = await _support_window(input.org, input.namespace) if supported else {}
+    params |= window
     sql = _traverse_hop_sql(
-        typed=bool(input.labeled or input.relations),
+        typed=typed,
         relation_predicate=relation_predicate,
         validity_predicate=validity_predicate,
         rank_by=_rank_by_for(input),
+        supported=supported,
+        past=input.as_of is not None,
+        windowed=bool(window),
     )
 
     async def _hop(frontier: list[str], visited: list[str]) -> list[dict[str, Any]]:
@@ -773,12 +803,18 @@ async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
     canonicalised the way the write path stores them (canonical_entity_text),
     so "Alice's" finds "alice" and "error:Timeouts" finds "error:timeouts", and each
     side starts from every spelling a stored node can have for its name
-    (`entity_spellings`): "repos" leaves from "repo" too, "Tomas" from an older "toma".
+    (`entity_spellings`): "repos" leaves from "repo" too, "Tomas" from a stored "toma".
     `path` names the stored nodes, so it can start or end in such a spelling. Two names
     with one canonical form are one entity, a zero-hop path; two that only offer each
     other as a spelling ("Mars", "Mar") are two, each searched from its own form.
+
+    A path over co-occurrence pairs crosses a pair only while a row stands behind it,
+    as a walk follows it (`store.graph_support`), now and with `as_of`. Every path,
+    typed or not, reads with sequential consistency inside the replication window after
+    the namespace's last graph write, as a walk does.
     """
-    from server.memory.domain import graph_path as gp
+    from server.core.ch import sequential_reads, sequential_reads_active
+    from server.memory.store import read_your_writes_enabled
 
     a_spellings = entity_spellings(input.entity_a) or [input.entity_a.strip().lower()]
     b_spellings = entity_spellings(input.entity_b) or [input.entity_b.strip().lower()]
@@ -794,11 +830,30 @@ async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
             truncated=False,
         )
 
+    settling = False
     try:
-        await _after_own_projections(input.org, input.namespace)
+        wrote, started = await _after_own_projections(input.org, input.namespace)
+        window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
+        settling = wrote is not None and started - wrote < window
     except Exception as e:  # noqa: BLE001 — a path never fails on the graph marks
         degradations.partial("facts.path", "graph_marks_unread", e)
         log.warning("facts.path: graph marks unread (%s); walking now", e)
+    if settling and read_your_writes_enabled() and not sequential_reads_active():
+        # Inside the replication window after the namespace's last graph write, as a walk.
+        with sequential_reads():
+            return await _path_search(input, a_spellings, b_spellings)
+    return await _path_search(input, a_spellings, b_spellings)
+
+
+async def _path_search(
+    input: FactsPathInput, a_spellings: list[str], b_spellings: list[str]
+) -> FactsPathOutput:
+    """The search of `_facts_path` between two different entities, each given as the
+    spellings a stored node can have for its name, the canonical form first."""
+    from server.memory.domain import graph_path as gp
+
+    a_text, b_text = a_spellings[0], b_spellings[0]
+
     ch = get_client()
     params: dict[str, Any] = {
         "org": input.org,
@@ -821,35 +876,19 @@ async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
     if input.relations:
         params["rels"] = [_query_relation(r) for r in input.relations if r.strip()]
         relation_predicate = "AND relation IN {rels:Array(String)}"
+    supported = not typed and await _pairs_need_support(input.org, input.namespace)
+    window = await _support_window(input.org, input.namespace) if supported else {}
+    params |= window
+    past = input.as_of is not None
     edge_union = _edge_set_sql(
-        typed=typed, relation_predicate=relation_predicate, validity_predicate=validity_predicate
+        typed=typed,
+        relation_predicate=relation_predicate,
+        validity_predicate=validity_predicate,
+        open_ended=supported and past,
     )
-    # One frontier: neighbours of every entity in {frontier}, one row per
-    # (src, dst[, relation, direction]) pair with the pair's observation total
-    # and its validity envelope, trimmed to top-k per src by that total.
-    # `degree` is the untrimmed count so the caller can tell a trim happened.
-    frontier_sql = f"""
-    SELECT src, dst, relation, direction, pair_co_occur, valid_from, valid_to, degree
-    FROM (
-        SELECT src, dst, relation, direction, pair_co_occur, valid_from, valid_to,
-               row_number() OVER (PARTITION BY src ORDER BY pair_co_occur DESC, dst) AS rn,
-               count() OVER (PARTITION BY src) AS degree
-        FROM (
-            SELECT src, dst, relation, direction,
-                   toUInt32(sum(co_occur)) AS pair_co_occur,
-                   min(valid_from) AS valid_from,
-                   if(countIf(valid_to IS NULL) > 0, NULL, max(valid_to)) AS valid_to
-            FROM (
-{edge_union}
-            )
-            WHERE src IN {{frontier:Array(String)}}
-            GROUP BY src, dst, relation, direction
-            HAVING pair_co_occur >= {{min_co:UInt32}}
-        )
+    frontier_sql = _path_frontier_sql(
+        edge_union, supported=supported, past=past, windowed=bool(window)
     )
-    WHERE rn <= {{top_k_per_hop:UInt32}}
-    ORDER BY src, rn
-    """
 
     # A spelling both names can have ("mars" and "mar" each offer the other) belongs to
     # neither side: the ends are two entities, and only the stored edges can join them.

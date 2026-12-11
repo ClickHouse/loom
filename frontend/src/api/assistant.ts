@@ -354,6 +354,25 @@ export interface WorklistItem {
   /** `human:<subject>` or `process:<subject>`; empty when nobody verified the row. */
   verified_by: string;
   verified_at: string | null;
+  /** What the kind found on the row: `source_changed` or `source_gone` for changed
+   *  evidence, empty for every other kind, absent from a server a release behind. */
+  state?: string;
+  /** The steward named for the row's key, the account that should act and what keeps the
+   *  steward from acting: empty for none, null when the stewards could not be read, absent
+   *  from a server a release behind. */
+  steward?: string | null;
+  responsible?: string | null;
+  steward_problem?: string | null;
+  /** The distinct runs the key was served to over the window; null unless the answer's
+   *  `runs_evidence` is `recorded`, as the four below are. */
+  runs?: number | null;
+  /** The newest of those runs whose run rows were looked for. */
+  runs_examined?: number | null;
+  /** The examined runs stored in this namespace, which the three grades sum to. */
+  runs_readable?: number | null;
+  grades?: { pass: number; fail: number; ungraded: number } | null;
+  /** True when fewer runs were examined than the key was served to. */
+  runs_sampled?: boolean | null;
 }
 
 /** One waiting thing that is not a memory row. It carries no count and no value or text of
@@ -373,6 +392,10 @@ export interface WorklistEntry {
   /** The short name a list shows. */
   label: string;
   waiting_since: string;
+  /** As on an item, for a target that is a memory or a document; empty for any other. */
+  steward?: string | null;
+  responsible?: string | null;
+  steward_problem?: string | null;
 }
 
 /** A kind that was not read for the caller. It has no total: nothing here says whether
@@ -405,6 +428,18 @@ export interface NamespaceWorklist {
    *  the order is by last write. */
   served_recorded: boolean;
   served_covers: string;
+  /** Every served read the namespace recorded in the window, of any key. A server a
+   *  release behind sends none of the fields below. */
+  served_total?: number | null;
+  /** Whether the items' run numbers could be read: `recorded`, `not_recorded` or
+   *  `unavailable`. */
+  runs_evidence?: string | null;
+  /** What a grade on an item says and which runs were graded. */
+  graded_covers?: string;
+  /** The namespace's fallback steward and what keeps it from acting: empty for none, null
+   *  when the stewards could not be read. */
+  fallback_steward?: string | null;
+  fallback_problem?: string | null;
 }
 
 /** The op's defaults: served reads over 30 days, 10 rows of each kind. */

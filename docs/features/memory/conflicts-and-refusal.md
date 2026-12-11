@@ -210,7 +210,9 @@ or it refuses by name: 422 `VALIDATION_FAILED` when the two are not live definit
 the whole namespace that share a name and differ, or when no `reason` is given, and 409
 `PRECONDITION_FAILED` when a hash is not the definition's current one. A pair allowed
 while settling a conflict whose keys both start with `definition/` holds no hash and
-allows no definition dispute.
+allows no definition dispute. Declaring a period or a reason in a definition's
+`applies_to` edits the definition, so the decision ends and is taken again on the new
+text.
 
 ### A confirmed disagreement
 
@@ -226,8 +228,9 @@ from the token itself) and refuses on the same terms, in this order:
 - `resolved: false` when the token holds no `admin` role on the namespace, or either id
   names no live memory of it;
 - 422 when either row is no live definition of the whole namespace, when the two share
-  no name or say the same, when both declare one `applies_to` key with different values
-  (two alternatives are not a disagreement), and when no `reason` is given;
+  no name or say the same, when their `applies_to` tells them apart (different teams
+  or products, or periods that share no day: two alternatives are not a disagreement),
+  and when no `reason` is given;
 - 409 `PRECONDITION_FAILED` with `current_sha256` and `peer_current_sha256` when a hash
   is not the definition's current one;
 - 503 `OVERLOADED` with `retry_after_s: 30` while a live replica predates the record
@@ -289,6 +292,29 @@ them, and a `memory.search` hit that is one of them says so and carries the othe
 Recency decides nothing between two definitions: neither replaces the other because it
 was written later. A dispute is compared inside one namespace, so definitions of one
 name in two namespaces are not compared.
+
+A dispute is identified by the names its claims share and is derived at each read, so
+writing a definition again or filing a report about one changes the dispute that is
+already listed and makes no second one. Each claim carries what its head row holds about
+its origin: `actor` (who wrote the current version), `source_class` (how its content
+entered memory) and `source_resource_id` (the resource it was lifted from, empty when
+none). It also carries `reports`: the open reports that ask for a correction of the text
+the claim holds now, each as `report_id`, `kind`, `state` and `updated_at`, the latest
+change first and at most twenty, with `reports_incomplete` true when more exist. A
+report is listed on a claim when it is about the claim's key in the row saved for the
+whole namespace, names the claim's current `content_sha256` and is neither `resolved`
+nor `dismissed`; a report about an earlier text of the definition is not listed. An
+administrator of the namespace reads every such report and anyone else reads the ones
+they filed, as [`knowledge.reports.get`](../../architecture/knowledge-reports.md#reading-reports)
+decides it, so a caller who filed none and administers nothing reads the answer of a
+namespace that holds no report. A report decides nothing about a dispute: its state,
+its order and its counts are the same with and without one. When the reports cannot be
+read, the disputes are served with every `reports` empty and `reports_unread: true`.
+
+A correction is requested with `knowledge.reports.submit`, naming the claim as it was
+read: `kind: incorrect`, `target_kind: memory`, the claim's key as `target_key`, agent,
+user and session `-`, its `version` as `target_version` and its `content_sha256` as
+`target_sha256`.
 
 ```python
 from loom import Agent

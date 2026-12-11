@@ -57,6 +57,7 @@ os.environ["LOOM_ENV_FILE"] = ""
 from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
 from server.settings import settings  # noqa: E402
+from tests import _loop_state  # noqa: E402
 
 if TYPE_CHECKING:
     from tests.unit.clock_fake import ManualClock
@@ -299,6 +300,48 @@ def request_markers(monkeypatch):
     for name in ("read", "write", "page"):
         monkeypatch.setattr(source_requests, name, getattr(markers, name))
     yield markers
+
+
+class ExclusionRows:
+    """The exclusion lists of document sources, in memory: the latest row per (org,
+    namespace, source name) as `(source id, detail)`, with every read and write in
+    order."""
+
+    def __init__(self) -> None:
+        self.rows: dict[tuple[str, str, str], tuple[str, str]] = {}
+        self.reads: list[tuple[str, str, tuple[str, ...]]] = []
+        self.writes: list[tuple[str, str, str, str, str]] = []
+
+    async def read(self, org: str, namespace: str, names: list[str], **_: Any) -> dict[str, Any]:
+        from server.knowledge.store.source_exclusions import StoredList
+
+        self.reads.append((org, namespace, tuple(names)))
+        return {
+            name: StoredList(*self.rows[(org, namespace, name)])
+            for name in names
+            if (org, namespace, name) in self.rows
+        }
+
+    async def write(
+        self, org: str, namespace: str, name: str, *, source_id: str, detail: str, **_: Any
+    ) -> None:
+        self.writes.append((org, namespace, name, source_id, detail))
+        self.rows[(org, namespace, name)] = (source_id, detail)
+
+
+@pytest.fixture(autouse=True)
+def exclusion_rows(monkeypatch):
+    """The list, inspect, remove and turn handlers of document sources read a source's
+    exclusion list (`server.knowledge.store.source_exclusions`) beside the registry a
+    test's own fake holds: in memory here, empty unless the test writes one, so no test
+    reaches a ClickHouse listening on this host. A test of the statements calls the
+    functions it imported itself."""
+    from server.knowledge.store import source_exclusions
+
+    rows = ExclusionRows()
+    for name in ("read", "write"):
+        monkeypatch.setattr(source_exclusions, name, getattr(rows, name))
+    yield rows
 
 
 @pytest.fixture
@@ -791,6 +834,26 @@ def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_review_rule_read(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A memory commit by a writer who is not a person reads the review rule of the
+    namespaces it brings shared content to (`review_gate.read`). A unit test's client
+    holds no namespace row, so the read answers every namespace as off unless a test is
+    marked `review_gate`."""
+    if request.node.get_closest_marker("review_gate"):
+        yield
+        return
+    from server.memory.store import review_gate
+
+    async def _all_off(_ch: object, _org: str, namespaces: Any) -> dict[str, str]:
+        return dict.fromkeys(namespaces, "")
+
+    before = review_gate.read
+    review_gate.read = _all_off  # type: ignore[assignment]
+    yield
+    review_gate.read = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_code_lead(request: pytest.FixtureRequest) -> Iterator[None]:
     """code.symbol and code.grep lead with three op reads per definition, each run
     in-process through its own handler and repository (`server.code.app.lead`). A unit
@@ -929,6 +992,30 @@ def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
     writes._retire_overtaken, writes._retire_late_chunks = _none_overtaken, _none_late
     yield
     writes._retire_overtaken, writes._retire_late_chunks = original
+
+
+@pytest.fixture(autouse=True)
+def _no_relink_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A walk or a path over pairs reads the relink worker's cursor to learn whether
+    the first sweep has gone past its namespace (`server/memory/app/graph_support.py`),
+    and fails when the read does. The unit fakes hold no status row, so here no sweep
+    has gone past any namespace and the read follows every open pair, unless a test is
+    marked `relink_cursor` and answers the read."""
+    from server.memory.app import graph_support
+
+    if request.node.get_closest_marker("relink_cursor"):
+        graph_support.forget()
+        yield
+        graph_support.forget()
+        return
+
+    async def _before_the_sweep(org: str, namespace: str) -> bool:
+        return False
+
+    original = graph_support.applies
+    graph_support.applies = _before_the_sweep  # type: ignore[assignment]
+    yield
+    graph_support.applies = original  # type: ignore[assignment]
 
 
 @pytest.fixture
@@ -1378,6 +1465,19 @@ def _trace_tasks_left_as_found() -> Iterator[None]:
     """
     yield
     code_common._TRACE_TASKS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _pg_state_on_the_shared_loop(_shared_loop: asyncio.AbstractEventLoop) -> Iterator[None]:
+    """Fail a test that leaves a Postgres pool, its close or its opening registered for an
+    event loop other than the session's (one `asyncio.run` opened, or the test's own
+    function loop, closed by now), and forget it: `pg.close_pool()` on another loop
+    refuses while it is held (`tests/_loop_state.py`). Its name sorts before every
+    autouse fixture that takes `monkeypatch`, so a registry a test patched in is put back
+    before it reads them."""
+    yield
+    if forgotten := _loop_state.forget_state_off(_shared_loop):
+        pytest.fail(forgotten, pytrace=False)
 
 
 @pytest.fixture(autouse=True)

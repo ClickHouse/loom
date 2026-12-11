@@ -69,6 +69,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceCopyCounts,
     KnowledgeSourceDocument,
     KnowledgeSourceEntry,
+    KnowledgeSourceExclusion,
     KnowledgeSourceInspectInput,
     KnowledgeSourceInspectOutput,
     KnowledgeSourceListInput,
@@ -97,6 +98,7 @@ from server.knowledge.app import (
     source_titles,
     sources_queue,
 )
+from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
@@ -115,6 +117,7 @@ from server.knowledge.domain.mcp_worker_source import (
 from server.knowledge.domain.source_links import parse_links
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import pg_source_lock
+from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import sources as store
 from server.knowledge.store.source_retirements import REMOVED
@@ -604,6 +607,38 @@ def _assigned_sync(
     return KnowledgeSourceSync(**shown)
 
 
+def _exclusions(
+    src: KnowledgeSource, stored: exclusion_store.StoredList | None
+) -> tuple[exclusions.Exclusion, ...] | None:
+    """The source's exclusion list from the row stored under its name; None for one
+    that cannot be read, which is never an empty list."""
+    if stored is None:
+        return ()
+    try:
+        return exclusions.of_source(src.source_id, stored.source_id, stored.detail)
+    except exclusions.ExclusionsUnreadable:
+        return None
+
+
+def _shown_sync(
+    src: KnowledgeSource,
+    state: dict[str, str] | None,
+    now: datetime,
+    *,
+    details: bool,
+    excluded: tuple[exclusions.Exclusion, ...] | None,
+) -> KnowledgeSourceSync:
+    """The sync block list and inspect answer. An assigned source whose exclusion list
+    cannot be read (`excluded` None) is offered to no worker until the list is written
+    again, so its block says `blocked` and names no next turn."""
+    sync = _sync(src, state) if details else _assigned_sync(src, state, now)
+    if excluded is None and domain.is_assigned(src):
+        sync.status = schedule.BLOCKED
+        sync.reason = exclusions.UNREADABLE
+        sync.next_due_at = ""
+    return sync
+
+
 async def _count_withheld(
     org: str, namespace: str, found: list[KnowledgeSource], entries: list[KnowledgeSourceEntry]
 ) -> None:
@@ -821,6 +856,7 @@ async def handle_knowledge_source_list(
     ch.set_query_tag("knowledge.source.list")
     found = await store.list_sources(input.org, input.namespace)
     states = await store.read_states(input.org, input.namespace, [s.name for s in found])
+    lists = await exclusion_store.read(input.org, input.namespace, [s.name for s in found])
     entries = []
     caller = _Caller()
     viewer = _WorkerViewer(caller)
@@ -829,6 +865,7 @@ async def handle_knowledge_source_list(
         owned, details = await _source_access(s, caller)
         assigned, assignment = _assignment(s)
         registration = await _worker_registration(s, viewer, states.get(s.name))
+        excluded = _exclusions(s, lists.get(s.name))
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
@@ -844,9 +881,7 @@ async def handle_knowledge_source_list(
                 config=(domain.id_list_config(s) or {}) if details else {},
                 created_by=s.created_by if details else "",
                 created_at=_iso(s.created_at),
-                sync=_sync(s, states.get(s.name))
-                if details
-                else _assigned_sync(s, states.get(s.name), now),
+                sync=_shown_sync(s, states.get(s.name), now, details=details, excluded=excluded),
                 access_rule=_access_rule(
                     s,
                     items_shown=details or bool(assigned),
@@ -854,6 +889,7 @@ async def handle_knowledge_source_list(
                 ),
                 mine_decisions=domain.mines(s),
                 worker=registration.worker,
+                excluded=len(excluded or ()),
             )
         )
     await _count_withheld(input.org, input.namespace, found, entries)
@@ -893,6 +929,8 @@ async def handle_knowledge_source_inspect(
             else {}
         )
         registration = await _worker_registration(src, viewer, states.get(src.name), resources=True)
+        lists = await exclusion_store.read(src.org, src.namespace, [src.name])
+        excluded = _exclusions(src, lists.get(src.name))
         output = KnowledgeSourceInspectOutput(
             name=src.name,
             kind=_wire_kind(src),
@@ -907,9 +945,9 @@ async def handle_knowledge_source_inspect(
             config=(domain.id_list_config(src) or {}) if details else {},
             created_by=src.created_by if details else "",
             created_at=_iso(src.created_at),
-            sync=_sync(src, states.get(src.name))
-            if details
-            else _assigned_sync(src, states.get(src.name), utc_now()),
+            sync=_shown_sync(
+                src, states.get(src.name), utc_now(), details=details, excluded=excluded
+            ),
             access_rule=_access_rule(
                 src,
                 items_shown=details or bool(assigned),
@@ -918,6 +956,7 @@ async def handle_knowledge_source_inspect(
             mine_decisions=domain.mines(src),
             worker=registration.worker,
             assignment=_own_assignment(src, assignment),
+            exclusions=[KnowledgeSourceExclusion(**e._asdict()) for e in excluded or ()],
         )
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(
@@ -949,6 +988,8 @@ async def handle_knowledge_source_inspect(
                     title=str(d.get("title") or ""),
                     source_revision=str(d.get("source_revision") or ""),
                     ingested_at=_iso(d.get("ingested_at")),
+                    # What an exclusion of the document stores as its upstream id.
+                    document_id=str(d.get("document_id") or d.get("source_uri") or ""),
                 )
                 for d in docs
             ]
@@ -1656,20 +1697,7 @@ async def handle_knowledge_source_remove(
                 )
             worker = domain.is_worker_source(src)
             assigned = domain.is_assigned(src)
-            if assigned:
-                _require_registrant_or_operator(src)
-            # The owner or a namespace administrator removes any other worker source,
-            # as a connected one.
-            elif worker or src.credential_mode == "connected":
-                from server.knowledge.app.connected_sources import require_operator
-
-                await require_operator(src)
-            elif src.credential_mode == "crawl":
-                from server.knowledge.app.crawl_sources import require_operator as crawl_operator
-
-                await crawl_operator(src)
-            else:
-                await _require_source_admin(input.org, input.namespace)
+            await require_manager(src)
             pending = 0
             if input.delete_documents and src.access != domain.MIRRORED_ACCESS and not worker:
                 pending = await store.count_documents(
@@ -1691,6 +1719,7 @@ async def handle_knowledge_source_remove(
 
         await retire(src)
         await store.insert_source(retired)
+        await _drop_exclusions(src)
     if assigned:
         # Outside the sources lease: the entry is queued and the row inactive, so the
         # worker finishes whatever this request's bound leaves.
@@ -1719,19 +1748,50 @@ async def _removed_copies(src: KnowledgeSource, *, queued: bool) -> str:
     return "retiring" if held else "none"
 
 
-def _require_registrant_or_operator(src: KnowledgeSource) -> None:
+async def _drop_exclusions(src: KnowledgeSource) -> None:
+    """The exclusion list of a source that was removed, or retired with its namespace,
+    goes with it: the row that holds one is written empty. After the row went inactive,
+    so a write that fails leaves a list that names the retired source's id and is
+    nobody's (`exclusions.of_source`). The caller holds the sources lease."""
+    with sequential_reads():
+        stored = (await exclusion_store.read(src.org, src.namespace, [src.name])).get(src.name)
+    if stored is not None and stored.detail:
+        await exclusion_store.write(src.org, src.namespace, src.name, source_id="", detail="")
+
+
+async def require_manager(src: KnowledgeSource) -> None:
+    """Who removes a source, and who changes its exclusion list: the subject that
+    assigned an assigned source or the deployment's operator; the owner or a namespace
+    administrator for any other worker source and a connected one; a current operator
+    for a crawl source; a namespace administrator for the rest."""
+    if domain.is_assigned(src):
+        _require_registrant_or_operator(src)
+    elif domain.is_worker_source(src) or src.credential_mode == "connected":
+        from server.knowledge.app.connected_sources import require_operator
+
+        await require_operator(src)
+    elif src.credential_mode == "crawl":
+        from server.knowledge.app.crawl_sources import require_operator as crawl_operator
+
+        await crawl_operator(src)
+    else:
+        await _require_source_admin(src.org, src.namespace)
+
+
+def _require_registrant_or_operator(src: KnowledgeSource, there: str = "remove it there") -> None:
     """An assigned source is removed where it was turned on: by the subject that
     assigned it. The deployment's operator, a token that wields `platform_admin`,
     removes it too, which is how a rollback takes the copies away. Anyone else, a
     namespace or org administrator included, is refused. With sign-in off no transport
-    asks for a token, so there is no caller to refuse."""
+    asks for a token, so there is no caller to refuse. The same callers accept a
+    retirement its turn held; `there` ends the refusal with what to do instead."""
     auth = current_auth()
     if auth is None:
         if not settings.auth_actually_required():
             return
     elif auth.subject == src.registrant_subject or auth.has_role(Role.PLATFORM_ADMIN):
         return
-    refused = f"source {src.name!r} is managed where it was turned on; remove it there"
+    refused = f"source {src.name!r} is managed where it was turned on; {there}"
     raise AuthInsufficientError(
         authz.unwielded_note(refused, authz.wielding_admits(auth), auth),
         code="SOURCE_MANAGED_BY_REGISTRANT",
@@ -1777,9 +1837,11 @@ async def handle_knowledge_source_sync_now(
         await _require_syncable(fresh)
         state = await _read_state(fresh)
         # A full request waiting (an update's) already asks for more: a plain sync now
-        # leaves it as it is, neither narrowed nor started over.
-        if input.full or not _full_request_waiting(state):
-            await _update_state(fresh, state, _asked(full=bool(input.full)))
+        # leaves it as it is, neither narrowed nor started over. Only an assigned
+        # source holds a retirement, so here `accept_absent` asks for a full pass.
+        full = bool(input.full or input.accept_absent)
+        if full or not _full_request_waiting(state):
+            await _update_state(fresh, state, _asked(full=full))
         starts_after = await start_soon(fresh, state)
     return KnowledgeSourceSyncNowOutput(
         name=src.name,
@@ -1832,7 +1894,12 @@ async def _request_assigned_sync(
     """Record a sync request for a source assigned to a worker subject, from any writer
     of the namespace: the worker's next claim starts the turn. One request waits at a
     time, so a turn that started with it can tell it from a later one. A paused source
-    takes none and refuses by name (SOURCE_PAUSED)."""
+    takes none and refuses by name (SOURCE_PAUSED).
+    With `accept_absent`, from the subject that assigned the source or the deployment's
+    operator alone, the request is a full one that accepts the retirement a turn held.
+    It is always written, with a stamp of its own in place of a request that waits: a
+    turn already running started before that stamp, so only a turn claimed after the
+    acceptance retires under it, and it ends with that turn (`schedule.ended`)."""
     async with sources_lease(input.org, input.namespace):
         with sequential_reads():
             fresh = await _source_or_404(input.org, input.namespace, src.name)
@@ -1841,6 +1908,8 @@ async def _request_assigned_sync(
                 f"source {src.name!r} was removed and added again; call "
                 "knowledge.source.sync_now again for the current source"
             )
+        if input.accept_absent:
+            _require_registrant_or_operator(fresh, "accept its held retirement there")
         try:
             config, _items = decode_assigned_source(fresh)
         except AssignedSourceRefused:
@@ -1849,13 +1918,16 @@ async def _request_assigned_sync(
         if config.paused:
             raise _paused(src)
         state = await _read_state(fresh)
-        if not domain.json_object(state.get("detail", "")).get("requested_at"):
-            await _update_state(
-                fresh,
-                state,
-                # A turn compares the stamp with when its lease was taken.
-                {"requested_at": _request_stamp(), "full": bool(input.full)},
-            )
+        # A turn compares the stamp with when its lease was taken.
+        stamp = _request_stamp()
+        if input.accept_absent:
+            # The acceptance is stored as the stamp of its own request, so it is read
+            # with that request alone. A full request kept beside the one that waited
+            # (`full_again`) is answered by this one.
+            asked = {"requested_at": stamp, "full": True, "accept_absent": stamp}
+            await _update_state(fresh, state, {**asked, "full_again": False})
+        elif not domain.json_object(state.get("detail", "")).get("requested_at"):
+            await _update_state(fresh, state, {"requested_at": stamp, "full": bool(input.full)})
     return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
 
 
@@ -1937,6 +2009,42 @@ async def request_full_sync(src: KnowledgeSource) -> None:
         await _update_state(fresh, state, _asked(full=True))
 
 
+async def request_full_turn(src: KnowledgeSource) -> None:
+    """Record a full sync request for `src`, read under the sources lease the caller
+    holds. An assigned source's is a new request, stamped now: a turn already running
+    listed under the state it claimed with, so only a turn claimed after this stamp
+    answers it. A waiting request the running turn started with keeps its stamp, by
+    which that turn's commits know the request, and with it whether the turn is full,
+    as their own (`schedule.own_request`); the new request is kept beside it as
+    `full_again`, and the turn's end makes it the waiting one (`schedule.ended`).
+    Any other source keeps a full request that already waits."""
+    state = await _read_state(src)
+    if not domain.is_assigned(src):
+        if not _full_request_waiting(state):
+            await _update_state(src, state, _asked(full=True))
+        return
+    detail = domain.json_object(state.get("detail", ""))
+    # A lease row that cannot be read fails the call before anything is written.
+    turn = await store.turn_holder(domain.turn_lease_name(src.org, src.namespace, src.name))
+    if (
+        turn is not None
+        and not turn.stale
+        and schedule.own_request(schedule.turn_state(detail), turn.acquired_at)
+    ):
+        detail["full_again"] = True
+    else:
+        # A turn claimed after this stamp lists after every request made so far. An
+        # acceptance that waits with the request it replaces stays with this one.
+        accepted = schedule.turn_state(detail).request_accept_absent
+        detail.pop("full_again", None)
+        detail.update(requested_at=_request_stamp(), full=True)
+        if accepted:
+            detail["accept_absent"] = detail["requested_at"]
+    await store.write_state(
+        src.org, src.namespace, src.name, state_value=state.get("state_value", ""), detail=detail
+    )
+
+
 def _full_request_waiting(state: dict[str, str]) -> bool:
     """Whether a full sync request waits in `state` that no turn has finished yet."""
     detail = domain.json_object(state.get("detail", ""))
@@ -1972,8 +2080,8 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     cleared, so nothing reads or opens it again. A worker source goes inactive with its
     config and items unchanged and its credentials cleared (and a crawl row's selected
     addresses, approval and registrant); a mirrored one, worker sources included, and one
-    assigned to a worker subject have their copies queued for retirement. The caller
-    holds `sources_lease`. The names retired."""
+    assigned to a worker subject have their copies queued for retirement, and a source's
+    exclusion list goes with it. The caller holds `sources_lease`. The names retired."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
     from server.knowledge.app.source_push import retire
@@ -1983,6 +2091,7 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
         pending = await _queue_retirement(src) if owns_copies else False
         await retire(src)
         await store.insert_source(_retired(src, pending or src.pending_delete))
+        await _drop_exclusions(src)
     return sorted(src.name for src in found)
 
 

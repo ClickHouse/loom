@@ -751,8 +751,11 @@ class OverloadedError(LoomServerError):
     account's `memory.copy_rule.run` while a live replica lacks the copy rule run table
     (`retry_after_s` 30), or while another run of the rule is writing; a retention
     lengthening (`namespace.register`, `org.set_retention`) a table's full hold list cannot
-    take, until its next hold restamp. Safe to resend on an
-    idempotent op, or when it came before the handler ran; `retry_after_s` is the wait."""
+    take, until its next hold restamp; `namespace.register` turning a namespace's review
+    rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
+    review rule checks while the namespace's rule cannot be read (`retry_after_s` 1). Safe
+    to resend on an idempotent op, or when it came before the handler ran; `retry_after_s`
+    is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
@@ -837,6 +840,10 @@ class BackendUnavailableError(LoomServerError):
     it when each of its three readings of a page met an erasure the reading before it
     lacked: resend once the erasures have landed. `cost.summary` answers it when the
     cost rollup refreshed between its two reads three times running: resend the call.
+    A read of several memory keys answers it when each of its four fetches lacked the
+    version its locate had just named for a key, because the key was written again and
+    that version merged away, or the fetch's replica trails the locate's: resend the
+    call.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

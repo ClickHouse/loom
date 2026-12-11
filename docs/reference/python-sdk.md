@@ -196,6 +196,11 @@ process.
   `policy`, `decision`, `calibration`, `briefs`, `code`, `tracker`, `instance`.
   Methods map to ops with Python argument names. `memory.search` and `knowledge.search`
   also accept `**extra`, so a field newer than the SDK still rides the body.
+  `context.pack(query, reviewed_only=True)` builds the pack from the memory rows a person
+  other than their writer verified; the last line of its `rendered` and its `section_meta`
+  name the sections left out
+  ([a pack of reviewed rows only](../features/unified-search.md#a-pack-of-reviewed-rows-only)).
+  It raises `LoomError` when the server did not apply the filter.
 - **Any op by name.** `await bot.call("memory.move", {"from_key": "a", "to_key": "b"})`
   fills the identity (`user_id=`, `session_id=`, `run_id=` override it per
   call), adds a fresh `Idempotency-Key` unless you pass `idempotency_key=`
@@ -350,7 +355,11 @@ system prompt of an agent with no plugin; `part="reference"` lists every plane.
   and archives it.
 - `loom.integrations.haystack.LoomDocumentStore(org, namespace, ...)` stores native
   Haystack documents in Loom knowledge; `LoomRetriever(store)` is a retrieval
-  component. Install the `[haystack]` extra.
+  component. Install with `pip install "clickhouse-loom[haystack]"`. Needs a running
+  Loom server with indexing and search providers configured; those providers may
+  cost money. The range, and the fact that `count_documents` and `filter_documents`
+  read the whole store while retrieval is capped at 100 chunk candidates, are in
+  [Haystack](../features/integrations/frameworks.md#haystack).
 - `loom.integrations.dspy.LoomKnowledgeRetriever(agent)` and
   `LoomMemoryRetriever(agent, user_id=...)` are DSPy retrievers over
   `knowledge.search` and `memory.search`: calling one returns a `dspy.Prediction`

@@ -380,3 +380,128 @@ async def test_one_search_ranks_a_repository_document_beside_a_collection_docume
     # Without the repository's namespace named, the search does not reach it.
     alone = await env.search("restart the ingest worker", collection, [])
     assert {h.namespace or collection for h in alone} == {collection}
+
+
+async def test_the_attached_documents_list_is_unchanged_by_a_thousand_file_documents(
+    env: Any,
+) -> None:
+    """Fails when the repository's list of attached documents (`knowledge.list` with
+    `tags_none`, as the dashboard and the orientation pack send it) names a document
+    made from a file, loses or reorders an attached one once a thousand file documents
+    are listed ahead of every one of them, or cuts its page before the filter; and when
+    a search under the repository stops finding a file document."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.code.app.index import repo_documents as leg
+    from server.code.domain.index import repo_documents as docs
+    from server.knowledge.api.models_knowledge import KnowledgeAddInput, KnowledgeListInput
+    from server.knowledge.app import repo_docs
+    from server.knowledge.app.document_reads import handle_knowledge_list
+    from server.knowledge.app.writes import handle_knowledge_add
+    from server.knowledge.store import documents as documents_repo
+    from server.operations.base import Role
+
+    rid = docs.repo_id(REMOTE, "acme/handbook")
+    attached = ["notes/on-call.md", "notes/release.md", "notes/review.md"]
+    for uri in attached:
+        await handle_knowledge_add(
+            KnowledgeAddInput(
+                org=ORG,
+                namespace=env.trunk,
+                source_uri=uri,
+                title=uri,
+                content=f"# {uri}\n\nWhat the team agreed about {uri}.\n",
+            )
+        )
+
+    async def listed(**fields: Any) -> Any:
+        set_current_auth(
+            AuthInfo(
+                subject="reader@example.com",
+                org=ORG,
+                namespaces=(env.trunk,),
+                roles=(Role.VIEWER,),
+                is_service_account=False,
+            )
+        )
+        try:
+            return await handle_knowledge_list(
+                KnowledgeListInput(
+                    org=ORG,
+                    namespace=env.trunk,
+                    fields=["source_uri", "title", "ingested_at", "tags"],
+                    **fields,
+                )
+            )
+        finally:
+            set_current_auth(None)
+
+    def rows(page: Any) -> list[tuple[str, str, datetime]]:
+        return [(r.source_uri, r.title, r.ingested_at) for r in page.rows]
+
+    # The card's page: the newest twenty, and one more to know there are others.
+    before = await listed(limit=21, tags_none=[docs.KIND_TAG])
+    assert sorted(r.source_uri for r in before.rows) == attached
+    assert before.next_cursor is None
+
+    # One file brought over by the pass, which tags it; then a thousand rows stored as
+    # the pass stores a file's document, each listed ahead of every attached one.
+    head = env.repository.commit({"docs/runbook.md": RUNBOOK})
+    await env.set_documents(enabled=True, link_template=TEMPLATE)
+    await env.run_leg(head)
+    brought = await env.document(docs.address(rid, "docs/runbook.md"))
+    assert brought is not None and brought.tags == [docs.KIND_TAG, f"repo:{rid}"]
+    files = [
+        documents_repo.build_document_row(
+            org=ORG,
+            namespace=env.trunk,
+            source_uri=docs.address(rid, f"guides/page-{i:04d}.md"),
+            title=f"Page {i}",
+            content=f"# Page {i}\n",
+            version=documents_repo.version_past(),
+            tags=list(brought.tags),
+            actor=leg.ACTOR,
+            source_class="imported",
+        )
+        for i in range(1000)
+    ]
+    written = await documents_repo.insert_many(
+        files, over={row["source_uri"]: 0 for row in files}, sources_added=len(files)
+    )
+    assert written == 1000
+
+    after = await listed(limit=21, tags_none=[docs.KIND_TAG])
+    assert rows(after) == rows(before) and after.next_cursor is None
+    # The filter is a term of the statement: a page of two is cut after it, and its
+    # cursor reaches the third attached document past a thousand file documents.
+    first = await listed(limit=2, tags_none=[docs.KIND_TAG])
+    assert rows(first) == rows(before)[:2] and first.next_cursor
+    rest = await listed(limit=2, tags_none=[docs.KIND_TAG], cursor=first.next_cursor)
+    assert rows(rest) == rows(before)[2:] and rest.next_cursor is None
+    # Without the filter the same page holds file documents only.
+    unfiltered = await listed(limit=21)
+    assert len(unfiltered.rows) == 21 and unfiltered.next_cursor
+    assert all(docs.KIND_TAG in r.tags for r in unfiltered.rows)
+
+    # The orientation pack's listing names the attached documents and no file.
+    set_current_auth(
+        AuthInfo(
+            subject="reader@example.com",
+            org=ORG,
+            namespaces=(env.trunk,),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    repo_docs.reset_cache_for_tests()
+    try:
+        listing = await repo_docs.list_repo_docs(ORG, env.trunk)
+    finally:
+        repo_docs.reset_cache_for_tests()
+        set_current_auth(None)
+    assert listing.namespace == env.trunk
+    assert sorted(doc["source_uri"] for doc in listing.docs) == attached
+
+    # A search under the repository's scope still finds the file's document.
+    hits = await env.search("restart the ingest worker", env.trunk, [])
+    assert hits and hits[0].source_uri == docs.address(rid, "docs/runbook.md")
