@@ -8,9 +8,11 @@ Runs in the source worker's own environment (its wheel and lock), not Loom's:
     python -I bench/source_worker_copies_fixture.py serve --dir DIR
 
 `prepare` writes synthetic keys and certificates under one fixture CA, the worker's
-configuration with two profiles (one read with `resources/read`, one through a mapped
-`read_document` tool), a Loom routes file for that worker, one synthetic account per org,
-collection and profile, and `harness.json`, the driver's inputs (no credential in it).
+configuration with two profiles (one read with `resources/read`, which lists its
+resources in two pages; one read through a mapped `read_document` tool, which a mapped
+`search_documents` tool searches), a Loom routes file for that worker, one synthetic
+account per org, collection and profile, and `harness.json`, the driver's inputs (no
+credential in it).
 With `--orgs N` the one worker serves N orgs (`org_names`): each profile permits all of
 them, the routes file provisions both profiles for each, and the worker's
 `concurrent_per_org` limits each org's reads apart from the others'.
@@ -34,8 +36,9 @@ and every resource answers normally, so setup's proof and the first copies succe
 `{"<resource id>": "denied" | "unsupported" | "timeout" | "unavailable" | "slow"}`.
 `denied` answers the read itself with HTTP 403 (the upstream's access refusal),
 `unavailable` with 503, `timeout` stalls past the worker's read deadline, `slow` adds
-`--slow-ms`, and `unsupported` returns an empty document. The file is read again when it
-changes.
+`--slow-ms`, and `unsupported` returns an empty document. The key
+`urn:capacity:listing:<connection id>` names every listing and search of one account
+instead of a resource. The file is read again when it changes.
 """
 
 from __future__ import annotations
@@ -105,6 +108,29 @@ def _schema(*names: str) -> dict[str, Any]:
 
 INPUT_SCHEMA = _schema("id")
 OUTPUT_SCHEMA = _schema("id", "title", "uri", "text")
+SEARCH_INPUT_SCHEMA = _schema("query")
+SEARCH_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {"items": {"type": "array", "items": _schema("id", "title")}},
+    "required": ["items"],
+    "additionalProperties": False,
+}
+# What every account lists or finds: the resources of the driver's first source of the
+# kind (`resource_id(kind, 0, n)`), the resource upstream in pages of `LIST_PAGE`.
+LISTED = 5
+LIST_PAGE = 3
+# The faults file's key for an account's listings and searches, which read no one
+# resource, before the account's connection id.
+LISTING = "urn:capacity:listing"
+
+
+def listed_ids(kind: str) -> list[str]:
+    return [f"urn:capacity:{kind}:s00000:r{n:04d}" for n in range(LISTED)]
+
+
+def title_of(resource_id: str) -> str:
+    """The synthetic title a listing or a search shows for one resource."""
+    return f"Capacity document {resource_id.rsplit(':', 1)[-1]}"
 
 
 def text_of(resource_id: str) -> str:
@@ -199,6 +225,14 @@ def _profile(orgs: list[str], kind: str, port: int) -> dict[str, Any]:
             "argument_name": "id",
             "input_schema": INPUT_SCHEMA,
             "output_schema": OUTPUT_SCHEMA,
+        }
+        # No cursor: a search answers one page, which is never complete.
+        config["search"] = {
+            "name": "search_documents",
+            "argument_name": "query",
+            "input_schema": SEARCH_INPUT_SCHEMA,
+            "output_schema": SEARCH_OUTPUT_SCHEMA,
+            "items_path": ["items"],
         }
     return {"organizations": orgs, "config": config}
 
@@ -431,8 +465,18 @@ def _sdk_server(kind: str, faults: _Faults) -> StreamableHTTPSessionManager:
         # worker reads no resource from a server that does not announce it.
 
         @sdk.list_resources()
-        async def list_resources() -> list[types.Resource]:
-            return []
+        async def list_resources(request: types.ListResourcesRequest) -> types.ListResourcesResult:
+            # The cursor is the next row's index; any other text is refused by `int`.
+            cursor = request.params.cursor if request.params is not None else None
+            ids, start = listed_ids(kind), int(cursor or 0)
+            end = start + LIST_PAGE
+            return types.ListResourcesResult(
+                resources=[
+                    types.Resource(uri=AnyUrl(found), name=title_of(found))
+                    for found in ids[start:end]
+                ],
+                nextCursor=str(end) if end < len(ids) else None,
+            )
 
         @sdk.read_resource()
         async def read_resource(uri: AnyUrl) -> str:
@@ -445,11 +489,27 @@ def _sdk_server(kind: str, faults: _Faults) -> StreamableHTTPSessionManager:
             return [
                 types.Tool(
                     name="read_document", inputSchema=INPUT_SCHEMA, outputSchema=OUTPUT_SCHEMA
-                )
+                ),
+                types.Tool(
+                    name="search_documents",
+                    inputSchema=SEARCH_INPUT_SCHEMA,
+                    outputSchema=SEARCH_OUTPUT_SCHEMA,
+                ),
             ]
 
         @sdk.call_tool()
-        async def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, str]:
+        async def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            if name == "search_documents":
+                # The listed resources whose title holds the query, whatever its case.
+                query = str(arguments["query"]).lower()
+                found = [(each, title_of(each)) for each in listed_ids(kind)]
+                return {
+                    "items": [
+                        {"id": each, "title": title}
+                        for each, title in found
+                        if query in title.lower()
+                    ]
+                }
             resource_id = str(arguments["id"])
             return {
                 "id": resource_id,
@@ -462,17 +522,25 @@ def _sdk_server(kind: str, faults: _Faults) -> StreamableHTTPSessionManager:
 
 
 def _read_target(kind: str, body: bytes) -> str | None:
-    """The resource a JSON-RPC request reads, or None for any other request."""
+    """The resource a JSON-RPC request reads, `LISTING` for a listing or a search, or
+    None for any other request."""
     try:
         message = json.loads(body)
     except ValueError:
         return None
-    if not isinstance(message, dict) or not isinstance(message.get("params"), dict):
+    if not isinstance(message, dict):
+        return None
+    # A first page may carry no params.
+    if kind == "resource" and message.get("method") == "resources/list":
+        return LISTING
+    if not isinstance(message.get("params"), dict):
         return None
     params = message["params"]
     if kind == "resource" and message.get("method") == "resources/read":
         return str(params.get("uri"))
     if kind == "mapped" and message.get("method") == "tools/call":
+        if params.get("name") == "search_documents":
+            return LISTING
         arguments = params.get("arguments")
         return str(arguments.get("id")) if isinstance(arguments, dict) else None
     return None
@@ -496,6 +564,8 @@ def _upstream(
             return
         body = await request.body() if request.method == "POST" else b""
         target = _read_target(kind, body)
+        if target == LISTING:
+            target += ":" + request.headers["authorization"].removeprefix("Bearer capacity-")
         fault = faults.of(target) if target is not None else ""
         if target is not None:
             if latency_s:

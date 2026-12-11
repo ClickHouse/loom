@@ -48,6 +48,10 @@ type WorkerMode = Literal["live", "snapshot", "selected_refresh"]
 WorkerFailure = Literal[
     "denied", "reconnect", "overloaded", "timeout", "unavailable", "unsupported"
 ]
+# Ends the `status` description of every worker source operation that answers `denied`.
+NO_DECLARATION = (
+    " `denied` is also the answer to a client that sent no session protection declaration."
+)
 
 
 @dataclass(frozen=True, repr=False)

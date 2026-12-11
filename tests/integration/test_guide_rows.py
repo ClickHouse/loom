@@ -2,11 +2,14 @@
 
 The test reads the page, takes every `loom call <op> ...` it prints for an op of `OPS`,
 fills each `<placeholder>` from what its seed produced and runs the command as printed.
-The page names no namespace in these rows, so each call lands in the token's first
-namespace, which holds the seed: one fact, and one run that read it and reports it. A
-row that exits non-zero, holds a placeholder the seed has no value for or answers
-`found: false` fails, and so does an op of `OPS` with no row on the page. A change that
-adds a `loom call` row for another read adds its op to `OPS`.
+A row that names no namespace lands in the token's first namespace, and `<ns>` is that
+namespace. It holds the seed: one fact, one run that read it and reports it, and one
+problem report about it. A row that exits non-zero, holds a placeholder the seed has no
+value for or answers `found: false` fails, and so does an op of `OPS` with no row on
+the page. A change that adds a `loom call` row for another read adds its op to `OPS`,
+or runs the row in the op's own test file when it needs a seed of its own: the row of
+`run.compare_revisions`, which needs two revisions, runs in
+`tests/integration/test_run_compare_revisions.py`.
 """
 
 from __future__ import annotations
@@ -29,8 +32,8 @@ HOME, OTHER, KEY = "notes", "team", "deploy-window"
 
 
 async def _seed(client: httpx.AsyncClient, org: str, token: str, ch: Any) -> dict[str, str]:
-    """A fact of `HOME` and a closed run that read it under its id and reports it; the
-    values of the page's placeholders."""
+    """A fact of `HOME`, a closed run that read it under its id and reports it, and a
+    problem report about the fact; the values of the page's placeholders."""
 
     async def post(op: str, run: str = "", **body: Any) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {token}"}
@@ -61,7 +64,9 @@ async def _seed(client: httpx.AsyncClient, org: str, token: str, ch: Any) -> dic
     # A receipt is written after its answer.
     await eventually(served, description=f"the receipt of {KEY} under the run")
     await post("run.complete", run_id=run, status="completed", memories_used=[KEY])
-    return {"id": run, "key": KEY, "other": OTHER}
+    about = {"kind": "incorrect", "target_kind": "memory", "target_key": KEY}
+    filed = await post("knowledge.reports.submit", problem="Deploys moved to Mondays.", **about)
+    return {"id": run, "key": KEY, "other": OTHER, "ns": HOME, "report": filed["report_id"]}
 
 
 async def test_every_loom_call_row_of_the_guides_runs_as_printed(

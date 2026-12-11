@@ -323,6 +323,16 @@ class KnowledgeSearchInput(BaseModel):
     # `order: "recent"`; send it with the same query and filters (`top_k` may change).
     # Unset reads the first page.
     cursor: str | None = None
+    # all: keep only chunks whose text or context holds every word of the query (a run
+    # of letters or digits of three bytes or more), in every mode; a query of more than
+    # 32 words is refused (TOO_MANY_TOKENS). Default any: one word is enough for the
+    # lexical leg.
+    match: Literal["any", "all"] = "any"
+    # Keep only chunks whose text holds this exact string, in any case (1-200
+    # characters): an error code, a UUID, a hyphenated name, a quoted line, which words
+    # would split. Every mode filters by it; with `order: "recent"` the query needs no
+    # word. Unset = no such filter.
+    contains: str | None = Field(default=None, min_length=1, max_length=200)
     # Weight of the lexical leg in reciprocal-rank fusion (hybrid mode).
     # 1.0 = equal weight; lower it for queries whose tokens are ubiquitous
     # in the corpus (paths, boilerplate) where the lexical leg cannot
@@ -825,6 +835,10 @@ class KnowledgeListInput(BaseModel):
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
     tags_every: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Leave out a document carrying any one of these tags, as written, at most 8; empty
+    # (the default) leaves none out. Not in the MCP listing: a repository's list of
+    # attached documents sets it to leave out the documents made from its files.
+    tags_none: list[str] = Field(default_factory=list, max_length=8, json_schema_extra=MCP_HIDDEN)
     # Documents dated at or after this time, ISO 8601 with an offset: a document's date
     # is its `source_modified_at`, or its write time when it has none. Unset = no lower
     # bound.

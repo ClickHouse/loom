@@ -495,7 +495,7 @@ async def _acquire(pool: Any) -> AsyncIterator[Any]:
 
 # Postgres ends a session whose client vanished within about a minute, idle or
 # mid-statement, so a dead process's sessions free their connections and locks.
-_DEAD_CLIENT_CHECKS = {
+DEAD_CLIENT_CHECKS = {
     "tcp_keepalives_idle": "30",
     "tcp_keepalives_interval": "10",
     "tcp_keepalives_count": "3",
@@ -511,7 +511,7 @@ def _session_settings(statement_timeout_ms: int) -> dict[str, str]:
         "default_transaction_isolation": "read committed",
         "statement_timeout": str(statement_timeout_ms),
         "idle_in_transaction_session_timeout": idle_timeout_ms(),
-        **_DEAD_CLIENT_CHECKS,
+        **DEAD_CLIENT_CHECKS,
     }
 
 
@@ -842,9 +842,17 @@ async def _release(pool: Any, conn: Any, places: _Places) -> None:
 async def _return(pool: Any, conn: Any) -> None:
     import asyncpg
 
+    # InternalClientError: the pool starts its holder's release a loop turn after it checked
+    # that the connection is still checked out, and a session the server ended in between
+    # is already back with the pool, which refuses the second release.
     try:
         await pool.release(conn, timeout=_RELEASE_TIMEOUT_S)
-    except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError) as e:
+    except (
+        OSError,
+        asyncpg.PostgresError,
+        asyncpg.InterfaceError,
+        asyncpg.exceptions.InternalClientError,
+    ) as e:
         log.warning("Postgres connection not released cleanly (%s); closed", error_summary(e))
 
 

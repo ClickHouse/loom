@@ -1,6 +1,6 @@
 # Claude Code plugin
 
-The `loom` plugin for Claude Code does three things in one install:
+The `clickhouse-loom` plugin for Claude Code does three things in one install:
 
 - **Mounts the Loom tools** over MCP: memory, search, the code index, and `loom_op` for
   every other operation.
@@ -277,13 +277,17 @@ In short:
 
 ```bash
 claude plugin marketplace add ClickHouse/loom        # or a path to a local clone
-claude plugin install loom@loom \
+claude plugin marketplace update loom                # one added before may not list clickhouse-loom
+claude plugin install clickhouse-loom@loom \
   --config "server_url=https://loom.example.com/mcp?toolset=coding&schema_profile=plugin" \
   --config token=<writer JWT>
 ```
 
+The plugin name is `clickhouse-loom`. An install listed as `loom@loom` gets no updates; replace it with
+`claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=<endpoint>"`, adding `--config token=…` if one was set: options are stored per plugin id.
+
 Install either this plugin or `loom-code-skill`, not both; the plugin already ships the
-`loom-code` skill. Update with `claude plugin update loom@loom`: hooks ship with the
+`loom-code` skill. Update with `claude plugin update clickhouse-loom@loom`: hooks ship with the
 plugin, not the server.
 
 | Option           | Default                                                                                                                          | Meaning                                                                                                                                                                                                                                                |
@@ -336,7 +340,7 @@ Setup writes the missing lines where prompts get no code pointers, and none
 [where they do](#where-prompts-get-pointers). In a session in the repository, run:
 
 ```text
-/loom:loom-setup
+/clickhouse-loom:loom-setup
 ```
 
 The skill runs only when you invoke it. It runs the plugin's `bin/loom-setup.mjs`, which
@@ -356,8 +360,8 @@ files it loaded. In a repository that has `AGENTS.md` and no `CLAUDE.md`, or one
 text, setup therefore writes the block into `AGENTS.md` and creates no `CLAUDE.md`: a
 `CLAUDE.md` holding only the block would replace the repository's own instructions in
 every session. Where prompts get no pointers and a `CLAUDE.md` holds only the block beside
-an `AGENTS.md` with text of its own, the session-start line and `/loom:loom-status` say
-that `AGENTS.md` is not read, and the next `/loom:loom-setup` deletes that `CLAUDE.md` and
+an `AGENTS.md` with text of its own, the session-start line and `/clickhouse-loom:loom-status` say
+that `AGENTS.md` is not read, and the next `/clickhouse-loom:loom-setup` deletes that `CLAUDE.md` and
 puts the block in `AGENTS.md`. A `CLAUDE.md` with a line of your own stays, and so does the
 rule that it replaces `AGENTS.md`: import `AGENTS.md` from it to have both read.
 
@@ -365,7 +369,7 @@ Claude Code has that rule from 2.1.277, and from 2.1.281 on every model provider
 telemetry off, as the default of its **Project instructions** setting in `/config`. An
 older client reads `AGENTS.md` only through a `CLAUDE.md` that imports it, and so does one
 whose setting reads `CLAUDE.md` alone (`claude-md` on Claude Code 2.1.333). Setup and
-`/loom:loom-status` read the repository's files, not the client's version or that setting:
+`/clickhouse-loom:loom-status` read the repository's files, not the client's version or that setting:
 on such a client they still write the block into `AGENTS.md` and report it as held. There,
 add a `CLAUDE.md` at the root holding the line `@AGENTS.md` and commit it: every client
 then reads both files, and the block stays in `AGENTS.md`. Where the setting drops project
@@ -406,8 +410,8 @@ they did not before. Every machine reads the two files, with or without a file o
 above the checkout, so commit them together.
 
 Where a teammate's setup wrote the block into `AGENTS.md`, your machine has such a file and
-prompts get no pointers, the session-start line and `/loom:loom-status` say that the block
-is not read and name the file that keeps it unread, and `/loom:loom-setup` adds the line.
+prompts get no pointers, the session-start line and `/clickhouse-loom:loom-status` say that the block
+is not read and name the file that keeps it unread, and `/clickhouse-loom:loom-setup` adds the line.
 `--remove` takes the block out and leaves the import line. A block in an `AGENTS.md` that
 a later `CLAUDE.md` with text
 does not import is the one Codex reads: setup under Claude Code writes its own into that
@@ -464,7 +468,7 @@ What a run of setup does and leaves alone:
 - **Idempotent.** A second run changes nothing. After a plugin update changes the
   wording the same command replaces the block in place; after the `prompt_pack` option
   changes, or the repository's index becomes ready, it writes the block or removes it.
-- **Removable.** `/loom:loom-setup --remove` takes the block out and deletes a file it
+- **Removable.** `/clickhouse-loom:loom-setup --remove` takes the block out and deletes a file it
   leaves empty, which its line then names as deleted.
 - **A file it cannot change safely stops it.** Setup names the file, exits with an
   error and leaves the file as it is in four cases: a start marker with no end marker
@@ -473,7 +477,7 @@ What a run of setup does and leaves alone:
   cannot be read. Delete the stray marker line or the extra block, or save the file as
   UTF-8, and run setup again.
 - **Reported when missing, outdated or not needed.** SessionStart says so in one line, once a day for each
-  checkout, and `/loom:loom-status` shows an `instructions` warning; both name the
+  checkout, and `/clickhouse-loom:loom-status` shows an `instructions` warning; both name the
   command. Neither appears in memory mode or in a checkout a lookup found in no index,
   nor where prompts get pointers and the file holds no block. The SessionStart line
   appears only when that session's own lookup found the checkout in an index: not in a
@@ -498,7 +502,7 @@ that held only the block, Claude Code reads the `AGENTS.md` beside it, so a bloc
 that file goes in the same run. A line that imports `AGENTS.md` stays, also where the
 removal deleted that file: it may be your own. Neither setting covers an index that is
 still being built or that stopped on an error: searches of it are incomplete, so a
-prompt there may get no pointers. The `pointers` line of `/loom:loom-status` warns of
+prompt there may get no pointers. The `pointers` line of `/clickhouse-loom:loom-status` warns of
 such an index, and setup writes the block there until a lookup finds the index ready.
 The prompt hook has searched the
 index with the prompt before the agent reads it and put what it found beside the prompt
@@ -517,7 +521,7 @@ answer low-risk and no pick worded it `high` or `medium`
 server with no embedding model, or in a code namespace an administrator has not
 calibrated, that can be every search answer no pick stands behind: the checkout then has
 neither search pointers nor the block for those prompts, and the `pointers` line of
-`/loom:loom-status` prints the risk its test search read. With
+`/clickhouse-loom:loom-status` prints the risk its test search read. With
 `prompt_context` off the hook sends nothing for any prompt: the session has pointers
 only where a pipeline put them in the prompt before it started the agent. For a prompt
 without that line no line of the instruction file names the search, and nothing the hook
@@ -532,7 +536,7 @@ the checkout's own repository in an index of the Loom they talk to, which is whe
 prompts get pointers, and the block anywhere else; it makes no lookup of its own. Under
 `off` it writes the block, and under either other setting where that lookup found an
 index that is not ready. Under `on` a block the file holds otherwise counts as one to remove:
-the SessionStart line and `/loom:loom-status` say so, and `/loom:loom-setup` takes it
+the SessionStart line and `/clickhouse-loom:loom-status` say so, and `/clickhouse-loom:loom-setup` takes it
 out. Under `auto` both leave a current block alone: the block is in a file of the
 repository that a clone of it and a clone of a fork of it share, and the fork's prompts
 get no pointers. They still name a block from an older plugin or with edits, and a
@@ -564,13 +568,13 @@ Check the setup in this order:
 1. Where prompts get no code pointers, check that the repository's `CLAUDE.md`, or its
    `AGENTS.md` where it has no `CLAUDE.md`
    or one that imports `AGENTS.md`, holds [the instruction block](#the-instruction-block);
-   `/loom:loom-setup` writes it. Without it the agent rarely calls a Loom code tool. With
+   `/clickhouse-loom:loom-setup` writes it. Without it the agent rarely calls a Loom code tool. With
    it the agent calls `loom_code_search` when its own search misses the code or the task
    names no file or symbol.
    Where prompts get the index's pointers there is no block, and the agent
    searches only for a task the prompt's pointers do not cover. The block
    names `loom_code_edit_context` for reading two or more definitions in one call.
-2. Run `claude plugin list` and check that `loom@loom` is enabled. The plugin and server
+2. Run `claude plugin list` and check that `clickhouse-loom@loom` is enabled. The plugin and server
    have separate versions; updating the server does not update the plugin.
 3. Open `/mcp` in Claude Code. Check that Loom is connected and lists
    `loom_code_symbol`, `loom_code_callers` and `loom_code_search`. A connected server
@@ -578,7 +582,7 @@ Check the setup in this order:
    [mode](#modes) that includes code in `server_url`. `toolset=all` omits code tools
    when the server's `LOOM_MCP_CODE_TOOLS` is false; it is not a substitute for
    `coding`.
-4. Run `/loom:loom-status` for runtime, server, token and namespace checks. Never share
+4. Run `/clickhouse-loom:loom-status` for runtime, server, token and namespace checks. Never share
    tokens or authorization headers in a support report.
 5. Check the SessionStart output for the matched repository and code namespace. A new
    session whose MCP connection carries the checkout is told neither, so an empty output
@@ -839,7 +843,7 @@ The plugin's startup instructions name no tool to call first, and its `loom-code
 skill can load automatically. The agent follows the repository's own instruction file
 more reliably than either: where prompts get no code pointers,
 [the instruction block](#the-instruction-block) is the project's policy on when to
-search the index, and `/loom:loom-setup` writes it.
+search the index, and `/clickhouse-loom:loom-setup` writes it.
 
 A saved fact and an established code reference are separate outcomes. Check the
 returned metadata before claiming a link or change tracking; a file path in prose
@@ -891,7 +895,13 @@ alone; a worktree under another folder name gets the repository's rows. A checko
 remote asks by the `project:` tag. On a deployment whose default scope is `all_mine`
 (`LOOM_MEMORY_SEARCH_DEFAULT_NAMESPACE_SCOPE`), the lookup of a checkout with a remote
 also returns the rows you wrote in your other namespaces, the ones prompt recall reads; a
-row from one names its namespace. A file is looked up
+row from one names its namespace. Every lookup also asks for the file rules of the
+memory namespaces you
+[took up](../namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces)
+(`include_taken_up` on `memory.for_file`): each prints on one line that names its
+namespace and author, `- Team rule (namespace "team-pay", by lee, 3 days ago) …`, and the
+guidance after the block says to remove a wrong one in the namespace its line names. A
+server that does not know the flag answers as it does without it. A file is looked up
 once per session and agent context, including an empty answer; a compaction clears that,
 and before an edit a file shown more than `LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is
 looked up again. A record is printed once per session and agent context as well: one the
@@ -980,7 +990,7 @@ the hooks use. It also narrows the MCP listing when the toolset includes `coding
 code-only session:
 
 ```bash
-claude plugin install loom@loom \
+claude plugin install clickhouse-loom@loom \
   --config "server_url=https://loom.example.com/mcp?toolset=coding&schema_profile=plugin&mode=code"
 ```
 
@@ -1276,7 +1286,7 @@ index, so the switches act as follows:
     is not searched under `auto` (a server before 1.4.0); `prompt_pack` `on`
     searches it. The host is the one the remote's URL spells, so a remote written with an
     alias of the SSH configuration (`git@work:owner/name`) is not recognised;
-    `/loom:loom-status` shows the host it read.
+    `/clickhouse-loom:loom-status` shows the host it read.
   - **Loom matched another repository's index to the checkout:** the prompt is not sent
     to it. That covers the `upstream` remote's index or another remote's, the index of
     the repository the origin is a fork of, the one `code_repo` names, and one whose
@@ -1316,7 +1326,7 @@ index, so the switches act as follows:
   neither for a prompt. [The pick](#model-picked-pointers-for-a-bug-report), for a bug
   report on a server that names a pick model, and the pick model's second call for the
   cause sentence after a pick that said `high` are the only other model calls.
-- **`/loom:loom-status` says why pointers do or do not arrive.** Its `pointers` check
+- **`/clickhouse-loom:loom-status` says why pointers do or do not arrive.** Its `pointers` check
   gives the mode (`off` when `prompt_context` or the install's mode rules the pointers
   out), the option as set, whether this Loom holds the checkout's own repository,
   whether the token reads that index, the index's stage, and the risk one test search
@@ -1345,7 +1355,7 @@ index, so the switches act as follows:
 - **`prompt_pack` and `prompt_recall` are free text at install.** `true`, `yes` and `1`
   read as `on`, like every other switch. Any other value that is not `auto` (for the
   pointers), `first` (for the recall) or an off word (`off`, `false`, `no`, `0`) turns
-  that lookup off, and `/loom:loom-status` names such a recall value in a
+  that lookup off, and `/clickhouse-loom:loom-status` names such a recall value in a
   `prompt recall` warning.
 - **A session whose prompt already carries Loom's answer** turns both lookups off with
   `LOOM_PROMPT_CONTEXT=off`: a pipeline that calls Loom through the SDK, puts the
@@ -2635,16 +2645,16 @@ the Grep tool and the Bash tool respectively.
 
 ## Skills
 
-| Skill                      | Loads when                                                               | Does                                                                                                                                                                                                                                               |
-| -------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom-code`                | about to grep or open files in an indexed repository                     | which `code.*` op replaces the reflex and how to read its answer                                                                                                                                                                                   |
-| `loom-memory`              | a fact is stated, decided or corrected; the end of a substantial task    | what is durable memory and what is scratchpad, how to write a fact a later session can trust, the end-of-task review                                                                                                                               |
-| `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"  | the situation → plane → op map and what each hint code means                                                                                                                                                                                       |
-| `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                                                           |
-| `loom-session`             | "save this session", "resume", "where was I on this branch"              | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked                                         |
-| `loom-setup`               | only when you run `/loom:loom-setup`; the model cannot load it           | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`); where prompts get the index's pointers it writes none and removes the one it finds |
-| `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"   | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                                                                   |
-| `improve-loom-for-my-repo` | the end of a session in which the code tools missed                      | turns the session's misses into reproducible findings for maintainers                                                                                                                                                                              |
+| Skill                      | Loads when                                                                | Does                                                                                                                                                                                                                                               |
+| -------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom-code`                | about to grep or open files in an indexed repository                      | which `code.*` op replaces the reflex and how to read its answer                                                                                                                                                                                   |
+| `loom-memory`              | a fact is stated, decided or corrected; the end of a substantial task     | what is durable memory and what is scratchpad, how to write a fact a later session can trust, the end-of-task review                                                                                                                               |
+| `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"   | the situation → plane → op map and what each hint code means                                                                                                                                                                                       |
+| `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line  | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                                                           |
+| `loom-session`             | "save this session", "resume", "where was I on this branch"               | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked                                         |
+| `loom-setup`               | only when you run `/clickhouse-loom:loom-setup`; the model cannot load it | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`); where prompts get the index's pointers it writes none and removes the one it finds |
+| `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"    | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                                                                   |
+| `improve-loom-for-my-repo` | the end of a session in which the code tools missed                       | turns the session's misses into reproducible findings for maintainers                                                                                                                                                                              |
 
 `loom-session` runs `bin/loom-brief.mjs` (`list`, `get [N | KEY] [--transcript]`,
 `save`); nothing in it runs on its own.
@@ -2653,7 +2663,7 @@ the Grep tool and the Bash tool respectively.
 
 - After a few tool calls, the dashboard shows the session's observations and,
   with logging on, its conversation. `run.get` on `cc-<session_id>` replays the run.
-- `/loom:loom-status` runs `bin/loom-client-status.mjs` from the plugin: the server it
+- `/clickhouse-loom:loom-status` runs `bin/loom-client-status.mjs` from the plugin: the server it
   would call, which lookup supplied the token and whether the MCP tools send that token
   to that server, whether the token is accepted and can write the namespace, capture
   batches that never reached the server, whether the checkout's instruction file
@@ -2665,7 +2675,7 @@ the Grep tool and the Bash tool respectively.
 
 ## Troubleshooting
 
-Start with `/loom:loom-status`; it names the cause in one line. It runs its checks with
+Start with `/clickhouse-loom:loom-status`; it names the cause in one line. It runs its checks with
 `sh`: on Windows without Git Bash, run `node <plugin root>/bin/loom-client-status.mjs`
 instead. A session start that prints nothing is the working state where the session's
 MCP connection carries the indexed checkout and there is no memory to prime. A checkout
@@ -2683,7 +2693,7 @@ set.
 | prompts get no code pointers                                 | the `pointers` check of `loom-status` names it     | index the repository on this Loom, join its namespace, or wait for the index; for an index that is another repository's (a fork's parent's), `--config prompt_pack=on`                                             |
 | tools answer, captures do not                                | the token is viewer-only on the write namespace    | mint a writer token                                                                                                                                                                                                |
 | Conversations page empty                                     | conversation logging is off for the namespace      | the **Record conversations** switch on the dashboard's Conversations page, or `conversation.set_logging`                                                                                                           |
-| a hook added in a new release never fires                    | the installed plugin is older than the server      | `claude plugin update loom@loom`                                                                                                                                                                                   |
+| a hook added in a new release never fires                    | the installed plugin is older than the server      | `claude plugin update clickhouse-loom@loom`                                                                                                                                                                        |
 | every tool listed twice                                      | a user-scope `loom` MCP entry beside the plugin    | `claude mcp remove loom`                                                                                                                                                                                           |
 | reads denied in a repo you work on locally                   | the checkout is indexed and the file is unmodified | `--config local_first=true` or `LOOM_CODE_LOCAL_FIRST=on`                                                                                                                                                          |
 | `Hook cancelled` at exit                                     | SessionEnd hooks ran past the client's budget      | update the plugin (its entry hands the event off); with `LOOM_SESSION_END_WAIT` set, raise `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`                                                                               |
@@ -2698,9 +2708,42 @@ common payload field names, and read the client name from their third argument
 that can only export a transcript, see
 [transcript capture hooks](index.md#transcript-capture-hooks).
 
+## Search your past sessions
+
+The plugin stores chat turns with `conversation.append`, and only when conversation
+logging is on for the namespace. An old session that was never recorded is not
+searchable until you import it
+([import chat history](../../guides/import-chat-history.md)).
+
+1. An admin turns logging on with `conversation.set_logging` (`enabled` true) or the
+   **Record conversations** switch. `conversation.threads` then lists the session.
+   While the switch is off, `conversation.append` answers `stored: false` and
+   `reason` `logging_disabled`.
+2. Ask the agent what an earlier session decided. It calls `loom_search`. The
+   `conversations` section of that result is `conversation.search`: cosine similarity
+   on the turn embeddings, and a substring match only when the embedder is down.
+   A hit is an excerpt, the first 240 characters unless
+   `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` is changed. Read the whole turn with
+   `conversation.get` through `loom_op`
+   (`{"op": "conversation.get", "arguments": {"thread_id": "<id>", "include_messages": true, ...}}`).
+   `conversation.get` is not on the default tool list.
+3. Pass `agent` `*` on `conversation.threads` and `conversation.search` when the
+   turns were written by another agent, including `ingest-cli` from an import.
+
+A token whose read scope is narrower than the namespace does not receive those hits
+through `loom_search`. `search.query` with a token minted `--read-scope own_user` and
+`--read-user-id` set returned `conversations.results` `[]`. The same token calling
+`conversation.search` is refused: `AUTH_INSUFFICIENT`, because the op cannot keep its
+answer inside that token's read scope. `search.query` with `--read-scope own_session`,
+or `own_user` without a pinned user id, returns `IDENTITY_INCOMPLETE`: `search.query`
+takes no `user_id` or `session_id`, so the scope cannot be filled in. Ranking, the
+excerpt and the fallback are in
+[reading and searching](../conversations-and-sessions.md#reading-and-searching).
+
 ## Related
 
 - [Codex plugin](codex.md): the same scripts with Codex wiring.
+- [Import chat history](../../guides/import-chat-history.md).
 - [MCP clients](mcp-clients.md): connecting without the plugin.
 - [Agent integration guide](../../guides/agent-integration.md).
 - [Operations reference](../../reference/operations.md): every op the hooks call.

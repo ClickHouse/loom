@@ -139,9 +139,24 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // the memory in the drawer, the document in the preview, the thread and the run in
   // their replays.
   memories: ["memory"],
-  // The Library also carries the place it shows (`?collection=`, or `?place=all`) and
-  // whether its Sources section is open (`?sources=open`).
-  knowledge: ["doc", "collection", "place", "sources"],
+  // The Library also carries the place it shows (`?collection=`, or `?place=all`),
+  // whether its Sources section is open (`?sources=open`), the list's date range (`from`,
+  // `to`) and the filter row of its passage search (the `passage_` keys).
+  knowledge: [
+    "doc",
+    "collection",
+    "place",
+    "sources",
+    "from",
+    "to",
+    "passage_from",
+    "passage_to",
+    "passage_tags",
+    "passage_mode",
+    "passage_order",
+    "passage_match",
+    "passage_text",
+  ],
   sessions: ["thread", ...HANDOFF_QUERY_KEYS],
   // The Runs page also starts its agent filter from the address (`?agent=`), so a link
   // opens on one agent's runs, and keeps the runs that were served one memory (`?served_key=`).
@@ -509,6 +524,10 @@ export interface AppState {
   /** The two versions (decimal strings) a memory opens with ticked for a comparison in
    *  its History, and the key they are versions of; null opens a memory with none. */
   inspectedCompare: { key: string; versions: [string, string] } | null;
+  /** The section a memory opens with unfolded, set by the page that opens it beside its
+   *  `inspect`; the drawer takes it whenever it is set and clears it. Optional, with no initial
+   *  value and no line in `inspect`: the hand-off adds nothing to the index chunk. */
+  inspectedSection?: "served";
   // Tag-chip navigation target; Recent.tsx filters by it.
   memoryTagFilter: string | null;
   /** A search Memories is opened with (`openMemoriesSearching`), until Recent.tsx takes it.

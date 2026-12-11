@@ -66,7 +66,7 @@ const turn = (cwd, useEnv = env) =>
 try {
   await invoke(["plugin", "marketplace", "add", root]);
   const endpoint = fake.url + prefix + "/mcp?toolset=coding+tracker";
-  await invoke(["plugin", "install", "loom@loom", "--config", `server_url=${endpoint}`]);
+  await invoke(["plugin", "install", "clickhouse-loom@loom", "--config", `server_url=${endpoint}`]);
   const works = [
     path.join(box.dir, process.platform === "win32" ? "one $literal" : 'one "quotes" $literal'),
     path.join(box.dir, "two 'quotes' $literal"),
@@ -148,7 +148,7 @@ try {
       };
       for (const args of [
         ["plugin", "marketplace", "add", root],
-        ["plugin", "install", "loom@loom"],
+        ["plugin", "install", "clickhouse-loom@loom"],
       ])
         await invoke(args, defaults.work, defaultEnv);
       const before = defaultFake.seen.length;
@@ -194,7 +194,7 @@ try {
 
   // An origin-only option, or one naming the toolset twice, is invalid and says so.
   for (const value of [fake.url, fake.url + "/mcp?toolset=coding&toolset=readonly"]) {
-    await invoke(["plugin", "install", "loom@loom", "--config", `server_url=${value}`]);
+    await invoke(["plugin", "install", "clickhouse-loom@loom", "--config", `server_url=${value}`]);
     const before = fake.seen.length;
     const result = await turn(works[0]);
     assert.ok(result.stdout.includes("configure server_url as the full MCP URL"), "migration notice missing");

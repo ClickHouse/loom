@@ -114,7 +114,10 @@ _LIVE = {
     "version": 11,
     "reinforcement_count": 4,
     "status": "active",
-    "content_excerpt_lc": "text",  # MATERIALIZED: dropped
+    # MATERIALIZED: dropped
+    "content_excerpt_lc": "text",
+    "content_excerpt_cased": "",
+    "content_excerpt_plain": "text",
 }
 
 
@@ -133,7 +136,10 @@ async def test_reemit_carries_every_persisted_column_and_applies_the_overrides()
     assert settings == {"async_insert": 0, "wait_for_async_insert": 1}
     for row in rows:
         assert set(row) >= set(M.EMBEDDING_PERSISTED_COLS)
-        assert "content_excerpt_lc" not in row  # MATERIALIZED columns are the server's
+        # MATERIALIZED columns are the server's
+        assert not {"content_excerpt_lc", "content_excerpt_cased", "content_excerpt_plain"} & set(
+            row
+        )
         assert row["embedding"] == [0.1, 0.2, 0.3] and row["memory_key_embedding"] == [
             0.4,
             0.5,

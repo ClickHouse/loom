@@ -17,21 +17,36 @@ The journal, numbering, runner directives and the rules for writing a migration 
   workers (`LOOM_BOOT_MIGRATE=true`, the default). Every process, in any container, takes
   the `KeeperMap` lock in `loom._migration_lock`, so each file applies once. A server
   without a Keeper is refused.
-- **Provider rebuilds.** A boot with files pending first enrolls as a provider
-  participant, then checks under the provider configuration lock (one Keeper key, held for
-  that check only) that no provider rebuild is unfinished, and refuses to migrate if one
-  is: `Finish the provider rebuild before applying schema migrations`. The files then
-  apply under the migration lock alone. A reconfiguration started meanwhile waits until
-  the booting process acknowledges it, so a rebuild never runs beside a migration.
+- **Provider rebuilds.** No file applies while a model change is pending. A boot or
+  `loom migrate` with files pending takes the provider configuration lock (one Keeper
+  key) and refuses while a change is pending, a failed one included, naming the build
+  to settle it on. A boot refuses a pending change before it enrolls, so it leaves no
+  participant behind; otherwise it enrolls as a provider participant and holds the lock
+  for the check only. The files then apply under the migration lock alone, and a
+  reconfiguration started meanwhile waits until the booting process acknowledges it.
+  `loom migrate` is not a participant: it holds the lock until its files end, so no
+  change starts or advances beside them. Ctrl-C waits for the files to end, and further
+  interrupts are ignored until they do, a lost lock included.
+- **A failed model change** counts as pending until it is retried to the end or
+  discarded, so settle it on the running build before upgrading. One that stopped
+  before publication (Admin › Models shows the step: drain, snapshot, rebuild or
+  verify) can instead go with the upgrade: `loom migrate --discard-failed-model-change`
+  applies every pending file and then discards it under the same lock, so no retry
+  runs between the two. It goes without `--status`, `--dry-run`, `--target` and
+  `--migrations-dir`, and runs the CLI write gate before it takes the lock: with
+  `LOOM_CELL` set, it refuses stores another cell holds. One that stopped at publish or later
+  is retried to the end first.
 - **A container killed while it migrates or reconfigures** blocks the others only for a
   while. The migration lock is taken over once its holder stops renewing it (`ttl_s`).
-  The provider lock (TTL 60 s, renewed every 20 s) is taken over once it expired and its
+  The provider lock (TTL 60 s, renewed every 10 s) is taken over once it expired and its
   holder's participant row expired too: no heartbeat for 60 s (one every 10 s) and no
-  query tagged with its id in `system.processes` on any node. Containers booting together
-  wait up to 120 s for the provider lock instead of failing. A lock whose holder has
-  no participant row is freed with `loom provider-lock clear --holder <holder>` once
-  that process is confirmed stopped; the command refuses while the holder renews,
-  heartbeats or has a query running.
+  query tagged with its id in `system.processes` on any node. A boot or `loom migrate`
+  waits for the provider lock up to `LOOM_BOOT_MIGRATE_LEASE_WAIT_S` (default 900 s)
+  instead of failing, and names each holder it waits on; `loom migrate`'s refusal when the
+  wait runs out names the last. A lock whose holder has no participant row, such as a killed
+  `loom migrate`, is freed with `loom provider-lock clear --holder <holder>` once that
+  process is confirmed stopped; the command refuses while the holder renews, heartbeats
+  or has a query running.
 - **Mutations.** A file is recorded only once its mutations are done. A failed mutation,
   or one running past `LOOM_MIGRATE_MUTATION_WAIT_S` (default 600), fails the file and
   stops the boot with the file named in the log. The next boot finds a mutation still
@@ -193,6 +208,39 @@ slower store or many more parts make that likely. The build is the
 `MATERIALIZE INDEX embedding_dim_minmax` row in `system.mutations`: `parts_to_do` shows how
 far it has got, and `is_done` is 1 once it has run.
 
+## The spelling word indexes on memory_embeddings
+
+Migration 185 adds two `MATERIALIZED` columns to `memory_embeddings`,
+`content_excerpt_cased` and `content_excerpt_plain`, and a text index on each, for the
+spelling lookup of `memory.search`
+([text indexes](../architecture/clickhouse.md#text-indexes-and-lexical-search)). It
+changes metadata only and applies in seconds on any table: inserts and merges write
+both columns and both indexes into every new part. The parts the table already has stay
+without them until they are built, out of band:
+
+```bash
+python -P -m scripts.ops.materialize_partitions --table memory_embeddings \
+    --column content_excerpt_cased --column content_excerpt_plain \
+    --index content_excerpt_cased_text --index content_excerpt_plain_text --yes
+```
+
+Without `--yes` it prints what each partition lacks. With it, it builds one partition at a
+time in a single mutation, waits for it, checks every part of the partition, issues the
+mutation once more when a build wrote nothing (as one issued right after its `ADD INDEX`
+can on ClickHouse Cloud), and fails if the partition still lacks something. A rerun skips
+finished partitions, so the build can be stopped between partitions. Each build reads
+`content_excerpt` and writes two columns and two posting lists for every row of the
+partition, every tenant's: time it on one partition before the rest. An erasure step
+issued during a partition's build waits for it, and fails past `erasure_mutation_wait_s`
+(3600 s), so run the build when no erasure is in flight, or raise that wait for it. On
+Loom Lite the tables are small: run the command once.
+
+Before a partition is built, the lookup still answers on it: its substring test reads the
+partition as before, the columns are computed only for rows that hold the word, and each
+read is bounded. A rare word in a namespace with more unbuilt rows than the bound may be
+kept as typed until the build reaches them. The `memory_spelling_build` check of
+`ops.health` warns, naming the command, while any part lacks a column or an index.
+
 ## The refresh grant at boot
 
 Every Loom process refuses to boot when its ClickHouse user lacks `SYSTEM REFRESH VIEW` on
@@ -294,18 +342,41 @@ Without it, the new pods stop at their preflight:
    did not swap and the new colour's containers restart and retry until stopped. The
    four `waited too long for a lock` lines before that error are retries: a boot whose
    wait clears on a later try is a normal boot. A concurrent build waits without a limit
-   and logs nothing until the startup probe stops the pod; the next boot drops the
-   invalid index it left and builds it again. The old pods keep serving meanwhile.
+   and logs nothing until the startup probe stops the pod; the next boot waits until
+   Postgres has ended the stopped boot's session (its dead-client checks,
+   [Postgres](./postgres.md#connection-budget)), then drops the invalid index it left
+   and builds it again. The old pods keep serving meanwhile.
 
    Deploy the new image. The first container to boot applies the migrations; the others
    wait for it and then find nothing pending.
 
-4. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending` before
-   routing traffic to it. The [zero-downtime pair](./deployment.md#zero-downtime-pair)
-   does steps 2 to 4 for you except two things you do by hand before `./redeploy.sh`:
-   unsetting the setting step 2 names, and step 3's vacuum and `pg_dump` check. Its
-   preflight runs only the strict dry run, and it swaps only after the new colour is
-   ready.
+4. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending` before routing
+   traffic to it. The [zero-downtime pair](./deployment.md#zero-downtime-pair) does steps 2
+   to 4 for you except the by-hand actions in steps 2 and 3 that apply to your deployment,
+   which you do before `./redeploy.sh`. Its preflight runs only the strict dry run, and it
+   swaps only after the new colour is ready.
+
+   Across a [memory writer fence cutover](#memory-writer-fence-cutover) the old colour may
+   not serve while the new one starts, so nothing serves until the new colour is ready.
+   Build the target first, while the old colour serves, from the target's clean checkout,
+   for the colour `./redeploy.sh --status` does not mark serving (blue on port 7781, green
+   on 7782):
+
+   ```bash
+   LOOM_COLOUR=<idle> LOOM_COLOUR_PORT=<idle port> LOOM_BUILD_COMMIT=<full sha> \
+     docker compose -p loom-<idle> --env-file .env -f dev/docker-compose.colour.yml build
+   ```
+
+   Then, as the cutover's steps 1 and 2, stop `loom-proxy` and both colours' web and workers
+   containers (`docker stop -t 75`), finish its steps 3 and 4, and run
+   `./redeploy.sh --target-commit <full sha>` as its step 5. Its build reuses the image just
+   built, so the pause lasts the cutover's steps and the new colour's boot. With `:7777`
+   free its preflight passes the port check, and it starts only the new colour, waits for it
+   to be ready, then starts the proxy and points it at that colour, which resumes ingress.
+   Resume scheduled jobs and maintenance commands once it exits 0. If it exits non-zero,
+   keep the old colour stopped and do not run `--rollback`, which starts it; stop
+   `loom-proxy` if it is running, fix the cause and run it again.
+
 5. Run the release's backfills, if any ([maintenance](./maintenance.md#backfills-and-repairs)).
    Where `LOOM_CH_USER` cannot manage access entities, also run
    `loom ch-setup --apply-analyst-sql` in the environment of a server running the new
@@ -316,7 +387,9 @@ Without it, the new pods stop at their preflight:
    ([provisioning](../architecture/assistant.md#provisioning)).
 6. Update client plugins when the release mentions a plugin change: hooks run on the
    client machine and change only through the client's plugin manager
-   (`claude plugin update loom@loom` for Claude Code), never through a server deploy.
+   (`claude plugin update clickhouse-loom@loom` for Claude Code; an install listed as `loom@loom`
+   gets no updates and is replaced as [the Claude Code page](../features/integrations/claude-code.md)
+   says), never through a server deploy.
 7. Once the last old replica has stopped, re-verify the erasures completed during the
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
@@ -612,6 +685,14 @@ Without it, the new pods stop at their preflight:
     creates on the first cell. The next release treats every create as `any_cell` and
     ignores the key, and requires every first cell on this build first; the release after it
     drops the key ([where new orgs go](../architecture/cells.md#where-new-orgs-go)).
+22. A deployment of the Postgres authority that moves to a build writing the `unmarked`
+    hint rows of `loom.memory_refusals` (`031_memory_refusals_unmarked.sql`) upgrades
+    from v1.4.2 or later, and never rolls back to v1.4.1 or older afterwards. Those
+    builds store a deleted text longer than eight tokens without its `anchored` mark,
+    and the migration that gives each such row its hint runs once, before the newer
+    build serves: a row an older build stores after it has no hint
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 185). From v1.4.1 or
+    older, upgrade to v1.4.2 first.
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -816,8 +897,9 @@ index takes the same step before a rollback to a build without it: set
 cannot read a local embedder saved in Admin › Models, reset the model settings to the
 environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
 progress has finished: a queued, validating, rebuilding or failed change refuses the
-reset, and a failed one is retried (Retry rebuild in Admin › Models, or
-`POST /v1/admin/models/retry`) until it commits. The reset compares the saved model with
+reset. A failed one is retried (Retry rebuild in Admin › Models, or
+`POST /v1/admin/models/retry`) until it commits, or discarded when it never switched
+stored vectors (Discard change, or `POST /v1/admin/models/discard`). The reset compares the saved model with
 the environment each process started with, not an edited `.env` file. Where that
 environment already names the saved local model and its width (the standalone stack's
 `LOOM_EMBEDDING_MODEL=local`), the reset rebuilds nothing; otherwise it queues a rebuild

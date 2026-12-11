@@ -50,7 +50,11 @@ dependencies = ["httpx[http2]>=0.27"]
 
 [project.optional-dependencies]
 agno = ["agno>=3.2,<3.3"]
-haystack = ["haystack-ai>=3.5,<3.6"]
+# The document-store protocol this adapter implements, through the 3.x line.
+# 4.0 stays out until the adapter has been run against it. The sdk-python-adapters
+# job installs the lower bound (lowest-direct, Python 3.11) and the newest release
+# inside the range (highest, Python 3.12).
+haystack = ["haystack-ai>=3.5,<4"]
 # A bot that proves a key (loom.machine) signs its client assertion with these.
 machine = ["pyjwt[crypto]>=2.8"]
 # The same, with the key read from AWS Secrets Manager (LOOM_CLIENT_KEY_SECRET).

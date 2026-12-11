@@ -208,7 +208,7 @@ often the same prompt without the plugin trips the same graders.
 
 The second layer grades the namespace itself (`bench/skill_eval.py`). With
 real servers (`--mocks off --allow-real-servers --allow-tools
-"mcp__plugin_loom_loom__*"`, a writer token in `LOOM_API_KEY`, and no
+"mcp__plugin_clickhouse-loom_loom__*"`, a writer token in `LOOM_API_KEY`, and no
 `--scaffold`, whose scripts refuse where a server answers) the agent
 writes to the case's namespace; then
 `python bench/skill_eval.py --task <case> --runner manual --audit-only`

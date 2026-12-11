@@ -333,13 +333,13 @@ _FAILED_DIR = re.compile(r"([^\s:]*): (?:go mod download|scip-go) failed")
 def failed_dir(line: str) -> str:
     """The module dir of a module line without `skip `: `<dir>: go mod download failed: ...`.
     The harness writes the dir as a token of `A-Za-z0-9._/+@~-` and `%XX` bytes
-    (`dir_token`), so it holds no space, colon or line break to end the dir early; the
-    bytes are decoded as the worker lists modules (`_module_dirs`: UTF-8, `replace`), so
-    the name equals the retry map's key."""
+    (`dir_token`), so it holds no space, colon or line break to end the dir early. A byte
+    that is not UTF-8 stays surrogate-escaped, as `os.fsdecode` spells it: the worker lists
+    its modules as UTF-8 text, so such a dir is none of them and enters no retry map."""
     found = _FAILED_DIR.match(line)
     if not found:
         return line
-    return urllib.parse.unquote_to_bytes(found.group(1)).decode("utf-8", "replace")
+    return urllib.parse.unquote(found.group(1), errors="surrogateescape")
 
 
 def module_failures(text: str) -> list[str]:
@@ -571,6 +571,42 @@ REASONS: dict[str, str] = {
     "dependency_unavailable": "dependency unavailable",
     "unknown": "unclassified error",
 }
+# Whose fix each kind is, for the fleet gauges: `tenant` for the tenant's own
+# submodules, pins or build; `operator` for the host's disk, the operator's egress
+# proxy, Loom's own concurrent git and the host's file modes; `shared` where either can
+# be the cause (a credential the operator's git proxy holds or the tenant revoked, a
+# host one cannot reach, a timeout, an indexer crash, an unclassified error). An
+# operator-side cause fails many orgs' entries at once, so shared failures page only
+# above the fleet rules' entry and org floors.
+OWNER_BY_KIND: dict[str, str] = {
+    "submodule_url": "tenant",
+    "pin_missing": "tenant",
+    "cmake": "tenant",
+    "module": "tenant",
+    "file_refused": "tenant",
+    "dependency_unavailable": "tenant",
+    "disk": "operator",
+    "egress": "operator",
+    "git_lock": "operator",
+    "permission": "operator",
+    "credential": "shared",
+    "network": "shared",
+    "timeout": "shared",
+    "harness": "shared",
+    "unknown": "shared",
+}
+
+
+def fleet_kind(kind: str) -> str:
+    """`kind` as the fleet gauges label it: a kind this build does not know (a newer
+    build's, during a roll) reads as unknown."""
+    return kind if kind in REASONS else "unknown"
+
+
+def owner(kind: str) -> str:
+    return OWNER_BY_KIND[fleet_kind(kind)]
+
+
 # How much of an error's line a status line shows.
 ERROR_LINE_CHARS = 200
 

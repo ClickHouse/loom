@@ -35,7 +35,11 @@ def persisted_columns() -> tuple[str, ...]:
 
 
 SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
-    c for c in persisted_columns() if c not in ("org", "namespace", "memory_id")
+    c
+    for c in persisted_columns()
+    # Capture provenance holds only for a write this deployment verified: a restored row
+    # is the restorer's import, of no captured origin.
+    if c not in ("org", "namespace", "memory_id", "capture_origin", "capture_sha256")
 )
 # Columns a snapshot selects as other than themselves: the usage counters a read serves
 # (a statement selecting them joins `usage_counters.usage_join`), and ids and JSON as text.
@@ -61,6 +65,9 @@ RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
         "version",
         "tombstoned_at",
         "content_sha256",
+        # A restored row is the restorer's import, of no captured origin (`SNAPSHOT_COLUMNS`).
+        "capture_origin",
+        "capture_sha256",
     }
 )
 

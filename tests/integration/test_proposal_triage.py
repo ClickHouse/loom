@@ -75,6 +75,8 @@ async def test_a_proposal_is_read_by_key_with_its_proposer(
             "graded_passes": 0,
             "graded_fails": 0,
             "last_graded_at": "",
+            # No graded run relied on the key before this text was written.
+            "graded_set_aside": 0,
             "used_count": 0,
             "harm_count": 0,
             "ready": "",

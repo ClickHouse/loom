@@ -35,6 +35,8 @@ STORED: dict[str, Any] = {
     "classify_endpoint": "https://classify.example/v1",
     "classify_prompt_template": "classify {text}",
     "default_conflict_policy": "manual_review",
+    "captured_conflict_policy": "resolver_update",
+    "captured_conflict_confidence": 0.99,
 }
 FRESH: dict[str, Any] = {
     "description": "",
@@ -54,6 +56,8 @@ FRESH: dict[str, Any] = {
     "classify_endpoint": "",
     "classify_prompt_template": "",
     "default_conflict_policy": "auto_reinforce",
+    "captured_conflict_policy": "manual_review",
+    "captured_conflict_confidence": 0.98,
 }
 NOW = datetime(2026, 9, 28, 12, 0, 0)
 
@@ -77,6 +81,12 @@ def test_a_fresh_row_takes_the_default(field: str) -> None:
     assert _row(None)[field] == FRESH[field]
 
 
+@pytest.mark.parametrize("field", ["captured_conflict_policy", "captured_conflict_confidence"])
+def test_explicit_null_is_rejected_for_non_nullable_captured_settings(field: str) -> None:
+    with pytest.raises(ValueError, match="cannot be null"):
+        NamespaceRegisterInput(org="o", namespace="n", owner_email="o@x", **{field: None})
+
+
 @pytest.mark.parametrize("field", sorted(FRESH))
 def test_an_explicit_value_wins_over_the_stored_one(field: str) -> None:
     assert _row(_existing(), **{field: FRESH[field]})[field] == FRESH[field]
@@ -95,6 +105,34 @@ def test_an_explicit_null_inherits_and_an_omitted_one_keeps(field: str, stored: 
 def test_tags_are_replaced_whole() -> None:
     assert _row(_existing())["tags"] == []
     assert _row(_existing(), tags=["x"])["tags"] == ["x"]
+
+
+def test_description_save_keeps_a_policy_changed_by_another_admin() -> None:
+    original = _existing(
+        captured_conflict_policy="resolver_update", captured_conflict_confidence=0.99
+    )
+    changed_by_admin_b = h.registry_row(
+        NamespaceRegisterInput(
+            org="o",
+            namespace="n",
+            owner_email="o@x",
+            captured_conflict_policy="manual_review",
+            captured_conflict_confidence=0.82,
+        ),
+        original,
+        NOW,
+    )
+    saved_by_admin_a = h.registry_row(
+        NamespaceRegisterInput(
+            org="o", namespace="n", owner_email="o@x", description="updated description"
+        ),
+        changed_by_admin_b,
+        NOW,
+    )
+
+    assert saved_by_admin_a["description"] == "updated description"
+    assert saved_by_admin_a["captured_conflict_policy"] == "manual_review"
+    assert saved_by_admin_a["captured_conflict_confidence"] == 0.82
 
 
 def test_a_restricted_row_stays_private() -> None:

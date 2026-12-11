@@ -47,11 +47,12 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 @pytest.fixture
 def now(monkeypatch: pytest.MonkeyPatch) -> datetime:
     """The time a read takes as now, held still, in a namespace that stores ingestions
-    older than any time asked, with no retention window, erasure, restore or withheld
-    copy."""
+    older than any time asked, with no retention window, imported document, erasure,
+    restore or withheld copy."""
     held = utc_now()
     monkeypatch.setattr(past_time, "utc_now", lambda: held)
     monkeypatch.setattr(past_time, "namespace_retention_days", AsyncMock(return_value=0))
+    monkeypatch.setattr(past_store, "holds_imported", AsyncMock(return_value=False))
     monkeypatch.setattr(past_time.ledger_reads, "unfinished_reaching", AsyncMock(return_value=[]))
     monkeypatch.setattr(past_store, "retained_from", AsyncMock(return_value=1))
     monkeypatch.setattr(past_store, "restores_after", AsyncMock(return_value=[]))
@@ -165,6 +166,70 @@ async def test_a_delete_in_the_second_asked_is_flagged_when_the_second_decides(
     assert got.found is False and got.history_coverage is not None
     gaps = {g.reason: g.count for g in got.history_coverage.gaps}
     assert gaps.get("below_precision") == (1 if flagged else None)
+
+
+@pytest.mark.parametrize(
+    ("window_s", "days_ago", "imported", "listed"),
+    [
+        (7 * 86400, 8, True, True),
+        (7 * 86400, 6, True, False),
+        (0, 400, True, False),
+        (7 * 86400, 8, False, False),
+    ],
+    ids=[
+        "older than the window",
+        "inside the window",
+        "every version kept",
+        "no imported document",
+    ],
+)
+async def test_a_time_older_than_the_purge_window_lists_retention_window(
+    now: datetime,
+    monkeypatch: pytest.MonkeyPatch,
+    window_s: int,
+    days_ago: int,
+    imported: bool,
+    listed: bool,
+) -> None:
+    """A version an import replaced after the time asked was live then, and the purge
+    deletes it once `knowledge_retired_version_purge_seconds` have passed. Fails when a
+    time older than that window is answered with no `retention_window` gap in a
+    namespace that holds an imported document, or when the gap is listed for a time
+    inside the window, for any time while every version is kept, or in a namespace
+    that holds no document of class `imported`."""
+    monkeypatch.setattr(past_time.settings, "knowledge_retired_version_purge_seconds", window_s)
+    held = AsyncMock(return_value=imported)
+    monkeypatch.setattr(past_store, "holds_imported", held)
+    asked = past_time._Asked.at(now - timedelta(days=days_ago))
+    block = await past_time._coverage(ORG, NS, asked, past_time._Found())
+    assert ("retention_window" in [g.reason for g in block.gaps]) is listed
+    assert block.complete is not listed
+    # The namespace is read only for a time the purge window alone could make incomplete.
+    assert held.await_count == (1 if window_s and days_ago > 7 else 0)
+
+
+@needs_clickhouse
+async def test_a_namespace_holds_imported_while_a_row_of_it_has_the_class() -> None:
+    """The statement on the real `loom.documents`: a row of class `imported` is found,
+    one a later write replaced too until a merge drops it, and another namespace's row
+    is not."""
+    insert = (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version,"
+        " source_class) VALUES "
+    )
+    ch = LocalCH(
+        ddl("documents"),
+        insert + f"('{ORG}', '{NS}', 'a.md', 'text', [], 1, 'asserted')",
+        insert + f"('{ORG}', 'synced', 'b.md', 'text', [], 1, 'imported')",
+        # an import's row a caller's write replaced, not merged yet
+        insert + f"('{ORG}', 'both', 'c.md', 'text', [], 1, 'imported')",
+        insert + f"('{ORG}', 'both', 'c.md', 'text', [], 2, 'asserted')",
+    )
+    held = {
+        ns: await past_store.holds_imported(ORG, ns, ch=ch)
+        for ns in (NS, "synced", "both", "empty")
+    }
+    assert held == {NS: False, "synced": True, "both": True, "empty": False}
 
 
 # --------------------------------------------------- a search and another embedding model

@@ -121,7 +121,10 @@ The first refusal ends the call.
    `BLACKLISTED`, see [refusal](./conflicts-and-refusal.md#refusal-the-blacklist)).
 4. **Content-hash precondition.** `if_match_sha256` (409 `PRECONDITION_FAILED`).
 5. **Conflict verdict** against active peers of the same type.
-6. **Required regression suite**, at the commit. New text under a key a
+6. **Independent review**, at the commit, in a namespace whose `review_policy` is
+   `independent` ([the review rule](#the-review-rule)): new shared text from a writer
+   who is not a person answers 403 `AUTH_INSUFFICIENT` with `reason: "review_required"`.
+7. **Required regression suite**, at the commit. New text under a key a
    [required suite](../regression-suites.md#require-passing-results) covers needs
    satisfied checks for that exact text (409 `CHECKS_REQUIRED`); a write that stores no
    new text (a pin of the same value, a tag, a delete) is not held. When the suites
@@ -139,6 +142,37 @@ message. There are two ways through:
 Every write that creates or changes memory leaves one hash-only row in the audit log (key,
 id, content hash, actor, source class, verdict; never the value). See
 [audit](../observability/audit.md).
+
+### The review rule
+
+A namespace whose `review_policy` is `independent`
+([registering a namespace](../namespaces-and-sharing.md#registering-a-namespace)) takes
+new shared memory only from a person. The rule is off by default, and with it off no
+write is refused by it.
+
+- **Who is covered.** The writer of the request: a service account, a pipeline, a
+  `loom` command and a call with no identity are not a person. A job a person's request
+  queued writes as that person; one a service account queued, and a worker's own pass,
+  are covered. The `actor` stored on a row never decides: it names the row's first
+  writer.
+- **What is covered.** A row the whole namespace is served: no `user_id`, no
+  `session_id`, status `active` or `conflicted`, not deleted. A write under a `user_id`
+  or a `session_id` is stored as before, and so is a proposal (`proposed: true`), which
+  serves nothing until a person accepts it.
+- **What is refused.** New served text: `memory.set` of a new key or a changed value,
+  `memory.bulk_set`, an extraction a service account started, `memory.update_by_id` that
+  changes the value, and `memory.restore`. The call answers 403 `AUTH_INSUFFICIENT` with
+  `reason: "review_required"` and this message, and stores nothing of its batch:
+  "This namespace requires independent review: a service account or a pipeline cannot
+  change shared memory here. Prepare a correction for an admin to accept, or have a
+  person make the change."
+- **What is not.** A rewrite that keeps the text its key serves: a pin, a usage count, an
+  expiry, a lock, a `conflicted` mark, a supersession, a delete.
+
+The rule is read at every commit by a writer who is not a person and is never cached, so
+a write that begins after the rule was turned on is refused through every replica. When
+the rule cannot be read, such a write answers 503 `OVERLOADED` with `retry_after_s: 1`
+and stores nothing, whether the rule is on or off; a person's write is stored.
 
 ## Racing writers: `if_match_sha256`
 
@@ -309,7 +343,8 @@ source (a path, document id or URL). The values are in
 ## Validity time: `valid_at` and `valid_to`
 
 `created_at` is when Loom recorded the row, `valid_at` when the fact became true, and
-`valid_to` when it stopped. Default reads drop a row past its `valid_to`. Extraction fills
+`valid_to` when it stopped. A search and the context served to a session drop a row past
+its `valid_to`. `memory.get` and `memory.list` still return it. Extraction fills
 `valid_at` for past-tense state changes; most writers leave it unset.
 
 `memory.timeline` orders by `coalesce(valid_at, created_at)`. `memory.get`,
@@ -343,6 +378,36 @@ A row expires only when its writer or the namespace owner asks: `ttl_seconds`,
 `demote` or `anonymize`. `clear_expiry=true` overrides type and namespace defaults. An
 edit to other fields keeps a live expiry. See
 [retention and erasure](./retention-and-erasure.md#writer-set-expiry).
+
+## Short-lived facts
+
+A fact that is true only until a date should say so on the write. Two fields do
+different jobs.
+
+`valid_to` is the date the fact stops. A search and the context a session is given drop
+a row past that date. A key read does not. `memory.get` still returns the row, and
+`memory.list` includes it. Use `valid_to` when later searches should stop offering the
+fact and a direct read should still show it.
+
+`ttl_seconds` with `on_expire` `demote` hides the row once the clock passes, until
+`memory.sweep_expired` (admin) applies the demotion. On one write with `ttl_seconds` 2,
+`on_expire` `demote` and an `expire_reason`, `memory.get` returned the row with
+`confidence` 1.0 and `on_expire` `demote` before the deadline. After the deadline, and
+before the sweep, `memory.get` returned `found: false`. The sweep answered `demoted: 1`.
+The next `memory.get` returned the same value at `confidence` 0.5
+(`LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR`), with `expires_at` cleared and `expire_reason`
+prefixed `demoted on expiry:`. `on_expire` `tombstone` and `anonymize` are the other
+two endings; the table is in
+[writer-set expiry](./retention-and-erasure.md#writer-set-expiry).
+
+```console
+$ loom call memory.set org=dev namespace=local agent=coder key=sprint-cache \
+    value='The in-process cache is a stop-gap for this sprint.' \
+    ttl_seconds=1209600 on_expire=demote expire_reason='stop-gap for this sprint'
+```
+
+`memory.touch` changes the expiry of a row that is already stored, without a new value.
+`clear_expiry=true` on `memory.set` drops a live expiry.
 
 ## Importing from another memory system
 
@@ -463,9 +528,28 @@ proposal names stay out of the fact graph, and accepting it does not add them: s
 again once it is established. A key that already holds a fact answers 409
 `KEY_HOLDS_FACT`. `memory.proposals` lists proposals with the graded runs that relied on
 each. A run in the proposal's namespace counts toward its trial when it names the key in
-`run.complete(memories_used=…)` and is graded with `run.grade`. Pass thresholds mark a
+`run.complete(memories_used=…)`, is graded with `run.grade`, and started at or after the
+proposal's current text was first written. Pass thresholds mark a
 proposal ready for review. With `proposal_policy.mode="auto"`, `reject_after_fails` can
 reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
+
+The counts follow the text. A proposal's floor is the time its current text was first
+written in its present unbroken run of versions, read from the stored content hash of the
+key's history: `graded_passes`, `graded_fails` and `last_graded_at` are of the graded runs
+that started at or after it, and `graded_set_aside` counts the ones that started before
+it, which are neither a pass nor a fail. Proposing the key again with other text moves the
+floor to that write, and so does text that returns: a key that held A, then B, then A
+counts from the second A. A version that keeps the text (a pin, a tag, a lock) moves
+nothing, and a key that never held other text has no floor, so every graded run that named
+it counts. A version's write time holds whole seconds, and a run that started in the
+floor's second counts. When several pending proposals share a key, the latest floor among
+them decides for the key. The policy's rejection reads the same counts: a rewritten
+proposal is not rejected for the failed runs of the text it replaced. A grade whose keys
+hold more pending proposals than `LOOM_MEMORY_PROPOSALS_SCAN_CAP` judges only the keys
+whose pending proposal it read, and leaves the others to a later grade. A history that
+cannot be read fails the listing and rejects nothing. A server a release behind counts
+every graded run that named the key and answers no `graded_set_aside`; a client tells the
+two apart by that field.
 
 A copy rule's run writes proposals too: each memory the rule newly selects is stored in the
 rule's namespace as a `proposed` copy whose `actor` is the rule's owner and whose
@@ -550,8 +634,9 @@ does not know.
 | `sensitive`          | Marked sensitive              | `sensitivity` is `high`                                        | blocks `accept`  |
 | `checks_required`    | Required checks not satisfied | `checks.required` is set and `checks.state` is not `satisfied` | blocks `accept`  |
 | `policy_unmet`       | Evidence thresholds not met   | graded runs exist and `ready` is empty                         | none             |
-| `untested`           | No graded run relied on it    | no graded pass or fail                                         | none             |
+| `untested`           | No graded run relied on it    | no graded pass or fail of the current text                     | none             |
 | `stale`              | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0      | none             |
+| `proposal_changed`   | Earlier runs set aside        | `graded_set_aside` is above 0                                  | none             |
 | `source_unavailable` | Source cannot be read         | `source.state` is `unavailable`                                | none             |
 | `same_text_pending`  | Same text also proposed       | another key's pending proposal holds the same text             | none             |
 
@@ -627,7 +712,8 @@ proposal's key opens its review, and `&key=<key>` in the address, the key percen
 opens the pending proposal under that key. The review shows the key, for a copy the
 namespace it came from with the copy rule and revision that proposed it, the source its
 writer stated and whether it can still be read, the proposer, the
-agent, when the fact was first proposed, its graded runs and the advice above the complete
+agent, when the fact was first proposed, its graded runs, which are the runs that started
+after this text was written, with the number of earlier runs set aside, and the advice above the complete
 text, and holds both decisions: the tab supplies the displayed hash when an administrator accepts,
 and a rejection can carry a reason. A rejection cannot be undone: the fact has to be
 proposed again.
@@ -659,6 +745,48 @@ A drafted answer is not a proposal: `memory.proposals` does not list it and no r
 serves it. A person who administers the namespace accepts it with `learnings.review`
 and `approved_sha256`, the `content_sha256` `learnings.list` served for it, and it
 becomes a fact with that reviewer as its `actor`.
+
+### Have your coding agent ask before it saves
+
+A project instruction can tell the agent to propose a fact instead of storing it.
+`memory.set` with `proposed` true writes `status` `proposed`. A search that does not
+pass `include_proposed` does not return it. `memory.get` by key does, with that status,
+so the writer can read the text it proposed.
+
+Put this in the instruction file the coding agent reads:
+
+```text
+When you learn a fact that should outlast this task, call memory.set with proposed
+set to true, and with an agent name. Do not call memory.set without proposed for a
+new fact. A person reviews the proposal before it is served. A one-off instruction
+for this task is not a fact: do not store it.
+```
+
+A token is required to name `agent`. The stock server with sign-in off fills `agent`
+`http` only when the call has no token.
+
+Review is the three calls in
+[deciding proposals from a script](#deciding-proposals-from-a-script): `memory.proposals`,
+a full read, then `memory.proposal_decide` with `approved_sha256` set to the
+`content_sha256` of that read. A decision without the hash does not bind. The caller
+is an administrator.
+
+The accepter is not the proposer. A token for the same person who proposed the row
+answers `code` `not_independent`, `reason` `the reviewer proposed it; another
+administrator accepts it`, and leaves `status` `proposed`. On a server with sign-in
+off, a call that carries no token is the one user of that server, and that call can
+decide the proposal. The result codes are in the table under
+[deciding proposals from a script](#deciding-proposals-from-a-script).
+
+A citation on the proposal is a quote from a stored document, checked at write time.
+It is not a copy of the chat turn. See
+[citing a document on a proposal](#citing-a-document-on-a-proposal).
+
+The coding-agent plugins do not follow this instruction for their own capture. They
+send the session to `memory.set_from_messages`, which writes extracted facts directly.
+Those facts are not proposals. The instruction covers the agent's own `memory.set`
+calls. To constrain what extraction keeps, see
+[when captures keep task-only instructions](./extraction.md#when-captures-keep-task-only-instructions).
 
 ### Citing a document on a proposal
 
@@ -837,7 +965,7 @@ deploy_window
   proposed        2027-01-12 09:00:00.000 (3d ago)
   source          run <run id> (readable); class extracted
   same text       also proposed under deploy_day
-  graded runs     2 pass, 0 fail
+  graded runs     2 pass, 0 fail (runs that started after this text was written)
   advice          accept
     Meets the evidence thresholds
     Same text also proposed
@@ -878,7 +1006,12 @@ each pending proposal under the key whole, with the `content_sha256` that
 proposal with no trace prints `not recorded` in place of the kind and the state. Under
 the source, for a proposal whose `same_text_total` is above 0, it prints the
 `same_text_keys` (`same text       also proposed under <key>, <key>`), then the total in
-brackets (`(7 keys)`) when the server counted more keys than it listed. Above
+brackets (`(7 keys)`) when the server counted more keys than it listed. The graded
+line says which runs it counts: `(runs that started after this text was written)` for
+an answer that carries `graded_set_aside`, followed, when that is above 0, by the line
+`set aside       <n> graded runs that started before this text` (`1 graded run` for
+one); for an answer without the field it says
+`(runs that relied on this key, not on this exact text)`. Above
 the hash it prints the `advice` with the `title` of each entry of `advice_reasons`, and the
 `checks`: the suite, its revision, the state, the cases by outcome, and `required` where
 the suite is required. Under the advice it prints the citations of a proposal that has a
@@ -897,7 +1030,7 @@ standup_time
   proposer        human:alice@example.com
   proposed        2027-01-15 07:30:00.000 (4h ago)
   source          conversation (unavailable); class extracted
-  graded runs     2 pass, 0 fail
+  graded runs     2 pass, 0 fail (runs that started after this text was written)
   advice          -
     Meets the evidence thresholds
     A conflict is recorded
@@ -1037,7 +1170,11 @@ undecided keys by code. Against a server that requires a token it leaves out the
 written with no token and prints which case it left out. It counts calls and undecided
 keys: it does not measure a reviewer's time or whether a decision was right.
 `tests/unit/test_proposal_triage_fixture.py` fails when a `code` of the table above has
-no case. [Proposal triage on the labelled set](../../benchmarks/proposal-triage-set.md)
+no case. The set also checks, with a scripted model, four cases of a recommendation that
+follows its inputs: an opinion is withheld once the proposal's text or the namespace's
+guide changes, an unchanged proposal costs no second model call, and a reader who cannot
+read a proposal's stated source is served only that it is unavailable.
+[Proposal triage on the labelled set](../../benchmarks/proposal-triage-set.md)
 holds the figures of a run.
 
 The same run checks the listings it decides from. Every advice reason of every
@@ -1139,6 +1276,42 @@ revision. An opinion on a proposal edited since, or given under an earlier revis
 the guide, is withheld: `curator.status` lists the proposal under `opinions.withheld`
 with the reason, `proposal_changed` or `evidence_changed`, and no verdict, and counts
 it in `proposals.opinion_withheld`. The next pass asks about it again.
+
+A namespace admin asks for opinions on chosen proposals without waiting for the next
+pass, at most 20 a request. `loom curator opinions` names the proposals by key, and in
+the dashboard the **Proposals** tab's **Get opinions…** takes the selected rows and a
+review's **Get an opinion** the proposal under review. Each shows the plan first: the
+proposals the model would be asked about, the ones passed over with why, and the
+estimated cost. Nothing is sent to a model before `--apply` or **Ask the model**, and a
+sent request cannot be withdrawn.
+
+```console
+$ loom curator opinions --namespace support deploy-window refund-window payroll-note
+would ask the model about 2 proposals:
+  deploy-window  019a0000-0000-7000-8000-000000000001
+  refund-window  019a0000-0000-7000-8000-000000000002
+passed over 1:
+  payroll-note: Marked or read as sensitive
+estimated cost: $0.0028 for 2 calls
+starts at the curator's next check, within 5 minutes; a sent request cannot be withdrawn
+dry run: nothing was sent; re-run with --apply to send it
+```
+
+The curator's worker serves the request at its next check. `loom curator status` prints
+the namespace's newest request on one line, and the **Proposals** tab shows its state
+until it ends ([a request for opinions](../../architecture/curator.md#a-request-for-opinions)):
+
+| State          | What it means                                                                                                                           |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `queued`       | The request is filed and no worker took it yet.                                                                                         |
+| `running`      | A worker took it and asks the model about each proposal.                                                                                |
+| `done`         | The worker closed it. Fewer opinions than proposals means the model work stopped early; it says why.                                    |
+| `expired`      | No worker took it within 20 minutes, and none will. Ask again.                                                                          |
+| `abandoned`    | Its worker stopped or its model work failed before it finished, and it stored no opinion. Ask again.                                    |
+| `mode_changed` | The namespace left `assist` mode before a worker took the request or between two of its calls. Opinions are asked for in `assist` mode. |
+
+A request that expires or is abandoned twice points at the curator's worker, which an
+administrator of the deployment checks. A namespace holds one open request at a time.
 
 In this mode the curator sends content of this namespace to the deployment's model
 provider: the namespace's guide, the text of each pending proposal of its shared scope

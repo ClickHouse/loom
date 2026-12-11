@@ -490,6 +490,22 @@ The comparison still opens and a rejection works. When the panel's read fails it
 in its own line and **Accept** stays available: the server decides, and answers the key
 with its reason. On a server that does not serve the results the review shows no panel.
 
+### Result sets in a comparison of two revisions
+
+[`run.compare_revisions`](runs.md#suite-result-sets-of-the-two-contents) compares two
+revisions of one memory by the runs each was served. To an administrator of the
+namespace it also lists, under `suites`, each suite revision that holds a result set
+recorded for the content of either revision, with the number of sets and the newest
+set's cases by outcome for each side. A suite's cases are the one task both contents
+share, which a run does not record.
+
+A set is matched to a revision by the content hash the read record stored when the
+revision was served. A runner records a set under the hash it was served, and for some
+values (an object with a null member, an empty nested object, a number with no
+fraction) that hash differs from the stored one: such a set is not shown, and the
+answer's `suites_note` says so. The comparison shows counts only.
+`knowledge.suites.results` names the cases that changed.
+
 ## Require passing results
 
 A suite's owner makes satisfied checks a condition of an acceptance by publishing the

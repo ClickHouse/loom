@@ -165,6 +165,11 @@ def window_of(
     return start, end
 
 
+def iso_ms(value: datetime) -> str:
+    """A UTC time as an answer prints it: ISO 8601 to the millisecond, ending in "Z"."""
+    return value.replace(tzinfo=None).isoformat(timespec="milliseconds") + "Z"
+
+
 def counted(n: int, noun: str) -> str:
     """`n` with its noun in the singular or the plural: "1 read", "3 reads"."""
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
@@ -401,6 +406,36 @@ def _report_sentences(reports: RevisionReports | None) -> list[str]:
     return parts
 
 
+def elsewhere_sentence(runs: int) -> str:
+    """What an answer says of `runs` run labels, one or more, that no row read holds."""
+    if runs == 1:
+        return (
+            "1 run is not shown: its row is in a namespace this call did not read, was"
+            " erased, or was never opened."
+        )
+    return (
+        f"{runs} runs are not shown: their rows are in a namespace this call did not read,"
+        " were erased, or were never opened."
+    )
+
+
+def ambiguous_sentence(labels: int) -> str:
+    """What an answer says of `labels` run labels that rows of two or more of the
+    namespaces read hold."""
+    return (
+        f"{counted(labels, 'run label')} matched a run in more than one namespace read and"
+        " took no grade."
+    )
+
+
+def session_runs_sentence(sessions: int) -> str:
+    """What an answer says of `sessions` MCP sessions that read under their own run."""
+    return (
+        f"{counted(sessions, 'MCP session')} read it under the session's own run, which"
+        " holds no grade."
+    )
+
+
 def _run_sentences(runs: RunOutcomes) -> list[str]:
     """One sentence for each count of `runs` that is not zero, then each flag's title."""
     parts = []
@@ -420,21 +455,10 @@ def _run_sentences(runs: RunOutcomes) -> list[str]:
             f"{counted(runs.reliance_unknown, 'run')} stored in another namespace cannot"
             " report it: a report names keys of the run's own namespace."
         )
-    if runs.elsewhere == 1:
-        parts.append(
-            "1 run is not shown: its row is in a namespace this call did not read, was"
-            " erased, or was never opened."
-        )
-    elif runs.elsewhere:
-        parts.append(
-            f"{runs.elsewhere} runs are not shown: their rows are in a namespace this call"
-            " did not read, were erased, or were never opened."
-        )
+    if runs.elsewhere:
+        parts.append(elsewhere_sentence(runs.elsewhere))
     if runs.ambiguous:
-        parts.append(
-            f"{counted(runs.ambiguous, 'run label')} matched a run in more than one"
-            " namespace read and took no grade."
-        )
+        parts.append(ambiguous_sentence(runs.ambiguous))
     parts.extend(f"{FLAG_TITLES[code]}." for code in runs.flags)
     return parts
 
@@ -461,10 +485,7 @@ def revision_statement(
     if runs.runs:
         parts.append(f"{counted(runs.runs, 'run')} read it.")
     if session_runs:
-        parts.append(
-            f"{counted(session_runs, 'MCP session')} read it under the session's own run,"
-            " which holds no grade."
-        )
+        parts.append(session_runs_sentence(session_runs))
     if unlabelled_receipts:
         parts.append(f"{counted(unlabelled_receipts, 'read')} named no run.")
     return " ".join(parts + _run_sentences(runs) + _report_sentences(reports))

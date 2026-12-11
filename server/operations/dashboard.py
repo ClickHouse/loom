@@ -272,9 +272,13 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
-        "run.revision_runs": (
+        "run.compare_revisions": (
             "read through the API, the command line and the SDKs; no dashboard page calls "
-            "it until the Served revisions section"
+            "it until the Served revisions section's compare control"
+        ),
+        "knowledge.source.exclude": (
+            "read and changed through the API, the command line and the SDKs; the Sources "
+            "page lists each source and its documents and has no exclusion control"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
@@ -322,6 +326,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.source.worker_register": (
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
+        ),
+        "knowledge.source.worker_resources": (
+            "Experimental source worker setup; the dashboard has no resource picker yet"
         ),
         "knowledge.source.worker_unlink": (
             "Experimental source worker setup; the dashboard has no team source view yet"

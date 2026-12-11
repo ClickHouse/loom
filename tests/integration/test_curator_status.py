@@ -1022,8 +1022,8 @@ async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
         "primer": NO_PRIMER,
         "pin": NO_FINDINGS,
         "unpin": NO_FINDINGS,
-        # No opinion is served and none is withheld here.
-        "opinions": {"items": [], "withheld": [], "unavailable": ""},
+        # No opinion is served, none is withheld and no request for opinions is stored.
+        "opinions": {"items": [], "withheld": [], "unavailable": "", "request": None},
         "stewardship": NO_STEWARDSHIP,
         "drafts": NO_DRAFTS,
     }

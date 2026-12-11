@@ -91,7 +91,7 @@ docker run -d --pull always --name corpus-ch -p 127.0.0.1:18160:8123 -e CLICKHOU
   clickhouse/clickhouse-server:latest
 export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18160 LOOM_CH_USER=loom LOOM_CH_PASSWORD=loomdev \
        LOOM_CH_DATABASE=loom LOOM_CH_SECURE=false
-python -m server.core.schema.migrate
+python -m server.cli migrate
 
 pytest tests/analyzer -q                              # what CI runs
 python -m tests.analyzer.corpus --report              # coverage table, no ClickHouse
@@ -105,7 +105,7 @@ the target's tables, so a database whose `loom._migrations` ledger lacks repo
 files rejects every shape that reads what those files add (code 60 unknown
 table, code 47 unknown identifier) — the target is behind, not the statement.
 `--check` prints a warning naming the pending files; the pytest test skips
-with the same reason (and fails under `CI`, where `python -m server.core.schema.migrate`
+with the same reason (and fails under `CI`, where `python -m server.cli migrate`
 runs first). The local dev container at `localhost:8123`, the default when
 no `LOOM_CH_*` is set, is migrated only by a server boot or `make migrate`.
 

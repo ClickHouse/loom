@@ -301,6 +301,48 @@ def request_markers(monkeypatch):
     yield markers
 
 
+class ExclusionRows:
+    """The exclusion lists of document sources, in memory: the latest row per (org,
+    namespace, source name) as `(source id, detail)`, with every read and write in
+    order."""
+
+    def __init__(self) -> None:
+        self.rows: dict[tuple[str, str, str], tuple[str, str]] = {}
+        self.reads: list[tuple[str, str, tuple[str, ...]]] = []
+        self.writes: list[tuple[str, str, str, str, str]] = []
+
+    async def read(self, org: str, namespace: str, names: list[str], **_: Any) -> dict[str, Any]:
+        from server.knowledge.store.source_exclusions import StoredList
+
+        self.reads.append((org, namespace, tuple(names)))
+        return {
+            name: StoredList(*self.rows[(org, namespace, name)])
+            for name in names
+            if (org, namespace, name) in self.rows
+        }
+
+    async def write(
+        self, org: str, namespace: str, name: str, *, source_id: str, detail: str, **_: Any
+    ) -> None:
+        self.writes.append((org, namespace, name, source_id, detail))
+        self.rows[(org, namespace, name)] = (source_id, detail)
+
+
+@pytest.fixture(autouse=True)
+def exclusion_rows(monkeypatch):
+    """The list, inspect, remove and turn handlers of document sources read a source's
+    exclusion list (`server.knowledge.store.source_exclusions`) beside the registry a
+    test's own fake holds: in memory here, empty unless the test writes one, so no test
+    reaches a ClickHouse listening on this host. A test of the statements calls the
+    functions it imported itself."""
+    from server.knowledge.store import source_exclusions
+
+    rows = ExclusionRows()
+    for name in ("read", "write"):
+        monkeypatch.setattr(source_exclusions, name, getattr(rows, name))
+    yield rows
+
+
 @pytest.fixture
 def stub_model_command(monkeypatch):
     """Isolate native CLI business/connection tests from provider policy/CH.
@@ -686,6 +728,18 @@ def _code_registry_read() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _tier_health_unheld() -> Iterator[None]:
+    """A process remembers the tier records it holds and the fleet counts it read; each
+    test starts as a fresh process, so a record one test wrote is not skipped in the
+    next test's store."""
+    from server.code.app.index import tier_health
+
+    tier_health.reset_for_tests()
+    yield
+    tier_health.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
     """A vector copy re-reads its keys' heads after its insert
     (`retire_copies_under_unembedded_heads`); unit fakes answer statements by
@@ -776,6 +830,26 @@ def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
     yield
     suite_gate.use_reader(before)
     suite_holds.required_cover = cover  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_review_rule_read(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A memory commit by a writer who is not a person reads the review rule of the
+    namespaces it brings shared content to (`review_gate.read`). A unit test's client
+    holds no namespace row, so the read answers every namespace as off unless a test is
+    marked `review_gate`."""
+    if request.node.get_closest_marker("review_gate"):
+        yield
+        return
+    from server.memory.store import review_gate
+
+    async def _all_off(_ch: object, _org: str, namespaces: Any) -> dict[str, str]:
+        return dict.fromkeys(namespaces, "")
+
+    before = review_gate.read
+    review_gate.read = _all_off  # type: ignore[assignment]
+    yield
+    review_gate.read = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -1771,6 +1845,7 @@ def memory_insert_keeper(monkeypatch):
     Business-domain ClickHouse fakes need no Keeper SQL implementation. Tests of
     contention and failure can change this store or replace the fence explicitly.
     """
+    from server.memory.app import working_memory
     from server.memory.store import refusals, write_fence
     from tests.unit.claims_fake import FakeLockTable
 
@@ -1778,6 +1853,8 @@ def memory_insert_keeper(monkeypatch):
     monkeypatch.setattr(write_fence, "_lease_client", lambda ch: keeper)
     monkeypatch.setattr(refusals, "_lease_client", lambda ch: keeper)
     monkeypatch.setattr(refusals, "_admission_wait_s", lambda: 0.0)
+    monkeypatch.setattr(working_memory, "_lease_client", lambda ch: keeper)
+    monkeypatch.setattr(working_memory, "_admission_wait_s", lambda: 0.0)
     # Domain tests fail fast on deliberate contention; waiting has explicit coverage.
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: 0.0)
     return keeper

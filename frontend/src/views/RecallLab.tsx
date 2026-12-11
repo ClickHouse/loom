@@ -429,7 +429,7 @@ function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow)
               {row.text}
             </span>
             {hit?.recorded_at && <span className="block text-xs text-text-muted">recorded {hit.recorded_at}</span>}
-            {hit && <GuidanceLabel hit={hit} reasons />}
+            {hit && <GuidanceLabel hit={hit} />}
           </>
         ),
       },

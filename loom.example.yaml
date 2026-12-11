@@ -155,14 +155,14 @@ settings:
 
   # --- caller-shaped read ceilings ---
   # Ceilings for the reads a caller shapes (code.grep, code.search with a pattern or
-  # globs, memory.aggregate, memory.record.query, run.reliance, run.revision_runs). A
-  # ceiling only lowers the statement's own value, so no request can widen it; 0 = none.
-  # The shipped loom_reader profile (nlp_user_settings.xml) caps these three at their
-  # defaults, with a floor no statement can go under (time: 0.05 s, code.grep's
-  # statement floor), so none can be set to 0 even in the SQL. Raising a setting above
-  # its cap needs the profile raised too; a 0 sends no ceiling, so the profile's cap
-  # applies (code.grep's deadline is then clamped to ch_timeout_read_s, which the
-  # profile's cap matches).
+  # globs, memory.aggregate, memory.record.query, run.reliance, run.revision_runs,
+  # run.compare_revisions). A ceiling only lowers the statement's own value, so no
+  # request can widen it; 0 = none. The shipped loom_reader profile
+  # (nlp_user_settings.xml) caps these three at their defaults, with a floor no
+  # statement can go under (time: 0.05 s, code.grep's statement floor), so none can be
+  # set to 0 even in the SQL. Raising a setting above its cap needs the profile raised
+  # too; a 0 sends no ceiling, so the profile's cap applies (code.grep's deadline is
+  # then clamped to ch_timeout_read_s, which the profile's cap matches).
 
   # Seconds one caller-shaped read may run (the read class default); 0 = no ceiling, so
   # the loom_reader profile's cap applies. [restart]
@@ -242,8 +242,8 @@ settings:
   # boot_migrate_lease_ttl_s: 300
 
   # Seconds a contender waits for the holder before boot fails (exit 1, the container
-  # restarts); also how long a booting process waits for the provider configuration lock
-  # (a sibling's rebuild step may hold it). [restart]
+  # restarts); also how long a booting process or `loom migrate` waits for the provider
+  # configuration lock (a rebuild step may hold it). [restart]
   # boot_migrate_lease_wait_s: 900.0
 
   # Seconds a migration file waits for the mutations it started (MATERIALIZE, UPDATE, a
@@ -825,9 +825,13 @@ settings:
   # [live]
   # org_registry_required: false
 
-  # Comma-separated org names, beside the built-in list (www, api, admin, ...) and the
-  # cells' own host labels, that only a platform admin's org.create may take; read by
-  # the router. "" = the built-in list alone. [live]
+  # Comma-separated org names reserved beside the built-in list (www, api, admin, ...),
+  # with a router or without one. Sign-up and a cell's newly configured orgs refuse one;
+  # a platform admin's org.create may take one, and an org that comes any other way,
+  # such as a first sign-in, `loom cell place` or a token's claim, keeps its name. A
+  # reserved name has no org host under LOOM_ORG_HOST_SUFFIX, so adding one takes that
+  # org's host away (docs/architecture/cells.md, "The name rule"). "" = the built-in
+  # list alone. [live]
   # org_reserved_names: ""
 
   # The parent host of org hosts (`orgs.example.com`): a request to
@@ -1718,7 +1722,8 @@ settings:
   # code_scip_delta_round_max_nodes: 3000000
 
   # True fails the compiler-tier pass on a document that fails to parse or convert;
-  # false skips and logs it, and its file's compiler rows stay, marked stale. [restart]
+  # false skips and logs it, and its file's compiler rows stay, marked stale. Either way
+  # a document whose path is not UTF-8 is dropped with a warning. [restart]
   # code_scip_stop_on_failed_document: false
 
   # C++ full re-index: seeds an entry the delta has no watermark for, and re-indexes
@@ -2987,7 +2992,7 @@ settings:
   # content-less and already distilled: loom's own MCP tools (observing one copies a
   # memory outside the key the user can delete) and the harness's meta tools, which say
   # nothing about the task. "" disables the skip. [live]
-  # observe_skip_tools: "mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree"
+  # observe_skip_tools: "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree"
 
   # --- extraction queue ---
 
@@ -3113,6 +3118,17 @@ settings:
   # Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`:
   # below it brute force is as fast. [live]
   # knowledge_vector_index_min_chunks: 200000
+
+  # Seconds a replaced chunk version of a document of class `imported` is kept before
+  # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
+  # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every
+  # version. [live]
+  # knowledge_retired_version_purge_seconds: 604800
+
+  # Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that
+  # stopped at its 16 delete statements a table or at its time budget (1 to 3600).
+  # [restart]
+  # knowledge_retired_purge_behind_interval_seconds: 300
 
   # Namespaces of one org whose memory search vectors get an HNSW index in
   # loom.memory_vectors, the largest first. 0 turns the memory index off: no write
@@ -3669,6 +3685,10 @@ settings:
   # "(truncated)". [restart]
   # memory_scratchpad_max_chars: 2000
 
+  # Seconds a working_memory.set, append, replace or delete waits for another write to
+  # the same block to finish; past it the write answers 503 and writes nothing. [live]
+  # working_memory_lease_wait_s: 1.0
+
   # --- pre-edit block ---
 
   # Tokens (4 characters each) memory.for_file gives its decision and constraint rows,
@@ -3884,8 +3904,9 @@ settings:
   # code_calibration_interval_seconds: 3600
 
   # Rows of loom.memory one step of a repair walk reads: the embedding worker's orphan
-  # scan and the entity extractor's backlog read walk every org's memories in slices of
-  # this many rows of the sort key, one slice a pass. [live]
+  # scan, the entity extractor's backlog read and the integrity census walk every org's
+  # memories in slices of this many rows of the sort key, one slice a pass or step.
+  # [live]
   # repair_slice_rows: 50000
 
   # Seconds from the start of one repair walk to the start of the next. A walk over a
@@ -3918,6 +3939,24 @@ settings:
   # Seconds between usage-fold passes; under the Postgres authority, how far
   # memory.get's and memory.bulk_get's usage counters can lag the totals. [restart]
   # usage_fold_interval_seconds: 300
+
+  # Seconds between usage-fold passes while the last one stopped at its time budget with
+  # rows left, instead of `usage_fold_interval_seconds`. [restart]
+  # usage_fold_behind_interval_seconds: 10
+
+  # Seconds the usage fold keeps re-reading behind the earliest read of its last pass: a
+  # usage event a replica shows later than this after it was stamped is folded only by
+  # its memory's next event (under the Postgres authority, by the reconcile walk). 1
+  # re-reads the boundary second alone. [live]
+  # usage_fold_visibility_lag_seconds: 120
+
+  # Seconds from the start of one usage reconcile walk to the start of the next, under
+  # the Postgres authority. [live]
+  # usage_reconcile_interval_seconds: 86400
+
+  # Rows of loom.memory_usage_totals' sort key one step of the usage reconcile walk
+  # reads. [live]
+  # usage_reconcile_slice_rows: 100000
 
   # Seconds between sweeps of the graph relink worker, which links each fact a memory
   # holds by its key's link alone to the memory's row (at least 60). [restart]
@@ -4293,6 +4332,19 @@ settings:
   # consent to a schedule is still stored, and the owner still runs the rule by hand.
   # [live]
   # copy_rule_runs_enabled: true
+
+  # Most scheduled runs one pass of the copy rule schedule worker makes (1 to 1000); the
+  # rules left are due at its next pass, the longest due first. [live]
+  # copy_rule_runs_max_runs_per_pass: 50
+
+  # Seconds after which a pass of the copy rule schedule worker starts no further run (1
+  # to 600). A run in flight ends inside its claim, so the pass ends inside its
+  # deadline. [live]
+  # copy_rule_runs_pass_seconds: 60
+
+  # Seconds the copy rule schedule worker waits, instead of its 900, after a pass that
+  # stopped at a bound with due rules left and moved them (1 to 900). [restart]
+  # copy_rule_runs_behind_interval_seconds: 60
 
   # --- code-linked memories ---
 
@@ -5046,8 +5098,8 @@ settings:
 
   # A query of at most this many words embeds each all-lowercase word of 4+ letters in
   # the identifier spelling the caller's rows in the addressed namespace use most
-  # ("datalakecatalog" -> "DataLakeCatalog"; never "what" -> "What"). One read of the
-  # namespace beside the embed (100-300 ms for 40k rows), reused for a minute;
+  # ("datalakecatalog" -> "DataLakeCatalog"; never "what" -> "What"). A bounded read of
+  # each word's rows through two text indexes, beside the embed, reused for a minute;
   # fail-open. 0 = off. [live]
   # memory_search_query_spelling_max_words: 6
 
@@ -5213,9 +5265,9 @@ settings:
 
   # --- timeouts, budgets and caches ---
 
-  # Seconds the query-spelling lookup may take; it reads every row of the namespace it
-  # may read (100-300 ms server-side for 40k rows) and overlaps the embed on a cache
-  # miss. [live]
+  # Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss.
+  # Its reads are bounded in rows and time whatever the namespace's size, and its
+  # identifier read stops at three eighths of this bound. [live]
   # memory_search_spelling_lookup_timeout_s: 0.4
 
   # ===== Memory webhooks: their delivery worker and the URLs they may reach =====
@@ -5485,41 +5537,27 @@ settings:
   # "" = auto (otlp when the endpoint is set, else ch). [restart]
   # otel_exporter: ""
 
-  # Seconds between refreshes of the per-namespace code-plane COUNT gauges (one FINAL
-  # scan each of code_files, code_chunks, code_symbols, code_edges and
-  # memory_code_links, on the lease holder). The counts move once an index run, so an
-  # hour is enough; each refresh reads every live code row. 0 = every export. [restart]
-  # otel_code_counts_cache_s: 3600
+  # An active agent trust that made this many agents or more in the last
+  # `otel_trust_surge_window_s` seconds counts in loom.auth.trusts_surging. [live]
+  # otel_trust_surge_agents: 50
 
-  # Seconds between recounts of the code.grep wrong-abstain gauge (a `content` scan per
-  # namespace with abstains). 0 = gauge off. [restart]
-  # otel_code_grep_replay_cache_s: 3600
+  # Seconds of agent provisioning loom.auth.trusts_surging looks back over. [live]
+  # otel_trust_surge_window_s: 600
 
-  # Max namespaces `loom.memory.agent_labels_24h` names per probe (top N by label
-  # total); the rest sum under `loom.namespace = "other"`. 0 = no cap. [restart]
-  # otel_agent_labels_max_namespaces: 20
-
-  # Seconds between passes of the state probe's census (embed backlog, integrity
-  # invariants), taken on the lease holder only. The invariants read 0 and exist to
-  # catch drift, so an hour is enough; each pass is one FINAL pass over memory,
-  # memory_embeddings and entity_vectors for one slice of orgs. The invariant gauges
-  # read the sums of the last full rotation and the embed backlog each org's last
-  # reading. A process's first rotation runs a pass at every state-probe refresh (30 s).
-  # [restart]
+  # Seconds between readings of the census's two levels (pending mutations, the last
+  # relink pass's unlinked facts), and the least time between the starts of two walks of
+  # the integrity census over every org (embed backlog, integrity invariants), taken on
+  # the lease holder only. [restart]
   # otel_invariants_probe_s: 3600
 
-  # Registered orgs one census pass reads; an org with no registry row is read in the
-  # slice its name sorts into. 0 = every org in each pass. [live]
-  # otel_invariants_orgs_per_pass: 200
+  # Seconds between two steps of the integrity census's walk; a step reads one slice of
+  # `repair_slice_rows` memory keys of one org. The state probe refreshes every 30 s, so
+  # a shorter value steps at that. [live]
+  # otel_invariants_step_s: 30
 
-  # Seconds between retention censuses (`loom.retention.*`: per-org counts over 7- and
-  # 45-day windows; one FINAL pass over loom.memory on the lease holder). 0 = every
-  # export. [restart]
-  # otel_retention_census_s: 3600
-
-  # Who takes the whole-table censuses (invariants, code-plane counts, retention, agent
-  # labels, storage): "leader" = only the supervisor-lease holder, "process" = every
-  # process (costly). [restart]
+  # Who takes the whole-table censuses (invariants, code-tier lags, agent trusts,
+  # storage): "leader" = only the supervisor-lease holder, "process" = every process
+  # (costly). [restart]
   # otel_census_scope: "leader"
 
   # Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing

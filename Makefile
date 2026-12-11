@@ -1,4 +1,4 @@
-.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-quality-gate bench-revision bench-revision-dry bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden
+.PHONY: bootstrap dev dev-cloud down down-all migrate migrate-status migrate-dry schema-dump schema-check bench-matrix server frontend-build frontend-dev init onboard test test-unit test-integration test-integration-lite test-sdk-adapters test-mixed-version write-shapes write-parity test-unit-cov ingest bench bench-quick bench-algorithm-gate bench-quality-gate bench-revision bench-revision-dry bench-code-intel-dry bench-code-portability-dry bench-code-intel bench-code-legs bench-clickgap-replay lint format format-check typecheck mypy-gate install clean bench-clickgap-golden check-alerts
 
 # Interpreter for the python-invoking targets: the local .venv, which CI also
 # builds from uv.lock (`uv sync --locked`).
@@ -62,13 +62,13 @@ down-all: bootstrap
 # Reads LOOM_CH_* from the environment (same shape .env uses).
 # Records each applied filename in loom._migrations so re-runs skip cleanly.
 migrate:
-	@$(PYTHON) -m server.core.schema.migrate
+	@$(PYTHON) -m server.cli migrate
 
 migrate-status:
-	@$(PYTHON) -m server.core.schema.migrate --status
+	@$(PYTHON) -m server.cli migrate --status
 
 migrate-dry:
-	@$(PYTHON) -m server.core.schema.migrate --dry-run
+	@$(PYTHON) -m server.cli migrate --dry-run
 
 # Regenerate schemas/schema.sql from a fresh ClickHouse (the version CI pins)
 # with every migration applied. A failed dump leaves the file as it was.
@@ -447,6 +447,11 @@ typecheck: mypy-gate
 # past the committed baseline, scripts/gates/mypy_baseline.json; `--update` lowers it.
 mypy-gate:
 	$(PYTHON) scripts/gates/mypy_gate.py
+
+# The chart's alert rules under promtool: renders deploy/helm/loom's rules and runs
+# rules/tests/*.test.yaml against them. Needs helm and promtool on PATH.
+check-alerts:
+	$(PYTHON) -m scripts.gates.alerts_promtool
 
 install:
 	pip install -e ".[dev]"

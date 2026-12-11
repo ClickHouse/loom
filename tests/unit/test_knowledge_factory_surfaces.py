@@ -1,0 +1,135 @@
+"""The pages of the knowledge factory example against the server's registries: each row
+of a table that says where a call of the example is made on the other surfaces, and the
+guide's list of the preview ops the example calls."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from server.operations.reach import op_reach
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.operations.toolsets import hidden_from_mcp
+from tests.knowledge_factory_example import EXAMPLE, load_example, siblings
+
+ROOT = EXAMPLE.parents[3]
+GUIDE = ROOT / "docs/guides/knowledge-factory-workflow.md"
+PAGES = (GUIDE, ROOT / "docs/guides/knowledge-factory-cases.md")
+# The line a surfaces table follows, and its columns.
+TITLE = "On each surface:"
+COLUMNS = ["Operation", "MCP", "SDK", "CLI", "Dashboard"]
+OP = re.compile(r"`([a-z_]+(?:\.[a-z_]+)+)`")
+NONE = re.compile(r"none: \S.*")
+
+
+def cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def surface_rows(text: str) -> list[dict[str, str]]:
+    """The rows of every table of `text` that follows the title line, by column."""
+    lines = text.splitlines()
+    rows: list[dict[str, str]] = []
+    for at, line in enumerate(lines):
+        if line.strip() != TITLE:
+            continue
+        table = []
+        for following in lines[at + 1 :]:
+            if following.startswith("|"):
+                table.append(following)
+            elif following.strip() or table:
+                break
+        assert cells(table[0]) == COLUMNS, table[:1]
+        rows += [dict(zip(COLUMNS, cells(row), strict=True)) for row in table[2:]]
+    return rows
+
+
+def commands(tree: dict[str, Any]) -> set[str]:
+    """Every command of the `loom` command line, as it is typed."""
+    found = {str(tree["prog"])}
+    for argument in tree["arguments"]:
+        for sub in (argument.get("subcommands") or {}).values():
+            found |= commands(sub)
+    return found
+
+
+def test_every_surface_table_row_agrees_with_the_registries() -> None:
+    typed = commands(json.loads((ROOT / "tests/unit/snapshots/cli_tree.json").read_text()))
+    assert "loom call" in typed
+    rows = [row for page in PAGES for row in surface_rows(page.read_text())]
+    # A test that loops over no row would pass without checking anything.
+    assert rows
+    for row in rows:
+        named = OP.search(row["Operation"])
+        assert named and named.group(1) in OPERATIONS_BY_NAME, row["Operation"]
+        op = named.group(1)
+        # The fields the row says the example sends are request fields of the op.
+        fields = set(re.findall(r"`([a-z_]+)`", row["Operation"].partition(" with ")[2]))
+        assert fields <= set(OPERATIONS_BY_NAME[op].input_model.model_fields), op
+        for column, cell in row.items():
+            # A surface that does not reach the op says why.
+            assert cell and (not cell.startswith("none") or NONE.fullmatch(cell)), (op, column)
+        if "`loom_op`" in row["MCP"]:
+            assert not hidden_from_mcp(op, code_upload_tools=False), op
+        command = re.search(r"`(loom [^`]+)`", row["CLI"])
+        if command:
+            words = command.group(1)
+            # `loom call <op>`, or a command of the tree with its arguments after it.
+            generic = words == f"loom call {op}"
+            assert generic or any(words == c or words.startswith(c + " ") for c in typed - {"loom"})
+            assert generic or not words.startswith("loom call "), op
+        if re.search(r"`/[a-z_/]*`", row["Dashboard"]):
+            assert "dashboard" in op_reach(op), op
+        # The generated method: the op's words after its group, joined by `_`.
+        method = op.partition(".")[2].replace(".", "_")
+        assert f".{method}(" in row["SDK"] or row["SDK"].startswith("none"), op
+
+
+def test_the_cases_page_lists_every_op_of_a_module_with_the_fields_it_sends() -> None:
+    listed: dict[str, list[str]] = {}
+    for row in surface_rows(PAGES[1].read_text()):
+        op, _, fields = row["Operation"].partition(" with ")
+        listed[op.strip("`")] = sorted(re.findall(r"`([a-z_]+)`", fields))
+    needs: dict[str, list[str]] = {}
+    for path in siblings():
+        needs.update(getattr(load_example(path.name), "NEEDS", {}))
+    # `namespace` is the collection's name, which every call sends as its identity.
+    sent = {op: sorted(fields) for op, fields in needs.items()}
+    assert {op: [f for f in fields if f != "namespace"] for op, fields in listed.items()} == sent
+
+
+def test_the_guides_preview_ops_are_the_union_of_every_modules_needs() -> None:
+    needs = set(load_example().NEEDS)
+    for path in siblings():
+        needs |= set(getattr(load_example(path.name), "NEEDS", {}))
+    experimental = {op for op in needs if OPERATIONS_BY_NAME[op].maturity == "experimental"}
+    line = next(ln for ln in GUIDE.read_text().splitlines() if "marked `experimental`" in ln)
+    assert set(OP.findall(line)) == experimental
+
+
+def test_a_surface_row_is_read_by_its_columns() -> None:
+    page = "\n".join(
+        [
+            "Some words.",
+            "",
+            TITLE,
+            "",
+            "| Operation | MCP | SDK | CLI | Dashboard |",
+            "| --- | --- | --- | --- | --- |",
+            "| `a.b` with `c` | `loom_op` | `x.b(...)` | `loom call a.b` | none: no page |",
+            "",
+            "| Another | table |",
+        ]
+    )
+    assert surface_rows(page) == [
+        {
+            "Operation": "`a.b` with `c`",
+            "MCP": "`loom_op`",
+            "SDK": "`x.b(...)`",
+            "CLI": "`loom call a.b`",
+            "Dashboard": "none: no page",
+        }
+    ]
+    assert surface_rows("| Operation | MCP |\n| --- | --- |\n| `a.b` | `loom_op` |") == []
+    assert NONE.fullmatch("none: no page") and not NONE.fullmatch("none")

@@ -323,6 +323,8 @@ def test_json_prints_the_answer_plus_the_local_findings(
         "bytes",
         "file_count",
         "operations",
+        "draft",
+        "evidence",
     }
     assert sent["files"] == [{"path": "SKILL.md", "text": SKILL}]
 

@@ -82,6 +82,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "run.reliance": {"run_id": "r"},
     # The item is named by its key, or a report by its id: one of the two.
     "run.revision_runs": {"key": "k"},
+    # A version is decimal text, and the two name different versions.
+    "run.compare_revisions": {"key": "k", "baseline": "1", "compared": "2"},
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
@@ -111,6 +113,16 @@ _BODIES: dict[str, dict[str, Any]] = {
     "memory.copy_rule.set": {"conditions": {"pinned": True}},
     # A snapshot id is a UUID, as the snapshot mints it.
     "namespace.restore": {"payload": {"snapshot_id": "00000000-0000-4000-8000-000000000002"}},
+    "conflicts.bulk_accept": {
+        "items": [
+            {
+                "memory_id": "a",
+                "peer_id": "b",
+                "memory_sha256": "a" * 64,
+                "peer_sha256": "b" * 64,
+            }
+        ]
+    },
     # A worker profile is named by its opaque id and digest; a generation is decimal text.
     "knowledge.source.worker_approve": {
         "worker_id": "00000000-0000-4000-8000-000000000003",
@@ -122,6 +134,12 @@ _BODIES: dict[str, dict[str, Any]] = {
         "profile_digest": "a" * 64,
         "connection_id": "00000000-0000-4000-8000-000000000004",
         "connection_generation": "1",
+    },
+    # A listing names the caller's own account on a profile.
+    "knowledge.source.worker_resources": {
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
+        "connection_id": "00000000-0000-4000-8000-000000000004",
     },
     # A worker source has a registry name and names its exact resources.
     "knowledge.source.worker_preview": {

@@ -106,6 +106,9 @@ async def _scip_stale(
 # Stands for the namespace's marks when their read failed: the answer falls to a lower
 # bound, and the note says the marks were not read.
 MARKS_UNREAD = "(stale marks unread)"
+# Stands, the same way, for the files of the symbols a callees walk expanded when the read
+# of where they are defined failed.
+EXPANDED_UNREAD = "(expanded files unread)"
 
 
 async def _marked_stale(repo: CodeRepo, org: str, ns: str) -> set[str]:
@@ -131,6 +134,44 @@ async def _coverage_and_marks(
     return await asyncio.gather(
         _scip_coverage(repo, org, ns, paths, rows), _marked_stale(repo, org, ns)
     )
+
+
+async def _coverage_marks_and_stale(
+    repo: CodeRepo, org: str, ns: str, paths: list[str], rows: list[dict[str, Any]]
+) -> tuple[set[str], set[str], set[str]]:
+    """Compiler coverage, namespace marks and covered stale seeds, read together."""
+    (covered, marked), stale = await asyncio.gather(
+        _coverage_and_marks(repo, org, ns, paths, rows),
+        _scip_stale(repo, org, ns, [], paths),
+    )
+    return covered, marked, stale & covered
+
+
+async def _expanded_stale(repo: CodeRepo, org: str, ns: str, symbol_ids: list[str]) -> set[str]:
+    """Stale, compiler-covered files defining the symbols a callees walk expanded past its
+    seeds, by every row of theirs. The walk lists their calls, and a callees edge is served
+    from the caller's file, so no served compiler-tier edge need name one of them. No other
+    cause looks at these files, so each failed read counts them: a failed read of where the
+    symbols are defined is `EXPANDED_UNREAD`, a failed freshness read counts every file
+    (`_scip_stale`), and a failed coverage read keeps the file. Each is named in
+    `degraded`."""
+    if not symbol_ids:
+        return set()
+    try:
+        rows = await repo.symbol_spans_by_ids(org, ns, symbol_ids, collapse=False)
+    except Exception as e:  # noqa: BLE001 — a freshness read must not fail the walk
+        logger.debug("expanded-symbol paths read skipped: %s", e)
+        degradations.partial("code_index", "compiler_freshness_unread", e)
+        return {EXPANDED_UNREAD}
+    stale = await _scip_stale(repo, org, ns, [], [str(r.get("path") or "") for r in rows])
+    unproven = stale - scip_coverage_from_rows(rows)
+    if unproven:
+        try:
+            stale -= unproven - await repo.scip_covered_paths(org, ns, sorted(unproven))
+        except Exception as e:  # noqa: BLE001 — the unproven files stay counted
+            logger.debug("scip coverage read skipped: %s", e)
+            degradations.partial("code_index", "compiler_coverage_unread", e)
+    return stale
 
 
 def _graph_paths(paths: list[str], rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:

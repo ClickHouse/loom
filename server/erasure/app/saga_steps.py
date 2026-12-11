@@ -588,11 +588,17 @@ PG_ONLY_STEPS = frozenset({"pg_memory.delete", "pg_knowledge.delete"})
 PG_AUTHORITY_STEPS = PG_ONLY_STEPS | {"memory.refusals.delivered", "worker_credentials.revoke"}
 
 
+# The steps only a ClickHouse-authority saga runs: the removal from a `loom authority
+# migrate` pre-copy, which under the Postgres authority is the authority itself.
+CH_AUTHORITY_STEPS = frozenset({"authority_copy.forget"})
+
+
 def authority_steps[StepT: tuple[str, Any]](steps: tuple[StepT, ...]) -> list[StepT]:
-    """The steps a saga runs: the Postgres authority's steps only under that authority."""
+    """The steps a saga runs: each authority's own steps only under that authority."""
     from server.core import pg
 
-    return [s for s in steps if pg.enabled() or s[0] not in PG_AUTHORITY_STEPS]
+    other = CH_AUTHORITY_STEPS if pg.enabled() else PG_AUTHORITY_STEPS
+    return [s for s in steps if s[0] not in other]
 
 
 # The loom-side steps of a user erasure over (org, user_id), in saga order.

@@ -230,11 +230,14 @@ async def attach_search_guidance(
     timeout_s: float = MARK_TIMEOUT_S,
     snapshot_only: bool = False,
     same_parked_scope: bool = False,
+    reviewed_only: bool = False,
 ) -> list[_MemorySearchHit]:
     """Project authorization-scoped evidence for the served window.
 
     Parked fact bodies are retained only when the current head still serves that revision.
     The caller has already checked namespace membership and governed definitions.
+    `reviewed_only` is set for a parked page of a search that kept reviewed rows only:
+    its dispute marks carry no unreviewed claim's body (`read_marks`).
     """
     denied = {
         i
@@ -293,7 +296,7 @@ async def attach_search_guidance(
     # dispute mark compares with the claim it read.
     served_versions = {i: int(row["version"]) for i, row in usable.items() if "version" in row}
     marking = (
-        read_marks(input, hits, served_versions, timeout_s=timeout_s)
+        read_marks(input, hits, served_versions, timeout_s=timeout_s, reviewed_only=reviewed_only)
         if input._dispute_mark
         else _no_marks()
     )

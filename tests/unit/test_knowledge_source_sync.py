@@ -868,6 +868,32 @@ def test_a_failed_listing_keeps_the_stamp_and_retires_nothing(
     assert len(world.docs) == 1
 
 
+def test_an_exclusion_list_that_does_not_decode_keeps_the_stamp_and_stores_nothing(
+    world: _World, exclusion_rows: Any
+) -> None:
+    """Fails when a turn under an exclusion list that does not decode moves the stamp
+    past a file it did not store (a later turn, which lists what changed after the
+    stamp, would never store it), fetches the file, or does not say why it failed; and
+    when the turn after the list is written again does not store the file."""
+    world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
+    asyncio.run(source_sync.run_sync())
+    stamp = world.states["decks"]["state_value"]
+    assert stamp == "2026-01-01T00:00:00.000Z"
+    exclusion_rows.rows[(ORG, NS, "decks")] = ("id-decks", "{not json")
+    world.files.append(_file("doc2", DOCS, "2026-01-02T00:00:00.000Z"))
+    world.requests.clear()
+    result = asyncio.run(source_sync.run_sync())
+    assert result.failed == 1 and _uri("doc2") not in world.docs
+    assert world.states["decks"]["state_value"] == stamp
+    detail = _detail(world)
+    assert (detail["status"], detail["error"]) == ("failed", "exclusions_unreadable")
+    assert not [r for r in world.requests if r.url.path.endswith("/export")]
+    # The list written again: the next turn lists the file once more and stores it.
+    exclusion_rows.rows.clear()
+    asyncio.run(source_sync.run_sync())
+    assert _uri("doc2") in world.docs and _detail(world)["status"] == "ok"
+
+
 def test_a_credential_that_no_longer_opens_fetches_nothing(world: _World) -> None:
     world.sources = [_source(credential_enc="not-a-sealed-value")]
     asyncio.run(source_sync.run_sync())
@@ -3624,11 +3650,15 @@ def test_a_prompt_turn_writes_what_a_poll_turn_writes(
         _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
         _file("deck1", SLIDES, "2026-01-02T00:00:00.000Z"),
     ]
-    times = {"last_synced_at", "full_listed_at"}
+    # Read off the wall clock, so two turns a second apart differ in them.
+    times = {"last_synced_at", "full_listed_at", "cut_at"}
 
     def _written() -> tuple[Any, ...]:
         docs = [(inp.model_dump(), actor) for inp, actor in world.upserts]
-        state = {k: v for k, v in _detail(world).items() if k not in times}
+        detail = _detail(world)
+        # Either turn stamps its cut reason with the turn's own time (`sync_of`).
+        assert detail["cut_at"] == detail["last_synced_at"]
+        state = {k: v for k, v in detail.items() if k not in times}
         audits = [{k: v for k, v in a.items() if k != "ts"} for a in world.audits]
         return docs, state, world.states["decks"]["state_value"], audits
 

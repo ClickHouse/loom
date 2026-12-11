@@ -14,7 +14,8 @@
     "consumer",
     "mentor_brief",
     "profile",
-    "session_protection"
+    "session_protection",
+    "declare_session_protection"
   ],
   "Agent.methods": {
     "call": [
@@ -101,7 +102,8 @@
     "consumer",
     "mentor_brief",
     "profile",
-    "session_protection"
+    "session_protection",
+    "declare_session_protection"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -119,7 +121,8 @@
     "consumer",
     "mentor_brief",
     "profile",
-    "session_protection"
+    "session_protection",
+    "declare_session_protection"
   ],
   "clients": {
     "account": {
@@ -459,6 +462,10 @@
               "body",
               "options"
             ],
+            "repo_set_documents": [
+              "body",
+              "options"
+            ],
             "repo_set_source": [
               "body",
               "options"
@@ -554,6 +561,10 @@
               "options"
             ],
             "allowlist_remove": [
+              "body",
+              "options"
+            ],
+            "bulk_accept": [
               "body",
               "options"
             ],
@@ -1113,6 +1124,10 @@
               "body",
               "options"
             ],
+            "source_exclude": [
+              "body",
+              "options"
+            ],
             "source_inspect": [
               "body",
               "options"
@@ -1202,6 +1217,10 @@
               "options"
             ],
             "source_worker_register": [
+              "body",
+              "options"
+            ],
+            "source_worker_resources": [
               "body",
               "options"
             ],
@@ -1991,6 +2010,10 @@
           "class": "RunOps",
           "methods": {
             "begin": [
+              "body",
+              "options"
+            ],
+            "compare_revisions": [
               "body",
               "options"
             ],
@@ -2791,6 +2814,9 @@
     "deployment": {
       "class": "DeploymentClient",
       "methods": {
+        "discard_models": [
+          "config_id"
+        ],
         "health": [],
         "models": [],
         "release_claim": [
@@ -2897,6 +2923,9 @@
               "body"
             ],
             "consumers": [
+              "body"
+            ],
+            "discard_model_configuration": [
               "body"
             ],
             "events_tail": [
@@ -3188,6 +3217,8 @@
           "until",
           "order",
           "cursor",
+          "match",
+          "contains",
           "extra"
         ],
         "search_page": [
@@ -3201,6 +3232,8 @@
           "until",
           "order",
           "cursor",
+          "match",
+          "contains",
           "extra"
         ],
         "synthesize": [
@@ -4035,6 +4068,16 @@
           "metadata",
           "budget_usd",
           "budget_seconds"
+        ],
+        "compare_revisions": [
+          "key",
+          "baseline",
+          "compared",
+          "kind",
+          "task_set",
+          "run_namespaces",
+          "since",
+          "until"
         ],
         "complete": [
           "run_id",

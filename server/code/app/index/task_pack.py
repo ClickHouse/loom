@@ -79,6 +79,35 @@ def task_terms(task: str) -> set[str]:
     return out
 
 
+# Not a limit on the task. A task up to this long (the most the op once accepted) is
+# matched against merged PR titles whole, as it was; a longer one, a pasted issue, by
+# its title, since its body shares a word with most titles.
+SHORT_TASK_CHARS = 500
+
+
+_HEADING_MARK = re.compile(r"^#{1,6}\s+")
+# A first line that opens a body, not a title: an issue form's section or a traceback.
+_NOT_A_TITLE = re.compile(r"^(#{2,6}\s|Traceback\b)")
+
+
+def _first_line(task: str) -> str:
+    return next((ln.strip() for ln in task.splitlines() if ln.strip()), "")
+
+
+def task_title(task: str) -> str:
+    """A task's first non-empty line without its Markdown heading mark: a pasted
+    issue's title, a one-line task whole."""
+    return _HEADING_MARK.sub("", _first_line(task))[:200]
+
+
+def title_match_text(task: str) -> str:
+    """What merged PR titles are matched against: a long task's title, or nothing when
+    it has none (no template beats an unrelated one)."""
+    if len(task) <= SHORT_TASK_CHARS:
+        return task
+    return "" if _NOT_A_TITLE.match(_first_line(task)) else task_title(task)
+
+
 def title_score(task: str, title: str) -> float:
     """How much a merged PR's title looks like the task: shared content words,
     plus half a point when both add something (a `feat` PR for an "add" task)."""
@@ -217,7 +246,7 @@ def render(
     from server.code.app.index.packs import estimate_tokens, fit_pack_budget
 
     lines = [
-        f"# Task briefing: {task.strip()[:200]}",
+        f"# Task briefing: {task_title(task)}",
         "Leads from the index (search, co-change, merged PRs) — verify before relying on one.",
     ]
     if code:
@@ -325,7 +354,7 @@ async def build_task_pack(
                 co.append(c)
     co = co[:CO_CHANGE_CAP]
     all_prs = [pr for _, prs in hist for pr in prs]
-    past = past_prs(task, all_prs, exclude_pr=exclude_pr)
+    past = past_prs(title_match_text(task), all_prs, exclude_pr=exclude_pr)
     test_list = list(dict.fromkeys([*tests, *(c["path"] for c in co if is_test(c["path"]))]))[
         :TESTS_CAP
     ]

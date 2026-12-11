@@ -1,0 +1,1060 @@
+"""The scripted server the unit tests of the knowledge factory example run against, with
+the tokens it reads and the helpers that run the example's two commands on it. No store."""
+
+from __future__ import annotations
+
+import base64
+import copy
+import functools
+import json
+import re
+import uuid
+from hashlib import sha256
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import httpx
+import pytest
+
+from server.core.naming import named
+from server.operations.registry import OPERATIONS_BY_NAME
+from tests.knowledge_factory_example import load_example
+
+ORG, TEAM, OWN = "example-org", "kf-team-x", "kf-reporter-x"
+REVIEWER, CURATOR, REPORTER = "kf-reviewer", "sa:kf-curator", "sa:kf-reporter"
+RANK = {"viewer": 10, "writer": 20, "admin": 30}
+READS = frozenset(
+    {
+        "ops.capabilities",
+        "collection.list",
+        "namespace.get",
+        "grants.list",
+        "namespace.list_mine",
+        "memory.get",
+        "memory.definitions.list",
+        "memory.lineage",
+        "knowledge.get",
+        "knowledge.search",
+        "knowledge.reports.get",
+        "knowledge.corrections.get",
+        "knowledge.corrections.list",
+        "run.get",
+        "run.reliance",
+        "audit.list",
+        "memory.search",
+        "memory.proposals",
+        "memory.provenance",
+        "erasure.status",
+        "erasure.list",
+    }
+)
+# Ops the transport does not gate on the body's namespace: the handler decides.
+UNGATED = frozenset(
+    {
+        "ops.capabilities",
+        "collection.create",
+        "collection.list",
+        "namespace.list_mine",
+        "namespace.register",
+        "erasure.request",
+        "erasure.status",
+        "erasure.list",
+    }
+)
+# Ops whose answer a model writes. The example calls none of them.
+MODEL_WRITTEN = frozenset(
+    {
+        "assistant.ask",
+        "code.ask",
+        "memory.ask",
+        "knowledge.synthesize",
+        "knowledge.gaps.draft",
+        "memory.consolidate",
+        "tracker.answer",
+    }
+)
+
+
+def token(
+    subject: str,
+    namespaces: list[str],
+    roles: list[str],
+    *,
+    human: bool = False,
+    ns_roles: dict[str, str] | None = None,
+) -> str:
+    """An unsigned token with the claims the SDK reads; `sa` is the scripted server's."""
+    claims: dict[str, Any] = {"sub": subject, "org": ORG, "namespaces": namespaces, "roles": roles}
+    claims.update(sa=not human, **({"ns_roles": ns_roles} if ns_roles else {}))
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"e30.{payload}.unsigned"
+
+
+def tokens(**changed: str) -> dict[str, str]:
+    made = {
+        "reviewer": token(REVIEWER, [TEAM], ["admin"], human=True),
+        "curator": token(CURATOR, [TEAM], ["writer"]),
+        "reporter": token(REPORTER, [TEAM, OWN], ["writer"]),
+    }
+    return {**made, **changed}
+
+
+def claims_of(request: httpx.Request) -> dict[str, Any]:
+    payload = request.headers["authorization"].split(".")[1]
+    return dict(json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))))
+
+
+def refusal(code: str, **more: Any) -> dict[str, Any]:
+    return {"detail": {"code": code, "message": code.lower(), **more}}
+
+
+def not_routed() -> httpx.Response:
+    """What a build answers for an op it does not serve."""
+    return httpx.Response(404, json={"detail": "Not Found"})
+
+
+def coded(status: int, code: str) -> httpx.Response:
+    return httpx.Response(status, json=refusal(code))
+
+
+def refused_for(reason: str) -> httpx.Response:
+    """A refused resolution, as the server answers it: the reason is in the detail."""
+    return httpx.Response(422, json=refusal("VALIDATION_FAILED", reason=reason))
+
+
+def actor(who: dict[str, Any]) -> str:
+    return ("process:" if who["sa"] else "human:") + str(who["sub"])
+
+
+class ScriptedLoom:
+    """Plays Loom for the ops the example calls. `script[(op, n)]` replaces the answer to
+    the n-th call of `op` with a response or an error, or runs a function after it, whose
+    response, when it returns one, is sent in place of the server's. `script[(stage, op, n)]`
+    does the same for the n-th call of `op` inside one stage, once `follow_stages` tells
+    the server which stage runs: a call added to one stage does not shift another's.
+    `lag` serves one subject's reads of one op from the state before the last write.
+    `wrong` names what this server gets wrong: an op whose role gate is off, or one of
+    the behaviours of `FAULTS`. `served` holds the receipts: for each run that labelled a
+    read, the versions of each key it was served, by content hash."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.script: dict[tuple[Any, ...], Any] = {}
+        # The stage that runs, '' until `follow_stages` names one, and the collections
+        # one `collection.list` page holds.
+        self.stage = ""
+        self.page = 500
+        self.wrong: set[str] = set()
+        self.lacks_ops: set[str] = set()
+        self.lacks_fields: set[tuple[str, str]] = set()
+        self.trace_log = False
+        self.trace_late = 0
+        self.served: dict[str, dict[str, dict[str, set[int]]]] = {}
+        self.receipts_late = 0
+        # The version of the shared copy each promotion wrote, in order.
+        self.copies: list[int] = []
+        # A promotion writes the copy, then its search document: this many searches of
+        # the shared scope still read the search document of the promotion before.
+        self.search_documents_late = 0
+        self.erasure: dict[str, Any] = {"status": "completed", "residue_count": 0}
+        tables = ("namespaces", "grants", "rows", "shared", "documents", "runs", "reports")
+        # A collection by name, and the names of the deleted ones, which are never free.
+        tables += ("collections", "deleted", "corrections")
+        self.state: dict[str, Any] = {name: {} for name in (*tables, "erasures")} | {"audit": []}
+        self.before = copy.deepcopy(self.state)
+        self.lagging: dict[tuple[str, str], list[Any]] = {}
+        # Above 2^53 and not a double: a reader that holds it as a number rounds it.
+        self.clock = 1796381474080645465
+        self.issued = 0
+
+    def lag(self, subject: str, op: str, reads: int) -> None:
+        self.lagging[(subject, op)] = [self.before, reads]
+
+    def ops(self, op: str, subject: str | None = None) -> list[dict[str, Any]]:
+        return [c for c in self.calls if c["op"] == op and subject in (None, c["subject"])]
+
+    def new_id(self) -> str:
+        self.issued += 1
+        return str(uuid.UUID(int=self.issued))
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if not request.headers["authorization"].startswith("Bearer "):
+            # The client sends the userinfo of a base URL in place of its token.
+            return coded(401, "AUTH_INVALID")
+        who = claims_of(request)
+        if request.url.path == "/v1/whoami":
+            names = {"subject": who["sub"], "org": who["org"], "is_service_account": who["sa"]}
+            return httpx.Response(200, json={"authenticated": True, **names})
+        op = request.url.path.removeprefix("/v1/")
+        request_id = request.headers["x-request-id"]
+        call = {"op": op, "subject": who["sub"], "body": json.loads(request.content)}
+        call.update(run=request.headers.get("x-loom-run-id", ""), request_id=request_id)
+        call["stage"] = self.stage
+        self.calls.append(call)
+        staged = sum(1 for sent in self.ops(op) if sent["stage"] == self.stage)
+        scripted = self.script.get((op, len(self.ops(op))))
+        scripted = self.script.get((self.stage, op, staged), scripted)
+        if isinstance(scripted, Exception):
+            raise scripted
+        if isinstance(scripted, httpx.Response):
+            return scripted
+        status, body = self.answer(op, who, call)
+        replaced = scripted(self) if callable(scripted) else None
+        if isinstance(replaced, httpx.Response):
+            return replaced
+        return httpx.Response(status, json=body, headers={"X-Request-Id": request_id})
+
+    def role(self, who: dict[str, Any], namespace: str) -> int:
+        flat = namespace in who["namespaces"] and not who.get("ns_roles")
+        held = max((RANK.get(role, 0) for role in who["roles"]), default=0) if flat else 0
+        granted = self.state["grants"].get(namespace, {}).get(who["sub"], "")
+        return max(held, RANK.get(granted, 0))
+
+    def answer(self, op: str, who: dict[str, Any], call: dict[str, Any]) -> Any:
+        handler = getattr(self, "on_" + op.replace(".", "_"), None)
+        if op in self.lacks_ops or handler is None:
+            return 404, {"detail": "Not Found"}
+        needed = OPERATIONS_BY_NAME[op].required_role
+        gated = op not in UNGATED and op not in self.wrong
+        if gated and self.role(who, call["body"].get("namespace", "")) < needed:
+            return 403, refusal("AUTH_INSUFFICIENT")
+        lagging = self.lagging.get((who["sub"], op))
+        if lagging and lagging[1] > 0:
+            lagging[1] -= 1
+            live, self.state = self.state, lagging[0]
+            try:
+                return handler(who, call["body"], call)
+            finally:
+                self.state = live
+        if op not in READS:
+            self.before = copy.deepcopy(self.state)
+        return handler(who, call["body"], call)
+
+    # ---- the registry ----------------------------------------------------------------
+
+    def on_ops_capabilities(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        ops = []
+        for name, op in OPERATIONS_BY_NAME.items():
+            fields = [f for f in op.input_model.model_fields if (name, f) not in self.lacks_fields]
+            if name not in self.lacks_ops:
+                ops.append({"name": name, "request_fields": fields})
+        return 200, {"ops": ops, "build_commit": "scripted", "schema_version": "1"}
+
+    def on_namespace_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        found = self.state["namespaces"].get(body["namespace"])
+        return 200, {"found": found is not None, **(found or {})}
+
+    def on_grants_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        grants = self.state["grants"].get(body["namespace"], {})
+        return 200, {"rows": [{"subject": s, "role": r} for s, r in grants.items()]}
+
+    def on_namespace_list_mine(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        held = self.state["grants"].items()
+        granted = {ns: by[who["sub"]] for ns, by in held if who["sub"] in by}
+        rows = [{"namespace": ns, "role": role} for ns, role in granted.items()]
+        rows += [{"namespace": ns, "role": "jwt"} for ns in who["namespaces"] if ns not in granted]
+        return 200, {"rows": rows}
+
+    def in_use(self, namespace: str) -> bool:
+        """A name is in use once it is registered, holds a grant, or any earlier request
+        named it: the server keeps a row for a read that ran over its latency budget,
+        and here every request does."""
+        named = [c for c in self.calls[:-1] if c["body"].get("namespace") == namespace]
+        state = self.state
+        return bool(namespace in state["namespaces"] or state["grants"].get(namespace) or named)
+
+    def on_namespace_register(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        namespace = body["namespace"]
+        if self.in_use(namespace) and self.role(who, namespace) < RANK["admin"]:
+            return 403, refusal("AUTH_INSUFFICIENT")
+        kept = {name: body[name] for name in ("tags", "kind", "owner_email", "description")}
+        self.state["namespaces"][namespace] = kept
+        self.state["grants"].setdefault(namespace, {})[who["sub"]] = "admin"
+        return 200, {"namespace": namespace}
+
+    # ---- memory ----------------------------------------------------------------------
+
+    def row(self, body: Any, agent: str | None = None) -> Any:
+        key = "|".join((body["namespace"], agent or body["agent"], body["memory_key"]))
+        return self.state["rows"].get(key)
+
+    def write(self, who: Any, body: Any, value: Any, **more: Any) -> dict[str, Any]:
+        self.clock += 1001
+        text = json.dumps(value, sort_keys=True).encode()
+        row = {"memory_key": body["memory_key"], "value": value, "version": self.clock}
+        row.update(content_sha256=sha256(text).hexdigest(), actor=actor(who), status="active")
+        row.update({"memory_type": "semantic", "source_resource_id": "", "agent": body["agent"]})
+        row.update(source_class="agent", source_trace="")
+        row.update(more)
+        key = "|".join((body["namespace"], body["agent"], body["memory_key"]))
+        # A key keeps its row's id through every version.
+        held = self.state["rows"].get(key)
+        row["memory_id"] = held["memory_id"] if held else self.new_id()
+        self.state["rows"][key] = row
+        return row
+
+    def stale(self, what: str, held: str) -> tuple[int, Any] | None:
+        """The 409 for a call that names a hash the row does not hold; None when this
+        server accepts it. `held` is the hash the refusal names."""
+        if what in self.wrong:
+            return None
+        named = "0" * 64 if what + " names another hash" in self.wrong else held
+        return 409, refusal("PRECONDITION_FAILED", current_sha256=named)
+
+    def on_memory_set(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        current, match = self.row(body), body.get("if_match_sha256")
+        held = current["content_sha256"] if current else "absent"
+        refused = self.stale("stale write", held if current else "") if match else None
+        if refused and match != held:
+            return refused
+        proposed = body.get("proposed") and "proposals are active" not in self.wrong
+        row = self.write(
+            who,
+            body,
+            body["value"],
+            status="proposed" if proposed else "active",
+            memory_type=body.get("memory_type") or "semantic",
+            source_resource_id=body.get("source_resource_id") or "",
+        )
+        return 200, {name: row[name] for name in ("memory_key", "content_sha256", "status")}
+
+    def receipt(self, call: Any, row: dict[str, Any]) -> None:
+        """Keep the revision of the stored row a read labelled with a run served. A
+        lagging read leaves its receipt too, so receipts are no part of the state a lag
+        replays."""
+        if call["run"]:
+            held = self.served.setdefault(call["run"], {}).setdefault(row["memory_key"], {})
+            held.setdefault(row["content_sha256"], set()).add(row["version"])
+
+    def on_memory_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        row = self.row(body)
+        if row is None:
+            return 200, {"found": False}
+        self.receipt(call, row)
+        # As the server answers: the row's fields, and not the key the request named.
+        served = {name: value for name, value in row.items() if name != "memory_key"}
+        return 200, {"found": True, **served, "version_text": str(row["version"])}
+
+    def on_memory_promote(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        row = self.row(body)
+        refused = self.stale("stale approval", row["content_sha256"])
+        if refused and body["approved_sha256"] != row["content_sha256"]:
+            return refused
+        event = self.promote(who, body)
+        self.audited("memory.promote", who, call)
+        return 200, {"promotion_event": event}
+
+    def promote(self, who: Any, body: Any) -> str:
+        """Write the shared copy of the row a body names and return the promotion's event."""
+        row = self.row(body)
+        shared = {name: row[name] for name in ("memory_key", "value", "content_sha256")}
+        shared.update(promoted_by=actor(who), rationale=body["rationale"], mechanism="review")
+        shared.update(promotion_event=self.new_id(), namespace=body["namespace"])
+        # A promotion writes a new copy, at a version of its own.
+        self.clock += 1001
+        self.copies.append(self.clock)
+        shared["version"] = self.clock
+        self.state["shared"][body["namespace"] + "|" + body["memory_key"]] = shared
+        return str(shared["promotion_event"])
+
+    def governed(self, shared: dict[str, Any]) -> bool:
+        """A definition is governed while its source row holds the approved text."""
+        source = {"namespace": shared["namespace"], "memory_key": shared["memory_key"]}
+        row = self.row(source, agent="-")
+        return row is not None and row["content_sha256"] == shared["content_sha256"]
+
+    def on_memory_definitions_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        listed = []
+        for shared in self.state["shared"].values():
+            if shared["namespace"] == body["namespace"]:
+                governed = self.governed(shared)
+                verdict = ("governed", "") if governed else ("lapsed", "changed")
+                names = {"memory_key": shared["memory_key"], "verdict": verdict[0]}
+                listed.append({**names, "lapse_reason": verdict[1]})
+        return 200, {"definitions": listed}
+
+    def on_memory_lineage(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        # A row that no promotion names answers with these fields empty.
+        shared = self.state["shared"].get(body["namespace"] + "|" + body["memory_key"], {})
+        names = ("promoted_by", "rationale", "promotion_event", "mechanism")
+        return 200, {name: shared.get(name, "") for name in names}
+
+    def on_memory_search(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        if body.get("scope") == "shared" and body.get("min_body_chars"):
+            # A body floor turns the term leg off: the hit is the copy's search document,
+            # which a promotion writes at the copy's version. Its text is the copy's, and
+            # the answer holds its version as a number.
+            late = self.search_documents_late > 0
+            self.search_documents_late -= int(late)
+            copies = self.state["shared"].values()
+            hits = [
+                {
+                    "memory_key": shared["memory_key"],
+                    "agent": "_shared",
+                    "version": self.copies[-2] if late else shared["version"],
+                    "content_excerpt": json.dumps(shared["value"]),
+                }
+                for shared in copies
+                if shared["namespace"] == body["namespace"]
+            ]
+            return 200, {"results": hits, "term_leg": "off"}
+        query = body["query"].lower()
+        hits: list[dict[str, Any]] = []
+        # The stored row each hit's text came from: a governed hit's is the shared copy.
+        read: list[dict[str, Any]] = []
+        for shared in self.state["shared"].values():
+            names = [shared["value"]["term"], *shared["value"]["aliases"]]
+            named = any(re.search(rf"\b{re.escape(name.lower())}\b", query) for name in names)
+            governed = self.governed(shared)
+            if shared["namespace"] == body["namespace"] and named and governed:
+                text = json.dumps(shared["value"])
+                hit = {"memory_key": shared["memory_key"], "governed": True, "agent": "_shared"}
+                hits.append({**hit, "version": 0, "content_excerpt": text})
+                source = {"namespace": shared["namespace"], "memory_key": shared["memory_key"]}
+                misfiled = "a governed hit's receipt names the source row" in self.wrong
+                read.append(self.row(source, agent="-") if misfiled else shared)
+        served = {hit["memory_key"] for hit in hits}
+        words = set(re.findall(r"[a-z]+", query))
+        statuses = {"active", "proposed"} if "search serves proposals" in self.wrong else {"active"}
+        hidden = {"reflection"}
+        for key, row in self.state["rows"].items():
+            text = json.dumps(row["value"])
+            ordinary = row["status"] in statuses and row["memory_type"] not in hidden
+            if not key.startswith(body["namespace"] + "|") or row["memory_key"] in served:
+                continue
+            if ordinary and words & set(re.findall(r"[a-z]+", text.lower())):
+                hit = {"memory_key": row["memory_key"], "agent": row["agent"]}
+                hits.append({**hit, "version": row["version"], "content_excerpt": text})
+                read.append(row)
+        for stored in read if "a search writes no receipt" not in self.wrong else []:
+            self.receipt(call, stored)
+        if call["run"] in self.state["runs"]:
+            self.state["runs"][call["run"]]["searched"] += [hit["memory_key"] for hit in hits]
+        leg = "timed_out" if "the term leg times out" in self.wrong else "complete"
+        return 200, {"results": hits, "term_leg": leg}
+
+    def on_memory_proposals(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        rows = self.state["rows"].items()
+        listed = [r for k, r in rows if k.startswith(body["namespace"] + "|")]
+        if "proposals are not listed" in self.wrong:
+            listed = []
+        return 200, {"proposals": [row for row in listed if row["status"] == "proposed"]}
+
+    def on_memory_proposal_decide(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        accept = body["decision"] == "accept"
+        if accept and who["sa"]:
+            # A person accepts a proposal: the role alone does not admit a service account.
+            return 403, refusal("AUTH_INSUFFICIENT")
+        results = []
+        for key, row in self.state["rows"].items():
+            name = row["memory_key"]
+            if not key.startswith(body["namespace"] + "|") or name not in body["memory_keys"]:
+                continue
+            # A decision names the hash of the text its reviewer read, and the reviewer
+            # who accepts is not the proposer. A key it does not decide keeps its status.
+            named = body.get("approved_sha256", {}).get(name) == row["content_sha256"]
+            own = row["actor"] == actor(who) and "a proposer accepts" not in self.wrong
+            decided = row["status"] == "proposed" and named and not (accept and own)
+            if decided:
+                row["status"] = "active" if accept else "rejected"
+            reason = "" if decided else "refused"
+            result = {"memory_key": name, "decided": decided, "status": row["status"]}
+            results.append({**result, "reason": reason})
+        self.audited("memory.proposal_decide", who, call)
+        return 200, {"decided": sum(result["decided"] for result in results), "results": results}
+
+    def on_memory_provenance(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        row = self.row(body)
+        names = ("source_resource_id", "source_class", "source_trace")
+        return 200, {"found": True, **{name: row[name] for name in names}}
+
+    def on_procedure_add(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        key = "procedure_" + re.sub(r"[^a-z0-9]+", "_", body["name"].lower()).strip("_")
+        value = {name: body[name] for name in ("name", "situation", "steps")}
+        self.write(who, {**body, "memory_key": key}, value, memory_type="procedural")
+        return 200, {"memory_key": key}
+
+    # ---- documents, runs, audit and erasure -------------------------------------------
+
+    def on_knowledge_upsert(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        document = {"doc_id": self.new_id(), "revision": 1, "content": body["content"]}
+        self.state["documents"][body["namespace"] + "|" + body["source_uri"]] = document
+        return 200, {"doc_id": document["doc_id"]}
+
+    def on_knowledge_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        found = self.state["documents"].get(body["namespace"] + "|" + body["source_uri"])
+        return 200, {"found": found is not None, **(found or {})}
+
+    # ---- collections -------------------------------------------------------------------
+
+    def on_collection_create(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        name = body["namespace"]
+        held = self.state["collections"].get(name)
+        if name in self.state["deleted"] or (held and held["creator"] != who["sub"]):
+            return 409, refusal("COLLECTION_NAME_TAKEN")
+        if held is None:
+            # The creator becomes its admin; no other token reaches it without a grant.
+            kept = {"creator": who["sub"], "description": body.get("description", "")}
+            self.state["collections"][name] = kept
+            self.state["grants"].setdefault(name, {})[who["sub"]] = "admin"
+        # The caller's own collection by that name answers `created: false`.
+        return 200, {"namespace": name, "parent": "", "created": held is None, "title": ""}
+
+    def on_collection_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The collections the caller's grants reach, by name, one page at a time."""
+        after = body.get("cursor") or ""
+        names = sorted(n for n in self.state["collections"] if n > after and self.role(who, n))
+        page = names[: self.page]
+        roles = {rank: role for role, rank in RANK.items()}
+        entries = [
+            {
+                "namespace": name,
+                "parent": "",
+                "personal": False,
+                "role": roles[self.role(who, name)],
+                "description": self.state["collections"][name]["description"],
+                "title": "",
+            }
+            for name in page
+        ]
+        more = len(names) > len(page)
+        return 200, {"collections": entries, "next_cursor": page[-1] if more else None}
+
+    def on_collection_delete(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The erasure of what the collection held runs inside the request; the name
+        then leaves the list and is never free again."""
+        name = body["namespace"]
+        kept = self.state["documents"].items()
+        self.state["documents"] = {k: v for k, v in kept if not k.startswith(name + "|")}
+        del self.state["collections"][name], self.state["grants"][name]
+        self.state["deleted"][name] = True
+        erasure_id = self.new_id()
+        self.state["erasures"][erasure_id] = {"namespace": name, **self.erasure}
+        answer = {"erasure_id": erasure_id, "erasure_status": self.erasure["status"]}
+        return 200, {"namespace": name, "deleted": True, **answer}
+
+    def on_grants_create(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        self.state["grants"].setdefault(body["namespace"], {})[body["subject"]] = body["role"]
+        return 200, {name: body[name] for name in ("org", "namespace", "subject", "role")}
+
+    # ---- reports -----------------------------------------------------------------------
+
+    def cited(self, namespace: str, ref: str) -> bool:
+        """Whether a reference names a run of the namespace or a reflection it holds."""
+        kind, _, ident = ref.partition(":")
+        if kind == "run":
+            return self.state["runs"].get(ident, {}).get("namespace") == namespace
+        rows = self.state["rows"].items()
+        held = any(k.startswith(namespace + "|") and r["memory_key"] == ref for k, r in rows)
+        return kind == "reflection" and held
+
+    def on_knowledge_reports_submit(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        basis = [body[name] for name in ("namespace", "kind", "target_key", "problem")]
+        if "a second submit files a second report" in self.wrong:
+            basis.append(call["request_id"])
+        report_id = sha256(json.dumps([who["sub"], *basis]).encode()).hexdigest()[:32]
+        reports = self.state["reports"]
+        if report_id not in reports:
+            # A first filing names the row as `memory.get` serves it now, and references
+            # its reporter reads.
+            row = self.row({**body, "memory_key": body["target_key"]})
+            if row is None:
+                return 404, refusal("RESOURCE_NOT_FOUND")
+            read = (int(body["target_version"]), body["target_sha256"])
+            if read != (row["version"], row["content_sha256"]):
+                return 409, refusal("PRECONDITION_FAILED")
+            # The body's `run_id` is cited too, unless it names no run.
+            run = named(body["run_id"])
+            refs = [*body["evidence"], *([f"run:{run}"] if run else [])]
+            if not all(self.cited(body["namespace"], ref) for ref in refs):
+                return 422, refusal("VALIDATION_FAILED")
+            report = {"report_id": report_id, "version": 1, "state": "open", "kind": body["kind"]}
+            report.update({name: body[name] for name in ("namespace", "agent", "problem")})
+            report.update(target_kind=body["target_kind"], target_key=body["target_key"])
+            report.update(target_version=row["version"], evidence=list(body["evidence"]))
+            report.update(reporter=who["sub"], assignee="", resolution_revision="")
+            reports[report_id] = report
+        held = reports[report_id]
+        return 200, {name: held[name] for name in ("report_id", "state", "version")}
+
+    def reported(self, report: dict[str, Any]) -> Any:
+        """The row a report is about, as it is now."""
+        key = {"namespace": report["namespace"], "memory_key": report["target_key"]}
+        return self.row(key, agent=report["agent"])
+
+    def unresolved(self, report: dict[str, Any], revision: str) -> str:
+        """Why `revision` resolves no report, '' when it does. A resolution names the
+        revision readers are served now, which is newer than the reported one and whose
+        text the shared copy at its key holds."""
+        row = self.reported(report)
+        copy = self.state["shared"].get(report["namespace"] + "|" + report["target_key"])
+        if row["version"] <= report["target_version"]:
+            return "" if "a resolve needs no newer revision" in self.wrong else "not_newer"
+        if int(revision) != row["version"]:
+            return "not_served_revision"
+        if copy is not None and copy["content_sha256"] != row["content_sha256"]:
+            return "awaits_promotion"
+        return ""
+
+    def on_knowledge_reports_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        held = self.state["reports"].get(body["report_id"])
+        if held is None or held["namespace"] != body["namespace"]:
+            return 200, {"found": False}
+        # A report is read by its reporter and by the namespace's administrators.
+        if held["reporter"] != who["sub"] and self.role(who, body["namespace"]) < RANK["admin"]:
+            return 200, {"found": False}
+        row = self.reported(held)
+        shown = {name: value for name, value in held.items() if name not in ("namespace", "agent")}
+        shown["target_version_text"] = str(held["target_version"])
+        shown["target_changed"] = row is None or row["version"] != held["target_version"]
+        return 200, {"found": True, "report": shown}
+
+    def on_knowledge_reports_update(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        held = self.state["reports"].get(body["report_id"])
+        if held is None or held["namespace"] != body["namespace"]:
+            return 404, refusal("RESOURCE_NOT_FOUND")
+        if held["state"] == "resolved":
+            return 422, refusal("VALIDATION_FAILED")
+        if body["action"] == "resolve":
+            why = self.unresolved(held, body["resolution_revision"])
+            if why:
+                if "a refused resolve resolves" in self.wrong:
+                    held.update(state="resolved", version=held["version"] + 1)
+                return 422, refusal("VALIDATION_FAILED", reason=why)
+            held.update(state="resolved", resolution_revision=body["resolution_revision"])
+        else:
+            held.update(state="taken", assignee=who["sub"])
+        held["version"] += 1
+        self.audited("knowledge.reports.update", who, call)
+        return 200, {name: held[name] for name in ("report_id", "state", "version")}
+
+    # ---- corrections -------------------------------------------------------------------
+
+    def read_ref(self, namespace: str, ref: str) -> dict[str, Any] | None:
+        """A reference as the correction keeps it: `memory:<memory_id>` with the row's
+        version and hash, `document:<address>` or `document:<address>@<revision>` with
+        the document's revision. None for a record the namespace does not hold."""
+        kind, _, ident = ref.partition(":")
+        kept = {"ref": ref, "kind": kind, "revision": 0, "sha256": ""}
+        if kind == "memory":
+            row = self.row_by_id(namespace, ident)
+            if row is None:
+                return None
+            kept.update(revision=row["version"], sha256=row["content_sha256"])
+        else:
+            address, _, revision = ident.partition("@")
+            document = self.state["documents"].get(namespace + "|" + address)
+            if document is None or revision not in ("", str(document["revision"])):
+                return None
+            kept.update(revision=document["revision"])
+        if "an open reads no revision" in self.wrong:
+            kept.update(revision=0, sha256="")
+        return {**kept, "revision_text": str(kept["revision"])}
+
+    def row_by_id(self, namespace: str, memory_id: str) -> Any:
+        rows = self.state["rows"].items()
+        mine = (row for key, row in rows if key.startswith(namespace + "|"))
+        return next((row for row in mine if row["memory_id"] == memory_id), None)
+
+    def accepts(self, who: Any, held: dict[str, Any]) -> bool:
+        """An accept is an administrator's who is a person and did not write the plan."""
+        admin = self.role(who, held["namespace"]) >= RANK["admin"]
+        return admin and not who["sa"] and held["opened_by"] != actor(who)
+
+    def correction(self, who: Any, held: dict[str, Any]) -> dict[str, Any]:
+        """A stored correction as `who` is served it."""
+        waits = held["plan_state"] == "awaiting_review"
+        actions = ["cancel"] if held["state"] == "open" or waits else []
+        actions += ["apply"] if waits and self.accepts(who, held) else []
+        hidden = ("base", "asked")
+        shown = {name: value for name, value in held.items() if name not in hidden}
+        return copy.deepcopy({**shown, "actions": actions})
+
+    def held_correction(self, who: Any, body: Any, *, own: bool = False) -> Any:
+        """The correction a body names, for its opener and, unless `own`, for an
+        administrator of the namespace; None for anyone else and for an id nobody holds."""
+        held = self.state["corrections"].get(body["correction_id"])
+        if held is None or held["namespace"] != body["namespace"]:
+            return None
+        opened = held["opened_by"] == actor(who)
+        admin = not own and self.role(who, body["namespace"]) >= RANK["admin"]
+        return held if opened or admin else None
+
+    def on_knowledge_corrections_open(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """One correction for each opener and set of inputs: a repeat answers the newest
+        attempt while it is open or its plan awaits review, and is a new attempt after."""
+        basis = [body["namespace"], actor(who), *body["inputs"]]
+        base = sha256(json.dumps(basis).encode()).hexdigest()[:20]
+        attempts = [c for c in self.state["corrections"].values() if c["base"] == base]
+        newest = attempts[-1] if attempts else None
+        resumes = newest is not None and (
+            newest["state"] == "open" or newest["plan_state"] == "awaiting_review"
+        )
+        if resumes and "an open of the same inputs is a new correction" not in self.wrong:
+            return 200, {"correction": self.correction(who, newest), "resumed": True}
+        inputs = [self.read_ref(body["namespace"], ref) for ref in body["inputs"]]
+        if None in inputs:
+            return 422, refusal("VALIDATION_FAILED", reason="input_not_found")
+        attempt = len(attempts) + 1
+        held = {"correction_id": f"cor-{base}-{attempt:02d}", "base": base, "attempt": attempt}
+        held.update(namespace=body["namespace"], opened_by=actor(who), state="open", result="")
+        held.update(inputs=inputs, stages=[], plan=[], asked=None, outcomes=[])
+        held.update(plan_sha256="", plan_state="", plan_items=0)
+        self.state["corrections"][held["correction_id"]] = held
+        return 200, {"correction": self.correction(who, held), "resumed": False}
+
+    def on_knowledge_corrections_checkpoint(
+        self, who: Any, body: Any, call: Any
+    ) -> tuple[int, Any]:
+        held = self.held_correction(who, body, own=True)
+        if held is None:
+            return 404, refusal("RESOURCE_NOT_FOUND")
+        if held["state"] != "open":
+            return 409, refusal("PRECONDITION_FAILED", reason="state", state=held["state"])
+        inspected = []
+        for ref in body["inspected"]:
+            read = self.read_ref(body["namespace"], ref)
+            if read is None or "a checkpoint reads nothing" in self.wrong:
+                kind = ref.partition(":")[0]
+                read = {
+                    "ref": ref,
+                    "kind": kind,
+                    "revision": 0,
+                    "sha256": "",
+                    "state": "unreadable",
+                }
+            inspected.append({"state": "read", **read})
+        stage = {name: body[name] for name in ("stage", "outcome")}
+        held["stages"].append({**stage, "inspected": inspected})
+        return 200, {"correction": self.correction(who, held)}
+
+    def plan_items(self, namespace: str, plan: list[dict[str, Any]]) -> Any:
+        """The items of a submitted plan as a correction serves them, each quote checked
+        in the revision it cites; a refusal for a target that is not the row as read."""
+        items = []
+        for asked in plan:
+            target, citations = asked["target"], []
+            row = self.row_by_id(namespace, target["memory_id"])
+            read = (int(target["version"]), target["content_sha256"])
+            if row is None or read != (row["version"], row["content_sha256"]):
+                return 409, refusal("PRECONDITION_FAILED", reason="target_changed")
+            for cited in asked["citations"]:
+                ref = cited["ref"]
+                document = self.state["documents"].get(namespace + "|" + ref["key"]) or {}
+                found = ref["version"] == document.get("revision")
+                found = found and cited["quote"] in document.get("content", "")
+                if "a quote is not found" in self.wrong:
+                    found = False
+                verdict = ("found", "") if found else ("not_in_cited_revision", "quote_absent")
+                names = {"namespace": namespace, "key": ref["key"], "version": ref["version"]}
+                citations.append({**names, "verdict": verdict[0], "reason": verdict[1]})
+            served = {name: asked[name] for name in ("item", "action", "target")}
+            items.append({**served, "proposed": asked["value"], "citations": citations})
+        return items
+
+    def on_knowledge_corrections_close(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """A close stores the plan and its hash. Sent again with the stored plan it
+        answers the correction; another plan is refused."""
+        held = self.held_correction(who, body, own=True)
+        if held is None:
+            return 404, refusal("RESOURCE_NOT_FOUND")
+        plan = body["plan"]
+        replaces = "a second close replaces the plan" in self.wrong
+        if held["state"] != "open" and not replaces:
+            if held["state"] == "closed" and plan == held["asked"]:
+                return 200, {"correction": self.correction(who, held)}
+            return 409, refusal("PRECONDITION_FAILED", reason="state", state=held["state"])
+        items = self.plan_items(body["namespace"], plan)
+        if isinstance(items, tuple):
+            return items
+        hashed = sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+        held.update(state="closed", result=body["result"], asked=copy.deepcopy(plan), plan=items)
+        held.update(plan_sha256=hashed, plan_state="awaiting_review", plan_items=len(items))
+        return 200, {"correction": self.correction(who, held)}
+
+    def on_knowledge_corrections_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """A correction for its opener and the namespace's administrators; anyone else
+        is answered as for an id nobody holds."""
+        held = self.held_correction(who, body)
+        stored = self.state["corrections"].get(body["correction_id"])
+        if held is None and stored and "a writer reads any correction" in self.wrong:
+            held = stored
+        if held is None:
+            told = stored and "a hidden correction names its state" in self.wrong
+            return 200, {
+                "found": False,
+                "correction": None,
+                **({"state": "closed"} if told else {}),
+            }
+        return 200, {"found": True, "correction": self.correction(who, held)}
+
+    def on_knowledge_corrections_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """Every correction of the namespace for an administrator, a caller's own for
+        anyone else."""
+        admin = self.role(who, body["namespace"]) >= RANK["admin"]
+        names = ("correction_id", "state", "plan_state", "opened_by", "attempt")
+        items = [
+            {name: held[name] for name in names}
+            for held in self.state["corrections"].values()
+            if held["namespace"] == body["namespace"] and (admin or held["opened_by"] == actor(who))
+        ]
+        return 200, {"items": items, "next_cursor": ""}
+
+    def on_knowledge_corrections_cancel(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """An open correction is cancelled; a plan that awaits review is rejected."""
+        held = self.held_correction(who, body)
+        if held is None:
+            return 404, refusal("RESOURCE_NOT_FOUND")
+        if held["state"] == "open":
+            held["state"] = "cancelled"
+        elif held["plan_state"] == "awaiting_review":
+            if "a cancel leaves the plan waiting" not in self.wrong:
+                held["plan_state"] = "rejected"
+        elif held["plan_state"] != "rejected":
+            return 409, refusal("PRECONDITION_FAILED", reason="state", state=held["state"])
+        self.audited("knowledge.corrections.cancel", who, call)
+        return 200, {"correction": self.correction(who, held)}
+
+    def on_knowledge_corrections_apply(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The accept: by a person who administers the namespace and did not write the
+        plan, of a plan that awaits review, by its hash. Each item is written as the
+        reviewer's own row with the correction as its trace, and promoted."""
+        held = self.state["corrections"].get(body["correction_id"])
+        if held is None or held["namespace"] != body["namespace"]:
+            return 404, refusal("RESOURCE_NOT_FOUND")
+        if not self.accepts(who, held):
+            return 403, refusal("AUTH_INSUFFICIENT")
+        waits = held["plan_state"] == "awaiting_review"
+        if not waits and "a rejected plan is accepted" not in self.wrong:
+            stored = {"state": held["state"], "plan_state": held["plan_state"]}
+            return 409, refusal("PRECONDITION_FAILED", reason="state", **stored)
+        refused = self.stale("stale accept", held["plan_sha256"])
+        if refused and body["approved_sha256"] != held["plan_sha256"]:
+            return refused
+        for asked in held["asked"]:
+            held["outcomes"].append(self.publish(who, held, asked))
+        held["plan_state"] = "applied"
+        self.audited("knowledge.corrections.apply", who, call)
+        served = self.correction(who, held)
+        return 200, {"correction": served, "outcomes": served["outcomes"], "reports": []}
+
+    def publish(self, who: Any, held: dict[str, Any], asked: dict[str, Any]) -> dict[str, Any]:
+        """One item of an accepted plan: the row, its promotion and the item's outcome."""
+        namespace = held["namespace"]
+        row = self.row_by_id(namespace, asked["target"]["memory_id"])
+        trace = f"correction:{held['correction_id']}:{asked['item']}"
+        key = {"namespace": namespace, "agent": row["agent"], "memory_key": row["memory_key"]}
+        source = {"source_class": "derived", "source_trace": trace}
+        source["source_resource_id"] = asked["citations"][0]["ref"]["key"]
+        written = self.write(who, key, asked["value"], memory_type=row["memory_type"], **source)
+        outcome = {"item": asked["item"], "state": "applied", "memory_id": written["memory_id"]}
+        outcome.update(version=written["version"], version_text=str(written["version"]))
+        outcome.update(content_sha256=written["content_sha256"], promoted=False, promotion_event="")
+        if "an accept does not promote" not in self.wrong:
+            promotion = {**key, "approved_sha256": written["content_sha256"], "rationale": trace}
+            event = self.promote(who, promotion)
+            outcome.update(promoted=True, promotion_event=event)
+        return outcome
+
+    def on_run_begin(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        run_id = uuid.UUID(self.new_id()).hex
+        run = {"namespace": body["namespace"], "status": "active", "grade": "", "searched": []}
+        self.state["runs"][run_id] = {**run, "grade_source": "", "memories_used": []}
+        return 200, {"run_id": run_id}
+
+    def on_run_complete(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        used = body.get("memories_used") or []
+        self.state["runs"][body["run_id"]].update(status=body["status"], memories_used=used)
+        if body.get("reflection"):
+            key = {**body, "memory_key": "reflection:" + body["run_id"]}
+            self.write(who, key, body["reflection"], memory_type="reflection")
+        harm = len(used) if body["outcome"] == "negative" else 0
+        applied = 0 if "no credit" in self.wrong else len(used)
+        credit = {"used_applied": applied, "evidence_applied": 0, "harm_applied": harm}
+        return 200, {**credit, "procedure_runs_recorded": 0}
+
+    def on_run_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        run = self.state["runs"][body["run_id"]]
+        # A trace row is written after its search answered: the first reads lack it.
+        late = self.trace_log and self.trace_late > 0
+        self.trace_late -= int(late)
+        keys = list(dict.fromkeys(run["searched"])) if self.trace_log and not late else []
+        recalled = len(keys) if self.trace_log else -1
+        return 200, {"run": run, "recalled": recalled, "recalled_keys": keys}
+
+    def on_run_reliance(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        run = self.state["runs"].get(body["run_id"])
+        if run is None or run["namespace"] != body["namespace"]:
+            return 200, {"found": False, "items": [], "truncated": False}
+        # A receipt is written after its read answered: the first reads lack it.
+        late = self.receipts_late > 0
+        self.receipts_late -= int(late)
+        served = {} if late else self.served.get(body["run_id"], {})
+        reported = list(dict.fromkeys(run["memories_used"]))
+        items = []
+        # Reported keys first, in the order reported; one content is one revision under
+        # every version it was read at, the highest version first; no hash in the answer.
+        for key in [*reported, *(key for key in served if key not in reported)]:
+            held = [sorted(versions) for versions in served.get(key, {}).values()]
+            revisions = sorted(held, key=max, reverse=True)
+            recorded = "reported" if held else "not_recorded"
+            state = recorded if key in reported else "returned"
+            item = {"kind": "memory", "key": key, "state": state}
+            item["revisions"] = [{"versions": [str(v) for v in found]} for found in revisions]
+            items.append(item)
+        return 200, {"found": True, "items": items, "truncated": False}
+
+    def on_run_grade(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        run = self.state["runs"][body["run_id"]]
+        self.audited("run.grade", who, call)
+        if run["status"] == "active":
+            return 200, {"graded": 0, "skipped_active": 1}
+        run.update(grade=body["grade"], grade_source=body["source"])
+        return 200, {"graded": 1, "skipped_active": 0}
+
+    def audited(self, event_type: str, who: Any, call: Any) -> None:
+        row = {"namespace": call["body"]["namespace"], "event_type": event_type}
+        self.state["audit"].append({**row, "request_id": call["request_id"], "actor": who["sub"]})
+
+    def on_audit_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        scope = (body["namespace"], body["event_type"])
+        rows = [r for r in self.state["audit"] if (r["namespace"], r["event_type"]) == scope]
+        return 200, {"rows": rows}
+
+    def on_erasure_request(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        namespace = body["scope_value"]
+        if self.role(who, namespace) < RANK["admin"]:
+            return 403, refusal("AUTH_INSUFFICIENT")
+        for table in ("rows", "shared", "documents"):
+            kept = self.state[table].items()
+            self.state[table] = {k: v for k, v in kept if not k.startswith(namespace + "|")}
+        for table in ("runs", "reports", "corrections"):
+            kept = self.state[table].items()
+            self.state[table] = {k: v for k, v in kept if v["namespace"] != namespace}
+        erasure_id = self.new_id()
+        self.state["erasures"][erasure_id] = {"namespace": namespace, **self.erasure}
+        return 200, {"erasure_id": erasure_id, **self.erasure}
+
+    def on_erasure_status(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        erasure = self.state["erasures"].get(body["erasure_id"])
+        if erasure is None:
+            # As the server answers an id its ledger does not show: no status.
+            return 200, {"found": False, "erasure_id": body["erasure_id"], "residue_count": 0}
+        shown = {name: erasure[name] for name in ("status", "residue_count")}
+        return 200, {"found": True, "erasure_id": body["erasure_id"], **shown}
+
+    def on_erasure_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The erasures of the namespaces the caller belongs to, newest first."""
+        rows = []
+        for erasure_id, erasure in reversed(self.state["erasures"].items()):
+            if self.role(who, erasure["namespace"]):
+                scope = {"scope_type": "namespace", "scope_value": erasure["namespace"]}
+                shown = {name: erasure[name] for name in ("status", "residue_count")}
+                rows.append({"erasure_id": erasure_id, **scope, **shown})
+        return 200, {"rows": rows[: body["limit"]]}
+
+
+def patched_example(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """The example, with no pause between two reads of a poll."""
+    example = load_example()
+    monkeypatch.setattr(example, "VISIBILITY_POLL_S", 0)
+    monkeypatch.setattr(example, "ERASURE_POLL_S", 0)
+    return example
+
+
+def scripted_server(
+    monkeypatch: pytest.MonkeyPatch, kind: type[ScriptedLoom] = ScriptedLoom
+) -> ScriptedLoom:
+    """A scripted server of `kind` that answers every client the example builds."""
+    loom = kind()
+    client = functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(loom))
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    return loom
+
+
+def follow_stages(example: ModuleType, loom: ScriptedLoom, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tell `loom` which stage runs, so its script can name a call by its stage."""
+    run_stage = example.Factory.run_stage
+
+    async def staged(self: Any, name: str, entry: dict[str, Any]) -> None:
+        loom.stage = name
+        await run_stage(self, name, entry)
+
+    monkeypatch.setattr(example.Factory, "run_stage", staged)
+
+
+BASE = "http://example.invalid"
+
+
+def arguments(path: Path, keys: dict[str, str] | None = None, base: str = BASE) -> list[str]:
+    out = ["--result", str(path), "--base-url", base]
+    for role, key in (tokens() if keys is None else keys).items():
+        out += [f"--{role}-api-key", key]
+    return out
+
+
+def owners(**changed: str) -> dict[str, str]:
+    """The two tokens `cleanup` takes: the reviewer's and the reporter's."""
+    made = tokens(**changed)
+    return {role: made[role] for role in ("reviewer", "reporter")}
+
+
+def read(path: Path) -> dict[str, Any]:
+    return dict(json.loads(path.read_text()))
+
+
+async def run(
+    kf: ModuleType,
+    path: Path,
+    keys: dict[str, str] | None = None,
+    base: str = BASE,
+    case: str = "",
+    flags: tuple[str, ...] = (),
+) -> tuple[int, dict[str, Any]]:
+    """Run the example, its default case unless `case` names one, with the `flags` of
+    that case; return its exit code and the result file."""
+    names = ["--org", ORG, "--team-namespace", TEAM, "--reporter-namespace", OWN]
+    chosen = ["--case", case, *flags] if case else []
+    code = await kf.main(["run", *arguments(path, keys, base), *names, *chosen])
+    return code, read(path)
+
+
+async def cleanup(
+    kf: ModuleType,
+    path: Path,
+    *,
+    consent: bool = True,
+    keys: dict[str, str] | None = None,
+    base: str = BASE,
+) -> int:
+    flags = ["--accept-org-cache-loss"] if consent else []
+    keys = owners() if keys is None else keys
+    return int(await kf.main(["cleanup", *arguments(path, keys, base), *flags]))
+
+
+def lost(loom: ScriptedLoom) -> None:
+    """Scripted after a call: the server did what it asked and the answer did not arrive."""
+    raise httpx.ReadError("the connection closed before the response")
+
+
+def page(status: int = 200) -> httpx.Response:
+    """An answer that is not the server's: a proxy's page."""
+    return httpx.Response(status, text="<html>A proxy's page</html>")
+
+
+def garbled(loom: ScriptedLoom) -> httpx.Response:
+    """Scripted after a call: the server did what it asked and a page came back."""
+    return page()
+
+
+def checks(result: dict[str, Any]) -> dict[str, bool]:
+    return {check["name"]: check["passed"] for check in result["checks"]}
+
+
+def stage(result: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(entry for entry in result["stages"] if entry["stage"] == name)
+
+
+def misses(result: dict[str, Any]) -> set[tuple[str, str]]:
+    return {(found["kind"], found["what"]) for found in stage(result, "preflight")["misses"]}

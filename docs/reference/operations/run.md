@@ -40,6 +40,47 @@ Open a RUN — one execution of a task — BEFORE you start working on it.
 | `started_at` | `str` | When the run started, ISO UTC with a `Z`; a re-sent `run_id` keeps the first start. |
 | `next` | `str` | Protocol nudge: what to do with the run_id. |
 
+## `run.compare_revisions`
+
+Two revisions of one memory, document or skill compared by the runs each was served in a window: for each, the runs by grade, the pass share with its 95% Wilson interval and the durations.
+
+`POST /v1/run.compare_revisions` · MCP `loom_run_compare_revisions` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace that holds the item. |
+| `kind` | `Literal['memory', 'document', 'skill']` | `'memory'` | What `key` names. |
+| `key` | `str` | required | The memory key, the document's source URI or the skill's name. |
+| `baseline` | `str` | required | One version of the baseline revision, as decimal text: copy it from the `versions` of a `run.revision_runs` answer. |
+| `compared` | `str` | required | One version of the revision compared against the baseline, as decimal text: copy it from the `versions` of a `run.revision_runs` answer. |
+| `task_set` | `RunCompareRevisionsTaskSet` | *(computed)* | The runs counted, by agent, environment, model and consumer; unset counts every run. |
+| `run_namespaces` | `list[str]` | *(computed)* | Also read run rows in these namespaces (`@me` is the end user's personal collection). |
+| `since` | `datetime \| None` | `None` | Start of the window; unset = 30 days before `until`. |
+| `until` | `datetime \| None` | `None` | End of the window, exclusive; unset or later than now = now. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` | False when the record holds no served read of `baseline` or of `compared` in the window, whether or not the item exists; both sides are then null. |
+| `kind` | `str` | The item's kind: `memory`, `document` or `skill`. |
+| `key` | `str` | The item's key, as the call named it. |
+| `since` | `str` | Start of the window read, ISO UTC. |
+| `until` | `str` | End of the window read, ISO UTC, exclusive. |
+| `baseline` | `RunCompareRevisionsSide \| None` | The runs served the baseline revision alone; null when not found. |
+| `compared` | `RunCompareRevisionsSide \| None` | The runs served the compared revision alone; null when not found. |
+| `missing` | `list[str]` | The sides whose version no revision of the record holds: `baseline`, `compared` or both; empty when found. |
+| `truncated` | `bool` | True when the item has more than 512 served (version, content) pairs in the window: the oldest served were not read, so a version among them is not found and a run served only those is in no side. |
+| `served_both` | `int` | Run labels that were served both revisions; they are in neither side, whatever their rows hold. |
+| `outside_task_set` | `int` | Runs with exactly one row in the namespaces read that were served one revision alone and that the task set left out. |
+| `differs` | `list[str]` | The fields among `agent`, `environment`, `model` and `consumer`, in that order, whose sets of values differ between the two sides; empty unless both hold a run. |
+| `cost_not_included` | `list[str]` | The work a side's `cost` leaves out: the figure is agent execution only. |
+| `shared_preparation` | `str` | How work done once for both revisions is charged: `not attributed`, to neither. |
+| `suites` | `list[RunCompareRevisionsSuite] \| None` | For a memory, to an administrator of its namespace, each regression suite revision that holds a result set recorded for either content, by suite name then newest revision first, at most 50; empty when none holds one, and null for any other… |
+| `suites_note` | `str` | How result sets are matched to the two contents; empty when `suites` is null. |
+| `suites_truncated` | `bool` | True when more than 50 suite revisions hold a result set for either content. |
+| `statement` | `str` | The same facts in sentences. |
+| `note` | `str` | What the counts can and cannot show: an association, not a cause. |
+
 ## `run.complete`
 
 Close a run opened with run.begin — call EXACTLY ONCE when the task ends.

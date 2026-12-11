@@ -130,6 +130,9 @@ _BY_NAME: dict[str, Any] = {
     "question": "q",
     "locations": [],
     "git_head": "abc",
+    # A reviewed revision's content hash (`conflicts.bulk_accept`).
+    "memory_sha256": "0" * 64,
+    "peer_sha256": "0" * 64,
     "cursor": "",
 }
 
@@ -438,7 +441,8 @@ _HANDLER_ROWS = rows_by_substring(
         "AS msg_count": [{"thread_id": "t1", "msg_count": 1, "first_seen": _DT, "last_seen": _DT}],
         "{tids:Array(String)}": [{"thread_id": "t1", "n": 1, "last_turn": ("a", "user", "x")}],
         # namespace.worklist: one waiting row no read served, so the usage totals of the
-        # listed ids and the served probe render after the ranking read.
+        # listed ids, the namespace's served sum and the runs behind the listed key render
+        # after the ranking read.
         "LIMIT {lim:UInt32} BY kind": [
             {
                 "kind": "conflict",
@@ -716,6 +720,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # The list without the copies of a withheld source and of an unread namespace.
     await D.list_with_chunk_counts(ORG, [NS, "n2"], exclude=_WITHHELD.sql, ch=ch)
+    # A repository's list of attached documents: the documents made from its files left out.
+    await D.list_with_chunk_counts(ORG, [NS], tags_none=["source-kind:repo_file"], ch=ch)
 
 
 async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1271,6 +1277,30 @@ async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
         ch, *item, since=_DT, until=_DT, groups=groups, run_namespaces=[NS, "team"], listed=50
     )
     await runs.runs_by_id(ch, ORG, [NS, "team"], ["r1", "r2"], key="k1")
+    # run.compare_revisions's read of two revisions' runs, inside a task set: its handler
+    # stops at a version the record does not hold.
+    await receipt_reads.run_comparison(
+        ch,
+        *item,
+        since=_DT,
+        until=_DT,
+        groups=groups[:2],
+        run_namespaces=[NS, "team"],
+        task_set={"agent": [], "environment": ["ci"], "model": ["m-large", ""], "consumer": []},
+        listed=10,
+    )
+    # Its read of what the two sides' runs cost, which it makes only when a side holds
+    # a run.
+    await receipt_reads.runs_cost(
+        ch,
+        *item,
+        since=_DT,
+        until=_DT,
+        groups=groups[:2],
+        run_namespaces=[NS, "team"],
+        task_set={"agent": [], "environment": ["ci"], "model": ["m-large", ""], "consumer": []},
+        now=_DT,
+    )
     # The pin section's count of the readers of every memory key of a namespace.
     await receipt_reads.broad_readers(
         ORG,
@@ -1704,7 +1734,7 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.usage_labelled(ORG, NS, ch=ch)
     await store.used_since(ORG, NS, [pin], days=30, ch=ch)
     # The scheduled pass's selection and its read of one namespace's mode.
-    await store.opted_in(limit=20, ch=ch)
+    await store.opted_in(limit=20, refused=["x"], ch=ch)
     await store.pass_mode(ORG, NS, ch=ch)
     # The model step's reads: the proposals a model may be sent, then their cut text.
     await store.opinion_rows(ORG, NS, limit=20, ch=ch)
@@ -1797,10 +1827,12 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     without the prefix, tags and keys, under the whole namespace or a narrowed scope, and
     the keys that hold a page's hashes. The handlers case fills
     `count_only` and its stub locates no row, which leaves the filtered locate, the fetch
-    and the comparison undriven. Then the reads of the
+    and the comparison undriven. Then the history that gives each key the floor of its
+    graded counts and the counts read with it, and the reads of the
     sources a page states: the live threads, the kinds of the review candidates and the
     sessions that hold a run."""
     from server.knowledge.store import conversations
+    from server.memory.app import proposals
     from server.memory.store import learnings
     from server.memory.store import proposals as store
     from server.tasks.store import runs
@@ -1826,6 +1858,8 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
     await store.same_text(ch, ORG, NS, ["ab" * 32], scope)
+    await store.text_floors(ch, ORG, NS, [(AGENT, "-", "-", "k1", "ab" * 32)])
+    await proposals.graded_counts(ch, ORG, NS, ["k1", "k2"], scope, floors={"k1": 1})
     await conversations.live_threads(ORG, NS, ["t1", "t2"], ch=ch)
     await learnings.candidate_kinds(ORG, NS, [_UUID], ch=ch)
     await runs.sessions_with_runs(ch, ORG, NS, ["s1", "s2"])
@@ -2030,6 +2064,55 @@ async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     await lexical_leg.rank(query, ch=ch)
 
 
+async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The legs of a knowledge.search that keeps the chunks holding every word of its
+    query and a literal string: the scan, the exact-key leg, the three statements of
+    the ranked lexical leg and the leg ordered by date. Then a search ordered by date
+    whose query holds no word, which matches on the literal alone, on a later page with
+    the read of the documents answered before."""
+    from dataclasses import replace
+
+    from server.knowledge.app import lexical_leg
+    from server.knowledge.app.search import (
+        HybridSearchQuery,
+        answered_before,
+        hybrid_search,
+        keys_search,
+        recent_page,
+    )
+
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        every_token=["refund", "window"],
+        contains="max-insert-threads",
+        tokens=["refund", "window"],
+        idfs=[1.0, 1.0],
+        avgdl=10.0,
+        keys=["refund"],
+    )
+    await hybrid_search(query, ch=ch)
+    await keys_search(query, ch=ch)
+    await lexical_leg.rank(query, ch=ch)
+    await recent_page(replace(query, recent=True), ch=ch)
+    at = _DT.replace(tzinfo=None)
+    literal = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=[],
+        top_k=15,
+        contains="ERR_QUOTA_EXCEEDED",
+        recent=True,
+        after=(at, NS, "policies/refunds.md", 2),
+    )
+    await recent_page(literal, ch=ch)
+    await answered_before(literal, [(NS, "policies/returns.md")], ch=ch)
+
+
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
     and the reads that say which origin runs still exist and who filed the origin
@@ -2158,6 +2241,15 @@ def cases() -> list[Case]:
             "server.knowledge.store.lexical",
             _ranked_lexical_leg,
             {"filtered": (False, True)},
+            rows=_ranked_lexical_rows,
+        )
+    )
+    out.append(
+        Case(
+            "knowledge_search.matched_legs",
+            "server.knowledge.store.lexical",
+            _matched_search_legs,
+            {},
             rows=_ranked_lexical_rows,
         )
     )

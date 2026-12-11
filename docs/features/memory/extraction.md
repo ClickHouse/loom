@@ -761,22 +761,22 @@ last `--days` are left alone. It never deletes.
 | Deferred             | `defer=true`                                 | `deferred=true`, `queue_id`, empty `written` | The agent's hot path. Stored in `loom.memory_extraction_queue`.                                                                               |
 | Deferred by operator | `LOOM_EXTRACTION_DEFER_AGENTS`               | as deferred, `deferred_by="allowlist"`       | Force named agents (or `*` = every service account) that do not send `defer` onto the queue; an explicit `defer=false` still extracts inline. |
 
-The `extraction_queue` worker replays a deferred request through the same handler. A
-failed replay waits 15 seconds, then 1, 5 and 30 minutes between attempts, and after
+The `extraction_queue` worker replays a deferred request through the same handler. A failed
+replay waits 15 seconds, then 1, 5 and 30 minutes between attempts, and after
 `LOOM_EXTRACTION_QUEUE_MAX_ATTEMPTS` (8) becomes `failed` with `last_error`. A model
 provider or gateway that cannot be reached (no connection, a timeout, 502, 503 or 504)
 spends no attempt, except a read timeout from a `local` model server, which answered too
 slowly for that request; on a `local` provider a replay cut short, at the pass deadline
-(`LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS`) or by a shutdown, spends one too. A replay
-whose model call is held (the org's model calls switched off, or the enqueuer's identity
-refused or asked to wait by the gateway) becomes `held` with the reason until the hold
-ends, also with no attempt spent; meanwhile the worker claims other work, none of that
-enqueuer's requests in the namespace. A replay that extracts a fact its writer deleted
-skips that fact, writes the others and ends `done`. A request still waiting a day
-before the queue's 30-day TTL is dropped with a `loom.memory_drops` record.
-`memory.extraction_status` reports batches by `queue_id` or `status` (`pending`,
-`running`, `held`, `done`, `failed`); a token bounded to one user sees only that user's
-batches. Until a batch runs, `memory.search` and `memory.ask` report
+(`LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS`) or by a shutdown, spends one too. A replay whose
+model call is held (the org's model calls switched off, or the enqueuer's identity refused
+or asked to wait by the gateway), or whose org is found with no room for a memory before the
+model call, becomes `held` with the reason until the hold ends, also with no attempt spent;
+meanwhile the worker claims other work, none of that enqueuer's requests in the namespace. A
+replay that extracts a fact its writer deleted skips that fact, writes the others and ends
+`done`. A request still waiting a day before the queue's 30-day TTL is dropped with a
+`loom.memory_drops` record. `memory.extraction_status` reports batches by `queue_id` or
+`status` (`pending`, `running`, `held`, `done`, `failed`); a token bounded to one user sees
+only that user's batches. Until a batch runs, `memory.search` and `memory.ask` report
 `pending_extraction`. With the worker off, deferred saves stay `pending`.
 
 Model spend is recorded as one `worker.extraction_queue` ledger row for each replay that
@@ -945,6 +945,41 @@ chunks and recorded observations keep the turns as sent, and `memory.set` and
 `memory.bulk_set` write the caller's own text (`bulk_set`'s `contextualize` lines are
 the one model-written part, and they follow the policy). Pair it with the
 [blacklist](./conflicts-and-refusal.md) for exact patterns that must never be written.
+
+## When captures keep task-only instructions
+
+A coding-agent session capture already drops a task-only ask. What the user states
+that holds beyond the session is kept. What the user asks for the task alone is not.
+That rule is in [what a call does](#what-a-call-does). It is the capture prompt plus
+the durable-fact filter on that path. There is no counter of the sentences it dropped.
+
+When a namespace wants a tighter rule, an org admin sets it with `extraction_policy.set`.
+The call's `effective` field is the text an extraction on that namespace is given.
+The policy is an instruction to the model, not a check after the write: a row that
+lands is stored even when it ignores the text. The request and the scopes are in
+[operator extraction policy](#operator-extraction-policy).
+
+```console
+$ loom call extraction_policy.set org=dev scope=namespace namespace=local \
+    policy='Keep a standing rule, a preference, or a fact about the setup. Do not keep an instruction that applies only to the current task.'
+```
+
+`namespace.guide_set` (writer) stores the same convention where the next session can
+read it. Pass `expected_revision` from `namespace.guide_get` (`0` when the namespace
+has no guide yet). A write that lands returns `written: true` and the new `revision`.
+When the guide has moved past `expected_revision` and the new text differs, the call
+returns `conflict: true` and does not write.
+
+A row that landed anyway is removed by key, with the `agent` stored on the row.
+`memory.history` lists the versions. `memory.reject` returns `rejected: true` even
+when no row matched, so read the row back. A call with a different `agent` leaves
+`status` `active`. A call with the row's `agent` sets `status` `rejected`.
+`memory.list` and `memory.search` then leave the key out. `memory.get` still returns
+it, with that status.
+
+```console
+$ loom call memory.reject org=dev namespace=local agent=coder memory_key=always-redis
+```
 
 ## Operations
 

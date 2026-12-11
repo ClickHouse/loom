@@ -470,6 +470,24 @@ readers and sessions of each memory key's recall reads of the last 7 days
 ([curator status](curator.md#pin)). `run.reliance` does not filter on the consumer: it lists what was read
 under a run's label, whichever client read.
 
+`namespace.worklist` reads the table once a call, for the keys of the memory rows it
+lists and for nothing else
+([what each number on an item proves](../features/namespaces-and-sharing.md#what-each-number-on-an-item-proves)).
+For each key it counts the distinct run labels of the key's served receipts over the
+answer's window, exactly, and joins the newest 50 of them to the run rows of the same
+namespace for their grades (`runs_behind_keys`). It leaves out what `run.revision_runs`
+leaves out of its `runs`: a receipt under no run, a receipt under an MCP session's own
+run, and a receipt of an inspecting consumer (`SERVED`). The bound of 50 keeps the run
+rows one call reads to 50 a listed key, where an uncapped join would read most of a
+namespace's run rows on every call; the answer says when a key has more runs than were
+examined. A run label whose row is in another namespace is counted and never looked up
+there. Each key is one range of the table's sort key in the window's monthly parts, so
+the rows read grow with the receipts of the listed keys and not with the table. A
+statement of the read is refused past 2 seconds (`RUNS_MAX_SECONDS`), inside the
+operation's latency budget: the list then answers with `runs_evidence: unavailable`
+and no run number. While `read_receipts_enabled` is off the read is not made and the
+answer says the run numbers were not recorded.
+
 What a run read:
 
 ```sql
@@ -1003,6 +1021,65 @@ GROUP BY rev
   fewer run namespaces or send a shorter window. The op is refused to a narrowed token,
   since its counts cover reads other users made.
 
+### The op that compares two revisions
+
+`run.compare_revisions` compares two revisions of one item by the runs each was served
+([comparing two revisions](../features/runs.md#comparing-two-revisions)). It runs the
+first two statements above for the two revisions the call names, then one statement
+(`run_comparison`) that joins their run labels to the run rows as `run_tally` does and
+groups by the set of the two revisions each label was served.
+
+- **A label is in one set.** `groupBitOr` over a label's receipts gives 1 for the
+  baseline alone, 2 for the compared revision alone and 3 for both. Set 3 is
+  `served_both` and reaches no side.
+- **The task set is a condition of the statement.** For each of `agent`, `environment`,
+  `model` and `consumer` an empty list takes every row and a listed value is compared
+  exactly, so a run that recorded none matches the empty string. A label with one row
+  the task set leaves out counts under `outside_task_set`.
+- **Every count of a side but its cost comes from the one statement**: the grades, the
+  reliance, the runs without a duration, the two `quantilesExact` of the durations
+  above 0, and for each field the runs of every value (`sumMap`), of which the answer
+  lists the ten most frequent. The values are counted whole, so the listed counts are
+  exact and `differs` compares the two sides' sets of values.
+- **Python adds what a count needs to be read.** `comparison`
+  (`server/tasks/domain/revision_comparison.py`) computes the pass share, its 95% Wilson
+  interval (`wilson_interval` in `server/tracker/domain/test_signal.py`, the computation
+  behind the tracker's lower bound) and the sentences. The answer has no field that
+  ranks the sides.
+- **The cost is the tally's.** The statement reads the item's receipts in the window
+  twice and the run rows of the namespaces read. For two revisions of 2,000 runs each,
+  with 200,000 receipts of the item among 2.3 million of its namespace, 40,000 run rows
+  in the namespace read and 200,000 in one the call did not name, it reads about
+  441,000 rows and each of the two reads of the record about 201,000
+  (`test_two_revisions_of_two_thousand_runs_each_are_all_counted_in_the_stated_rows` in
+  `tests/integration/test_run_compare_revisions.py`).
+- **A run the caller cannot read is one count.** The run rows are read in the item's
+  namespace and the named ones the caller may read, so the answer is the same whether
+  or not a row exists elsewhere, and it names no run.
+- **A side's cost is one more statement**, made when a side holds a run (`runs_cost`).
+  It reads the same run rows, keeps a side's runs that name a session, have ended and
+  share no part of their window with another run row read of their namespace and
+  session (two window functions over the rows of a session, in start order), and joins
+  them to `loom.agent_turn_usage FINAL` on the namespace and the session, a prefix of
+  that ledger's key. The runs kept never share a window, so an `ASOF` join gives each
+  turn the last run that started at or before it, and the turn counts when it is at or
+  before that run's end: no turn is counted under two runs. A run with no turn or with
+  an unpriced turn has no row, so its cost is unknown and never 0. The statement names
+  the run rows twice, once for the sessions and once for the windows. For 2,000 runs,
+  each in its own session of 256 characters, with 100,000 turns of those sessions among
+  1.1 million in the ledger, it reads about 112,000 rows
+  (`test_cost_over_two_thousand_sessions_of_256_characters_is_read`). The read takes
+  those sessions' turns of every month the ledger holds: `turn_at` is not in the
+  ledger's key, so ClickHouse applies a bound on it after `FINAL`
+  (`defer_partition_pruning_after_final`, on by default) and skips no part for it.
+  Past the caller-shaped ceilings it answers 422, which says to send a shorter window
+  or a narrower task set.
+- **Suite result sets are another plane's read.** For a memory, `sets_for_contents`
+  (`server/knowledge/app/suite_results.py`) answers the result-set groups of the key
+  under the two stored content hashes to an administrator of the namespace, the role
+  `knowledge.suites.results` takes, and nothing to any other caller. The hashes never
+  reach the answer.
+
 ## Cost
 
 - **On the request's path**, a note is a dictionary write (a row whose stored hash is
@@ -1319,7 +1396,8 @@ and the rows an older build wrote stay as they are.
 - `server/memory/store/read_receipts.py`
 - `server/memory/store/receipt_reads.py` (`READER`, `SERVED`, `served_params`: what
   every count of served reads shares; `revision_pairs`, `revision_counts`, `run_tally`: the
-  statements `run.revision_runs` runs over the record; `broad_readers`: the readers of every memory key
+  statements `run.revision_runs` runs over the record; `run_comparison` and `runs_cost`:
+  the runs of two revisions and what they cost, for `run.compare_revisions`; `broad_readers`: the readers of every memory key
   of a namespace, for the `pin` section of `curator.status`) and
   `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
@@ -1332,6 +1410,9 @@ and the rows an older build wrote stay as they are.
 - `server/tasks/app/revision_runs.py` (`handle_run_revision_runs`) and
   `server/tasks/domain/revision_outcomes.py` (`entries_of`, `window_of`, `run_outcomes`,
   `listed_runs`, the statements' sentences)
+- `server/tasks/app/revision_compare.py` (`handle_run_compare_revisions`) and
+  `server/tasks/domain/revision_comparison.py` (`named_revisions`, `comparison`,
+  `suite_sets`)
 
 ## Related
 

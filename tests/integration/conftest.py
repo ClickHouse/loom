@@ -75,6 +75,10 @@ _TIER_BY_FIXTURE = {
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    from server.settings import settings
+    from tests.integration._pg_database import require_pg_dsn
+
+    require_pg_dsn(settings.storage_authority, os.environ)
     for name, doc in _TIERS.items():
         config.addinivalue_line("markers", f"{name}: {doc}")
     config.addinivalue_line(
@@ -340,6 +344,23 @@ def _quick_intent_marks() -> Iterator[None]:
     with pytest.MonkeyPatch.context() as m:
         m.setattr(intent_marks, "FLUSH_S", 0.2)
         yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_usage_meter_loop() -> Iterator[None]:
+    """No usage-meter flush loop starts in this process: one that an in-process request
+    or worker pass starts outlives its test and takes the versions `test_usage_meter.py`
+    asserts. Session-scoped, so module fixtures are covered too; the totals are dropped at
+    the end, so the exit hook flushes nothing."""
+    from server.observability import usage_meter
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(usage_meter, "_start_loop", lambda: None)
+    try:
+        yield
+    finally:
+        mp.undo()
+        usage_meter.reset()
 
 
 @pytest.hookimpl(wrapper=True)

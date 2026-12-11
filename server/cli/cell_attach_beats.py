@@ -7,7 +7,9 @@ prepare does, stopped rows included (`instances.read_recent`), and judges in one
 - `cell` first: a live process whose `LOOM_CELL` is unset or another cell refuses at once;
   a stopped one, or a row with no cell row that is no longer live, may still be writing
   for the widened window after its stop beat, and is refused, or waited on until it ages
-  out, as the caller's `stopped_unset` says;
+  out, as the caller's `stopped_unset` says. A process under the ClickHouse authority
+  writes no cell row: a live one started more than `instances.boot_allowance_s()` ago
+  refuses at once, and a younger one is waited on as booting;
 - then the keys a current build reports (`serves`, `marked`, `router`): a cell row
   without them refuses, even while booting;
 - then booting: a live instance with no cell row yet, no tenancy mode yet, `marked` null,
@@ -48,14 +50,17 @@ def widened_window_s() -> float:
 
 @dataclass(frozen=True)
 class Beat:
-    """One process: its instance row (`live`: inside the live window and not stopped) and
-    its cell row (`cell` None when it wrote none), the fingerprint JSON decoded."""
+    """One process: its instance row (`live`: inside the live window and not stopped;
+    `booted`: started more than `instances.boot_allowance_s()` ago) and its cell row
+    (`cell` None when it wrote none), the fingerprint JSON decoded."""
 
     instance_id: str
     live: bool
     stopped: bool
     keys_fp: str
     last_beat: str
+    started_at: str = ""
+    booted: bool = False
     cell: str | None = None
     mode: str = ""
     value: dict[str, Any] | None = None
@@ -79,6 +84,8 @@ async def read_beats(ch: Any, *, since: str | None = None) -> list[Beat]:
             stopped=bool(r["stopped"]),
             keys_fp=str(r["keys_fp"]),
             last_beat=str(r["last_beat"]),
+            started_at=str(r["started"]),
+            booted=bool(r["booted"]),
             cell=None if found is None else str(found["cell"]),
             mode="" if found is None else str(found["tenancy_mode"]),
             value=None if found is None else _decoded(str(found["fingerprint"])),
@@ -96,6 +103,13 @@ def _decoded(text: str) -> dict[str, Any] | None:
 
 
 BOOTING = "still booting at the end of {until}"
+# A process under the ClickHouse authority writes no cell row: a young one looks booting.
+NO_CELL_ROW = (
+    "reports no cell row at the end of {until}: still booting, or it runs under the "
+    "ClickHouse authority, which writes none (a cell needs LOOM_STORAGE_AUTHORITY=postgres "
+    "on every process)"
+)
+STOPPED_NO_ROW = "stopped with no cell row (booting, or under the ClickHouse authority)"
 STALE_OPEN = (
     "still reports cell state 'open', a read from before prepare, at the end of {until}: "
     "check its log for 'cell state: read failed' or 'cell heartbeat failed' and that its "
@@ -117,8 +131,8 @@ class Verdict:
     booting: dict[str, str] = field(default_factory=dict)
     # Still reporting `recording` after the commit.
     recording: list[str] = field(default_factory=list)
-    # A stopped process with `LOOM_CELL` unset or another cell, or stopped before
-    # reporting it: id to what it did.
+    # A stopped process with `LOOM_CELL` unset or another cell, or with no cell row: id
+    # to what it did.
     aging: dict[str, str] = field(default_factory=dict)
     live: int = 0
     keys_fps: set[str] = field(default_factory=set)
@@ -142,10 +156,7 @@ def judge(
     for b in beats:
         who = f"process {b.instance_id}"
         if b.cell is None:
-            if b.live:
-                out.booting[b.instance_id] = BOOTING
-            else:
-                _stopped(out, b, "stopped before reporting its LOOM_CELL", stopped_unset)
+            _no_cell_row(out, b, stopped_unset)
             continue
         if b.cell != name:
             runs = f"runs with LOOM_CELL={b.cell}" if b.cell else "runs with LOOM_CELL unset"
@@ -212,6 +223,23 @@ def judge(
         out.keys_fps.add(b.keys_fp)
         out.scim = out.scim or bool(fields.get("scim"))
     return out
+
+
+def _no_cell_row(out: Verdict, b: Beat, stopped_unset: StoppedUnset) -> None:
+    if not b.live:
+        _stopped(out, b, STOPPED_NO_ROW, stopped_unset)
+    elif not b.booted:
+        out.booting[b.instance_id] = NO_CELL_ROW
+    else:
+        out.refusals.append(
+            Refusal(
+                f"process {b.instance_id}",
+                f"reports no cell row though it started at {b.started_at}: it runs under "
+                "the ClickHouse authority, which writes none (a cell needs "
+                "LOOM_STORAGE_AUTHORITY=postgres on every process), or check its log for "
+                "'cell heartbeat failed'",
+            )
+        )
 
 
 def _stopped(out: Verdict, b: Beat, what: str, stopped_unset: StoppedUnset) -> None:
@@ -328,8 +356,9 @@ def prune_window_refusals() -> list[Refusal]:
 class Watch:
     """The processes seen during step 4's rescan, read every `T' / 2` from the rescan's
     start (`since`), so a process that ran during it with `LOOM_CELL` unset or another
-    cell, or stopped during it before reporting one, is refused at the end even once the
-    leader swept its rows."""
+    cell, or with no cell row and not live at the last read (stopped, killed, or swept),
+    is refused at the end even once the leader swept its rows. A process seen with no cell
+    row and live at the last read is left to the final checks' judgment."""
 
     def __init__(
         self, ch: Any, since: str, name: str, clock: Callable[[], float] = time.monotonic
@@ -339,6 +368,7 @@ class Watch:
         self.cell_ids: set[str] = set()
         self.unset: dict[str, str] = {}
         self.no_cell: dict[str, str] = {}
+        self.live: set[str] = set()
         self.gap = False
         self._good = clock()
 
@@ -356,8 +386,10 @@ class Watch:
                 self.cell_ids.add(b.instance_id)
             elif b.cell is not None:
                 self.unset[b.instance_id] = b.last_beat
-            elif b.stopped:
+            else:
+                # Booting, or under the ClickHouse authority, which writes no cell row.
                 self.no_cell[b.instance_id] = b.last_beat
+        self.live = {b.instance_id for b in beats if b.live}
         return beats
 
     def _check_gap(self) -> None:
@@ -384,10 +416,11 @@ class Watch:
         out += [
             Refusal(
                 f"process {i}",
-                f"stopped during the rescan before reporting its LOOM_CELL (last beat {at})",
+                f"ran during the rescan with no cell row (last beat {at}): it stopped while "
+                "booting, or runs under the ClickHouse authority, which writes none",
             )
             for i, at in sorted(self.no_cell.items())
-            if i not in self.cell_ids
+            if i not in self.cell_ids and i not in self.live
         ]
         if self.gap:
             out.append(
