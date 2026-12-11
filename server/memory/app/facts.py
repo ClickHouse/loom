@@ -368,9 +368,10 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
 
 async def _pairs_need_support(org: str, namespace: str) -> bool:
     """Whether a read over co-occurrence pairs follows a pair only while a row stands
-    behind it (`store.graph_support`): once the relink pass has linked the namespace's
-    older values. Before that the namespace reads every open pair. Raises when the
-    pass's cursor cannot be read: the read fails, as on any failed statement."""
+    behind it (`store.graph_support`): once a sweep of the relink pass that keys the
+    namespace's links has gone past it. Before that the namespace reads every open
+    pair. Raises when the pass's cursor cannot be read: the read fails, as on any
+    failed statement."""
     from server.memory.app import graph_support
 
     return await graph_support.applies(org, namespace)

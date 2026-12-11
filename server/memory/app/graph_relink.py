@@ -216,14 +216,18 @@ async def _key_links(
     them for a page of `PAGE`. A slice with no link to key costs its one read. The
     others are keyed by one insert, and the read is made again over the same rows: the
     difference is what the pass keyed, and what it reads then are the links it left."""
-    scope = {"org": at.org, "namespace": at.namespace, "after": at.after[0] if at.after else ""}
-    limit = page * KEY_ROWS // PAGE
-    read = await store.key_slice(ch, tables, **scope, limit=limit)
+    org, namespace, after = at.org, at.namespace, at.after[0] if at.after else ""
+    read = await store.key_slice(
+        ch, tables, org=org, namespace=namespace, after=after, limit=page * KEY_ROWS // PAGE
+    )
     if not read.last:
         return store.Page(False, (), [])
     if read.unkeyed:
-        await store.key_links(ch, tables, **scope, last=read.last)
-        left = (await store.key_slice(ch, tables, **scope, last=read.last)).unkeyed
+        await store.key_links(ch, tables, org=org, namespace=namespace, after=after, last=read.last)
+        again = await store.key_slice(
+            ch, tables, org=org, namespace=namespace, after=after, last=read.last
+        )
+        left = again.unkeyed
         progress.keyed += max(read.unkeyed - left, 0)
         progress.left += left
     return store.Page(True, (read.last,), [])

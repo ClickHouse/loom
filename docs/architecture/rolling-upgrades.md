@@ -2252,7 +2252,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 126. **Row links for what a key link holds** (`loom.entity_triple_rows`,
      `loom.entity_edge_rows`; no migration): N runs the `graph_relink` worker, which
      N-1 does not have. A pass visits the namespaces that hold key links
-     (`loom.entity_triple_memories`, `loom.entity_edge_memories`) in order and writes,
+     (`loom.entity_triple_memories`, `loom.entity_edge_memories`) or row links in
+     order. It first gives each row link written without its row's sort key that key
+     (rule 197). It then writes,
      by inserts only, a row link for each fact a row's memory key names and no link of
      the row does: at the row's current value when the row holds the fact now, by the
      judgement both builds apply to a row with no link of its own, and at the empty
@@ -2278,7 +2280,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      first reads, for the links that take a row's text, the rows whose head was
      written since the sweep before it began. The gauge
      `loom.integrity.graph_facts_unlinked` is the number of facts the last pass
-     found unlinked, and reads 0 once a pass finds none. The worker's place is its
+     found unlinked plus the row links it keyed, and reads 0 once a pass finds
+     neither. The worker's place is its
      cursor on its `loom.worker_status` row, so the process that holds the worker
      lease next resumes it. After a rollback the links stay and N-1 reads them as
      above. `tests/integration/test_graph_relink.py` checks each kind of link, that a
@@ -3655,20 +3658,17 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      reads public rows only. `tests/unit/test_take_back_registers_again.py` checks N's
      side, and the mixed-version gate does not check this rule.
 
-195. **A walk over pairs reads row links** (`loom.entity_edge_rows`,
-     `loom.entity_edge_memories`, `loom.memory_versions`, `loom.memory`; no migration):
-     N's `facts.traverse` without `labeled` or `relations`, and its `facts.path` over
-     pairs, follow a pair only while a live row links it at the value the row holds now,
-     in a namespace the `graph_relink` worker's first sweep has gone past (rule 126).
-     N-1 follows every open pair, so the two builds can answer one walk differently
-     until N-1 stops serving. A pair an N-1 revision leaves linked at the replaced value
-     (rule 126) is not followed by N until the worker's next sweep links it at the
-     current value. N finds the rows of the links through the key links, which N-1
-     writes with every pair as N does, and the `by_key` projection of rule 180; a part
-     of `loom.memory_versions` that does not hold the projection yet is read through the
-     key's skip index, with the same answer. The change adds no column and no stored
-     shape; the graph write marks N records for memory writes are rows N-1 already
-     reads. N-1 records no mark for a memory write, so a walk N remembered can serve the
+195. **A walk over pairs reads row links** (`loom.entity_edge_rows`, `loom.memory`; no
+     migration): N's `facts.traverse` without `labeled` or `relations`, and its
+     `facts.path` over pairs, follow a pair only while a live row links it at the value
+     the row holds now, in a namespace a sweep of the `graph_relink` worker that keys
+     links has gone past (rules 126 and 197). N-1 follows every open pair, so the two
+     builds can answer one walk differently until N-1 stops serving. A pair an N-1
+     revision leaves linked at the replaced value (rule 126) is not followed by N until
+     the worker's next sweep links it at the current value. N finds the row of a link by
+     the sort key the link carries (rule 197). The graph write marks N records for
+     memory writes are rows N-1 already reads. N-1 records no mark for a memory write,
+     so a walk N remembered can serve the
      pairs of a row N-1 retired with no graph insert, or leave out the pairs of an
      expired row N-1 made live again, until the walk's lifetime ends
      (`LOOM_MEMORY_FACTS_TRAVERSE_TTL_S`). After a rollback N-1 follows every open pair
@@ -3690,6 +3690,44 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      checks that a review without a stored revision is never flagged, and the
      mixed-version gate checks the read of a review stored without the column
      ([stewardship](stewardship.md#rolling-upgrades)).
+
+197. **A row link names its row's key** (migration `191_graph_link_row_key.sql`, the
+     columns `agent`, `session_id` and `memory_key` of `loom.entity_edge_rows` and
+     `loom.entity_triple_rows`, default ''). N writes the sort key of a link's memory
+     row on every link. Its walk over pairs (rule 195) reads the links of the pairs it
+     reached through the `by_fact` projection (rule 124), then the rows those links name
+     from `loom.memory` by that key. The columns are added as metadata: no part is
+     rewritten, and the projection, which selects every column, serves them from the
+     parts written before the migration and after it. No migration materializes a
+     column or a projection on these tables, which would leave the projection of the
+     older parts without the columns. N-1 names its columns on each insert and leaves
+     the three out, so a link it writes, like a link stored before the migration, reads
+     with an empty key. A link with an empty key names no row and supports no pair. The
+     first two legs of the `graph_relink` worker read each link table a slice of 20,000
+     stored links at a time and write each link whose newest copy has no key again with
+     its row's key. Both tables are ReplacingMergeTree with no version column and the
+     key is outside their sort key, so the keyed copy replaces the stored one at a
+     merge. A link whose row is gone or is stored under another user, and a pair link
+     of a `high` row to a pair the row does not name, is left without a key, and the
+     worker logs how many a pass left. The worker's cursor carries an eighth element,
+     the sweeps finished since sweeps key links. N-1 runs the worker too: it resumes
+     from the first seven elements of N's cursor and stores a cursor without the
+     eighth, which N reads as the start of a sweep that has keyed nothing, so N sweeps
+     every namespace for its keys once it holds the worker lease. A namespace reads by
+     rule 195 once such a sweep has gone past it; until then N follows every open pair
+     there, as N-1 does. N reads the furthest of the worker's eight newest status rows,
+     so a row a cancelled pass wrote late moves no namespace back. A link N-1 writes
+     again while both builds serve is stored without a key beside the keyed copy: the
+     pair is followed while a stored copy carries the key, and from the merge that
+     keeps the copy without one until the worker's next sweep keys it. After a rollback
+     N-1 names no key column in a read or an insert: the columns stay, the links keep
+     their keys, and N-1 follows every open pair.
+     `tests/integration/test_graph_link_projection.py` checks that the key is read
+     through the projection from a part written before the migration, with the key and
+     without it, also after a merge and after a delete;
+     `tests/integration/test_graph_relink.py` checks what the worker keys and leaves;
+     the mixed-version gate checks that a link either build writes is in the projection
+     with an empty key or its row's key.
 
 ## What checks them
 
