@@ -26,7 +26,7 @@ import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { goToConnectionConsent } from "../lib/navigation";
 import { isOpAbsent } from "../lib/opAbsent";
-import { workerStatusWords } from "../lib/workerStatusWords";
+import { workerAccountStatusWords } from "../lib/workerStatusWords";
 
 const PAGE_SIZE = 20;
 
@@ -103,7 +103,7 @@ export function WorkerAccountsDialog({
         );
         if (!live()) return;
         if (out.status !== "ok") {
-          setState({ kind: "refused", words: workerStatusWords(out.status) });
+          setState({ kind: "refused", words: workerAccountStatusWords(out.status) });
           return;
         }
         cursors.current[page + 1] = out.next_page ?? null;
@@ -162,7 +162,7 @@ export function WorkerAccountsDialog({
       const out = await disconnectWorkerAccount(org, namespace, row.worker_id, row.profile_digest);
       if (!mounted.current) return;
       if (out.status !== "ok") {
-        setSaid(workerStatusWords(out.status));
+        setSaid(workerAccountStatusWords(out.status));
         return;
       }
       const credential = out.credential ?? "none";
@@ -177,7 +177,7 @@ export function WorkerAccountsDialog({
       // Loom's half is done: the page is read again, except while the worker's half waits.
       if (!waits) setNonce((n) => n + 1);
     } catch (e) {
-      if (mounted.current) setSaid(isOpAbsent(e) ? workerStatusWords("unavailable") : humanizeError(e));
+      if (mounted.current) setSaid(isOpAbsent(e) ? workerAccountStatusWords("unavailable") : humanizeError(e));
     } finally {
       if (mounted.current) setBusy(null);
     }
@@ -226,6 +226,9 @@ export function WorkerAccountsDialog({
             const key = rowKey(row);
             const person = row.authorization === "person";
             const acting = busy === key;
+            // Loom revoked the account and the worker has not confirmed its deletion: a
+            // read of the page answers the row as not connected, and it still asks again.
+            const waiting = pending.has(key);
             return (
               <li key={key} className="flex flex-wrap items-start gap-3 py-3 text-sm">
                 <div className="min-w-0 flex-1 basis-60 space-y-1">
@@ -260,9 +263,9 @@ export function WorkerAccountsDialog({
                     {noConnect.has(key) ? NO_CONNECT : ""}
                   </p>
                 </div>
-                {!row.account_linked && person && (
+                {!row.account_linked && person && !waiting && (
                   <Button
-                    type="primary"
+                    type="secondary"
                     htmlType="button"
                     loading={acting}
                     disabled={busy !== null}
@@ -271,15 +274,15 @@ export function WorkerAccountsDialog({
                     Connect my account
                   </Button>
                 )}
-                {row.account_linked && (
+                {(row.account_linked || waiting) && (
                   <Button
-                    type={pending.has(key) ? "secondary" : "danger"}
+                    type={waiting ? "secondary" : "danger"}
                     htmlType="button"
                     loading={acting}
                     disabled={busy !== null}
-                    onClick={() => void disconnect(row, pending.has(key))}
+                    onClick={() => void disconnect(row, waiting)}
                   >
-                    {pending.has(key) ? "Try again" : "Disconnect"}
+                    {waiting ? "Try again" : "Disconnect"}
                   </Button>
                 )}
               </li>

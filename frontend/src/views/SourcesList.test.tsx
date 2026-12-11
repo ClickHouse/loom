@@ -1065,6 +1065,28 @@ describe("SourcesList", () => {
       panel.remove();
     });
 
+    // Fails when a section opened while the session has ended asks for the accounts, which
+    // the server refuses, or keeps the entry hidden once the person has signed in again.
+    it("a section opened after the session ended asks for the accounts once signed in again", async () => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      sources.listWorkerAccounts.mockImplementation(() =>
+        useStore.getState().sessionExpired
+          ? Promise.reject(new ApiError({ status: 401, code: "UNAUTHENTICATED", message: "session ended" }))
+          : Promise.resolve({ status: "ok", profiles: [] }),
+      );
+      history.replaceState(null, "", "/library");
+      const panel = section();
+      const toggle = await screen.findByRole("button", { name: "Sources (1)" });
+      act(() => useStore.setState({ sessionExpired: true }));
+      await userEvent.click(toggle);
+      await within(panel).findByRole("button", { name: "design-docs" });
+      expect(sources.listWorkerAccounts).not.toHaveBeenCalled();
+      act(() => useStore.setState({ sessionExpired: false }));
+      expect(await within(panel).findByRole("button", { name: "Worker accounts" })).toBeInTheDocument();
+      expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1);
+      panel.remove();
+    });
+
     // Fails when a person who opens the address the accounts list answers, or returns from
     // a connection, finds no section on a place with no source yet: an account is connected
     // before the place's first worker source exists.
@@ -1139,18 +1161,17 @@ describe("SourcesList", () => {
       panel.remove();
     });
 
-    // Fails when the sentence goes with the list that first read it (the list starts again
-    // when the caller's role arrives, after the key left the address), or when another
-    // namespace's list says it.
-    it("the returned answer outlives the caller's role arriving, and is one namespace's", async () => {
+    // Fails when the sentence goes with the list that first read it: the list starts again
+    // when the caller's role arrives, after the key left the address.
+    it("the returned answer outlives the caller's role arriving", async () => {
       sources.listKnowledgeSources.mockResolvedValue(LISTED);
       history.replaceState(null, "", "/library?namespace=docs&sources=open&worker_account=connected");
       const panel = document.createElement("div");
       document.body.append(panel);
-      const list = (manageable: boolean, namespace = "docs") => (
+      const list = (manageable: boolean) => (
         <SourcesList
           org="acme"
-          namespace={namespace}
+          namespace="docs"
           place={place}
           manageable={manageable}
           section="Sources"
@@ -1161,9 +1182,6 @@ describe("SourcesList", () => {
       view.rerender(list(true));
       expect(await within(panel).findByText("Your account is connected.")).toBeInTheDocument();
       expect(window.location.search).toBe("?namespace=docs&sources=open");
-      view.rerender(list(true, "other"));
-      expect(await within(panel).findByRole("button", { name: "design-docs" })).toBeInTheDocument();
-      expect(within(panel).queryByText("Your account is connected.")).toBeNull();
       panel.remove();
     });
   });

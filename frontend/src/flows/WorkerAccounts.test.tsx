@@ -193,14 +193,43 @@ describe("the Worker accounts dialog", () => {
     await waitFor(() => expect(api.listWorkerAccounts).toHaveBeenCalledTimes(2));
   });
 
+  // Fails when a read of the page, which answers a revoked account as not connected, takes
+  // away the only way to ask the worker again, or offers a connect over the waiting deletion.
+  it("a pending row still offers the call again after the page is read again", async () => {
+    api.listWorkerAccounts
+      .mockResolvedValueOnce(page([profile("c3", { account_linked: true }), profile("e5", { account_linked: true })]))
+      .mockResolvedValue(page([profile("c3"), profile("e5")]));
+    api.disconnectWorkerAccount
+      .mockResolvedValueOnce({ status: "ok", credential: "pending" })
+      .mockResolvedValueOnce({ status: "ok", credential: "deleted" })
+      .mockResolvedValueOnce({ status: "ok", credential: "deleted" });
+    open();
+    await disconnect("c3");
+    await within(await row("c3")).findByRole("button", { name: "Try again" });
+    await disconnect("e5");
+    // The second row's answer reads the page again: Loom holds neither account now.
+    expect(await within(await row("e5")).findByRole("button", { name: "Connect my account" })).toBeInTheDocument();
+    expect(api.listWorkerAccounts).toHaveBeenCalledTimes(2);
+    const waiting = await row("c3");
+    expect(within(waiting).getByText("Not connected")).toBeInTheDocument();
+    expect(within(waiting).queryByRole("button", { name: "Connect my account" })).toBeNull();
+    await userEvent.click(within(waiting).getByRole("button", { name: "Try again" }));
+    // Once the worker confirms, the row is an unconnected profile's again.
+    expect(await within(await row("c3")).findByRole("button", { name: "Connect my account" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Disconnect this account?" })).toBeNull();
+    expect(api.disconnectWorkerAccount).toHaveBeenLastCalledWith("acme", "docs", WORKER, digest("c3"));
+    expect(within(await row("c3")).queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("an empty list says no profile is approved", async () => {
     open();
     expect(await screen.findByText("No worker profile is approved for this collection")).toBeInTheDocument();
   });
 
-  // Fails when a refusal after the entry was shown reads as an empty list or an error page.
+  // Fails when a refusal after the entry was shown reads as an empty list or an error page,
+  // or when Loom's own refusal is blamed on the source.
   it.each([
-    ["denied", "Access was denied at the source"],
+    ["denied", "You cannot manage worker accounts in this collection."],
     ["unavailable", "The source worker is unavailable"],
   ])("a list that answers %s says so in the shared words", async (status, words) => {
     api.listWorkerAccounts.mockResolvedValue({ status, profiles: [] });
@@ -209,16 +238,22 @@ describe("the Worker accounts dialog", () => {
     expect(screen.queryByText("No worker profile is approved for this collection")).toBeNull();
   });
 
+  // Fails when a disconnect Loom refused before it changed anything says it is being tried
+  // again, which nothing does, or blames the source for Loom's refusal.
   it("a disconnect that answers another status, or is not served, is worded from the shared words", async () => {
     api.listWorkerAccounts.mockResolvedValue(page([profile("c3", { account_linked: true })]));
     api.disconnectWorkerAccount
       .mockResolvedValueOnce({ status: "overloaded" })
+      .mockResolvedValueOnce({ status: "denied" })
       .mockRejectedValueOnce(new ApiError({ status: 404 }));
     open();
     await disconnect("c3");
-    expect(await screen.findByText("The source worker is busy: it is tried again")).toBeInTheDocument();
+    expect(await screen.findByText("Loom was busy and changed nothing: try again.")).toBeInTheDocument();
+    await disconnect("c3");
+    expect(await screen.findByText("You cannot manage worker accounts in this collection.")).toBeInTheDocument();
     await disconnect("c3");
     expect(await screen.findByText("The source worker is unavailable")).toBeInTheDocument();
+    expect(within(await row("c3")).getByRole("button", { name: "Disconnect" })).toBeInTheDocument();
     expect(api.listWorkerAccounts).toHaveBeenCalledTimes(1);
   });
 

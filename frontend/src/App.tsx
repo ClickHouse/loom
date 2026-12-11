@@ -193,6 +193,9 @@ export default function App() {
   // Back and Forward do not count: they restore the place the entry remembers (below).
   // A navigation also moves the focus to the new page's h1 and says where it went.
   const navSeq = useStore((s) => s.navSeq);
+  // What a source worker profile's authorization server returned leaves the address in
+  // the first effect, before any effect below sends a request that would carry it.
+  useEffect(takeWorkerConnectReturn, []);
   useEffect(() => {
     if (navSeq === 0) return;
     mainRef.current?.scrollTo({ top: 0, behavior: "auto" });
@@ -203,9 +206,6 @@ export default function App() {
   // view ends (a navigation, the page hiding), never inside the view's own measured
   // window.
   const buildRef = useRef("");
-  // What a source worker profile's authorization server returned leaves the address in
-  // the first effect, before any effect below sends a request that would carry it.
-  useEffect(takeWorkerConnectReturn, []);
   useEffect(() => {
     installVitals();
   }, []);

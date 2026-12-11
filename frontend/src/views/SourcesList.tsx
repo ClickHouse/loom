@@ -275,23 +275,22 @@ interface SourcesListProps {
 
 export function SourcesList(props: SourcesListProps) {
   const scope = useStore(actorScope);
-  const { section, namespace } = props;
+  const { section } = props;
   // How a connection of the person's own account ended, which the page the authorization
   // server returns to puts in the Library's address: said once, and the key leaves. Held
-  // here with its namespace: the list below starts again when the caller's role arrives,
-  // and another namespace's list says nothing of it.
-  const [returned, setReturned] = useState<{ namespace: string; words: string } | null>(null);
+  // here: the list below starts again when the caller's role arrives.
+  const [returned, setReturned] = useState("");
   useEffect(() => {
     const word = section ? urlParam("worker_account") : null;
     if (word === null) return;
     setViewParam("worker_account", null);
-    setReturned({ namespace, words: workerAccountWords(word) });
-  }, [section, namespace]);
+    setReturned(workerAccountWords(word));
+  }, [section]);
   return (
     <ScopedSourcesList
       key={JSON.stringify([props.org, props.namespace, props.manageable, props.connectedManageable, scope])}
       {...props}
-      returned={returned?.namespace === namespace ? returned.words : ""}
+      returned={returned}
     />
   );
 }
@@ -521,12 +520,13 @@ function ScopedSourcesList({
   // Asked once, when the Library's section is open and its list is read: a Library load
   // with the section closed reads nothing more, a repository card's list (no section) never
   // asks, and a link that opens the section (`?sources=open`) reads the accounts of an
-  // empty place too.
+  // empty place too. An ended session asks nothing; signing in again asks, so a section
+  // opened in between is not left without its entry.
   const drawn = state.kind === "ready" && !!section && open;
   const probed = useRef(false);
   useAbortableEffect(
     async (signal, live) => {
-      if (!drawn || probed.current) return;
+      if (!drawn || probed.current || expired) return;
       try {
         const out = await listWorkerAccounts(org, namespace, { limit: 1 }, { signal });
         if (!live()) return;
@@ -536,7 +536,7 @@ function ScopedSourcesList({
         /* the entry stays hidden */
       }
     },
-    [org, namespace, drawn],
+    [org, namespace, drawn, expired],
   );
   if (hidden) return null;
   const list = (

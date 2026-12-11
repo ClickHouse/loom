@@ -25,6 +25,18 @@ export function workerStatusWords(status: string): string {
   return STATUS_WORDS.get(status) ?? status;
 }
 
+// What the accounts list or a disconnect answered instead of `ok`: Loom's own refusal, not
+// the source's.
+const ACCOUNT_STATUS_WORDS = new Map([
+  ["denied", "You cannot manage worker accounts in this collection."],
+  ["overloaded", "Loom was busy and changed nothing: try again."],
+]);
+
+/** The sentence for an accounts op's status; any other word as `workerStatusWords` words it. */
+export function workerAccountStatusWords(status: string): string {
+  return ACCOUNT_STATUS_WORDS.get(status) ?? workerStatusWords(status);
+}
+
 // How a connection of the person's own account ended, as the page the authorization
 // server returns to hands it to the Sources section (`?worker_account=`).
 const ACCOUNT_WORDS = new Map([
