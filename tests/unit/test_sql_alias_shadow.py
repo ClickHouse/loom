@@ -94,8 +94,26 @@ def _filter_operand(where: str, name: str) -> bool:
     )
 
 
-_UNION = re.compile(r"\bUNION\s+(?:ALL|DISTINCT)\b", re.IGNORECASE)
-_OPENING_WITH = re.compile(r"\s*WITH\b.*?(?=\bSELECT\b)", re.IGNORECASE | re.DOTALL)
+_BRACKET_OR_UNION = re.compile(r"[()]|\bUNION\s+(?:ALL|DISTINCT)\b", re.IGNORECASE)
+
+
+def _union_sides(level: str) -> list[str]:
+    """The sides of the UNIONs outside any bracket of `level`. Each side resolves its WHERE
+    against its own SELECT list, and the text before the first side's SELECT (a WITH) is
+    carried onto each later side, as ClickHouse applies that WITH to every side."""
+    sides: list[str] = []
+    depth = start = 0
+    for m in _BRACKET_OR_UNION.finditer(level):
+        if m.group(0) == "(":
+            depth += 1
+        elif m.group(0) == ")":
+            depth -= 1
+        elif depth == 0:
+            sides.append(level[start : m.start()])
+            start = m.end()
+    first, *rest = [*sides, level[start:]]
+    head = re.split(r"\bSELECT\b", first, maxsplit=1, flags=re.IGNORECASE)[0]
+    return [first, *(head + side for side in rest)]
 
 
 def _statements(sql: str) -> list[str]:
@@ -110,11 +128,7 @@ def shadowed_aliases(sql: str) -> list[str]:
         if not _SQL_HINT.search(stmt):
             continue
         for level in _split_subqueries(stmt):
-            # Each side of a UNION resolves its WHERE against its own SELECT list, and
-            # against a WITH that opens the first side.
-            first, *rest = _UNION.split(level)
-            opening = _OPENING_WITH.match(first)
-            for side in [first, *(f"{opening.group(0)} {r}" if opening else r for r in rest)]:
+            for side in _union_sides(level):
                 if not re.search(r"\bSELECT\b", side, re.IGNORECASE):
                     continue
                 where = _where_clause(side)
@@ -189,6 +203,16 @@ def test_detector_reads_each_side_of_a_union_alone() -> None:
     assert shadowed_aliases(sql.replace("org = {org", "scope = {org")) == ["scope"]
     opened = "WITH 'x' AS scope SELECT v FROM t UNION ALL SELECT v FROM t WHERE scope = 'n'"
     assert shadowed_aliases(opened) == ["scope"]
+    assert shadowed_aliases(f"INSERT INTO d {opened}") == ["scope"]
+    assert shadowed_aliases(f"SELECT * FROM ({opened})") == ["scope"]
+    assert shadowed_aliases(sql.replace("UNION ALL", "UNION DISTINCT")) == []
+    # A UNION inside a bracket is one operand of the outer SELECT, which still filters
+    # on its own alias.
+    bracketed = (
+        "SELECT 'x' AS scope FROM ((SELECT scope FROM t) UNION ALL (SELECT scope FROM t)) "
+        "WHERE scope = 'n'"
+    )
+    assert shadowed_aliases(bracketed) == ["scope"]
 
 
 def test_detector_accepts_the_renamed_alias_and_aggregates() -> None:
