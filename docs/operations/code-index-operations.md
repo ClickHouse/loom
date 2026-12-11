@@ -1668,7 +1668,11 @@ healed the file), is marked as well and reads stale until its module's next batc
 is a changed file that its module's batch leaves out, such as one a build constraint now
 excludes, which keeps its compiler rows: it reads stale until a delta applies it or the
 file is deleted. The mark ends when a delta applies the file, so a module whose
-dependency cannot be fetched keeps those files marked until an upload builds it.
+dependency cannot be fetched keeps those files marked until an upload builds it. A
+repair that re-ingests every Go file (`loom code backfill --paths-file` over them)
+leaves the next upload's batch marking every Go file with compiler rows outside its
+module, and a module with no later change keeps its files marked until an upload of the
+whole tree (`run_go_monorepo_delta.sh <checkout> --full <head>`) applies them.
 
 Every pass writes the record its own modules give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in

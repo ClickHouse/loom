@@ -72,7 +72,10 @@ def _wire(
         async def flush(self) -> None:
             return None
 
-        async def close(self, *, failed: bool) -> None:
+        async def __aenter__(self) -> Any:
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
             return None
 
     async def round_files(

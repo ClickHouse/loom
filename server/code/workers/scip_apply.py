@@ -198,13 +198,8 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
             applied_at=naive_utc_now(),
             created_at=batch.get("created_at"),
         )
-        # Producer-scoped watermark: the python tier (scip-python) and
-        # the C++ tier (scip-clang) run on different toolchains and
-        # cadences — a shared key would let a python backfill at an
-        # older commit REGRESS the C++ watermark and re-widen its next
-        # delta window. "scip_commit" stays the C++ key (the freshness
-        # gauge and delta worker read it); python batches advance
-        # "scip_commit_py".
+        # Each producer moves its own tier's watermark: a shared key would let one tier's
+        # batch at an older commit move another's back.
         await repo.set_state(
             org, ns, watermark_key_for(producer), commit, detail=batch_id, updated_at=holds_to
         )

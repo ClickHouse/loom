@@ -30,6 +30,9 @@ from server.core.versions import next_version
 # How long a Go file row's insert, or a Go upload's batch, waits for its namespace's
 # Go-rows fence before it is held (`GoRowsHeld`; the batch stays pending): a batch holds
 # the fence for a few statements, an insert the server did not answer for its lifetime.
+# The next pass retries a held insert or batch, so the wait only spares a pass that would
+# find the fence free a moment later.
+# not a setting: the next pass retries what it holds
 GO_ROWS_FENCE_WAIT_S = 30.0
 
 

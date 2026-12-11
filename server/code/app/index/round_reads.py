@@ -146,7 +146,7 @@ class RoundReads:
         self.unwritten: dict[str, int] = {}
         # The hold that ended a flush (`GoRowsHeld`: a Go file row's fence was held). Its
         # rows are dropped and the round has not landed, whichever file's handler caught
-        # it, so every later flush, the round's last one too (`close`), raises it at once.
+        # it, so every later flush, the round's last one too (`__aexit__`), raises it at once.
         self._held: GoRowsHeld | None = None
         # A flush in progress still counts as buffered: its paths are not yet
         # durable, so a concurrent reader (the dependents' tasks) waits on the
@@ -217,19 +217,14 @@ class RoundReads:
         return self
 
     async def __aexit__(self, exc_type: object, *exc: object) -> None:
-        """A round's owner writes what the round buffered, whether it finished or raised
-        (`close`)."""
-        await self.close(failed=exc_type is not None)
-
-    async def close(self, *, failed: bool) -> None:
-        """The round's last write. A round that finished raises a hold any of its writes
-        met: the round has not landed, and its owner holds the entry for the pass. A round
-        that raised keeps its own error, a cancellation included, and a hold its last
-        write meets is left in `unwritten`."""
+        """The round's last write, whether it finished or raised. A round that finished
+        raises a hold any of its writes met: the round has not landed, and its owner holds
+        the entry for the pass. A round that raised keeps its own error, a cancellation
+        included, and a hold its last write meets is left in `unwritten`."""
         try:
             await self.flush()
         except GoRowsHeld:
-            if not failed:
+            if exc_type is None:
                 raise
 
     async def flush(self) -> None:
