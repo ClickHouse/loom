@@ -1467,43 +1467,168 @@ async def test_the_callers_own_rows_in_a_taken_up_namespace_print_the_same_with_
     assert [p.binding for p in flagged.printed] == [False, False, False]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("token_budget", [50, 2000])
-async def test_the_callers_row_that_supersedes_a_taken_up_rule_prints_above_it(
-    monkeypatch: pytest.MonkeyPatch, fixed_now: None, token_budget: int
-) -> None:
-    """Fails when the block shows a superseded rule of a taken-up namespace as current: the
-    caller's newer row is left out at `token_budget`, or prints without saying that it
-    supersedes the rule. The read of the caller's own rows never sees the older row."""
-    old = _team_rule("rules/old", value="Retry on code 115.", conflict_with=["id-rules/new"])
-    value = "Never retry on code 115: " + "the reason at length " * 7 + "ends."
-    new = _team_rule(
-        "rules/new",
-        value=value,
-        actor=_ME,
-        conflict_with=["id-rules/old"],
-        updated_at=datetime(2026, 9, 25, 10, 0),
-    )
+def _pay_rule(key: str, hour: int, links: list[str], **over: Any) -> dict[str, Any]:
+    """A rule of `team-pay` written at `hour`, cross-linked to the rules `links` name."""
+    fields = {
+        "conflict_with": [f"id-{k}" for k in links],
+        "updated_at": datetime(2026, 9, 25, hour),
+    }
+    return _team_rule(key, value=over.pop("value", f"What {key} says."), **(fields | over))
+
+
+async def _pay_answer(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], **request: Any):
+    """`memory.for_file` with the flag for a caller who took up `team-pay`, which holds
+    `rows` (newest first, as the statement answers them), beside four home rows."""
     home = [_row(f"note{i}", "A home note of this file. " * 8) for i in range(4)]
-    ch = _TakenCH({"session": home, "team-pay": [old, new]})
+    ch = _TakenCH({"session": home, "team-pay": rows})
     monkeypatch.setattr(mff, "get_client", lambda: ch)
     _fan_out(monkeypatch, "all_mine", ["team-pay"])
     _take_up(monkeypatch, ["team-pay"])
-    out = await mff.handle_memory_for_file(
-        _request(include_taken_up=True, token_budget=token_budget)
+    out = await mff.handle_memory_for_file(_request(include_taken_up=True, **request))
+    assert [h.memory_key for h in out.hits][:4] == [f"note{i}" for i in range(4)]
+    lines = {p.memory_key: p.line for p in out.printed if p.namespace == "team-pay"}
+    return out, lines
+
+
+_TEAM_HEAD = '- Team rule (namespace "team-pay", by lee, '
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token_budget", [50, 2000])
+async def test_a_taken_up_rule_the_callers_row_supersedes_says_so_on_its_line(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None, token_budget: int
+) -> None:
+    """Fails when the block shows a superseded rule of a taken-up namespace as current: its
+    line does not name the caller's newer row, which `token_budget` can leave out, or that
+    row's hit and line do not say what it supersedes. The read of the caller's own rows
+    never sees the older row, so only the dropped taken-up copy carried the pair."""
+    value = "Never retry on code 115: " + "the reason at length " * 7 + "ends."
+    new = _pay_rule("rules/new", 10, ["rules/old"], actor=_ME, value=value)
+    old = _pay_rule("rules/old", 9, ["rules/new"], value="Retry on code 115.")
+    out, lines = await _pay_answer(monkeypatch, [new, old], token_budget=token_budget)
+    # Both reads select the caller's row: it is answered once, as their own row.
+    tail = [(h.memory_key, h.supersedes_key, h.supersedes, h.supersedes_kind) for h in out.hits]
+    assert tail[4:] == [("rules/new", "rules/old", "lee", "rule"), ("rules/old", "", "", "")]
+    assert lines.pop("rules/old") == (
+        f"{_TEAM_HEAD}3 hours ago; superseded by rules/new, by sa:ci) [constraint]: "
+        "Retry on code 115. [id: rules/old]"
     )
-    # Both reads select the caller's row; it is answered once, above the rule it supersedes.
-    assert [(h.namespace, h.memory_key, h.supersedes_key) for h in out.hits][4:] == [
-        ("team-pay", "rules/new", "rules/old"),
-        ("team-pay", "rules/old", ""),
+    mine = f'- rules/new (namespace "team-pay") [constraint] (supersedes rules/old): {value}'
+    assert lines == ({"rules/new": mine} if token_budget == 2000 else {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token_budget", [50, 2000])
+async def test_the_callers_older_row_stays_under_their_newer_one_beside_a_taken_up_rule(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None, token_budget: int
+) -> None:
+    """Fails when the caller's newer row, which supersedes their older row and another
+    writer's rule, leaves the caller's rows: the older one then prints as current. Fails
+    too when the other writer's rule does not name the row that supersedes it."""
+    value = "Never retry on code 115: " + "the reason at length " * 7 + "ends."
+    new = _pay_rule("rules/n", 11, ["rules/o", "rules/c"], actor=_ME, value=value)
+    theirs = _pay_rule("rules/o", 10, ["rules/n"])
+    first = _pay_rule("rules/c", 9, ["rules/n"], actor=_ME)
+    out, lines = await _pay_answer(monkeypatch, [new, theirs, first], token_budget=token_budget)
+    assert [(h.memory_key, h.supersedes_key) for h in out.hits][4:] == [
+        ("rules/n", "rules/c"),
+        ("rules/c", ""),
+        ("rules/o", ""),
     ]
-    lines = out.rendered.splitlines()
-    older = next(i for i, line in enumerate(lines) if line.endswith("[id: rules/old]"))
-    assert lines[older - 1] == (
-        '- Team rule (namespace "team-pay", by sa:ci, 2 hours ago; supersedes rule by lee) '
-        f"[constraint]: {value} [id: rules/new]"
+    assert lines.pop("rules/o") == (
+        f"{_TEAM_HEAD}2 hours ago; superseded by rules/n, by sa:ci) [constraint]: "
+        "What rules/o says. [id: rules/o]"
     )
-    assert out.rendered.count("rules/new") == 1
+    # With no room for the newer row, the caller's older row leaves the block with it.
+    assert list(lines.items()) == (
+        [
+            (
+                "rules/n",
+                f'- rules/n (namespace "team-pay") [constraint] (supersedes rules/o): {value}',
+            ),
+            ("rules/c", '- rules/c (namespace "team-pay") [constraint]: What rules/c says.'),
+        ]
+        if token_budget == 2000
+        else []
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_callers_row_a_taken_up_rule_supersedes_says_so_on_its_line(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when the caller's row prints as current above the taken-up rule of another
+    writer that supersedes it."""
+    theirs = _pay_rule("rules/w", 10, ["rules/c"])
+    mine = _pay_rule("rules/c", 9, ["rules/w"], actor=_ME)
+    out, lines = await _pay_answer(monkeypatch, [theirs, mine], token_budget=2000)
+    assert [(h.memory_key, h.supersedes_key, h.supersedes) for h in out.hits][4:] == [
+        ("rules/c", "", ""),
+        ("rules/w", "rules/c", "sa:ci"),
+    ]
+    assert lines == {
+        "rules/c": '- rules/c (namespace "team-pay") [constraint] (superseded by rules/w): '
+        "What rules/c says.",
+        "rules/w": f"{_TEAM_HEAD}2 hours ago; supersedes rule by sa:ci) [constraint]: "
+        "What rules/w says. [id: rules/w]",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_chain_across_the_callers_rows_and_a_taken_up_rule_names_each_superseder(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when a row in the middle or at the end of a chain reads as current: the
+    caller's newest row supersedes another writer's rule, which supersedes the caller's
+    oldest row, and no pair of them is in one section of the block."""
+    newest = _pay_rule("rules/a", 11, ["rules/b"], actor=_ME)
+    theirs = _pay_rule("rules/b", 10, ["rules/a", "rules/c"])
+    oldest = _pay_rule("rules/c", 9, ["rules/b"], actor=_ME)
+    out, lines = await _pay_answer(monkeypatch, [newest, theirs, oldest], token_budget=2000)
+    assert [(h.memory_key, h.supersedes_key, h.supersedes) for h in out.hits][4:] == [
+        ("rules/a", "rules/b", "lee"),
+        ("rules/c", "", ""),
+        ("rules/b", "rules/c", "sa:ci"),
+    ]
+    assert lines == {
+        "rules/a": '- rules/a (namespace "team-pay") [constraint] (supersedes rules/b): '
+        "What rules/a says.",
+        "rules/c": '- rules/c (namespace "team-pay") [constraint] (superseded by rules/b): '
+        "What rules/c says.",
+        "rules/b": f"{_TEAM_HEAD}2 hours ago; supersedes rule by sa:ci; superseded by rules/a, "
+        "by sa:ci) [constraint]: What rules/b says. [id: rules/b]",
+    }
+
+
+def test_a_taken_up_line_stays_capped_with_the_row_that_supersedes_it() -> None:
+    """Fails when the key of the row that supersedes a taken-up rule prints uncut."""
+    new = _row("k" * 500, "never retry", namespace="team-pay", own=True, actor=_ME)
+    old = _team_rule("rules/old", namespace="team-pay", taken_up=True, value="y" * 2000)
+    printed = _printed_with("session", new | {"supersedes_ids": ["id-rules/old"]}, old)
+    [line] = [ln for ln in printed if ln.endswith("[id: rules/old]")]
+    head, _, rest = line.partition(") [constraint]: ")
+    assert head.endswith("; superseded by " + "k" * (mff._NAMED_KEY_CHARS - 1) + "…, by sa:ci")
+    assert len(rest) == mff._LINE_CHARS + len(" [id: rules/old]")
+
+
+@pytest.mark.asyncio
+async def test_a_failing_taken_up_read_leaves_the_callers_superseding_row_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when the caller's row that supersedes a taken-up rule changes its hit or its
+    line though the taken-up rows are not read."""
+    from server.observability import degradations
+
+    new = _pay_rule("rules/new", 10, ["rules/old"], actor=_ME)
+    old = _pay_rule("rules/old", 9, ["rules/new"])
+    monkeypatch.setattr(_TakenCH, "broken", True)
+    degradations.begin()
+    out, lines = await _pay_answer(monkeypatch, [new, old], token_budget=2000)
+    assert [(h.memory_key, h.supersedes_key) for h in out.hits][4:] == [("rules/new", "")]
+    assert lines == {
+        "rules/new": '- rules/new (namespace "team-pay") [constraint]: What rules/new says.'
+    }
+    assert _noted() == ["memory.for_file: taken_up_dropped (RuntimeError)"]
 
 
 @pytest.mark.asyncio

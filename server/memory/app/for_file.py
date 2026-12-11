@@ -362,6 +362,8 @@ def _team_line(hit: dict[str, Any], now: datetime, *, decision: bool) -> str:
     """`- Team rule (by alice, 3 days ago) [constraint]: … [id: key]`
     — who wrote it and when, so a wrong rule is attributable and removable;
     a newer rule that contradicts an older one says which it supersedes.
+    A row that a row of the block's other section supersedes (`_tied`) names that row
+    and its author, `superseded by rules/new, by bob`.
     A decision row is headed `Decision (…)`. A row of a namespace the caller took up
     (`taken_up`) names that namespace first, `(namespace "team-pay", by alice, …)`, and
     its value is cut at the line length, a decision or constraint included: the
@@ -377,6 +379,10 @@ def _team_line(hit: dict[str, Any], now: datetime, *, decision: bool) -> str:
     if hit.get("supersedes_key"):
         author = hit.get("supersedes") or "another member"
         sup = f"supersedes {hit.get('supersedes_kind')} by {author}"
+        who = f"{who}; {sup}" if who else sup
+    if newer := hit.get("superseded_there"):
+        sup = f"superseded by {_key_named(newer)}"
+        sup += f", by {_author(newer)}" if _author(newer) else ""
         who = f"{who}; {sup}" if who else sup
     label = "Decision" if decision else "Team rule"
     head = f"{label} ({who})" if who else label
@@ -455,7 +461,17 @@ def _row_line(h: dict[str, Any], now: datetime, home: str, *, whole: bool = True
     if _is_team(h, home):
         return _team_line(h, now, decision=decision)
     marks = _marker(h, show_decision=decision) + _status_notes(h, decision=decision)
+    # A row of the caller's tied to a taken-up line (`_tied`) names the row it is tied to.
+    if older := h.get("supersedes_there"):
+        marks += f" (supersedes {_key_named(older)})"
+    if newer := h.get("superseded_there"):
+        marks += f" (superseded by {_key_named(newer)})"
     return f"- {_own_name(h, home)}{marks}: {_body(h, decision=decision, whole=whole)}"
+
+
+def _key_named(hit: dict[str, Any]) -> str:
+    """A row's key as a line names it beside its own: on one line, cut like a namespace."""
+    return _one_line(str(hit["memory_key"]), _NAMED_KEY_CHARS)
 
 
 def _own_name(hit: dict[str, Any], home: str) -> str:
@@ -490,6 +506,24 @@ def _older_ids(hit: dict[str, Any]) -> list[tuple[str, str]]:
     """`_row_id` of each older row `hit` supersedes: the rows of its own namespace."""
     ns = str(hit.get("namespace") or "")
     return [(ns, str(old)) for old in hit.get("supersedes_ids") or []]
+
+
+def _tied(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`hits`, where a newer row and an older row it supersedes are in the block's two
+    sections (one on a taken-up line, the other among the other rows): the newer carries
+    the older as `supersedes_there` and the older the newer as `superseded_there`, the
+    first such row each. Their lines name each other, so the older row never reads as
+    current, whatever `token_budget` leaves out. A pair within a section keeps the older
+    row under the newer, and carries neither."""
+    by_id = {_row_id(h): h for h in hits}
+    ties: dict[tuple[str, str], dict[str, Any]] = {}
+    for new in hits:
+        for old_id in _older_ids(new):
+            old = by_id.get(old_id)
+            if old is not None and bool(old.get("taken_up")) != bool(new.get("taken_up")):
+                ties.setdefault(_row_id(new), {}).setdefault("supersedes_there", old)
+                ties.setdefault(old_id, {}).setdefault("superseded_there", new)
+    return [h | ties.get(_row_id(h), {}) for h in hits] if ties else hits
 
 
 def _ceiling_hides(hits: list[dict[str, Any]], rows: list[str], whole_chars: int) -> bool:
@@ -572,10 +606,12 @@ def render_block(
     other rows keep every line, and every closing line, they have without them. Each
     prints on one capped line after the others' and before the closing lines, outside
     `token_budget` and never left out, so it is counted on the header and on no closing
-    line; the removal footer is chosen over the team rows of both kinds."""
+    line; the removal footer is chosen over the team rows of both kinds. A row that
+    supersedes a row of the other kind, or is superseded by one, names it (`_tied`)."""
     if not hits:
         return "", 0, False
     now, printed = now or naive_utc_now(), [] if shown is None else shown
+    hits = _tied(hits)
     others = [h for h in hits if not h.get("taken_up")]
     lines, left_out, whole_left, said = _laid_out(path, others, token_budget, home, now, printed)
     taken = []
@@ -1171,6 +1207,24 @@ async def _read_taken_up(
     return await current_file_rows(input.org, kept)
 
 
+def _not_answered(team: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The taken-up rows `team` without those `rows` holds: a row the caller wrote in a
+    taken-up namespace is answered once, as their own row. That row takes over what only
+    its taken-up copy knows: the rows of other writers it supersedes there (the read of
+    the caller's own rows selects none of them), and what its hit says of the first one
+    when it says nothing yet."""
+    answered = {_row_id(r): r for r in rows}
+    for r in team:
+        mine = answered.get(_row_id(r))
+        if mine is None or not r.get("supersedes_ids"):
+            continue
+        ids = [*(mine.get("supersedes_ids") or []), *r["supersedes_ids"]]
+        mine["supersedes_ids"] = list(dict.fromkeys(ids))
+        if not mine.get("supersedes_key"):
+            mine.update({f: r.get(f) for f in ("supersedes_key", "supersedes", "supersedes_kind")})
+    return [r for r in team if _row_id(r) not in answered]
+
+
 def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
     return _MemoryForFileHit(
         memory_key=str(r["memory_key"]),
@@ -1343,15 +1397,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         rows = rows + own[: max(int(input.top_k) - len(rows), 0)]
         stale_dropped += own_dropped
     # A row the caller wrote in a taken-up namespace is answered once, as their own row.
-    # One that supersedes another writer's row there keeps its taken-up line instead: only
-    # that read pairs the two, and only its lines are never left out, so the older row
-    # never prints as current without it.
-    answered = {_row_id(r) for r in rows}
-    theirs = {_row_id(r) for r in team} - answered
-    above = {_row_id(r) for r in team if theirs.intersection(_older_ids(r))}
-    rows = [r for r in rows if _row_id(r) not in above]
-    team = [r for r in team if _row_id(r) not in answered - above]
-    rows, stale_dropped = rows + team, stale_dropped + team_dropped
+    rows, stale_dropped = rows + _not_answered(team, rows), stale_dropped + team_dropped
     await guided_file_rows(input.org, rows)
     # The rows the answer carries, past the head filter (`current_file_rows`): a row it
     # dropped has no receipt. Each row carries its namespace.

@@ -385,11 +385,17 @@ the other rows' lines:
 The line names the namespace and the author, and its value is cut at 220 characters, a
 decision or constraint included: `memory.get` with the namespace and the id on the line
 reads the row whole. The lines are outside `token_budget` and never left out, so they
-add at most six lines, and the other rows print exactly the lines they print without the
-flag. A row the caller wrote in a taken-up namespace that the lookup already answers as
-one of their own rows from another namespace is answered once, on that row's line. One
-that supersedes another writer's row of that namespace is answered on its taken-up line
-instead, above the row it supersedes: the older rule never prints without it. A
+add at most six lines, and the other rows print the lines they print without the flag,
+with one addition, below. A row the caller wrote in a taken-up namespace that the lookup
+already answers as one of their own rows from another namespace is answered once, on
+that row's line, with its place, its budget and its links to code. Its hit also says
+which row of another writer it supersedes there (`supersedes_key`, `supersedes`,
+`supersedes_kind`), which only the read of the taken-up namespace sees. The addition is
+for a newer row and the older row it supersedes when one is the caller's own and the
+other is on a taken-up line: each line names the other row. The older row's line says
+`superseded by <key>`, with the author on a taken-up line, and the caller's newer row
+says `supersedes <key>`, so the older rule never reads as current, whichever rows
+`token_budget` leaves out. A
 taken-up row is read by its `files` alone, so its line shows no code state. The taken-up
 namespaces after the third are named in `namespaces_skipped`. The removal footer's call
 names the namespace to delete in: `namespace="<namespace>"` for the rows of an extra
