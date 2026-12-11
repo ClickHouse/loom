@@ -554,7 +554,10 @@ async def _redeem(
         )
     except Exception as e:  # noqa: BLE001 — the claim is spent: say so, whatever failed
         log.error("org claim of %r: spent, but the account was not made: %s", org, e)
-        await _ungrant(org, namespace)
+        # A grant refused its lease wrote nothing. Any other failure may follow a row that
+        # landed, the grant's own included: a write can land and still raise.
+        if not isinstance(e, org_admins.LeaseRefused):
+            await _ungrant(org, namespace)
         return _page(
             "<h2>The claim is spent, but your account was not made</h2>"
             "<p>Ask a platform admin to reissue the org's claim.</p>",

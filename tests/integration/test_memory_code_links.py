@@ -147,6 +147,9 @@ async def env(ch_client, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     # the writes below land at once; no in-flight write to wait for
     monkeypatch.setattr(settings, "memory_code_links_settle_seconds", 0)
+    # a lessons read is not cut by its wall-clock bound: these tests assert which
+    # lessons are served, and tests/unit/test_code_result_lessons.py covers the bound
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 30.0)
     set_registry_repos(entries, frozenset())
 
     async def _no_refresh() -> None:

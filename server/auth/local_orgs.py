@@ -34,8 +34,6 @@ from server.observability import audit
 from server.settings import settings
 
 TABLE = "loom.org_directory"
-_LEASE_TTL_S = 30.0  # not a setting: one change's bound, not a capacity
-_LEASE_WAIT_S = 5.0  # not a setting: how long a second writer waits its turn
 _LIST_MAX = 500  # not a setting: rows per org.list page, as the router's
 
 # Every column: each write inserts the whole row (`_write`).
@@ -140,9 +138,10 @@ async def in_use(org: str) -> bool:
 
 @asynccontextmanager
 async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
-    """`org`'s row, read under its lease, which is held for the block."""
+    """`org`'s row, read under its lease, which is held for the block. The org's admin rows
+    are written under the same lease (`org_admins.lease_name`)."""
     async with leases.holding(
-        f"org-directory:{org}", ttl_s=_LEASE_TTL_S, wait_s=_LEASE_WAIT_S
+        org_admins.lease_name(org), ttl_s=org_admins.LEASE_TTL_S, wait_s=org_admins.LEASE_WAIT_S
     ) as held:
         if not held:
             raise OverloadedError(
