@@ -30,6 +30,7 @@ Search every plane of the caller's Loom content in one call.
 | `bodies` | `Literal['full', 'excerpt', 'none', 'unit']` | `'excerpt'` | What each memory hit carries: `excerpt` (the first 200 characters; a decision or a constraint as stored), `full` (the stored clip; a `kind:summary` row its head, `next` reads the rest), `none` (keys and scores only) or `unit` (whole values… |
 | `explain` | `bool` | `False` | Every section unwithheld, and the ranking terms of each memory hit. |
 | `live` | `bool` | `False` | Search the asker's connected sources without storing their results; off by default. |
+| `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `page` | `str` | `''` | A `memory.next_page` handle from an earlier answer, to read the memory leg's next page; empty = the first page. |
 
 | Output field | Type | Meaning |

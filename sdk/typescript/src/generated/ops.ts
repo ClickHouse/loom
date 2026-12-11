@@ -2594,6 +2594,7 @@ export interface ContextPackInput {
   session_block?: string;
   only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills">;
   include_decisions?: boolean;
+  reviewed_only?: boolean;
   deadline_ms?: number;
 }
 
@@ -7172,6 +7173,8 @@ export interface KnowledgeSuitesGetOutput {
   revision?: number;
   memory_keys?: string[];
   memory_key_prefixes?: string[];
+  source_uris?: string[];
+  source_uri_prefixes?: string[];
   cases?: SuiteCase[];
   written_by?: string;
   written_at?: string | null;
@@ -7189,6 +7192,8 @@ export interface SuiteHead {
   revision: number;
   memory_keys: string[];
   memory_key_prefixes: string[];
+  source_uris?: string[];
+  source_uri_prefixes?: string[];
   case_counts: Record<string, number>;
   written_by: string;
   written_at: string; // date-time
@@ -7207,6 +7212,8 @@ export interface KnowledgeSuitesPublishInput {
   expected_revision: number;
   memory_keys: string[];
   memory_key_prefixes: string[];
+  source_uris?: string[] | null;
+  source_uri_prefixes?: string[] | null;
   cases: SuiteCase[];
   required?: boolean | null;
 }
@@ -8635,6 +8642,18 @@ export interface DefinitionClaim {
   aliases?: string[];
   body?: string | null;
   applies_to?: Record<string, string>;
+  actor?: string;
+  source_class?: string;
+  source_resource_id?: string;
+  reports?: DefinitionClaimReport[];
+  reports_incomplete?: boolean;
+}
+
+export interface DefinitionClaimReport {
+  report_id: string;
+  kind: string;
+  state: string;
+  updated_at: string; // date-time
 }
 
 export interface DefinitionException {
@@ -8661,6 +8680,7 @@ export interface MemoryDefinitionsDisputesOutput {
   skipped: number;
   capped: boolean;
   unread_names?: string[];
+  reports_unread?: boolean;
 }
 
 export interface MemoryDefinitionsListInput {
@@ -13376,6 +13396,7 @@ export interface SearchQueryInput {
   bodies?: "full" | "excerpt" | "none" | "unit";
   explain?: boolean;
   live?: boolean;
+  reviewed_only?: boolean;
   page?: string;
 }
 

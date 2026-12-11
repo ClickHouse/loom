@@ -140,6 +140,22 @@ opening a memory reads no check, and one user's or one session's memory and a se
 memory have no such section. See
 [schema checks](../architecture/schema-checks.md#in-the-dashboard).
 
+The **Status** filter of Memories has **Verified by another person**: the memories a
+person other than their writer verified at their current text
+([reviewed rows only](memory/search-and-ask.md#reviewed-rows-only)). The search applies
+this filter, so the choice shows rows only for a search:
+
+- **No search typed.** The list shows no row and reads "Search to see the memories another
+  person verified".
+- **A search.** The list holds the ranked hits that pass. Keyword matches are hidden while
+  the filter is on, and a line under the search box says so; the list has no pages.
+- **Nothing passes.** "No memory here was verified by another person", with **Clear search**.
+- **Not applied.** A server a release behind names the filter in `ignored_args`. The page
+  shows none of its hits and says "This server did not apply the filter."
+- **Reviews not read.** When the search could not check the reviews, the page shows no
+  memory, says "Reviews could not be checked, so no memory is shown." and offers **Retry**.
+  A search that failed offers **Retry** too.
+
 A search hit that is a definition whose name another live definition holds with different
 text shows a badge: on its row of a ranked search in Memories, beside its suggested use in
 the header search and in the Recall tab, and under **Why this result**. The badge reads
@@ -154,6 +170,27 @@ what the state means, a line that says the list may not be complete when a defin
 or part of its text is left out, and **Open in the Review queue**, which opens the Definitions tab filtered to the name. The list
 marks no definition as the right one. In the Review queue's Definitions tab a name nobody
 decided reads **Disputed** too, and a name an admin allowed reads **Allowed**.
+
+On the Definitions tab each definition of a name that differs shows who wrote it and how
+it entered memory ("Written by …"), its source when it has one, as plain text, and one
+chip for each open problem report the server serves the reader about the text on screen,
+with the report's kind and state: every report for an admin, the reader's own for anyone
+else. **More reports** follows the chips when more exist than the twenty listed, and one
+line under the list says when the reports could not be read, with **Read them again**.
+**Report a problem…** on a definition opens the [report dialog](../architecture/knowledge-reports.md#dashboard)
+for the row saved for the whole namespace: it files nothing when the definition changed
+since the list was read, and the names are read again when it closes. It is unavailable,
+with the role it needs, below writer.
+
+A name of exactly two definitions that needs review offers an admin two decisions:
+**Allow both…** and **Confirm disagreement…**, which records with a reason that the two
+disagree as they read now and settles nothing. A confirmed name reads **Disagreement
+confirmed**, is listed after the names that need review and before the alternatives and
+the allowed ones, and still offers **Allow both…**. Its line says who confirmed it, when
+and why, and **Withdraw** asks first and then removes the record. Once either definition
+is edited the line reads **Changed since it was confirmed** and the name needs review
+again, with both decisions. Below admin the three controls stay in view, unavailable
+with the role they need.
 
 The drawer of a definition the whole namespace shares has **Definitions of this name**:
 the state's badge, then each other definition that holds the name with its term, its key
@@ -1457,7 +1494,7 @@ entry that would answer 403.
 | ---------- | ----------------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Review     | **Guardrails**          | `/admin/guardrails` | Blacklist patterns: content Loom should never store, each added as text to find or as a regular expression, with a sweep that deletes the stored memories it already matches; for an org admin, the org's and the namespace's extraction rules and the org's model-call switch, and with no namespace selected only the org's rules and the switch.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Review     | **Policies**            | `/admin/policies`   | History policy rules, a dry run of a hypothetical call, and the decision ledger.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Review     | **Regression suites**   | `/admin/suites`     | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes and cases and publishes the changes as one revision; Retire leaves a suite covering no key. See [Regression suites](#regression-suites).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Review     | **Regression suites**   | `/admin/suites`     | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes, documents and cases and publishes the changes as one revision; Retire leaves a suite covering nothing. See [Regression suites](#regression-suites).                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Observe    | **Health**              | `/admin/health`     | A platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not recalled in it), search gates and recent extractions; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore); an org admin's projection failures, retried or dismissed.                                                                                                                                                                                                                                                                                                        |
 | Observe    | **Audit log**           | `/admin/activity`   | The audit feed, one readable line per event; the Erasures tab lists erasures with each one's details and, by role, erases or exports one namespace or one user; the Exposure tab shows which readers read the namespace's memories and one user's owner report.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Observe    | **Flow**                | `/flow`             | Where memories flow — writes and recalls, cross-namespace reach, producer and consumer agents, memberships. Each memory namespace says whether it is in your sessions, with **Take it up** when it is not, the page's one action, and how many memories it served to agents in seven days, context packs included (**served: not recorded** when that read failed); collections and repositories are listed apart from the namespaces. The Tool activity table's **Pack size** column is the median size, in tokens, of the context packs an agent received in a namespace in seven days, and **Taken up** the largest size of the two pack sections served from taken-up namespaces (`other_namespaces` and `taken_up_memories`); either reads **not recorded** when no pack of that agent and namespace recorded a size. |
@@ -1543,7 +1580,8 @@ exist, or that is not the caller's to read, shows one notice and no dialog.
 
 A person files a report with **Report a problem…**, which sits in a memory's **More**
 menu beside **This misled** and **Mark as wrong…**, on each hit of the Library's **Find a
-passage**, and on each memory and document row of a run's **What this run read**. Its
+passage**, on each memory and document row of a run's **What this run read**, and on each
+definition of a name that differs on the Review queue's Definitions tab. Its
 dialog says that it asks the namespace's administrators to correct the item and that
 nothing changes now. It takes the kind (**Incorrect** or **Out of date**), what is wrong
 and, optionally, what the item should say, and files one report about the revision on
@@ -1950,26 +1988,32 @@ curator's findings are not available there.
 
 **Regression suites** (`/admin/suites`) lists the
 [regression suites](regression-suites.md) of the namespace the header selects, one row a
-suite: its name, the memory keys and key prefixes it covers, its cases counted by kind,
-its revision, and who published that revision and when. A row names the first three keys
-and the first three prefixes and counts the rest. A suite that covers no key is retired
-and says **Covers nothing**, and a suite that requires its checks says **Required**
-beside its name. The drawer lists the page on a memory namespace only.
+suite: its name, the memory keys, key prefixes, document addresses and address prefixes
+it covers, its cases counted by kind, its revision, and who published that revision and
+when. A row names the first three of each selection and counts the rest. A suite that
+covers no key and no document is retired and says **Covers nothing**, and a suite that
+requires its checks says **Required** beside its name. The drawer lists the page on a memory namespace only.
 
 **New suite** opens a dialog for the suite's name, which cannot be changed afterwards, at
-least one memory key or key prefix, and the first case. It publishes the suite's first
+least one memory key, key prefix, document address or address prefix, and the first
+case. A suite of documents only is created with no key. It publishes the suite's first
 revision and opens the suite's page. When the namespace already holds a suite of that
-name the dialog stays open and says so.
+name the dialog stays open and says so. When a server a release behind created the suite
+and ignored its document lists, the notice says that the suite was created without its
+documents, which are added on its page once the server is upgraded.
 
 A row opens the suite's own page. Its address (`?suite=<name>`) reopens the page after a
 reload, from a copied link and with Back; a namespace switch returns to the list. The
-page shows the suite's current revision: every key and prefix it covers, and a table of
-its cases with each case's id, its kind as **Expected answer**, **Should decline** or
+page shows the suite's current revision: every key, prefix, document address and address
+prefix it covers, and a table of its cases with each case's id, its kind as **Expected answer**, **Should decline** or
 **Must not state**, and its prompt. A name the namespace holds no suite under shows one
 not-found state.
 
 The suite's page is where the suite is edited. A key or prefix is added in its field and
-removed with its own button. **Add case** and a case's id open the case form: the id,
+removed with its own button, and so is a document address or an address prefix, in the
+**Documents** and **Document prefixes** fields under the key fields. The page sends
+the document lists only when one of them changed, and says after the publish when a
+server a release behind did not take them. **Add case** and a case's id open the case form: the id,
 the kind, the prompt, the expected behaviour or rubric, and for **Must not state** the
 withdrawn statement. The id of a case that a published revision holds is fixed, and the
 origin the server served the reader is shown as text, under **Origin runs** and, for a
@@ -2000,8 +2044,13 @@ behind did not turn the requirement on, or off. After **Publish**:
 - The page itself refuses, in the field concerned, a malformed or repeated case id, a
   case without the field its kind needs, a prompt or an expected behaviour over 4,000
   characters, a withdrawn statement over 2,000, a memory key over 1,024 and a key prefix
-  over 256. **Publish** is unavailable, with the reason, for a suite that covers a key but
-  holds no case, or that holds more than 200 memory keys, 50 key prefixes or 200 cases.
+  over 256, and a document address or an address prefix over the same two bounds.
+  **Publish** is unavailable, with the reason, for a suite that covers a key or a document
+  but holds no case, that is required and selects a document, or that holds more than
+  200 memory keys, 50 key prefixes, 200 document addresses, 50 address prefixes or 200
+  cases. It is also unavailable for a document change made on a suite that a server a
+  release behind served: that server serves no document list, so the page cannot tell
+  which addresses the change would replace.
 
 Below the cases, **Draft cases** lists the suite's pending
 [drafts](regression-suites.md#file-a-draft-case-from-an-agent), the cases agents filed
@@ -2020,13 +2069,16 @@ and the browser asks before a reload or a closed tab. Text typed into the case f
 the **New suite** dialog is kept the same way: Escape, a click beside the dialog and its
 Close button ask before they drop it, as does leaving the page while the dialog is open.
 
-**Retire…** in a row's menu asks first, then publishes the suite's cases with no key and
-no prefix, on the revision the row showed. The suite then covers nothing, and its cases
+**Retire…** in a row's menu asks first, then publishes the suite's cases with no key, no
+prefix and, for a suite that selects documents, no document address and no address
+prefix, on the revision the row showed. The suite then covers nothing, and its cases
 stay stored until the namespace is erased. The results recorded for the revision the row
 showed stop counting, and the confirmation says so. When the suite was published after
 the list was read, nothing is retired: the page says the suite changed and reads the list
-again. A retired suite covers keys again once a key or a prefix is added on its page and
-published.
+again. When a server a release behind took the publish and ignored the empty document
+lists, the page says that the suite still covers its documents and is to be retired
+again once the server is upgraded. A retired suite covers again once a key, a prefix or
+a document address is added on its page and published.
 
 The page needs `admin` on the namespace. Below admin it reads nothing, names the role it
 needs and shows no control that sends. A namespace with no suite offers **New suite** and

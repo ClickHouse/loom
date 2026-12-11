@@ -12,7 +12,14 @@ Every read answers `required`, the requirement in force at the revision it reads
 newest value a revision at or below it states
 (schemas/migrations/138_knowledge_suite_required.sql). A revision written by a build
 without the column states none (-1) and leaves the requirement as it was; a suite no
-revision states one for is not required."""
+revision states one for is not required.
+
+Every read answers `source_uris` and `source_uri_prefixes` the same way: the document
+selection in force at the revision it reads, which is the pair of arrays of the newest
+revision at or below it that states one (`documents_stated`,
+schemas/migrations/189_knowledge_suite_documents.sql). No read serves a revision's own
+arrays: a revision that states no selection holds two empty ones and keeps the
+selection as it was, and a suite no revision states one for selects no document."""
 
 from __future__ import annotations
 
@@ -26,15 +33,19 @@ _SCOPE = "org = {org:String} AND namespace = {ns:String}"
 
 
 def _head_select(columns: tuple[str, ...], where: str, having: str = "") -> str:
-    """Each suite's highest revision under `where`, with `columns` of that row and the
-    requirement in force at it (`required`, 0 or 1). `having` keeps the suites whose
+    """Each suite's highest revision under `where`, with `columns` of that row, the
+    requirement in force at it (`required`, 0 or 1) and the document selection in force
+    at it (`source_uris`, `source_uri_prefixes`). `having` keeps the suites whose
     highest revision under `where` it admits."""
     taken = ", ".join(f"head.{i} AS {name}" for i, name in enumerate(columns, 1))
     return (
-        f"SELECT suite, head_revision AS revision, required, {taken} FROM ("
+        f"SELECT suite, head_revision AS revision, required, "
+        f"documents.1 AS source_uris, documents.2 AS source_uri_prefixes, {taken} FROM ("
         f"SELECT suite, max(revision) AS head_revision, "
         f"argMax(({', '.join(columns)}), revision) AS head, "
-        f"argMaxIf(required, revision, required >= 0) AS required "
+        f"argMaxIf(required, revision, required >= 0) AS required, "
+        f"argMaxIf((source_uris, source_uri_prefixes), revision, documents_stated >= 0) "
+        f"AS documents "
         f"FROM loom.knowledge_suites WHERE {where} GROUP BY suite{having})"
     )
 
@@ -50,8 +61,8 @@ async def insert_row(row: dict[str, Any], *, ch: _CHClient | None = None) -> Non
 
 
 async def heads(org: str, namespace: str, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """The current revision of every suite of the namespace, by name: what it covers,
-    its cases' kinds, who published it and when."""
+    """The current revision of every suite of the namespace, by name: the keys and the
+    documents it covers, its cases' kinds, who published it and when."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         _head_select(_HEAD_COLUMNS, _SCOPE) + " ORDER BY suite LIMIT {lim:UInt32}",
@@ -64,8 +75,8 @@ async def selections(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The current revision of every suite of the namespace, by name, with the memory
-    keys and key prefixes it covers and whether it is required: what says which suite
-    covers a key."""
+    keys, key prefixes and documents it covers and whether it is required: what says
+    which suite covers a key or an address."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         _head_select(("memory_keys", "memory_key_prefixes"), _SCOPE)
@@ -103,7 +114,8 @@ async def head(
     params: dict[str, Any] = {"org": org, "ns": namespace, "suite": suite}
     having = ""
     if revision:
-        # Every revision up to the named one: an earlier one may state its requirement.
+        # Every revision up to the named one: an earlier one may state its requirement
+        # or its document selection.
         where += " AND revision <= {rev:UInt32}"
         having = " HAVING head_revision = {rev:UInt32}"
         params["rev"] = revision

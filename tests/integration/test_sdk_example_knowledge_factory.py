@@ -92,7 +92,7 @@ class Setup:
     async def run(self, example: ModuleType) -> Setup:
         names = ["--org", self.org, "--team-namespace", self.team]
         names += ["--reporter-namespace", self.own]
-        chosen = ["--case", self.case, *self.options] if self.case else []
+        chosen = [*(["--case", self.case] if self.case else []), *self.options]
         self.code = await example.main(["run", *self.flags(*SUBJECTS), *names, *chosen])
         self.result = read(self.path)
         return self
