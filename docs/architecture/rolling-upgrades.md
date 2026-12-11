@@ -3583,7 +3583,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      The fleet gate protects the roll forward only. `tests/integration/test_review_policy.py` writes a row without the
      column and reads it as off, and the mixed-version gate does not check this rule.
 
-190. **Entity types** (`loom.entity_type_rows`, migration `188_entity_type_rows.sql`): N
+192. **Entity types** (`loom.entity_type_rows`, migration `189_entity_type_rows.sql`): N
      types an entity only in a namespace whose ontology accepts entity types, and N-1
      neither writes nor reads these rows. N's reads count a type row only while its
      memory row holds the value that gave it (live, not deleted, not expired, not
