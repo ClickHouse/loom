@@ -1517,17 +1517,21 @@ Postgres deployment with no router has none, and its org ops answer 503
   writes it, so a router replica of the previous build serving on this schema during the
   router's own rollout feeds every placement it makes too. The migration seeds a row for
   every placement, so a cursor of 0 is a full load.
-- **The name rule.** A new org's name is a DNS label (1 to 63 of `a-z`, `0-9` and `-`,
-  with no `-` at either end), does not start with `xn--` and is not reserved:
-  the built-in list (`server/core/org_names.py`), `LOOM_ORG_RESERVED_NAMES` and the cells'
-  own host labels, read by the router. Only a platform admin's `org.create` takes a reserved
-  name. `org.create` and the configuration commit refuse a new configured org outside the
-  rule; an org placed before the rule, or an end-user issuer's exact org, which `place`
-  takes at a first sign-in, keeps its name and is recorded with `legacy_name`. That mark
-  takes the label rule and the built-in list only. It leaves out `LOOM_ORG_RESERVED_NAMES`,
-  which routing checks on every refresh, and the cells' and the shared host's labels, which
-  keep only new orgs from a name, so an org's mark does not depend on when its row is
-  written.
+- **The name rule.** A new org's name is a DNS label (1 to 63 of `a-z`, `0-9` and `-`, with
+  no `-` at either end), does not start with `xn--` and is not reserved. The reserved names
+  (`org_names.reserved` in `server/core/org_names.py`) are the built-in list and
+  `LOOM_ORG_RESERVED_NAMES`, with a router or without one; the router's `org.create` and the
+  configuration commit add the first labels of the cells' hosts and of the shared host.
+  `org.create` and sign-up refuse a name outside the label rule, and sign-up also refuses a
+  reserved name; a platform admin's `org.create` may take one. The configuration commit
+  refuses either for a new configured org, except an end-user issuer's exact org, which it
+  places. A name in the built-in list or `LOOM_ORG_RESERVED_NAMES` has no org host. A
+  placement reads no reserved names: an org placed before the rule, one `place` takes at a
+  first sign-in or through `loom cell place`, or one the commit places keeps its name, and
+  its row is marked `legacy_name` when the name breaks the label rule or is in the built-in
+  list. The mark leaves out `LOOM_ORG_RESERVED_NAMES`, which routing checks on every
+  refresh, and the cells' and the shared host's labels, which keep only new orgs from a
+  name, so an org's mark does not depend on when its row is written.
 - **The name lock.** `place`, the configuration commit, `org.create`, backfill and the carry
   take `pg_advisory_xact_lock(_NAME_LOCK, hashtext(lower(org COLLATE "C")))` for each name,
   in key order, before any other lock. Every `lower()` of a name, in a lock key or a read,
