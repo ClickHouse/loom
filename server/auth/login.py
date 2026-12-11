@@ -220,26 +220,35 @@ async def _with_restricted_grants(
     return subject, org, namespaces, roles
 
 
-async def roles_at_issue(subject: str, org: str, roles: list[str]) -> tuple[list[str], int]:
+async def roles_at_issue(
+    subject: str, org: str, roles: list[str], *, read_must_answer: bool = False
+) -> tuple[list[str], int]:
     """`roles` as a token issued now may carry them, and that issue time: org_admin only
     when the org admin row, read after the time was taken, is live. For a mint whose roles
     an earlier request read. A removal the read misses landed after the issue time, so its
-    cutoff ends the token."""
+    cutoff ends the token. A failed read answers writer, or with `read_must_answer` raises:
+    a mint that saves its roles for later refreshes must not save a demotion."""
     issued_at = int(time.time())
     if "org_admin" in roles:
-        roles = ["org_admin"] if await _org_admin(subject, org) else ["writer"]
+        read = _org_admin_row if read_must_answer else _org_admin
+        roles = ["org_admin"] if await read(subject, org) else ["writer"]
     return roles, issued_at
 
 
-async def _org_admin(subject: str, org: str) -> bool:
+async def _org_admin_row(subject: str, org: str) -> bool:
     """Whether `subject` holds a live org admin row of `org` (an owner claim it redeemed,
-    docs/architecture/cells.md "Owner claims"), read as of every removal that returned. A
-    failed read answers no: the sign-in goes on with writer, the lesser role."""
+    docs/architecture/cells.md "Owner claims"), read as of every removal that returned."""
     from server.core import org_admins
 
+    with own_write_reads():
+        return await org_admins.is_admin(org, subject)
+
+
+async def _org_admin(subject: str, org: str) -> bool:
+    """`_org_admin_row`, with a failed read answering no: the sign-in goes on with writer,
+    the lesser role."""
     try:
-        with own_write_reads():
-            return await org_admins.is_admin(org, subject)
+        return await _org_admin_row(subject, org)
     except Exception:  # noqa: BLE001 — a sign-in never fails on this read; writer is the lesser role
         log.warning("login: org admin read failed for %r in %r; signing in as writer", subject, org)
         return False

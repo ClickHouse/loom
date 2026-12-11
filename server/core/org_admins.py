@@ -18,9 +18,8 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import hmac
-import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -176,19 +175,20 @@ async def revoke(org: str, subject: str) -> datetime | None:
 async def _admin_lease(org: str) -> AsyncIterator[None]:
     """Hold `org`'s lease for one read and write of an admin row. The fenced insert has
     landed or can no longer land once the lease is free, so the next holder reads it."""
-    entered = False
-    try:
-        async with leases.holding(
-            lease_name(org), ttl_s=LEASE_TTL_S, wait_s=LEASE_WAIT_S, settle_writes=True
-        ) as held:
-            if not held:
-                raise LeaseRefused(f"another change of org {org!r} is running; retry")
-            entered = True
-            yield
-    except leases.LeaseUnavailable as e:
-        if entered:  # raised after the block's insert was sent: it may have landed
-            raise
-        raise LeaseRefused(f"the lease of org {org!r} was not taken; retry") from e
+    async with AsyncExitStack() as stack:
+        try:
+            held = await stack.enter_async_context(
+                leases.holding(
+                    lease_name(org), ttl_s=LEASE_TTL_S, wait_s=LEASE_WAIT_S, settle_writes=True
+                )
+            )
+        except leases.LeaseUnavailable as e:
+            raise LeaseRefused(f"the lease of org {org!r} was not taken; retry") from e
+        if not held:
+            raise LeaseRefused(f"another change of org {org!r} is running; retry")
+        # A LeaseUnavailable from here on was raised after the insert was sent: the row
+        # may have landed, so it is not a refusal.
+        yield
 
 
 async def _admin_row(org: str, subject: str) -> dict[str, Any] | None:
@@ -201,10 +201,8 @@ async def _admin_row(org: str, subject: str) -> dict[str, Any] | None:
 
 
 def _next_version(row: dict[str, Any] | None) -> int:
-    """After the version read, whatever the clock did, and above a row a replica of the
-    build before writes at its clock with no lease."""
-    previous = int(row["version"]) if row is not None else 0
-    return max(previous + 1, time.time_ns())
+    """Above the row read under the lease, whatever the clock did."""
+    return int(row["version"]) + 1 if row is not None else 1
 
 
 async def _insert_admin(

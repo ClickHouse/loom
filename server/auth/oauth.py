@@ -1361,8 +1361,10 @@ async def issue_tokens(
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
     # Before the reads: a revocation after them postdates the tokens. The grant's roles were
     # read by an earlier request (an authorize, a device sign-in, the last refresh), so
-    # org_admin is read again here.
-    roles, issued_at = await roles_at_issue(grant["subject"], grant["org"], list(grant["roles"]))
+    # org_admin is read again here. A failed read raises, as a failed revocation read does.
+    roles, issued_at = await roles_at_issue(
+        grant["subject"], grant["org"], list(grant["roles"]), read_must_answer=True
+    )
     if await subjects_revoked([grant["subject"]], issued_at=since):
         raise _invalid_grant("this account's tokens are revoked")
     access = mint_token(

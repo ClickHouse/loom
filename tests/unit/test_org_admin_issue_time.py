@@ -36,7 +36,8 @@ __all__ = ["cell_writes", "directory", "revocations"]  # fixtures
 
 
 class _Clock:
-    """`time.time` for the code under test, and the role reads it served."""
+    """`time.time` and the removal's cutoff clock for the code under test, and the role
+    reads it served."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, cell_writes: _Cell) -> None:
         self.now = float(int(time.time()))
@@ -44,7 +45,11 @@ class _Clock:
         self.read_takes_s = 0.0
         self._is_admin = cell_writes.is_admin
         monkeypatch.setattr(time, "time", lambda: self.now)
+        monkeypatch.setattr(revocation, "from_now_on", self.from_now_on)
         monkeypatch.setattr(org_admins, "is_admin", self.is_admin)
+
+    def from_now_on(self) -> datetime:
+        return revocation.past_every_token_before(datetime.fromtimestamp(self.now, UTC))
 
     async def is_admin(self, org: str, subject: str) -> bool:
         self.reads.append((self.now, sequential_reads_active()))
@@ -208,15 +213,36 @@ async def test_other_roles_mint_with_no_org_admin_read(
 
 
 async def test_a_refresh_reads_the_org_admin_row_once_at_its_mint(
-    clock: _Clock, cell_writes: _Cell, monkeypatch: pytest.MonkeyPatch
+    clock: _Clock, cell_writes: _Cell, tokens: MemoryOAuthStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class _Account:
         async def query_one(self, *_a: Any, **_k: Any) -> dict[str, Any]:
             return {"accounts": 1, "verified_email": ""}
 
     monkeypatch.setattr(login, "get_client", lambda: _Account())
-    assert await login.refreshed_roles("ann", "acme", ["org_admin"]) == ["org_admin"]
-    assert clock.reads == []  # the mint's `roles_at_issue` reads it
+    await cell_writes.grant("acme", "ann")
+    exp = int(clock.now) + oauth._REFRESH_TTL
+    grant = {**_grant(["org_admin"]), "client_id": "some-mcp-client", "exp": exp}
+    body = await oauth._refresh_session(grant, "refresh-1")
+    assert verify_token(body["access_token"]).has_role(Role.ORG_ADMIN)
+    assert len(clock.reads) == 1
+
+
+async def test_a_failed_role_read_at_a_mint_saves_no_demotion(
+    clock: _Clock, cell_writes: _Cell, tokens: MemoryOAuthStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refresh grant would carry writer for its whole chain: the mint raises, as for a
+    failed revocation read, and its caller puts the credential back."""
+
+    async def _away(org: str, subject: str) -> bool:
+        raise ConnectionError("the store is away")
+
+    monkeypatch.setattr(org_admins, "is_admin", _away)
+    with pytest.raises(ConnectionError):
+        await oauth.issue_tokens(_grant(["org_admin"]), "some-mcp-client", since=int(clock.now))
+    assert tokens.refresh == {}
+    # A sign-in still goes on as writer, the lesser role.
+    assert (await login.roles_at_issue("ann", "acme", ["org_admin"]))[0] == ["writer"]
 
 
 async def test_a_dashboard_sign_in_reads_the_role_after_its_issue_time(

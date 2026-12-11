@@ -13,6 +13,7 @@ import hashlib
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -22,7 +23,7 @@ from fastapi.testclient import TestClient
 
 from server.auth import attempts, login, org_claims, revocation, tenancy
 from server.auth.jwt import TokenError, mint_token, verify_token
-from server.core import cell, org_admins, org_names, pg
+from server.core import cell, leases, org_admins, org_names, pg, rmt_carry
 from server.core.errors import (
     NotFoundError,
     OrgExistsError,
@@ -1854,6 +1855,7 @@ class _AdminTable:
         self.sequential_reads: list[bool] = []
         self.settled: list[tuple[str, bool]] = []  # each lease taken, with settle_writes
         self.after_insert: Exception | None = None
+        self.unanswered = False  # each insert is sent and the server's answer never comes
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         from server.core.ch import sequential_reads_active
@@ -1868,6 +1870,8 @@ class _AdminTable:
         assert table == "loom.org_admins"
         self.held_at_insert.append(set(self.claims.held))
         self.rows += [dict(r) for r in rows]
+        if self.unanswered:
+            rmt_carry.note_send("org-admins-insert")
         if self.after_insert is not None:
             raise self.after_insert
 
@@ -1876,8 +1880,6 @@ class _AdminTable:
 def admin_table(monkeypatch: pytest.MonkeyPatch) -> _AdminTable:
     """No router under the ClickHouse authority, its admin rows in `_AdminTable` and its
     leases in memory."""
-    from server.core import leases
-
     monkeypatch.setattr(settings, "cell", "")
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     claims = memory_claims(monkeypatch)
@@ -1895,30 +1897,28 @@ def admin_table(monkeypatch: pytest.MonkeyPatch) -> _AdminTable:
 
 
 async def test_with_no_router_each_admin_write_is_the_rows_next_version_under_the_orgs_lease(
-    admin_table: _AdminTable, monkeypatch: pytest.MonkeyPatch
+    admin_table: _AdminTable,
 ) -> None:
-    """The row with the larger version wins: a revoke written at a clock stepped back is
-    still the later write."""
-    at = time.time_ns()
-    monkeypatch.setattr(time, "time_ns", lambda: at)
+    """The row with the larger version wins: a revoke is the later write whatever the
+    clocks say."""
     await org_admins.grant("acme", "ann")
-    monkeypatch.setattr(time, "time_ns", lambda: at - 10**10)  # the clock stepped back 10 s
+    # A grant the build before wrote at its clock, on a replica 10 s ahead.
+    ahead = time.time_ns() + 10**10
+    admin_table.rows.append({**admin_table.rows[0], "version": ahead})
     assert await org_admins.revoke("acme", "ann") is not None
-    assert [r["version"] for r in admin_table.rows] == [at, at + 1]
-    assert not await org_admins.is_admin("acme", "ann")
+    assert [r["version"] for r in admin_table.rows] == [1, ahead, ahead + 1]
+    assert not await login._org_admin("ann", "acme")
     assert admin_table.held_at_insert == [{"org-directory:acme"}] * 2
     assert admin_table.settled == [("org-directory:acme", True)] * 2
-    # Each write read the row as of every write that landed; sign-in's read did not need to.
-    assert admin_table.sequential_reads == [True, True, False]
+    # Each write read the row as of every write that landed, and so did sign-in.
+    assert admin_table.sequential_reads == [True, True, True]
     # A subject that never held a row: nothing to revoke, nothing written.
-    assert await org_admins.revoke("acme", "bob") is None and len(admin_table.rows) == 2
+    assert await org_admins.revoke("acme", "bob") is None and len(admin_table.rows) == 3
 
 
 async def test_with_no_router_an_admin_write_that_has_not_the_lease_writes_nothing(
     admin_table: _AdminTable, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.core import leases
-
     monkeypatch.setattr(org_admins, "LEASE_WAIT_S", 0.0)
     admin_table.claims.held.add("org-directory:acme")  # an org.update holding it
     with pytest.raises(org_admins.LeaseRefused) as busy:
@@ -1944,6 +1944,64 @@ async def test_with_no_router_an_admin_write_that_has_not_the_lease_writes_nothi
     assert len(admin_table.rows) == 1
 
 
+@pytest.mark.parametrize(
+    "cut_off",
+    [ConnectionError("the reply was lost"), leases.ClaimExpired("cut off", operation="acme")],
+)
+async def test_with_no_router_a_grant_cut_off_in_flight_keeps_the_lease_and_names_its_row(
+    admin_table: _AdminTable, monkeypatch: pytest.MonkeyPatch, cut_off: Exception
+) -> None:
+    """The insert may still land until the lease's TTL, so the redeem's revoke is refused,
+    the row stays live and the event names it; JIT passes its name, and once the TTL ran
+    out `remove_org_admin` revokes it."""
+    from server.auth import jit
+    from server.observability import audit
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    cutoffs: list[tuple[str, str]] = []
+
+    async def _spent(*_a: Any) -> None:
+        return None
+
+    async def _emit(event_type: str, **kw: Any) -> str:
+        events.append((event_type, kw))
+        return ""
+
+    async def _cutoff(org: str, subject: str, actor: str) -> None:
+        cutoffs.append((org, subject))
+
+    async def _no_row(*_a: Any) -> None:
+        return None
+
+    async def _row(org: str) -> dict[str, Any]:
+        return {"version": 1, "cell": ""}
+
+    monkeypatch.setattr(org_claims, "_spend", _spent)
+    monkeypatch.setattr(audit, "emit", _emit)
+    monkeypatch.setattr(org_admins, "LEASE_WAIT_S", 0.0)
+    admin_table.unanswered, admin_table.after_insert = True, cut_off
+    found: Any = SimpleNamespace(org="acme")
+    page = await org_claims._redeem(found, "claim", "", "ann", "ann@x.com", "h")
+    assert page.status_code == 503 and b"reissue" in page.body
+    assert admin_table.claims.held == {"org-directory:acme"}  # until its TTL
+    assert await org_admins.is_admin("acme", "ann")
+    assert [(e, kw["subject"]) for e, kw in events] == [
+        ("auth.org_owner_ungrant_failed", {"org": "acme", "namespace": "ann"})
+    ]
+    monkeypatch.setattr(jit, "registry_row", _no_row)
+    assert await jit.free_name("acme", "ann@x.com", "ann") == (jit.Name.FREE, "ann-2")
+
+    monkeypatch.setattr(org_claims, "directory_row", _row)
+    monkeypatch.setattr(handlers, "_end_org_admin_tokens", _cutoff)
+    with pytest.raises(org_admins.LeaseRefused) as refused:
+        await handlers._remove_admin("acme", 1, "ann", "root")
+    assert refused.value.status_code == 503 and cutoffs == [("acme", "ann")]
+    admin_table.claims.held.clear()  # the TTL ran out
+    admin_table.unanswered, admin_table.after_insert = False, None
+    await handlers._remove_admin("acme", 1, "ann", "root")
+    assert not await org_admins.is_admin("acme", "ann") and len(cutoffs) == 2
+
+
 async def test_with_no_router_the_org_directory_takes_the_lease_the_admin_rows_take(
     admin_table: _AdminTable, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1966,8 +2024,6 @@ async def test_with_no_router_the_org_directory_takes_the_lease_the_admin_rows_t
 async def test_on_a_cell_an_admin_write_is_one_postgres_statement_and_takes_no_lease(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.core import leases
-
     monkeypatch.setattr(settings, "cell", "eu-1")
     sent: list[str] = []
 
