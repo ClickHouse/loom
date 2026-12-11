@@ -1914,6 +1914,10 @@ loom call knowledge.search query="deploy window" tags:='["runbook","prod"]' \
 loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
 ```
 
+The dashboard's Library offers the same filters: a date range on the documents list, and
+on **Find a passage** one row with the date range, every tag, the order by date, every
+word and an exact text ([the Library's filters](dashboard.md#the-pages)).
+
 ### Listing by date
 
 `knowledge.list` lists newest first by the time Loom wrote each document

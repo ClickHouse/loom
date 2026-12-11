@@ -1,7 +1,7 @@
-import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useStore } from "../lib/state";
+import { navigationHref, useStore } from "../lib/state";
 import { ApiError } from "../lib/errors";
 import { ToastViewport } from "../components/Toast";
 import { Documents } from "./Documents";
@@ -64,6 +64,8 @@ describe("Library list", () => {
     cleanup();
     vi.clearAllMocks();
     useStore.setState({ identity: null, whoami: null });
+    // The date range keeps its days in the address.
+    history.replaceState(null, "", "/");
   });
 
   it("gives every row one More menu, visible without a hover, holding its actions", async () => {
@@ -268,6 +270,93 @@ describe("Library list", () => {
     await screen.findByText("Older still");
     expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject({ order: "recent", cursor: "s-2" });
     expect(shownTitles()).toEqual(["Changed last week", "Changed last year", "Older still"]);
+  });
+
+  // Fails when the range filters only the rows loaded, when a day is sent as typed instead
+  // of as the instant it starts or ends, when Load more reads past the range, or when a
+  // reload loses it.
+  it("the date range is sent to the list and kept in the URL", async () => {
+    const march = [doc({ source_uri: "docs/march.md", title: "Written in March" })];
+    api.listKnowledge.mockImplementation(async (_id: unknown, opts: { since?: string; cursor?: string }) => {
+      if (!opts.since) return { rows: ROWS, next_cursor: null };
+      if (opts.cursor)
+        return { rows: [doc({ source_uri: "docs/march-2.md", title: "Also March" })], next_cursor: null };
+      return { rows: march, next_cursor: "m-2" };
+    });
+    render(<Documents />);
+    await screen.findByText("Refund escalation");
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).not.toHaveProperty("since");
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).not.toHaveProperty("until");
+
+    const range = () => within(screen.getByRole("group", { name: "Document dates" }));
+    fireEvent.change(range().getByLabelText("From"), { target: { value: "2026-03-01" } });
+    await screen.findByText("Written in March");
+    fireEvent.change(range().getByLabelText("To"), { target: { value: "2026-03-31" } });
+    const sent = {
+      since: new Date(2026, 2, 1).toISOString(),
+      until: new Date(2026, 2, 31, 23, 59, 59, 999).toISOString(),
+    };
+    await waitFor(() => expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject(sent));
+    expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({
+      from: "2026-03-01",
+      to: "2026-03-31",
+    });
+    expect(shownTitles()).toEqual(["Written in March"]);
+    // The Library owns both keys: a navigation to it, and the boot of a reload, keep them.
+    expect(navigationHref("knowledge")).toMatch(/^\/library\?(namespace=team&)?from=2026-03-01&to=2026-03-31$/);
+
+    // The next page is read inside the same range.
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await screen.findByText("Also March");
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject({ ...sent, cursor: "m-2" });
+
+    // A reload reads the range from the address and asks for it at once.
+    cleanup();
+    api.listKnowledge.mockClear();
+    render(<Documents />);
+    await screen.findByText("Written in March");
+    expect(api.listKnowledge.mock.calls[0]?.[1]).toMatchObject(sent);
+    expect(range().getByLabelText("From")).toHaveValue("2026-03-01");
+    expect(range().getByLabelText("To")).toHaveValue("2026-03-31");
+  });
+
+  // Fails when a range that holds no document reads as an empty library, or when clearing
+  // the filters leaves the range on.
+  it("says a date range that holds no document as a filter that matches nothing", async () => {
+    api.listKnowledge.mockImplementation(async (_id: unknown, opts: { since?: string }) => ({
+      rows: opts.since ? [] : ROWS,
+      next_cursor: null,
+    }));
+    history.replaceState(null, "", "/?from=2031-01-01");
+    render(<Documents />);
+    expect(await screen.findByText(/No documents match the filters in force/)).toBeVisible();
+    expect(screen.queryByText("Your library is empty")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await screen.findByText("Refund escalation");
+    expect(window.location.search).toBe("");
+  });
+
+  // A server a release behind names a bound among the inputs it ignored and lists documents
+  // of any date: the range is dropped, which the rows match, and the page says why.
+  it("drops the date range when the server ignores it", async () => {
+    api.listKnowledge.mockImplementation(async (_id: unknown, opts: { since?: string }) => ({
+      rows: ROWS,
+      next_cursor: null,
+      ...(opts.since ? { ignored_args: ["since"] } : {}),
+    }));
+    render(
+      <>
+        <Documents />
+        <ToastViewport />
+      </>,
+    );
+    await screen.findByText("Refund escalation");
+    const from = within(screen.getByRole("group", { name: "Document dates" })).getByLabelText("From");
+    fireEvent.change(from, { target: { value: "2026-03-01" } });
+    expect(await screen.findByText("The date range is not available on this deployment yet.")).toBeVisible();
+    await waitFor(() => expect(from).toHaveValue(""));
+    expect(window.location.search).toBe("");
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).not.toHaveProperty("since");
   });
 
   // A server a release behind names `order` among the inputs it ignored and lists by upload:

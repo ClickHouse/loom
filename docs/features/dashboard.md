@@ -363,6 +363,51 @@ off or not found, with the reason) show under the passages. A live hit links to 
 source and opens no document. See
 [searching named live sources](knowledge.md#searching-named-live-sources).
 
+Under the query the panel has one row of filters, each a field of `knowledge.search`:
+
+- **From** and **To** keep the passages of documents dated inside the range (`since`,
+  `until`): each is a day in the browser's time zone, sent as the instant it starts or
+  ends.
+- **All of these tags** keeps the documents that carry every tag the list is filtered by
+  (`tags` with `tags_every`). It is off, and cannot be set, until the list is filtered by
+  a tag; while it is off the search reads every document, whatever the tag filter.
+- **Match** is **Meaning and words** or **Words** (`search_mode: "lexical"`). In **Words**
+  the row also has **Order**, **Most relevant** or **Newest at the source**
+  (`order: "recent"`, one passage per document), **All words** (`match: "all"`) and
+  **Exact text** (`contains`, at most 200 characters). The order by date is offered in
+  **Words** alone, and not for a search at a record time.
+
+A change to the row searches the query on screen again from its first page, and the row
+is in the page's address (`passage_from`, `passage_to`, `passage_tags`, `passage_mode`,
+`passage_order`, `passage_match`, `passage_text`), so a reload and a copied link keep it.
+The states of a filtered search:
+
+- **Loading.** The passages on screen stay, dimmed, and the row's controls stay
+  enabled. An answer still on its way when a filter changes is dropped.
+- **Nothing matches.** "No passage matches these filters." with **Clear filters**, which
+  empties the row and searches again. A search with no filter that finds nothing says
+  "No passage answers that."
+- **Refused.** The server's words show under the control the refusal is about: the order
+  (`ORDER_RECENT_NEEDS_LEXICAL`, `ORDER_RECENT_NEEDS_A_WORD`), the date range
+  (`DATE_RANGE_EMPTY`) or the query (`TOO_MANY_TOKENS`). The passages on screen stay.
+  A search that names live sources takes no filter on stored passages, and its refusal
+  shows as the panel's own line.
+- **Not applied.** A server a release behind names the filters it did not read in
+  `ignored_args`. The panel then says "Not every filter was applied. Search again." above
+  the passages and offers no **Show more**.
+- **More.** A search by date is paged by the server's cursor: **Show more** reads the
+  next page and adds it, takes no second press while the page loads, and is gone after
+  the last page. A cursor refused as made for other filters (`CURSOR_FILTERS_CHANGED`)
+  starts the list again from its first page. In the other order **Show more** asks for
+  ten more passages, up to a hundred.
+
+The documents list has its own **From** and **To** under the toolbar, sent to
+`knowledge.list` as `since` and `until` and kept in the address as `from` and `to`, so
+the range covers the documents not loaded yet. A range that holds no document reads as a
+filter that matches nothing, and a server a release behind, which lists documents of any
+date, has the range dropped with a line that says so. See
+[filtering by date](knowledge.md#filtering-by-date).
+
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
 sentences name what you see, never an operation or an API path; an operation's name shows

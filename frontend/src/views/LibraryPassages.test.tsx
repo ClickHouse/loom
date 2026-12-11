@@ -4,7 +4,7 @@
  * opens its document, Show more asks for more until a read adds none, and no match and a
  * failure each say so.
  */
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -18,10 +18,13 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
   listKnowledgeSources: async () => ({ sources: [], enabled: false }),
 }));
-import { type KnowledgeHit, searchKnowledge } from "../api";
-import { useStore } from "../lib/state";
+import { type KnowledgeHit, type KnowledgeSearchResult, passageFilterFields, searchKnowledge } from "../api";
+import { dayBound } from "../components/DateRange";
+import { ApiError } from "../lib/errors";
+import { navigationHref, useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { must } from "../test/must";
+import { PASSAGE_FILTER_KEYS } from "./LibraryPassageFilters";
 import { LibraryPassages } from "./LibraryPassages";
 // Loaded with the file: the control imports the dialog on its first press, and a test's
 // time bound is not for that first load.
@@ -86,12 +89,291 @@ async function openAndFind(
   return { user, onOpen, onHitsShown };
 }
 
+/** The filters the search numbered `call` (the last by default) sent, by the op's field names. */
+const sentFields = (call = -1) =>
+  passageFilterFields(vi.mocked(searchKnowledge).mock.calls.at(call)?.[3]?.filters ?? {});
+const filterRow = () => screen.getByRole("group", { name: "Passage filters" });
+/** Type a day into one field of the row's date range. */
+const setDay = (name: "From" | "To", day: string) =>
+  fireEvent.change(within(filterRow()).getByLabelText(name), { target: { value: day } });
+const refusal = (code: string, message: string) => new ApiError({ status: 422, code, message });
+const page = (n: number, from = 0) => Array.from({ length: n }, (_, i) => ({ ...HIT, chunk_idx: from + i }));
+
 describe("LibraryPassages", () => {
   afterEach(() => {
     cleanup();
     vi.resetAllMocks();
     vi.unstubAllGlobals();
     useStore.setState({ whoami: null, identity: null, myNamespaces: null });
+    // The filter row keeps its state in the address.
+    history.replaceState(null, "", "/");
+  });
+
+  // Fails when a bound or the exact text goes under another name, when a day is sent as
+  // typed instead of as the instant it starts or ends, or when the row is not in the address.
+  it("a date range and an exact text are sent as since, until and contains", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT] });
+    const { user } = await openAndFind("events");
+    await screen.findByRole("list", { name: "Passages found" });
+    expect(sentFields()).toEqual({});
+    setDay("From", "2026-03-01");
+    setDay("To", "2026-03-31");
+    await user.click(within(filterRow()).getByRole("radio", { name: "Words" }));
+    await user.type(within(filterRow()).getByLabelText("Exact text"), "ERR-4012");
+    await waitFor(() =>
+      expect(sentFields()).toEqual({
+        since: dayBound("2026-03-01"),
+        until: dayBound("2026-03-31", true),
+        search_mode: "lexical",
+        contains: "ERR-4012",
+      }),
+    );
+    // The first and the last instant of the two local days.
+    expect(sentFields().since).toBe(new Date(2026, 2, 1).toISOString());
+    expect(sentFields().until).toBe(new Date(2026, 2, 31, 23, 59, 59, 999).toISOString());
+    expect(within(filterRow()).getByLabelText("Exact text")).toHaveAttribute("maxlength", "200");
+    const address = new URLSearchParams(window.location.search);
+    expect(Object.fromEntries(address)).toEqual({
+      passage_from: "2026-03-01",
+      passage_to: "2026-03-31",
+      passage_mode: "words",
+      passage_text: "ERR-4012",
+    });
+    // A navigation to the Library keeps every key of the row: a key the page does not own
+    // is dropped from its address at boot.
+    const keys = Object.values(PASSAGE_FILTER_KEYS);
+    history.replaceState(null, "", `/?${keys.map((key) => `${key}=x`).join("&")}&other=x`);
+    const kept = [...new URLSearchParams(navigationHref("knowledge").split("?")[1]).keys()];
+    expect(kept.filter((key) => key !== "namespace")).toEqual(keys);
+    history.replaceState(null, "", `/?${address}`);
+    // A reload reads the row back from the address.
+    cleanup();
+    render(<LibraryPassages identity={identity} navEnabled onHitsShown={vi.fn()} onOpen={vi.fn()} />);
+    expect(within(filterRow()).getByLabelText("From")).toHaveValue("2026-03-01");
+    expect(within(filterRow()).getByLabelText("Exact text")).toHaveValue("ERR-4012");
+  });
+
+  // Fails when the tags chosen in the list are sent with the switch off, or as any one of
+  // them, or when the switch can be set with no tag chosen.
+  it("All of these tags sends the tags chosen with tags_every, and waits for a tag", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT] });
+    const { user } = await openAndFind("events");
+    await screen.findByRole("list", { name: "Passages found" });
+    expect(within(filterRow()).getByRole("switch", { name: "All of these tags" })).toBeDisabled();
+    cleanup();
+    await openAndFind("events", vi.fn(), vi.fn(), { tags: ["billing", "specs"] });
+    await screen.findByRole("list", { name: "Passages found" });
+    expect(sentFields()).toEqual({});
+    const every = within(filterRow()).getByRole("switch", { name: "All of these tags" });
+    expect(every).toHaveAccessibleDescription("billing, specs");
+    await user.click(every);
+    await waitFor(() => expect(sentFields()).toEqual({ tags: ["billing", "specs"], tags_every: true }));
+    expect(screen.getByText(/^Searches the documents in this library that carry every tag chosen\./)).toBeVisible();
+  });
+
+  // Fails when the order by date is offered in a mode with a vector leg, which the server
+  // refuses, or at a record time, which takes no order by date.
+  it("the order control shows only in word mode", async () => {
+    const user = userEvent.setup();
+    const panel = (knownAsOf: string | null = null) => (
+      <main>
+        <LibraryPassages identity={identity} navEnabled onHitsShown={vi.fn()} onOpen={vi.fn()} knownAsOf={knownAsOf} />
+      </main>
+    );
+    const { rerender } = render(panel());
+    const row = within(filterRow());
+    expect(row.getByRole("radio", { name: "Meaning and words" })).toBeChecked();
+    expect(row.queryByRole("radiogroup", { name: "Order" })).toBeNull();
+    expect(row.queryByRole("switch", { name: "All words" })).toBeNull();
+    expect(row.queryByLabelText("Exact text")).toBeNull();
+    await user.click(row.getByRole("radio", { name: "Words" }));
+    const order = within(row.getByRole("radiogroup", { name: "Order" }));
+    expect(order.getByRole("radio", { name: "Most relevant" })).toBeChecked();
+    expect(order.getByRole("radio", { name: "Newest at the source" })).not.toBeChecked();
+    expect(row.getByRole("switch", { name: "All words" })).toBeInTheDocument();
+    expect(row.getByLabelText("Exact text")).toBeInTheDocument();
+    expect(await axeViolations(document.body)).toEqual([]);
+    rerender(panel("2026-01-01T00:00:00Z"));
+    expect(row.queryByRole("radiogroup", { name: "Order" })).toBeNull();
+    rerender(panel());
+    await user.click(row.getByRole("radio", { name: "Meaning and words" }));
+    expect(row.queryByRole("radiogroup", { name: "Order" })).toBeNull();
+  });
+
+  // Fails when the order chosen in word mode is still sent after the mode is left.
+  it("sends the order, every word and the exact text in word mode alone", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT], next_cursor: null });
+    const { user } = await openAndFind("events");
+    await screen.findByRole("list", { name: "Passages found" });
+    await user.click(within(filterRow()).getByRole("radio", { name: "Words" }));
+    await user.click(within(filterRow()).getByRole("radio", { name: "Newest at the source" }));
+    await user.click(within(filterRow()).getByRole("switch", { name: "All words" }));
+    await waitFor(() => expect(sentFields()).toEqual({ search_mode: "lexical", order: "recent", match: "all" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^1 passage, newest first$/));
+    await user.click(within(filterRow()).getByRole("radio", { name: "Meaning and words" }));
+    await waitFor(() => expect(sentFields()).toEqual({}));
+  });
+
+  // Fails when a refusal the server words for one control shows as the panel's general
+  // failure, or under another control.
+  it("a refusal is shown under the control its code names", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [HIT] });
+    const { user } = await openAndFind("events");
+    await screen.findByRole("list", { name: "Passages found" });
+    const find = () => user.click(screen.getByRole("button", { name: "Find" }));
+
+    await user.click(within(filterRow()).getByRole("radio", { name: "Words" }));
+    await waitFor(() => expect(sentFields()).toEqual({ search_mode: "lexical" }));
+    vi.mocked(searchKnowledge).mockRejectedValue(
+      refusal("ORDER_RECENT_NEEDS_A_WORD", "Put a word to match in the query"),
+    );
+    await user.click(within(filterRow()).getByRole("radio", { name: "Newest at the source" }));
+    const order = await within(filterRow()).findByRole("radiogroup", {
+      description: "Put a word to match in the query.",
+    });
+    expect(order).toHaveAccessibleName("Order");
+    // The hits it would have replaced stay, and the panel raises no general failure.
+    expect(screen.getByRole("list", { name: "Passages found" })).toBeInTheDocument();
+    expect(screen.queryByText(/Not accepted/)).toBeNull();
+
+    vi.mocked(searchKnowledge).mockRejectedValue(refusal("ORDER_RECENT_NEEDS_LEXICAL", "Set search_mode to lexical"));
+    await find();
+    await within(filterRow()).findByRole("radiogroup", { description: "Set search_mode to lexical." });
+
+    vi.mocked(searchKnowledge).mockRejectedValue(refusal("DATE_RANGE_EMPTY", "until is earlier than since"));
+    await find();
+    const range = within(within(filterRow()).getByRole("group", { name: "Dates searched" }));
+    expect(await range.findByRole("alert")).toHaveTextContent("until is earlier than since.");
+    expect(range.getByLabelText("To")).toHaveAccessibleDescription("until is earlier than since.");
+    expect(await axeViolations(document.body)).toEqual([]);
+    expect(within(filterRow()).getByRole("radiogroup", { name: "Order" })).not.toHaveAccessibleDescription();
+
+    vi.mocked(searchKnowledge).mockRejectedValue(refusal("TOO_MANY_TOKENS", "Shorten the query to 32 words"));
+    await find();
+    await waitFor(() =>
+      expect(screen.getByLabelText("Passage to find")).toHaveAccessibleDescription(/Shorten the query to 32 words\.$/),
+    );
+    expect(range.queryByRole("alert")).toBeNull();
+
+    // Any other failure is the panel's own line.
+    vi.mocked(searchKnowledge).mockRejectedValue(
+      new ApiError({ status: 422, code: "VALIDATION_FAILED", message: "no" }),
+    );
+    await find();
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Not accepted: no."));
+    expect(screen.getByLabelText("Passage to find")).not.toHaveAccessibleDescription(/Shorten/);
+  });
+
+  // Fails when a filter that matched nothing reads as a search that found nothing, or when
+  // clearing leaves a filter in the address or in the next search.
+  it("filtered-empty offers to clear the filters", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [] });
+    const { user } = await openAndFind("events");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("No passage answers that."));
+    // No filter is on: there is none to clear.
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [] });
+    setDay("From", "2026-03-01");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^No passage matches these filters\.$/));
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [HIT] });
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    await screen.findByRole("list", { name: "Passages found" });
+    expect(sentFields()).toEqual({});
+    expect(window.location.search).toBe("");
+    expect(within(filterRow()).getByLabelText("From")).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByLabelText("Passage to find"));
+  });
+
+  // Fails when hits a server did not filter show as the filtered ones, or offer more.
+  it("an answer that ignored a filter says so and offers no more", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: page(10) });
+    await openAndFind("events");
+    await screen.findByRole("button", { name: "Show more" });
+    expect(screen.queryByText("Not every filter was applied. Search again.")).toBeNull();
+    // A field the dashboard did not send is not a filter left out.
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: page(10), ignored_args: ["since", "consumer"] });
+    setDay("From", "2026-03-01");
+    expect(await screen.findByText("Not every filter was applied. Search again.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+    expect(screen.getByRole("list", { name: "Passages found" })).toBeInTheDocument();
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: page(10), ignored_args: ["consumer"] });
+    setDay("To", "2026-03-31");
+    await waitFor(() => expect(screen.queryByText("Not every filter was applied. Search again.")).toBeNull());
+    expect(screen.getByRole("button", { name: "Show more" })).toBeInTheDocument();
+  });
+
+  // Fails when a page by date is asked for as a larger first page, replaces the hits it
+  // follows, or when a cursor made for other filters is sent after a filter changed.
+  it("show more sends the cursor and a filter change drops it", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: page(10), next_cursor: "c-1" });
+    history.replaceState(null, "", "/?passage_mode=words&passage_order=recent");
+    const { user } = await openAndFind("events");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^10 passages, newest first$/));
+    expect(sentFields()).toEqual({ search_mode: "lexical", order: "recent" });
+
+    // While the page loads the button takes no second press.
+    let land: (found: KnowledgeSearchResult) => void = () => {};
+    vi.mocked(searchKnowledge).mockReturnValueOnce(new Promise((resolve) => (land = resolve)));
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    expect(vi.mocked(searchKnowledge).mock.calls.at(-1)?.slice(1, 3)).toEqual(["events", 10]);
+    expect(sentFields()).toEqual({ search_mode: "lexical", order: "recent", cursor: "c-1" });
+    expect(screen.getByRole("button", { name: "Show more" })).toHaveAttribute("aria-disabled", "true");
+    const calls = vi.mocked(searchKnowledge).mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    expect(vi.mocked(searchKnowledge).mock.calls).toHaveLength(calls);
+    await act(async () => land({ results: page(10, 10), next_cursor: "c-2" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^20 passages, newest first$/));
+
+    // A cursor the server says was made for other filters: the list starts again.
+    vi.mocked(searchKnowledge)
+      .mockRejectedValueOnce(refusal("CURSOR_FILTERS_CHANGED", "The cursor was issued for other filters"))
+      .mockResolvedValueOnce({ results: page(10), next_cursor: "c-1" });
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^10 passages, newest first$/));
+    expect(sentFields(-2)).toMatchObject({ cursor: "c-2" });
+    expect(sentFields()).toEqual({ search_mode: "lexical", order: "recent" });
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // A filter change reads the first page of the new filters; its last page offers no more.
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [HIT], next_cursor: null });
+    await user.click(within(filterRow()).getByRole("switch", { name: "All words" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^1 passage, newest first$/));
+    expect(sentFields()).toEqual({ search_mode: "lexical", order: "recent", match: "all" });
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  // Fails when the late answer of the first request replaces the newer one.
+  it("a slow first page followed by a filter change shows only the second answer", async () => {
+    const lands: Array<(found: KnowledgeSearchResult) => void> = [];
+    vi.mocked(searchKnowledge).mockImplementation(() => new Promise((resolve) => lands.push(resolve)));
+    await openAndFind("events");
+    expect(lands).toHaveLength(1);
+    setDay("From", "2026-03-01");
+    await waitFor(() => expect(lands).toHaveLength(2));
+    expect(sentFields()).toEqual({ since: dayBound("2026-03-01") });
+    const first = { ...HIT, source_uri: "docs/any-date.md", title: "Any date" };
+    const second = { ...HIT, source_uri: "docs/march.md", title: "March only" };
+    await act(async () => lands[1]({ results: [second] }));
+    await act(async () => lands[0]({ results: [first, second] }));
+    const rows = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("March only");
+    expect(screen.queryByText("Any date")).toBeNull();
+    expect(screen.getByRole("list", { name: "Passages found" })).not.toHaveAttribute("aria-busy");
+  });
+
+  // Fails when the first request's answer lands between the filter change and the next
+  // search and shows as the answer to the filters on screen.
+  it("drops the answer on its way as soon as a filter changes", async () => {
+    const lands: Array<(found: KnowledgeSearchResult) => void> = [];
+    vi.mocked(searchKnowledge).mockImplementation(() => new Promise((resolve) => lands.push(resolve)));
+    await openAndFind("events");
+    setDay("From", "2026-03-01");
+    await act(async () => lands[0]({ results: [HIT] }));
+    expect(screen.queryByRole("list", { name: "Passages found" })).toBeNull();
+    await waitFor(() => expect(lands).toHaveLength(2));
   });
 
   it("drops the hits of other places as soon as it searches new places, and keeps none on a failure", async () => {
