@@ -8,9 +8,9 @@ graph, and a restore brings them back.
 
 Each fragment is a SELECT of `(entity_a, entity_b)` keyed by the pairs a read already
 holds (`pairs`: the SQL of a SELECT of two columns, the pair in its stored order), and
-every read in it is by key, so what it reads follows the pairs asked for and not the
-namespace: the links by pair through the table's `by_fact` projection, and the rows
-those links name through their keys (`_heads_sql`). All are scoped by the
+every read in it is by key, so what it reads follows the key names of the pairs asked
+for and not the namespace: the links by pair through the table's `by_fact` projection,
+and the rows those links name through their keys (`_heads_sql`). All are scoped by the
 `{org:String}` and `{ns:String}` of the statement they are placed in."""
 
 from __future__ import annotations
@@ -54,8 +54,11 @@ def _heads_sql(pairs: str, columns: str, test: str) -> str:
     and the rows of those identities by the sort key, where `FINAL` folds a few
     granules. A write links a pair to its row's key whenever it links it to the row,
     so these are the rows the links name, and the rows of other identities under the
-    same key name, which the caller's test on the link drops. A link whose key link
-    is gone supports nothing: a user's erasure removes key links by key name."""
+    same key name, which the caller's test on the link drops: the read visits every
+    identity under a key name, and each stored version of it. A link whose row is not
+    found this way supports nothing: a user's erasure removes key links by key name,
+    and a retention window removes a key's versions while a later `expires_at` keeps
+    its row."""
     return f"""
                   SELECT {columns}
                   FROM loom.memory FINAL

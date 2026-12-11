@@ -2133,21 +2133,22 @@ The three reads over pairs are over the bar on p50 on both fixtures: between 1.5
 over it on p95 too. A call takes 167 to 313 ms longer than on `main`, which is 95 to
 219 ms past the bar.
 
-The rows follow the pairs. A walk reads 38,135 rows a call more than on `main` on
-`hub-small` and 39,425 on `relations-small`, a path 37,784 and 38,416, and a walk from
-the hub, whose first hop reaches 10,000 pairs, 63,113 and 49,062. Most of them are the
-index granules of the two link tables, 8,192 rows each, which a read cannot read less
-of. The test alone, for 20 pairs, reads 82 rows in a namespace of 4,000 rows and in one
-of 1,000,000.
+The rows follow the key names of the pairs. A walk reads 38,135 rows a call more than
+on `main` on `hub-small` and 39,425 on `relations-small`, a path 37,784 and 38,416, and
+a walk from the hub, whose first hop reaches 10,000 pairs, 63,113 and 49,062. Most of
+them are the index granules of the two link tables, 8,192 rows each, which a read cannot
+read less of. Each key name of these fixtures is held by one identity. Where many
+identities hold a key name of a pair, the test reads each of them
+(`test_a_walk_reads_every_identity_under_the_key_names_of_its_pairs`).
 
 The time is the reads, not their rows. The test adds four keyed reads to a statement
 that reads one table on `main`: one path frontier takes 33 to 38 ms on `main` and 103 to
-126 ms with the test, and the reads of the links, of the key links and of the rows take
-15, 12 and 22 ms alone, whatever they read. The reads the rule leaves alone send the
+126 ms with the test, and for the 18 pairs of one hop the reads of the links, of the key
+links, of the identities and of the rows take 15, 12, 17 and 20 ms alone. The reads the rule leaves alone send the
 statements `main` sends, and moved between 0.68 and 1.44 times on p50 in their one turn,
 three of their rows past the bar, so a ratio in that range is not a finding. The large fixtures were not run, so the rows rule
-of the bar is not applied here; two tests hold the link read and the row read to the
-pairs asked for as the namespace grows
+of the bar is not applied here; two tests hold the link read and the row read level as
+a namespace grows under other pairs and other key names
 (`test_a_walk_from_a_hub_reads_no_more_link_rows_as_the_namespace_grows`,
 `test_a_walk_reads_no_more_memory_rows_as_the_namespace_grows`).
 

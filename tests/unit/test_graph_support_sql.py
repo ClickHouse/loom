@@ -119,7 +119,7 @@ def test_a_past_time_read_holds_each_kind_of_observation_to_its_own_test() -> No
 
 def test_the_pairs_a_read_reached_are_read_once() -> None:
     # Fails when the pairs are named by a plain common table expression, which the
-    # statement reads again for the links and again for their rows.
+    # statement reads again for the links and again for their keys.
     assert _flat(read_once_sql("reached", "SELECT a, b FROM t", ["a", "b"])) == _flat(
         """
         WITH (

@@ -536,9 +536,11 @@ _VERSIONS_SQL = """
     )"""
 
 
-async def _link(ch: Any, org: str, namespace: str, links: list[tuple[str, str, str, str]]) -> None:
+async def _link(
+    ch: Any, org: str, namespace: str, links: list[tuple[str, str, str, str]], *, keys: bool = True
+) -> None:
     """Link each (key, id, hash, spoke): the pair of `alice` and the spoke to the row
-    at that value, and to the row's key."""
+    at that value and, with `keys`, to the row's key."""
     scope = {"org": org, "namespace": namespace, "entity_a": "alice"}
     await ch.insert(
         "loom.entity_edge_rows",
@@ -547,6 +549,8 @@ async def _link(ch: Any, org: str, namespace: str, links: list[tuple[str, str, s
             for _, mid, sha, spoke in links
         ],
     )
+    if not keys:
+        return
     await ch.insert(
         "loom.entity_edge_memories",
         [
@@ -582,9 +586,9 @@ async def _support_read(ch: Any, org: str, namespace: str) -> tuple[int, int]:
 _SPOKES = [f"spoke{i:03d}" for i in range(20)]
 
 
-async def _hub(ch: Any, org: str, namespace: str) -> None:
+async def _hub(ch: Any, org: str, namespace: str, *, keys: bool = True) -> None:
     """The rows of the hub's twenty pairs, each under a session of its own, linked to
-    their pairs by row and by key."""
+    their pairs by row and, with `keys`, by key."""
     import uuid
 
     rows = [
@@ -600,6 +604,7 @@ async def _hub(ch: Any, org: str, namespace: str) -> None:
             (key, mid, sha, spoke)
             for (key, _, _, mid, sha, _), spoke in zip(rows, _SPOKES, strict=True)
         ],
+        keys=keys,
     )
 
 
@@ -661,6 +666,78 @@ async def test_a_walk_reads_no_more_memory_rows_as_the_namespace_grows(org, ch) 
     assert (small_kept, large_kept) == (len(_SPOKES), len(_SPOKES))
     # One index granule is the least a read can read; the bar is twice the small read.
     assert large <= 2 * max(small, 8192), (small, large)
+
+
+async def test_a_walk_reads_every_identity_under_the_key_names_of_its_pairs(org, ch) -> None:
+    # The bound `docs/architecture/memory-architecture.md` states: a key link names a
+    # key and no identity, so the read visits each identity that holds a key name of a
+    # pair asked for, and each stored version of it. A read narrowed to the rows of the
+    # links fails this test: change the stated bound with it.
+    revisions = 3_000
+
+    async def fill(namespace: str, holders: int) -> None:
+        # `holders` users who each hold the hub's twenty key names over rows that name
+        # no pair, and one more whose `spoke/000` was written `revisions` times.
+        await _hub(ch, org, namespace)
+        await ch.execute(
+            """
+            INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
+                                     memory_type, value, version, content_sha256)
+            SELECT {org:String}, {ns:String}, 'bot',
+                   concat('u', leftPad(toString(intDiv(number, 20)), 6, '0')), '-',
+                   concat('spoke/', leftPad(toString(number % 20), 3, '0')), 'semantic', '"x"',
+                   1, lower(hex(SHA256(toString(number))))
+            FROM numbers({rows:UInt64})""",
+            params={"org": org, "ns": namespace, "rows": holders * len(_SPOKES)},
+        )
+        await ch.execute(
+            """
+            INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
+                                     memory_type, value, version, content_sha256)
+            SELECT {org:String}, {ns:String}, 'bot', 'reviser', '-', 'spoke/000', 'semantic',
+                   '"x"', number + 1, lower(hex(SHA256(toString(number))))
+            FROM numbers({revisions:UInt64})""",
+            params={"org": org, "ns": namespace, "revisions": revisions},
+        )
+
+    await fill("few", 50)
+    await fill("many", 1_000)
+    few, few_kept = await _support_read(ch, org, "few")
+    many, many_kept = await _support_read(ch, org, "many")
+    # The rows of the other holders name no pair, so the answer is the hub's own.
+    assert (few_kept, many_kept) == (len(_SPOKES), len(_SPOKES))
+    assert few >= 50 * len(_SPOKES) + revisions, few
+    assert many >= 1_000 * len(_SPOKES) + revisions, many
+
+
+async def test_a_link_whose_key_link_is_gone_supports_nothing(org, ch) -> None:
+    # The limit the entity graph page states for a user's erasure, which removes key
+    # links by key name: the row of a link is found through the key link of its pair.
+    await _hub(ch, org, "linked")
+    await _hub(ch, org, "unlinked", keys=False)
+    assert (await _support_read(ch, org, "linked"))[1] == len(_SPOKES)
+    assert (await _support_read(ch, org, "unlinked"))[1] == 0
+
+
+async def test_a_row_whose_versions_retention_removed_supports_nothing(org, ch) -> None:
+    # The limit the entity graph page states for a row that expires after the
+    # namespace's retention window: its versions leave at `created_at` plus the window,
+    # the row stays until its `expires_at`, and the identity of a key is read from the
+    # versions.
+    await _hub(ch, org, NS)
+    assert (await _support_read(ch, org, NS))[1] == len(_SPOKES)
+    await ch.execute(
+        "ALTER TABLE loom.memory_versions DELETE WHERE org = {org:String}"
+        " SETTINGS mutations_sync = 2",
+        params={"org": org},
+    )
+    (held,) = await ch.query_all(
+        "SELECT count() AS n FROM loom.memory FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        params={"org": org, "ns": NS},
+    )
+    assert held["n"] == len(_SPOKES)
+    assert (await _support_read(ch, org, NS))[1] == 0
 
 
 async def test_the_support_test_reads_the_newest_of_versions_no_merge_has_folded(
