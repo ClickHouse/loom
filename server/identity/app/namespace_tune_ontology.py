@@ -1,8 +1,8 @@
 """namespace.tune's ontology drafts: the entity types and relation verbs extraction is
 offered once a namespace accepts them.
 
-Relation verbs come from the triples extraction already stated in the live rows, with no
-model, each drafted in the stemmed form triples store it in (`managed by` is stored as
+Relation verbs come from the triples the namespace's rows already state, with no model,
+each drafted in the stemmed form triples store it in (`managed by` is stored as
 `manag_by`). Entity types, on request (`draft_entity_types`) and for an admin of the
 namespace only, come from one model call over the namespace's most connected entities that
 no accepted type labels, each with the relations it takes part in. A drafted name is one
@@ -45,7 +45,7 @@ from server.identity.store import namespace_tune as store
 from server.llm.traits import is_complete_stop
 from server.memory.app.finding_evidence import IDENTITY
 from server.memory.domain.graph_quality import canonical_relation, identifier_kind, lemma_relation
-from server.observability.budget import namespace_over_cap
+from server.observability.budget import operation_over_share
 from server.observability.budget_shape import note_budget_shape
 from server.observability.genai import llm_stage
 from server.settings import settings
@@ -56,7 +56,9 @@ SAMPLE_ENTITIES = 200
 # not a setting: the reply's shape, which the prompt and the token budget state
 MAX_TYPES, MAX_MEMBERS, DEFINITION_CHARS = 8, 12, 160
 _TYPE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
-_REFS = ["namespace.register_ontology", "namespace.list_ontology", "draft_entity_types"]
+# The exact names each kind's text says in words.
+_VERB_REFS = ["namespace.list_ontology", "memory.set_from_messages"]
+_TYPE_REFS = ["draft_entity_types", "memory.set_from_messages"]
 # The budget shape of a call that waited for the model.
 MODEL_SHAPE = "model"
 
@@ -111,6 +113,7 @@ def _draft(
     rationale: str,
     evidence: TuneEvidence,
     limits: str,
+    refs: list[str],
 ) -> TuneProposal:
     i = run.inp
     return TuneProposal(
@@ -125,7 +128,7 @@ def _draft(
         ),
         apply=_register(run, kind, name, description, "accepted"),
         reject=_register(run, kind, name, "", "tombstoned"),
-        refs=_REFS,
+        refs=refs,
         title=title,
         rationale=rationale,
         evidence=evidence,
@@ -138,7 +141,9 @@ async def ontology_drafts(
 ) -> list[TuneProposal]:
     """The relation verb drafts and, with `draft_entity_types`, the entity type drafts.
     `policy` is the extraction policy the caller reads, None for a caller who does not
-    read the rules (the reason is `out.extraction_policy_unavailable`). Each draft names
+    read the rules or whose copy of the policy could not be read (the reason is
+    `out.extraction_policy_unavailable`); entity types are drafted only for a caller with
+    a policy, so the type drafts take the report's own admission check. Each draft names
     the agents whose rows extraction wrote: an accepted entry reaches only those writes."""
     i = run.inp
     if i.max_ontology_proposals == 0:
@@ -189,9 +194,10 @@ async def _extraction_agents(run: TuneRun) -> tuple[list[str], int | None]:
 def _spelled(kind: str, name: str) -> set[str]:
     """A registered name in every form a draft can spell it: a verb as written, as a point
     write stores it and as extraction stores it, which stems it twice (`founded_by` is
-    `found_by` and then `find_by`); a type in lower case."""
+    `found_by` and then `find_by`); a type as its words (`Billing Service` and
+    `billing_service` are both `billing service`)."""
     if kind != "relation_verb":
-        return {name.lower()}
+        return {_words(name)}
     once = lemma_relation(name)
     return {canonical_relation(name).verb, once, lemma_relation(once)}
 
@@ -231,7 +237,7 @@ async def _verb_drafts(run: TuneRun, taken: set[tuple[str, str]]) -> list[TunePr
                 "",
                 title=f"Accept the relation verb `{verb}`",
                 rationale=(
-                    f"Extraction stated `{verb}` in {int(r['triples'])} distinct facts across "
+                    f"`{verb}` relates {int(r['triples'])} distinct pairs of entities across "
                     f"{_memories(memories)}, and no ontology entry names it. `{verb}` is "
                     "the stemmed form triples store it in. Once the namespace accepts an "
                     "entity type, extraction is offered its accepted verbs as the relation "
@@ -239,10 +245,14 @@ async def _verb_drafts(run: TuneRun, taken: set[tuple[str, str]]) -> list[TunePr
                 ),
                 evidence=TuneEvidence(supporting_count=memories, supporting=cited),
                 limits=(
-                    "Counts the triples stated in each row's live revision, not the ones "
+                    "Counts the triples stated in each row's current value, not the ones "
                     "inferred from them. A synonym of an accepted verb is drafted on its own, "
-                    "and a verb that is not a plain lower-case name is not drafted."
+                    "and a verb that is not a plain lower-case name is not drafted. "
+                    "Extraction checks a fact's verb against the accepted names stemmed once, "
+                    "so a verb triples store stemmed twice (`find_by` for `founded by`) still "
+                    "draws an ontology warning once accepted."
                 ),
+                refs=_VERB_REFS,
             )
         )
     return out
@@ -270,7 +280,8 @@ async def _type_drafts(
     if len(entities) < i.min_rows:
         run.skipped.append(f"ontology.entity_types: {len(entities)} untyped entities")
         return []
-    if await namespace_over_cap(i.org, i.namespace, fail_open=False):
+    # A spend that cannot be read raises: the section's guard names it, and no model call.
+    if await operation_over_share(i.org, i.namespace):
         run.skipped.append("ontology.entity_types: the namespace reached its daily spend cap")
         return []
     profiles: dict[str, list[str]] = {}
@@ -307,11 +318,11 @@ def _words(text: str) -> str:
     return " ".join(re.findall(r"[^\W_]+", text.lower()))
 
 
-def _names_one(text: str, entities: list[str]) -> bool:
-    """Whether `text` holds one of `entities` as whole words, in any case and with any
-    separators between them."""
+def _names_one(text: str, names: set[str]) -> bool:
+    """Whether `text` holds one of `names` (each as its `_words`) as whole words, in any
+    case and with any separators between them."""
     words = f" {_words(text)} "
-    return any(f" {w} " in words for w in map(_words, entities) if w)
+    return any(f" {n} " in words for n in names if n)
 
 
 def _types_from_reply(
@@ -321,7 +332,7 @@ def _types_from_reply(
     taken: set[tuple[str, str]],
 ) -> list[TuneProposal]:
     """The model's types the server keeps: a plain lower-case name that no entry holds and
-    no sampled entity spells, with at least `min_rows` members from the sample; a
+    that holds no sampled entity, with at least `min_rows` members from the sample; a
     definition that names a sampled entity is left for the admin to write."""
     i = run.inp
     sample = set(entities)
@@ -334,15 +345,17 @@ def _types_from_reply(
         members = list(dict.fromkeys(m for m in t.members if m in sample))
         if (
             not _TYPE_NAME.fullmatch(name)
-            or ("entity_type", name) in taken
-            or _words(name) in spelled
+            or ("entity_type", _words(name)) in taken
+            or _names_one(name, spelled)
             or len(members) < i.min_rows
         ):
             continue
-        taken.add(("entity_type", name))
-        definition = ("" if _names_one(t.definition, entities) else " ".join(t.definition.split()))[
-            :DEFINITION_CHARS
-        ]
+        taken.add(("entity_type", _words(name)))
+        definition = (
+            ""
+            if _names_one(t.definition, spelled)
+            else " ".join(t.definition.split())[:DEFINITION_CHARS]
+        )
         named = ", ".join(f"`{m}`" for m in members)
         out.append(
             _draft(
@@ -364,10 +377,11 @@ def _types_from_reply(
                     + (
                         ""
                         if definition
-                        else " The definition is left empty: register the name again with "
-                        "namespace.register_ontology and a description to write one."
+                        else " The definition is left empty: register the name again with a "
+                        "description to write one."
                     )
                 ),
+                refs=[*_TYPE_REFS, *([] if definition else ["namespace.register_ontology"])],
             )
         )
     return out

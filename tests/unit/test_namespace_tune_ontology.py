@@ -1,10 +1,11 @@
 """namespace.tune's ontology drafts.
 
-A relation verb extraction stated on enough memories and facts, that no entry names at any
-status, drafts an accept and a reject, both namespace.register_ontology. Entity types are
-drafted only on request, for an admin, under the spend cap and the model timeout; of the
-model's reply the server keeps a plain lower-case name no entry holds and no sampled entity
-spells, with enough members from the sample, and a definition that names no sampled entity.
+A relation verb the namespace's rows state on enough memories and facts, that no entry
+names at any status, drafts an accept and a reject, both namespace.register_ontology.
+Entity types are drafted only on request, for an admin, under the spend cap and the model
+timeout; of the model's reply the server keeps a plain lower-case name no entry holds and
+that holds no sampled entity, with enough members from the sample, and a definition that
+names no sampled entity.
 Verbs are compared and drafted as triples store them. The three reads run on
 clickhouse-local against the real tables.
 """
@@ -29,6 +30,12 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 SAMPLE = ["alice", "bob", "carol", "dave", "erin", "billing-api", "ledger", "search", "src/app.py"]
 
 
+def _prose_names(p: Any) -> list[str]:
+    """The exact names in `p.refs` that its prose still spells out."""
+    text = " ".join([p.scope, p.title, p.rationale, p.historical, p.limits, p.apply.guard])
+    return [r for r in p.refs if r in text]
+
+
 def _entry(kind: str, name: str, status: str = "accepted") -> Any:
     return SimpleNamespace(kind=kind, name=name, status=status)
 
@@ -39,7 +46,10 @@ class World:
     def __init__(self) -> None:
         self.entries: list[Any] = []
         self.verbs: list[dict[str, Any]] = []
-        self.over_cap = False
+        self.over_cap: bool | None = False  # None: the spend read fails
+        self.writers_fail = False
+        self.writer_reads = 0
+        self.refuse_model = False
         self.revisions_fail = False
         self.reply: dict[str, Any] = {"types": []}
         self.stop_reason = "stop"
@@ -56,6 +66,9 @@ class World:
             return self.verbs
 
         async def writers(*a: Any, **k: Any) -> Any:
+            self.writer_reads += 1
+            if self.writers_fail:
+                raise RuntimeError("writers")
             return [{"agent": "bot", "rows": 3, "total": 1, "total_rows": 3}]
 
         async def untyped(org: str, ns: str, types: Any, *, limit: int) -> Any:
@@ -65,8 +78,9 @@ class World:
         async def profiles(org: str, ns: str, entities: Any) -> Any:
             return [{"entity": "alice", "relation": "own", "role": "subject", "n": 3}]
 
-        async def over_cap(org: str, ns: str, *, fail_open: bool) -> bool:
-            assert fail_open is False
+        async def over_cap(org: str, ns: str) -> bool:
+            if self.over_cap is None:
+                raise RuntimeError("spend")
             return self.over_cap
 
         async def revisions_for(org: str, ns: str, samples: Any, *, scope: Any) -> Any:
@@ -75,7 +89,8 @@ class World:
             return {}
 
         async def require() -> None:
-            return None
+            if self.refuse_model:
+                raise PermissionError("the org's customer policy refuses the model")
 
         world = self
 
@@ -98,7 +113,7 @@ class World:
         monkeypatch.setattr(onto.store, "extraction_writers", writers)
         monkeypatch.setattr(onto.store, "untyped_entities", untyped)
         monkeypatch.setattr(onto.store, "relation_profiles", profiles)
-        monkeypatch.setattr(onto, "namespace_over_cap", over_cap)
+        monkeypatch.setattr(onto, "operation_over_share", over_cap)
         monkeypatch.setattr(tune, "revisions_for", revisions_for)
         monkeypatch.setattr("server.llm.customer.require", require)
         monkeypatch.setattr("server.llm.client.get_llm_client", lambda: Client())
@@ -152,9 +167,28 @@ async def test_a_stated_verb_drafts_an_accept_and_a_reject(world: World) -> None
     assert d.apply.args == {**args, "description": "", "status": "accepted"}
     assert d.reject is not None and d.reject.op == "namespace.register_ontology"
     assert d.reject.args == {**args, "description": "", "status": "tombstoned"}
-    assert d.evidence.supporting_count == 7 and "9 distinct facts across 7 memories" in d.rationale
+    assert d.evidence.supporting_count == 7
+    assert "9 distinct pairs of entities across 7 memories" in d.rationale
     assert (d.affected_agents, d.affected_agents_total) == (["bot"], 1)
     assert world.calls == [] and out.model_used is False and run.skipped == []
+    # The names its text says in words, none spelled out there.
+    assert d.refs == ["namespace.list_ontology", "memory.set_from_messages"]
+    assert _prose_names(d) == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_writers_read_leaves_the_drafts_with_no_agents(world: World) -> None:
+    world.verbs = [_verb("depend_on")]
+    world.writers_fail = True
+    (d,), _, run = await _drafts()
+    assert (d.affected_agents, d.affected_agents_total) == ([], None)
+    assert run.skipped == ["ontology.writers: RuntimeError"]
+
+
+@pytest.mark.asyncio
+async def test_no_draft_reads_no_writers(world: World) -> None:
+    drafts, _, _ = await _drafts()
+    assert drafts == [] and world.writer_reads == 0
 
 
 @pytest.mark.parametrize(
@@ -219,11 +253,29 @@ async def test_a_min_rows_no_reply_can_meet_calls_no_model(world: World) -> None
 
 
 @pytest.mark.asyncio
-async def test_an_over_cap_namespace_calls_no_model(world: World) -> None:
-    world.over_cap = True
+@pytest.mark.parametrize(
+    ("over_cap", "skipped"),
+    [
+        (True, "the namespace reached its daily spend cap"),
+        # A spend that cannot be read is said apart from a spent one, and stops the call.
+        (None, "RuntimeError"),
+    ],
+)
+async def test_an_over_cap_namespace_calls_no_model(
+    world: World, over_cap: bool | None, skipped: str
+) -> None:
+    world.over_cap = over_cap
     drafts, out, run = await _drafts(draft_entity_types=True)
     assert drafts == [] and world.calls == [] and out.model_used is False
-    assert run.skipped == ["ontology.entity_types: the namespace reached its daily spend cap"]
+    assert run.skipped == [f"ontology.entity_types: {skipped}"]
+
+
+@pytest.mark.asyncio
+async def test_a_customer_policy_that_refuses_the_model_calls_none(world: World) -> None:
+    world.refuse_model = True
+    drafts, out, run = await _drafts(draft_entity_types=True)
+    assert drafts == [] and world.calls == [] and out.model_used is False
+    assert run.skipped == ["ontology.entity_types: PermissionError"]
 
 
 @pytest.mark.asyncio
@@ -251,6 +303,7 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
     world.entries = [
         _entry("entity_type", "service"),
         _entry("entity_type", "owner", "tombstoned"),
+        _entry("entity_type", "Billing Service", "tombstoned"),
         _entry("relation_verb", "person"),
     ]
     world.reply = {
@@ -265,6 +318,7 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
             {"name": "datastore", "members": people[:4]},  # too few members
             {"name": "owner", "members": people},  # rejected before
             {"name": "service", "members": people},  # accepted before
+            {"name": "billing_service", "members": people},  # registered as its words
             {"name": "team", "definition": "Like Alice's group.", "members": people},
         ]
     }
@@ -282,7 +336,10 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
         "`alice`, `bob`, `carol`, `dave`, `erin`" in person.rationale
         and "zed" not in person.rationale
     )
-    assert "register the name again with namespace.register_ontology" in drafts[1].limits
+    assert "register the name again with a description" in drafts[1].limits
+    assert person.refs == ["draft_entity_types", "memory.set_from_messages"]
+    assert drafts[1].refs == [*person.refs, "namespace.register_ontology"]
+    assert [_prose_names(d) for d in drafts] == [[], []]
     (call,) = world.calls
     assert (call["stage"], call["shape"]) == ("namespace_tune_types", onto.MODEL_SHAPE)
     assert call["max_tokens"] == onto.llm_max_tokens("namespace_tune_types")
@@ -292,7 +349,7 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
     assert "src/app.py" not in [e["name"] for e in call["data"]["entities"]]
     assert {"name": "alice", "relations": ["own:subject"]} in call["data"]["entities"]
     assert world.typed_with == ["service"]
-    assert call["data"]["registered"] == ["owner", "service"]
+    assert call["data"]["registered"] == ["billing service", "owner", "service"]
 
 
 @pytest.mark.asyncio
@@ -300,9 +357,10 @@ async def test_no_sampled_entity_reaches_a_name_or_a_definition(world: World) ->
     people = ["alice", "bob", "carol", "dave", "erin"]
     world.reply = {
         "types": [
-            # A name that spells a sampled entity, as given or re-spelled, is dropped.
+            # A name that holds a sampled entity, as given or re-spelled, is dropped.
             {"name": "ledger", "members": people},
             {"name": "billing_api", "members": people},
+            {"name": "alice_team", "members": people},
             # A sampled entity named past the cut, or re-spelled, blanks the definition.
             {"name": "crew", "definition": "x" * 158 + " carol", "members": people},
             {"name": "unit", "definition": "Runs on Billing API.", "members": people},
@@ -328,12 +386,16 @@ def _id(n: int) -> str:
     return f"00000000-0000-0000-0000-{n:012d}"
 
 
-def _memory(n: int, *, ns: str = "ns", gone: bool = False) -> str:
+def _memory(
+    n: int, *, ns: str = "ns", gone: bool = False, status: str = "active", high: bool = False
+) -> str:
+    """A memory row; `status` other than active, or `high`, keeps its graph facts out."""
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_type, value, version, memory_id, content_sha256, tombstoned_at) VALUES "
-        f"('o', '{ns}', 'bot', '-', '-', 'k/{n}', 'semantic', 'v', 1, '{_id(n)}', "
-        f"'{'a' * 64}', {'now()' if gone else 'NULL'})"
+        "memory_type, value, version, memory_id, content_sha256, tombstoned_at, status, "
+        f"sensitivity) VALUES ('o', '{ns}', 'bot', '-', '-', 'k/{n}', 'semantic', 'v', 1, "
+        f"'{_id(n)}', '{'a' * 64}', {'now()' if gone else 'NULL'}, '{status}', "
+        f"'{'high' if high else ''}')"
     )
 
 
@@ -353,8 +415,11 @@ async def test_a_verb_counts_stated_triples_of_live_revisions_only() -> None:
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
     rows = [_memory(n) for n in range(1, 7)] + [_memory(7, gone=True)]
+    rows += [_memory(15, status="superseded"), _memory(16, high=True)]
     rows += [_memory(n, ns="other") for n in range(9, 15)]
     rows += [_triple(n, f"svc{n}", "depend_on", "db", sha="a") for n in range(1, 6)]
+    # A retired row's and a 'high' row's facts: the facts reads count neither.
+    rows += [_triple(n, f"svc{n}", "depend_on", "db") for n in (15, 16)]
     # Another namespace's live rows state `use` on enough facts: not this namespace's.
     rows += [_triple(n, f"x{n}", "use", "y", ns="other") for n in range(9, 15)]
     rows += [
@@ -407,9 +472,11 @@ async def test_the_sample_is_the_most_connected_entities_no_live_row_types() -> 
         _memory(1),
         _memory(2),
         _memory(3, gone=True),
+        _memory(4, high=True),
         typed("billing-api", "service", 1),
         typed("bob", "person", 2, sha="b"),  # a revised row's type: no longer live
         typed("carol", "service", 3),  # a deleted row's type
+        typed("zed", "service", 4),  # a 'high' row's type
     ]
     ch = LocalCH(
         "SET enable_quantized_codec = 1",
@@ -436,7 +503,10 @@ async def test_the_sample_is_the_most_connected_entities_no_live_row_types() -> 
 @pytest.mark.asyncio
 async def test_a_profile_is_an_entitys_three_most_used_stated_relations() -> None:
     rows = [_memory(n) for n in range(1, 10)] + [_memory(10, gone=True)]
+    rows += [_memory(11, high=True)]
     rows += [_triple(10, "alice", "hate", "x")]  # a deleted row's fact
+    rows += [_triple(11, "alice", "fear", "y")]  # a 'high' row's fact
+    rows += [_triple(1, "alice", "own", "svc1")]  # an unmerged copy of a link
     rows += [_triple(n, "alice", "own", f"svc{n}") for n in range(1, 4)]
     rows += [_triple(n, "alice", "use", f"tool{n}") for n in range(4, 6)]
     rows += [

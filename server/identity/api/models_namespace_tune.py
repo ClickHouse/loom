@@ -85,13 +85,14 @@ class TuneApply(BaseModel):
 class TuneEvidence(BaseModel):
     """The rows a proposal rests on and the rows it must keep working for."""
 
-    # The audit findings the proposal answers; empty for a category or guide draft, which
-    # comes from the tags and the key layout.
+    # The audit findings the proposal answers; empty for a category, guide or ontology
+    # draft, which comes from the tags, the key layout or the entity graph.
     finding_codes: list[str] = Field(default_factory=list)
     # Rows that show the problem (the sum of the drafted findings' counts, so a row two
-    # checks flag counts twice), or carry the tag the category would name; `supporting`
-    # cites up to `sample_limit` of them, one from each finding in turn, or the newest
-    # tagged rows.
+    # checks flag counts twice), carry the tag the category would name, or state the
+    # relation verb; for an entity type, the sampled entities it groups. `supporting`
+    # cites up to `sample_limit` of the rows, one from each finding in turn, or the newest
+    # tagged rows, or rows that state the verb; none for an entity type.
     supporting_count: int = 0
     supporting: list[FindingEvidence] = Field(default_factory=list)
     # Rows the change must keep working for: at least this many rows of the smallest

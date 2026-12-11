@@ -3,9 +3,10 @@ through extraction, how its keys are laid out, which plain tags and relation ver
 uses and their spellings, its most connected entities, and the rows a draft cites.
 
 Every statement filters on (org, namespace), the prefix of each table's sort key, and
-reads no value. A read of `loom.memory` takes the caller's read `scope`; the entity
-graph's tables have none, and `namespace.tune` runs only on a token for the whole
-namespace. A tag, key or entity the caller names is bound, never formatted into SQL.
+reads no value. A read that returns or counts `loom.memory` rows takes the caller's read
+`scope`; the entity graph's tables have none, nor has the test of whether a link row's
+memory row is live, and `namespace.tune` runs only on a token for the whole namespace. A
+tag, key or entity the caller names is bound, never formatted into SQL.
 """
 
 from __future__ import annotations
@@ -15,14 +16,43 @@ from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
 
 _LIVE = (
     "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} "
     "AND tombstoned_at IS NULL"
 )
 _IDENTITY = "agent, user_id, session_id, memory_key"
-# A graph link row that belongs to a live row's current value.
-_OF_LIVE_VALUE = f"(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 {_LIVE})"
+# The rows that may hold graph facts (`GRAPH_HOLDER_SQL`), the test the facts reads count
+# a row's triples and entity types by.
+_GRAPH_HOLDERS = (
+    "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} AND "
+    + GRAPH_HOLDER_SQL
+)
+
+
+def _held_value(rows: str) -> str:
+    """A link row whose `(memory_id, content_sha256)` a graph holder holds now. The read
+    of `loom.memory` is narrowed to the rows `rows` selects (`memory_id`s)."""
+    return (
+        f"(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 {_GRAPH_HOLDERS} "
+        f"AND memory_id IN ({rows}))"
+    )
+
+
+_STATED = (
+    "SELECT memory_id FROM loom.entity_triple_rows WHERE org = {org:String} "
+    "AND namespace = {ns:String} AND NOT inferred"
+)
+_TYPED = (
+    "SELECT memory_id FROM loom.entity_type_rows WHERE org = {org:String} "
+    "AND namespace = {ns:String} AND entity_type IN {types:Array(String)}"
+)
+_STATING = (
+    "SELECT memory_id FROM loom.entity_triple_rows WHERE org = {org:String} "
+    "AND namespace = {ns:String} AND (subject IN {ents:Array(String)} "
+    "OR object IN {ents:Array(String)})"
+)
 # Spellings of one name a category draft names.
 MAX_SPELLINGS = 20  # not a setting: bounds one draft's text
 
@@ -243,10 +273,11 @@ async def relation_verbs(
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """(relation, memories, triples, samples): the relations extraction stated in the live
-    revisions of the namespace's rows, each on at least `min_rows` memories and `min_rows`
-    distinct (subject, object) pairs and matching `name_pattern`, most memories first, with
-    up to `per` of its rows by identity. Inferred triples are not counted."""
+    """(relation, memories, triples, samples): the relations of the triples the namespace's
+    rows state in their current values, while a row may hold graph facts, each on at least
+    `min_rows` memories and `min_rows` distinct (subject, object) pairs and matching
+    `name_pattern`, most memories first, with up to `per` of its rows by identity. Inferred
+    triples are not counted."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -263,7 +294,8 @@ async def relation_verbs(
                    tuple(m.agent, m.user_id, m.session_id, m.memory_key)) AS samples
         FROM loom.entity_triple_rows AS t
         INNER JOIN (SELECT memory_id, content_sha256, {_IDENTITY}
-                    {_LIVE}{scope_and(scope, params)}) AS m
+                    {_GRAPH_HOLDERS} AND memory_id IN ({_STATED})
+                    {scope_and(scope, params)}) AS m
             ON t.memory_id = m.memory_id AND t.content_sha256 = m.content_sha256
         WHERE t.org = {{org:String}} AND t.namespace = {{ns:String}} AND NOT t.inferred
         GROUP BY relation
@@ -279,8 +311,9 @@ async def untyped_entities(
     org: str, namespace: str, types: Sequence[str], *, limit: int, ch: _CHClient | None = None
 ) -> list[str]:
     """The namespace's most connected entities (by the co-occurrence of their live edges)
-    that no live row labels with one of `types`, up to `limit`. Not `loom.entity_degree`:
-    it sums every edge ever written, so a deleted row's entities would stay on top."""
+    that no row the facts reads count labels with one of `types`, up to `limit`. Not
+    `loom.entity_degree`: it sums every edge ever written, so a deleted row's entities
+    would stay on top."""
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT node AS entity, sum(co_occur) AS d
@@ -290,7 +323,7 @@ async def untyped_entities(
           AND node NOT IN (
               SELECT entity FROM loom.entity_type_rows
               WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                AND entity_type IN {{types:Array(String)}} AND {_OF_LIVE_VALUE})
+                AND entity_type IN {{types:Array(String)}} AND {_held_value(_TYPED)})
         GROUP BY node ORDER BY d DESC, entity LIMIT {{lim:UInt32}}
         """,
         params={"org": org, "ns": namespace, "types": list(types), "lim": int(limit)},
@@ -302,17 +335,20 @@ async def relation_profiles(
     org: str, namespace: str, entities: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """(entity, relation, role, n): the three relations each of `entities` takes part in
-    most often in the triples live rows state, `role` being `subject` or `object`."""
+    most often in the triples the rows the facts reads count state, `role` being `subject`
+    or `object`. A triple counts once however many unmerged copies of its link there are."""
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT entity, relation, role, count() AS n FROM (
-            SELECT subject AS entity, relation, 'subject' AS role FROM loom.entity_triple_rows
+        SELECT entity, relation, role, uniqExact(memory_id, other) AS n FROM (
+            SELECT subject AS entity, relation, 'subject' AS role, memory_id, object AS other
+            FROM loom.entity_triple_rows
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
-              AND subject IN {{ents:Array(String)}} AND {_OF_LIVE_VALUE}
+              AND subject IN {{ents:Array(String)}} AND {_held_value(_STATING)}
             UNION ALL
-            SELECT object AS entity, relation, 'object' AS role FROM loom.entity_triple_rows
+            SELECT object AS entity, relation, 'object' AS role, memory_id, subject AS other
+            FROM loom.entity_triple_rows
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
-              AND object IN {{ents:Array(String)}} AND {_OF_LIVE_VALUE})
+              AND object IN {{ents:Array(String)}} AND {_held_value(_STATING)})
         GROUP BY entity, relation, role
         ORDER BY entity, n DESC, relation, role LIMIT 3 BY entity
         """,

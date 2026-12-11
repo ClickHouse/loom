@@ -7511,8 +7511,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # prefixes), the categories, guide and policy, two reads for the extraction draft
     # (its writers, and which cited rows it wrote), one of the drafted tags' spellings,
     # and three per category draft (`max_category_proposals`, default 5). Then the
-    # ontology list, the relation-verb aggregate and one read of cited rows per verb draft
-    # (`max_ontology_proposals`, default 5); the `model` shape adds the entity-type call.
+    # ontology list, the relation-verb aggregate, one read of cited rows per verb draft
+    # (`max_ontology_proposals`, default 5) and, when there is a draft, one of extraction's
+    # writers; the `model` shape adds the entity-type call.
     # Then the document drafts: four document reads (counts, writers, the sample, the per-format
     # coverage) and the per-source job read, one artifact read per sampled ingested
     # document (`namespace_tune_document_sample`, default 50), the sample (at most 8 Mi
