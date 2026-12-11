@@ -2549,6 +2549,17 @@ class ExtractionSettings(BaseModel):
 
 # ===== Knowledge ==============================================================
 
+# The shortest window a retired chunk version is kept for, when one is set.
+_RETIRED_PURGE_MIN_SECONDS = 3600  # not a setting: the purge worker's cadence
+
+
+def _retired_purge_window(seconds: int) -> int:
+    if 0 < seconds < _RETIRED_PURGE_MIN_SECONDS:
+        raise ValueError(
+            f"must be 0 (keep forever) or at least {_RETIRED_PURGE_MIN_SECONDS} seconds"
+        )
+    return seconds
+
 
 class KnowledgeSettings(BaseModel):
     """Knowledge documents and conversations: chunking, search floor, thread titles."""
@@ -2610,6 +2621,13 @@ class KnowledgeSettings(BaseModel):
     # Live chunks a namespace must hold before knowledge.vector_search_set accepts
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
+    # Seconds a replaced chunk version of an imported document is kept before the
+    # knowledge_retired_purge worker deletes it; 0 keeps every version, and a non-zero
+    # value under 3600 is refused. A deleted imported document's versions are kept at
+    # least 90 days after the delete. A caller's document keeps every version.
+    knowledge_retired_version_purge_seconds: Annotated[
+        int, LIVE, AfterValidator(_retired_purge_window)
+    ] = Field(default=604_800, ge=0)
     # Namespaces of one org whose memory search vectors get an HNSW index in
     # loom.memory_vectors, the largest first. 0 turns the memory index off: no write
     # copies a vector into it and the index worker drops every partition. Set 0 and

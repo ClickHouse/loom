@@ -2785,6 +2785,36 @@ the min age well above the floor there (the 3600 default leaves about 45 minutes
 every Loom process to one replica. `loom doctor` warns about this topology
 (`replica_consistency`).
 
+### How long a replaced version is kept
+
+A replaced version's chunks stay in `loom.chunks`, listed as retired in
+`loom.chunk_supersessions`. For a document a caller wrote they stay until an erasure
+or an opt-in retention TTL removes them. For a document an import wrote (`source_class`
+`imported`: a synced source's copies), the `knowledge_retired_purge` worker deletes
+them:
+
+| The imported document | Its retired versions are deleted                                       |
+| --------------------- | ---------------------------------------------------------------------- |
+| is live               | `LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS` after each was replaced |
+| was deleted           | 90 days after the delete, and no sooner than that setting              |
+
+The setting is 604,800 seconds (seven days) by default. 0 keeps every version, and a
+value from 1 to 3,599 is refused. It takes effect without a restart:
+`loom settings set knowledge_retired_version_purge_seconds <seconds>`.
+
+- The live version of a document is never deleted, and neither is any version of a
+  document a caller wrote or of an address that holds no document row.
+- `knowledge.restore` brings a deleted document back for 89 days with the version its
+  delete retired, so a deleted document keeps every version for 90.
+- A purged version is gone from `knowledge.get` with `revision`, from the `revisions`
+  of `knowledge.inspect`, and from a read with `known_as_of`: a time older than the
+  setting lists the `retention_window` gap
+  ([reading a document at a past time](#reading-a-document-at-a-past-time)).
+- The worker runs hourly and in bounded passes
+  ([Deletes and mutations](../architecture/clickhouse.md#deletes-and-mutations)), so
+  a large backlog leaves over several hours. Its pass record on
+  `/v1/admin/workers.status` counts the versions it read, purged and kept.
+
 ### Reloading a corpus
 
 A script that loads a corpus from another system runs again when a load was cut off or
@@ -2886,8 +2916,9 @@ at a record time between `deleted_at` and the restore answers the document as de
 
 `loom.chunks` keeps the chunks of every ingestion and `loom.chunk_supersessions` when
 each was retired, so the passages a namespace served at a record time can be read
-again. Documents have one clock, the record time: `knowledge.get` and
-`knowledge.search` take `known_as_of` and no `as_of`.
+again. The retired versions of an imported document are kept for a window
+([how long](#how-long-a-replaced-version-is-kept)). Documents have one clock, the
+record time: `knowledge.get` and `knowledge.search` take `known_as_of` and no `as_of`.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN" \
@@ -3541,6 +3572,7 @@ reports, facts or documents records the investigation as a
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`, `…_INTERVAL_SECONDS`, `…_IDLE_INTERVAL_SECONDS`, `…_MAX_PASS_SECONDS`, `…_DOCUMENTS_PER_PASS`, `…_FULL_INTERVAL_SECONDS`, `…_MAX_FILE_BYTES` | Whether and how often the sync worker pulls sources, how long it sleeps when there are none, how long one pass may run, how many documents a pass handles, how often a source is listed whole and the largest file it ingests ([Knowledge](../reference/configuration.md#knowledge)). |
 | `LOOM_KNOWLEDGE_GAPS_*`                                                                                                                                                            | Knowledge gaps: whether misses are recorded, the asker threshold and the daily grouping ([Knowledge](../reference/configuration.md#knowledge)).                                                                                                                                       |
 | `LOOM_RETENTION_CHUNKS_DAYS`, `LOOM_RETENTION_DOCUMENTS_DAYS`                                                                                                                      | Opt-in table TTLs; 0 keeps rows forever ([Retention](../reference/configuration.md#retention)).                                                                                                                                                                                       |
+| `LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`                                                                                                                                     | How long a replaced version of an imported document is kept ([above](#how-long-a-replaced-version-is-kept)).                                                                                                                                                                          |
 
 ## Limits
 

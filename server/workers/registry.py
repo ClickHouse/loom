@@ -673,6 +673,14 @@ _WORKERS: tuple[_Worker, ...] = (
         # the retirement queue, which stops starting sources at three quarters
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Deletes the retired chunk versions of imported documents past
+    # knowledge_retired_version_purge_seconds; no statement while that is 0.
+    _Worker(
+        "knowledge_retired_purge",
+        "server.knowledge.workers.retired_purge",
+        None,
+        3600,
+    ),
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`; one read of the state table when there is none.
     _Worker(
@@ -949,6 +957,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
     "knowledge_source_retire": "finishes queued source deletions",
+    "knowledge_retired_purge": "deletes chunk versions an import replaced, by age",
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",

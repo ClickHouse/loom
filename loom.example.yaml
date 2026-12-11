@@ -3114,6 +3114,12 @@ settings:
   # below it brute force is as fast. [live]
   # knowledge_vector_index_min_chunks: 200000
 
+  # Seconds a replaced chunk version of an imported document is kept before the
+  # knowledge_retired_purge worker deletes it; 0 keeps every version, and a non-zero
+  # value under 3600 is refused. A deleted imported document's versions are kept at
+  # least 90 days after the delete. A caller's document keeps every version. [live]
+  # knowledge_retired_version_purge_seconds: 604800
+
   # Namespaces of one org whose memory search vectors get an HNSW index in
   # loom.memory_vectors, the largest first. 0 turns the memory index off: no write
   # copies a vector into it and the index worker drops every partition. Set 0 and wait

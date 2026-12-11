@@ -121,6 +121,7 @@
  "knowledge_query_history_window_days",
  "knowledge_repo_docs_list_ttl_s",
  "knowledge_repo_docs_timeout_s",
+ "knowledge_retired_version_purge_seconds",
  "knowledge_search_fanout_kinds",
  "knowledge_search_max_namespaces",
  "knowledge_search_rerank_default",

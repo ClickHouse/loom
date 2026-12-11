@@ -167,6 +167,24 @@ async def test_a_delete_in_the_second_asked_is_flagged_when_the_second_decides(
     assert gaps.get("below_precision") == (1 if flagged else None)
 
 
+@pytest.mark.parametrize(
+    ("window_s", "days_ago", "listed"),
+    [(7 * 86400, 8, True), (7 * 86400, 6, False), (0, 400, False)],
+    ids=["older than the window", "inside the window", "every version kept"],
+)
+async def test_a_time_older_than_the_purge_window_lists_retention_window(
+    now: datetime, monkeypatch: pytest.MonkeyPatch, window_s: int, days_ago: int, listed: bool
+) -> None:
+    """A version an import replaced after the time asked was live then, and the purge
+    deletes it once `knowledge_retired_version_purge_seconds` have passed. Fails when a
+    time older than that window is answered with no `retention_window` gap, or when one
+    inside it, or any time while every version is kept, lists the gap."""
+    monkeypatch.setattr(past_time.settings, "knowledge_retired_version_purge_seconds", window_s)
+    asked = past_time._Asked.at(now - timedelta(days=days_ago))
+    block = await past_time._coverage(ORG, NS, asked, past_time._Found())
+    assert ("retention_window" in [g.reason for g in block.gaps]) is listed
+
+
 # --------------------------------------------------- a search and another embedding model
 
 _UNSEARCHED = (

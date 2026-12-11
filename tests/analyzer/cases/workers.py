@@ -413,6 +413,24 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pg_publish.held_documents(ORG, NS, [("a", "-", "-", "k1", 7)], ch=ch)
 
 
+async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The retired-version purge's statements: the keyset walk over the retired versions,
+    the documents of a namespace whose versions may go, the two deletes and the read of
+    unfinished mutations."""
+    from datetime import datetime
+
+    from server.knowledge.store import retired_purge as store
+
+    before = datetime(2031, 5, 1)
+    versions = [("fake-ngram-1024", "doc://a", 7)]
+    await store.retired_before(ch, before, store.START, 10)
+    await store.retired_before(ch, before, (ORG, NS, *versions[0]), 10)
+    await store.purgeable_documents(ch, ORG, NS, ["doc://a"], before)
+    await store.delete_chunks(ch, ORG, NS, versions)
+    await store.delete_supersessions(ch, ORG, NS, versions)
+    await store.unfinished_mutations(ch)
+
+
 async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The relink pass's reads: the namespaces holding key links, a page of key links
     with the rows that lack a link (the first page, one after a key link and one inside
@@ -637,6 +655,7 @@ def cases() -> list[Case]:
         Case("workers.audit_publish", "server.memory.store.pg_publish", _audit_publish, {}),
         Case("workers.held_documents", "server.memory.store.pg_publish", _held_documents, {}),
         Case("workers.graph_relink", "server.memory.store.graph_relink", _graph_relink, {}),
+        Case("workers.retired_purge", "server.knowledge.store.retired_purge", _retired_purge, {}),
         Case(
             "workers.vector_retirement",
             "server.memory.store.embeddings",

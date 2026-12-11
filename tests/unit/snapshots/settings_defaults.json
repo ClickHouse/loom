@@ -669,6 +669,7 @@
  "knowledge_query_history_window_days": 7,
  "knowledge_repo_docs_list_ttl_s": 60.0,
  "knowledge_repo_docs_timeout_s": 1.5,
+ "knowledge_retired_version_purge_seconds": 604800,
  "knowledge_search_fanout_kinds": "memory,collection,personal",
  "knowledge_search_max_namespaces": 10000,
  "knowledge_search_rerank_default": "",

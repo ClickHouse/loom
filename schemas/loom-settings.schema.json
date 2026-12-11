@@ -3804,6 +3804,12 @@
           "type": "number",
           "description": "Seconds the repository-docs read for a brief may take."
         },
+        "knowledge_retired_version_purge_seconds": {
+          "default": 604800,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds a replaced chunk version of an imported document is kept before the knowledge_retired_purge worker deletes it; 0 keeps every version, and a non-zero value under 3600 is refused. A deleted imported document's versions are kept at least 90 days after the delete. A caller's document keeps every version."
+        },
         "knowledge_search_fanout_kinds": {
           "default": "memory,collection,personal",
           "type": "string",

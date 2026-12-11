@@ -91,7 +91,7 @@ SYLLABLES = [c + v for c in "bdfgklmn" for v in "aeiou"][:37]
 VECTOR = "ORDER BY distance ASC"  # the vector leg's statement
 LEXICAL = "ORDER BY lexical DESC"  # the ranked lexical leg's statement
 SEARCH = "knowledge.search"
-PURGE_WORKER = "knowledge_purge"
+PURGE_WORKER = "knowledge_retired_purge"
 UPLOAD_OP = "knowledge.source.worker.put"
 
 

@@ -1,0 +1,443 @@
+"""The retired-version purge (`knowledge_retired_purge`): which versions a pass deletes,
+in what order, and where it stops.
+
+The rules that live in SQL (which documents may lose their retired versions, what the
+two deletes match) run on clickhouse-local against the tables as schemas/schema.sql
+has them. The pass's own bounds run through a client that keeps the retired versions
+in a list and records every statement.
+
+A defect these fail on: a purge of a document a caller wrote, of a version replaced
+inside the window, of a deleted document `knowledge.restore` can still bring back, or
+of a version whose document has no row; a retirement row deleted while its chunks are
+readable; retirement rows a stopped pass left that no later pass removes; a delete
+that reaches a version stored under another embedding model; a delete sent while a
+mutation of the table is unfinished; more than 16 delete statements a table in one
+pass; a window under an hour accepted, or a statement sent with the window at 0; and
+a pass that starts its walk over instead of at its cursor.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.store import retired_purge as store
+from server.knowledge.store.retired_purge import START, Key
+from server.knowledge.workers import retired_purge as worker
+from server.settings import Settings, settings
+from server.settings._live import coerce
+from server.workers import pass_context, registry
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
+
+NOW = datetime(2030, 1, 1, 12, 0, 0)
+WINDOW_S = 7 * 86400
+ORG = "o"
+M1, M2 = "embed-a", "embed-b"
+SETTING = "knowledge_retired_version_purge_seconds"
+
+# A vector of the width the column's codec is declared for.
+_VECTOR = "arrayWithConstant(3072, 0.1)"
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+
+
+def _ago(**delta: float) -> str:
+    return (NOW - timedelta(**delta)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _document(namespace: str, uri: str, *, source_class: str, deleted: str | None = None) -> str:
+    stamp = f"'{deleted}'" if deleted else "NULL"
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version,"
+        " superseded_at, source_class) VALUES"
+        f" ('{ORG}', '{namespace}', '{uri}', 'text', [], 9, {stamp}, '{source_class}')"
+    )
+
+
+def _version(
+    namespace: str, uri: str, version: int, *, retired: str | None, model: str = M1
+) -> list[str]:
+    """Two chunk rows of one version, and its retirement row when it is retired."""
+    out = [
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, tags,"
+        " embedding_model, doc_version, embedding) VALUES "
+        + ", ".join(
+            f"('{ORG}', '{namespace}', '{uri}', {i}, 'v{version} c{i}', [], '{model}',"
+            f" {version}, {_VECTOR})"
+            for i in range(2)
+        )
+    ]
+    if retired:
+        out.append(
+            "INSERT INTO loom.chunk_supersessions (org, namespace, embedding_model,"
+            " source_uri, doc_version, superseded_at) VALUES"
+            f" ('{ORG}', '{namespace}', '{model}', '{uri}', {version}, '{retired}')"
+        )
+    return out
+
+
+def _database(path: Path, *rows: str) -> KeptCH:
+    ch = KeptCH(
+        path,
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        ddl("documents"),
+    )
+    run(list(rows), "SELECT 1", path=path)
+    return ch
+
+
+async def _stored(ch: KeptCH, namespace: str) -> tuple[set[tuple], set[tuple]]:
+    """The (model, address, version) keys the namespace's chunk rows and retirement rows
+    hold."""
+    key = "embedding_model AS m, source_uri AS u, doc_version AS v"
+    where = f"WHERE org = '{ORG}' AND namespace = '{namespace}'"
+    chunks = await ch.query_all(f"SELECT DISTINCT {key} FROM loom.chunks {where}")
+    retired = await ch.query_all(f"SELECT {key} FROM loom.chunk_supersessions FINAL {where}")
+    as_keys = lambda rows: {(r["m"], r["u"], int(r["v"])) for r in rows}  # noqa: E731
+    return as_keys(chunks), as_keys(retired)
+
+
+async def _live(ch: KeptCH, namespace: str) -> set[tuple]:
+    """The (model, address, version) keys a reader of the namespace's live chunks sees."""
+    rows = await ch.query_all(
+        "SELECT DISTINCT embedding_model AS m, source_uri AS u, doc_version AS v"
+        " FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String}"
+        f" AND {live_chunk_sql(namespace='ns')}",
+        {"org": ORG, "ns": namespace},
+    )
+    return {(r["m"], r["u"], int(r["v"])) for r in rows}
+
+
+# ------------------------------------------------- which versions go (real SQL)
+
+
+@pytest.fixture(scope="module")
+def purged(tmp_path_factory: pytest.TempPathFactory) -> tuple[KeptCH, worker.Purged]:
+    """One database with a namespace for each rule, after one pass over it."""
+    if CLICKHOUSE is None:
+        pytest.skip("needs the clickhouse binary")
+    old, live = _ago(days=30), None
+    rows = [
+        # a caller's document, with a version replaced long ago
+        _document("asserted", "doc://a", source_class="asserted"),
+        *_version("asserted", "doc://a", 1, retired=old),
+        *_version("asserted", "doc://a", 2, retired=live),
+        # an imported document: one version replaced inside the window, one before it
+        _document("window", "doc://w", source_class="imported"),
+        *_version("window", "doc://w", 1, retired=_ago(days=7, seconds=1)),
+        *_version("window", "doc://w", 2, retired=_ago(days=7, seconds=-1)),
+        *_version("window", "doc://w", 3, retired=live),
+        # two deleted imported documents, one inside the time a restore reaches
+        _document("deleted", "doc://kept", source_class="imported", deleted=_ago(days=89)),
+        *_version("deleted", "doc://kept", 1, retired=_ago(days=200)),
+        *_version("deleted", "doc://kept", 2, retired=_ago(days=89)),
+        _document("deleted", "doc://gone", source_class="imported", deleted=_ago(days=91)),
+        *_version("deleted", "doc://gone", 1, retired=_ago(days=200)),
+        *_version("deleted", "doc://gone", 2, retired=_ago(days=91)),
+        # retired versions with no document row
+        *_version("norow", "doc://n", 1, retired=old),
+        # one address and version under two models, retired under one of them
+        _document("models", "doc://m", source_class="imported"),
+        *_version("models", "doc://m", 1, retired=old, model=M1),
+        *_version("models", "doc://m", 1, retired=live, model=M2),
+    ]
+    ch = _database(tmp_path_factory.mktemp("retired-purge"), *rows)
+    result = asyncio.run(worker.purge(ch, now=NOW, window_s=WINDOW_S))
+    return ch, result
+
+
+def test_a_callers_document_is_never_purged(purged: tuple[KeptCH, worker.Purged]) -> None:
+    chunks, retired = asyncio.run(_stored(purged[0], "asserted"))
+    assert chunks == {(M1, "doc://a", 1), (M1, "doc://a", 2)}
+    assert retired == {(M1, "doc://a", 1)}
+
+
+def test_a_replaced_version_younger_than_the_window_stays(
+    purged: tuple[KeptCH, worker.Purged],
+) -> None:
+    chunks, retired = asyncio.run(_stored(purged[0], "window"))
+    # Version 1 was replaced a second before the cutoff and version 2 a second after.
+    assert chunks == {(M1, "doc://w", 2), (M1, "doc://w", 3)}
+    assert retired == {(M1, "doc://w", 2)}
+    assert asyncio.run(_live(purged[0], "window")) == {(M1, "doc://w", 3)}
+
+
+def test_a_deleted_documents_versions_wait_90_days(purged: tuple[KeptCH, worker.Purged]) -> None:
+    chunks, retired = asyncio.run(_stored(purged[0], "deleted"))
+    kept = {(M1, "doc://kept", 1), (M1, "doc://kept", 2)}
+    # Deleted 89 days ago: a restore still reaches it, so even the version replaced
+    # 200 days ago stays. Deleted 91 days ago: every version goes.
+    assert chunks == kept
+    assert retired == kept
+
+
+def test_a_missing_document_row_skips_the_version(purged: tuple[KeptCH, worker.Purged]) -> None:
+    chunks, retired = asyncio.run(_stored(purged[0], "norow"))
+    assert chunks == retired == {(M1, "doc://n", 1)}
+
+
+def test_the_delete_names_the_embedding_model(purged: tuple[KeptCH, worker.Purged]) -> None:
+    chunks, retired = asyncio.run(_stored(purged[0], "models"))
+    assert chunks == {(M2, "doc://m", 1)}
+    assert retired == set()
+    assert asyncio.run(_live(purged[0], "models")) == {(M2, "doc://m", 1)}
+
+
+def test_the_pass_counts_what_it_read_purged_and_kept(
+    purged: tuple[KeptCH, worker.Purged],
+) -> None:
+    result = purged[1]
+    # Read: the eight versions retired before the cutoff. Purged: window 1, gone 1 and
+    # 2, models 1. Kept: asserted 1, kept 1 and 2, norow 1.
+    assert result.outcome() == {
+        "read": 8,
+        "purged": 4,
+        "kept": 4,
+        "deletes": 3,
+        "stopped": "",
+        "swept": True,
+    }
+
+
+class _Watched:
+    """A client that reads the namespace's live versions after every statement it runs,
+    and can fail the delete of the retirement rows."""
+
+    def __init__(self, ch: KeptCH, namespace: str, *, fail_supersessions: bool = False) -> None:
+        self._ch, self._namespace, self._fail = ch, namespace, fail_supersessions
+        self.live_after: list[set[tuple]] = []
+        self.deleted_from: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._ch, name)
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        table = sql.split()[2]
+        if self._fail and table == "loom.chunk_supersessions":
+            raise ConnectionError("the statement was not sent")
+        await self._ch.execute(sql, params, **kw)
+        self.deleted_from.append(table)
+        self.live_after.append(await _live(self._ch, self._namespace))
+
+
+def _replaced_twice(path: Path) -> KeptCH:
+    return _database(
+        path,
+        _document("ns", "doc://d", source_class="imported"),
+        *_version("ns", "doc://d", 1, retired=_ago(days=30)),
+        *_version("ns", "doc://d", 2, retired=_ago(days=20)),
+        *_version("ns", "doc://d", 3, retired=None),
+    )
+
+
+@needs_clickhouse
+def test_chunks_are_deleted_before_their_supersession_rows(tmp_path: Path) -> None:
+    ch = _Watched(_replaced_twice(tmp_path), "ns")
+    asyncio.run(worker.purge(ch, now=NOW, window_s=WINDOW_S))
+    assert ch.deleted_from == ["loom.chunks", "loom.chunk_supersessions"]
+    # After each of the two deletes a reader sees the live version alone: the other
+    # order shows versions 1 and 2 as live between them.
+    assert ch.live_after == [{(M1, "doc://d", 3)}] * 2
+    assert asyncio.run(_stored(ch, "ns")) == ({(M1, "doc://d", 3)}, set())
+
+
+@needs_clickhouse
+def test_a_crash_between_the_two_deletes_is_healed_by_the_next_pass(tmp_path: Path) -> None:
+    kept = _replaced_twice(tmp_path)
+    with pytest.raises(ConnectionError):
+        asyncio.run(
+            worker.purge(_Watched(kept, "ns", fail_supersessions=True), now=NOW, window_s=WINDOW_S)
+        )
+    orphans = {(M1, "doc://d", 1), (M1, "doc://d", 2)}
+    assert asyncio.run(_stored(kept, "ns")) == ({(M1, "doc://d", 3)}, orphans)
+    assert asyncio.run(_live(kept, "ns")) == {(M1, "doc://d", 3)}
+    # The failed pass moved no cursor past them, so the next one reads the rows again.
+    result = asyncio.run(worker.purge(kept, now=NOW, window_s=WINDOW_S))
+    assert asyncio.run(_stored(kept, "ns")) == ({(M1, "doc://d", 3)}, set())
+    assert (result.purged, result.swept) == (2, True)
+
+
+@needs_clickhouse
+def test_the_mutation_read_runs_on_the_tables_it_names(tmp_path: Path) -> None:
+    assert asyncio.run(store.unfinished_mutations(_replaced_twice(tmp_path))) == 0
+
+
+# ------------------------------------------------- the pass's bounds (recorded)
+
+
+class _Table:
+    """The retired versions of imported, live documents as a sorted list of keys, changed
+    by the purge's statements, each of which it records."""
+
+    def __init__(self, keys: list[Key]) -> None:
+        self.retired = sorted(keys)
+        self.mutations = 0
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def sent(self, needle: str) -> list[dict[str, Any]]:
+        return [params for sql, params in self.calls if needle in sql]
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        params = dict(params or {})
+        self.calls.append((sql, params))
+        if "FROM loom.chunk_supersessions FINAL" in sql:
+            after = [k for k in self.retired if k > tuple(params["after"])]
+            names = ("org", "namespace", "embedding_model", "source_uri", "doc_version")
+            return [dict(zip(names, k, strict=True)) for k in after[: params["batch"]]]
+        assert "FROM loom.documents FINAL" in sql
+        return [{"source_uri": uri} for uri in params["uris"]]
+
+    async def query_one(
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
+    ) -> dict[str, Any]:
+        self.calls.append((sql, dict(params or {})))
+        assert "FROM system.mutations" in sql
+        return {"n": self.mutations}
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> None:
+        params = dict(params or {})
+        self.calls.append((sql, params))
+        if sql.startswith("DELETE FROM loom.chunk_supersessions"):
+            gone = {(params["org"], params["namespace"], *row) for row in params["rows"]}
+            self.retired = [k for k in self.retired if k not in gone]
+
+
+def _keys(n: int, *, namespace: str = "ns", width: int = 0) -> list[Key]:
+    """`n` retired versions of one namespace; `width` pads each address."""
+    return [(ORG, namespace, M1, f"doc://{i:04d}".ljust(width, "x"), 1) for i in range(n)]
+
+
+def test_an_unfinished_mutation_ends_the_pass() -> None:
+    table = _Table(_keys(3))
+    table.mutations = 1
+    result = asyncio.run(worker.purge(table, now=NOW, window_s=WINDOW_S))
+    assert (result.stopped, result.swept, result.after) == ("mutation", False, START)
+    assert table.sent("DELETE FROM") == []
+    assert table.sent("FROM loom.documents") == []
+    # Once the mutation is done the same rows are read and deleted.
+    table.mutations = 0
+    result = asyncio.run(worker.purge(table, now=NOW, window_s=WINDOW_S, after=result.after))
+    assert (result.purged, result.swept, table.retired) == (3, True, [])
+
+
+def test_a_pass_issues_at_most_16_deletes_a_table() -> None:
+    # Addresses of 6 KiB: one bound parameter of 64 KiB carries ten versions, so the
+    # 200 versions of two namespaces are 20 delete statements a table.
+    keys = _keys(100, namespace="a", width=6 * 1024) + _keys(100, namespace="b", width=6 * 1024)
+    table = _Table(keys)
+    result = asyncio.run(worker.purge(table, now=NOW, window_s=WINDOW_S))
+    assert len(table.sent("DELETE FROM loom.chunks ")) == worker.MAX_DELETES == 16
+    assert len(table.sent("DELETE FROM loom.chunk_supersessions ")) == 16
+    assert (result.stopped, result.swept, result.deletes) == ("deletes", False, 16)
+    # The cursor is the last version deleted: the next pass deletes the rest and no
+    # statement names a version twice.
+    assert result.after == max(k for k in keys if k not in table.retired)
+    assert len(table.retired) == 200 - result.purged
+    result = asyncio.run(worker.purge(table, now=NOW, window_s=WINDOW_S, after=result.after))
+    assert (result.stopped, result.swept, table.retired) == ("", True, [])
+    sent = table.sent("DELETE FROM loom.chunks ")
+    deleted = [(p["namespace"], *row) for p in sent for row in p["rows"]]
+    assert len(sent) == 20
+    assert len(deleted) == len(set(deleted)) == 200
+
+
+def test_the_pass_ends_at_its_time_budget() -> None:
+    table = _Table(_keys(3))
+    result = asyncio.run(worker.purge(table, now=NOW, window_s=WINDOW_S, seconds=0))
+    assert (result.stopped, result.swept, table.calls) == ("budget", False, [])
+
+
+def test_no_retired_version_past_the_window_costs_one_read() -> None:
+    table = _Table([])
+    result = asyncio.run(worker.purge(table, now=NOW, window_s=WINDOW_S))
+    assert result.swept and result.outcome()["read"] == 0
+    assert [sql.split()[-1] for sql, _ in table.calls] == ["{batch:UInt32}"]
+    cutoff = table.calls[0][1]["cutoff"]
+    assert cutoff == NOW - timedelta(seconds=WINDOW_S)
+
+
+def test_zero_keeps_forever_and_under_an_hour_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert Settings.model_fields[SETTING].default == 604_800
+    assert [coerce(Settings, SETTING, v) for v in (0, 3600, 86400)] == [0, 3600, 86400]
+    for refused in (1, 3599, -1):
+        with pytest.raises(ValidationError):
+            coerce(Settings, SETTING, refused)
+    # At 0 the pass sends no statement and leaves the walk at its start.
+    table = _Table(_keys(3))
+    monkeypatch.setattr(settings, SETTING, 0)
+    ctx = pass_context.begin(worker.WORKER, resume_cursor=worker.cursor_text(_keys(3)[1]))
+    try:
+        outcome = asyncio.run(_supervised(table))
+    finally:
+        pass_context.clear()
+    assert table.calls == []
+    assert outcome["purged"] == 0 and outcome["swept"] is True
+    assert worker.parse_cursor(ctx.cursor) == START
+
+
+async def _supervised(table: _Table) -> dict[str, Any]:
+    return await worker.run_pass(table)
+
+
+def test_the_pass_resumes_from_its_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
+    keys = _keys(5)
+    table = _Table(keys)
+    monkeypatch.setattr(settings, SETTING, 3600)
+    monkeypatch.setattr(worker, "_BATCH", 2)
+    # A pass whose walk was cut after its first batch leaves that batch's last key.
+    monkeypatch.setattr(worker, "MAX_DELETES", 1)
+    first = pass_context.begin(worker.WORKER)
+    try:
+        asyncio.run(_supervised(table))
+    finally:
+        pass_context.clear()
+    assert worker.parse_cursor(first.cursor) == keys[1]
+    assert table.retired == keys[2:]
+    # The next pass reads from that key, not from the start, and clears the cursor
+    # once the walk is done.
+    monkeypatch.setattr(worker, "MAX_DELETES", 16)
+    table.calls.clear()
+    second = pass_context.begin(worker.WORKER, resume_cursor=first.cursor)
+    try:
+        asyncio.run(_supervised(table))
+    finally:
+        pass_context.clear()
+    walk = table.sent("FROM loom.chunk_supersessions FINAL")
+    assert tuple(walk[0]["after"]) == keys[1]
+    assert table.retired == []
+    assert worker.parse_cursor(second.cursor) == START
+
+
+def test_a_cursor_holds_any_key_or_a_point_before_it() -> None:
+    key: Key = (ORG, "ns", M1, 'doc://"quoted"/é', 7)
+    assert worker.parse_cursor(worker.cursor_text(key)) == key
+    # An address longer than the cursor column keeps its start and no version: a key
+    # that sorts before the one it stands for, so the walk reads again and skips none.
+    long_key: Key = (ORG, "ns", M1, "doc://" + "é" * 2000, 7)
+    text = worker.cursor_text(long_key)
+    assert len(text) <= pass_context.MAX_CURSOR
+    resumed = worker.parse_cursor(text)
+    assert resumed[:3] == long_key[:3] and resumed < long_key
+    assert long_key[3].startswith(resumed[3]) and resumed[4] == 0
+    for unreadable in ("", "[]", "not json", '["o"]', '["o", "n", "m", "u", "x"]'):
+        assert worker.parse_cursor(unreadable) == START
+
+
+def test_the_worker_is_always_registered_and_hourly() -> None:
+    spec = registry.worker_spec(worker.WORKER)
+    assert spec.interval_seconds == 3600
+    row = next(w for w in registry._WORKERS if w.name == worker.WORKER)
+    assert row.enabled is None and row.runs_under is None
+    assert worker.WORKER in registry.ORG_FREE_WORKERS
