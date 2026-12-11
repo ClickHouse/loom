@@ -162,6 +162,40 @@ async def test_an_entity_typed_in_more_rows_than_the_sample_is_voted_on_the_samp
 
 
 @pytest.mark.asyncio
+async def test_a_revised_rows_older_types_take_no_place_in_the_sample(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = (A, B, C, D, E, F, G, H, J)
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("entity_type_rows"),
+        *(_memory(m, SHA[m]) for m in ids),
+    )
+    await ch.insert(
+        "loom.entity_type_rows",
+        [
+            *(_row("maria", "team" if m in (B, H) else "person", m) for m in ids),
+            # Three earlier versions of D, first by the hash: their rows no longer vote.
+            *(_row("maria", "person", D, sha=c * 64) for c in "efa"),
+            _row("maria", "person", D),  # a replay
+        ],
+    )
+
+    async def types() -> dict[str, str]:
+        return await entity_type_rows.entity_types(
+            ch, org="o", namespace="n", entities=["maria"], accepted=["person", "team"]
+        )
+
+    assert await types() == {"maria": "person"}
+    # The three rows are D, B and H, each once: `team` two votes to one. Taking type rows
+    # instead, D's five would fill the sample.
+    monkeypatch.setattr(entity_type_rows, "VOTE_SAMPLE", 3)
+    assert await types() == {"maria": "team"}
+
+
+@pytest.mark.asyncio
 async def test_past_its_row_cap_the_type_read_fails_and_the_page_has_no_types(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

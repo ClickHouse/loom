@@ -101,7 +101,7 @@ Return the entities that co-occur with `input.entity` via any relation, ranked b
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `entity` | `str` | `entity` canonicalised like a write, or "" when it has no canonical form. |
-| `entity_type` | `str` | Its type among the namespace's accepted entity types: the one the most rows gave it. "" when it has none. |
+| `entity_type` | `str` | Its type among the namespace's accepted entity types: the one the most rows gave it, of at most 256 rows. "" when it has none. |
 | `related` | `list[_RelatedEntity]` | Neighbours of `entity` over any relation, by summed `co_occur` descending. |
 | `coverage` | `Coverage \| None` | Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps no history, so the block is at level `today_only` and never complete. |
 

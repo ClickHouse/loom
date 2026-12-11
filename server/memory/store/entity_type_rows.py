@@ -16,8 +16,9 @@ from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 # ponytail: one cap for the whole page; a per-(entity, type) count kept at write time if
 # pages past it need their types.
 MAX_ROWS_READ = 2_000_000
-# Type rows of one entity whose `loom.memory` row the read checks: an entity typed in more
-# is voted on this many, chosen by a hash of the row id, so it costs at most this many
+# Memory rows of one entity the read checks: an entity typed in more is voted on this
+# many, chosen by a hash of the row id among every row that ever typed it (a retired or
+# deleted row takes a place and gives no vote), so it costs at most this many
 # `loom.memory` granules in each part that holds the namespace's rows, however many rows
 # type it.
 VOTE_SAMPLE = 256
@@ -33,14 +34,16 @@ async def entity_types(
 ) -> dict[str, str]:
     """The type of each of `entities` that has one: of the `accepted` types, the one the
     most distinct rows gave it, the first by name on a tie; of an entity typed in more than
-    `VOTE_SAMPLE` rows, the one most of `VOTE_SAMPLE` of them gave it. A row counts while it
-    holds the value that gave the type (`TYPE_HOLDER_SQL`): a delete, a revision, a
-    retirement, an expiry or a 'high' relabel stops its vote, and a restore of that value
-    brings it back; the end of the row's validity window does not. The type rows are read
-    by key range from 128-row granules, and each voting row's memory row by its identity,
-    `loom.memory`'s sort key: two reads of each entity's key range and one `loom.memory`
-    granule per voting row in each part that holds the namespace's rows. A type row of a
-    type no longer accepted is read and skipped. Raises past `MAX_ROWS_READ`."""
+    `VOTE_SAMPLE` rows, the one most of `VOTE_SAMPLE` of them gave it, chosen by
+    `cityHash64(memory_id)` among every row that ever typed it. A row counts while it holds
+    the value that gave the type (`TYPE_HOLDER_SQL`): a delete, a revision, a retirement,
+    an expiry or a 'high' relabel stops its vote, and a restore of that value brings it
+    back; the end of the row's validity window does not. A revised row is one row, all its
+    versions' type rows one place. The type rows are read by key range from 128-row
+    granules, and each voting row by its identity, `loom.memory`'s sort key: three reads of
+    each entity's key range and one `loom.memory` granule per voting row in each part that
+    holds the namespace's rows. A type row of a type no longer accepted is read and
+    skipped. Raises past `MAX_ROWS_READ`."""
     if not entities or not accepted:
         return {}
     best: dict[str, tuple[int, str]] = {}
@@ -48,14 +51,19 @@ async def entity_types(
         rows = await ch.query_all(
             f"""
             WITH voting AS (
-                SELECT * FROM loom.entity_type_rows
+                SELECT DISTINCT org, namespace, entity, memory_id, agent, user_id, session_id,
+                       memory_key
+                FROM loom.entity_type_rows
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND entity IN {{entities:Array(String)}}
                 ORDER BY entity, cityHash64(memory_id)
                 LIMIT {VOTE_SAMPLE} BY entity)
             SELECT entity, entity_type, uniqExact(memory_id) AS rows
-            FROM voting
-            WHERE (memory_id, content_sha256) IN (
+            FROM loom.entity_type_rows
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND entity IN {{entities:Array(String)}}
+              AND (entity, memory_id) IN (SELECT entity, memory_id FROM voting)
+              AND (memory_id, content_sha256) IN (
                 SELECT memory_id, content_sha256 FROM loom.memory FINAL
                 WHERE (org, namespace, agent, user_id, session_id, memory_key) IN (
                       SELECT org, namespace, agent, user_id, session_id, memory_key
