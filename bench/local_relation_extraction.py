@@ -107,9 +107,11 @@ edge precision and recall, a stored triple of any verb read as the labelled head
 and tail in the labelled direction (a verb stored for a reversed wording, such as
 `own` or `call_by`, read reversed), over the triples between two typed labels. On a
 pair the note denies, or relates in an `undeclared` note, a triple counts only when
-its verb is a declared one: a faithful extractor stores the denial or the undeclared
-relation under a verb of its own, and a declared verb there is a wrong edge for
-either arm. It also reports relation precision and recall over the declared verbs
+its verb states a declared relation in either direction (`_LOOM_RELATIONS`, or a
+template's wording as the triple writer stores it, such as `belong_to` or
+`the_owner_of`): a faithful extractor stores the denial or the undeclared relation
+under a verb of its own, and a verb that states a declared relation there is a wrong
+edge for either arm. It also reports relation precision and recall over the declared verbs
 `_LOOM_RELATIONS` reads, and prompt and completion tokens per memory, as
 `memory.set_from_messages` reports them. Beside them it scores, with no call, the baselines `shape`
 (`identifier_kind` over loom-extract's entities), and `always-service` and the
@@ -126,28 +128,37 @@ note names both its endpoints. `--repeats N` runs the arms in turn N times, and
 `--out` is written as each arm ends, so an arm that fails keeps the finished ones.
 
 Each typed run's treatment proof is the count and share of its entities read back
-typed; on the per-note layout, the share of notes whose typed prompt per call is
-longer than loom-extract's shows the prompt carried the types. The result is void
-when a typed run typed no entity or that share is under 0.9. Each run's health is
-its notes skipped (a 5xx, a timeout or a failed read) and its notes whose entity
-types degraded, as a write's or a type read's `degraded` says: a write that ran
-without the ontology (`entity_types_unread`) or dropped its types
+typed and, on the per-note layout, the median over notes of its prompt tokens minus
+those of loom-extract's run of the same repeat, which shows the prompt carried the
+types. It is a median because a note's `tokens_in` totals every model call its write
+made (a retry, a coverage sweep, a relation backfill) and the arms' call mix differs:
+the typed arm's verbs can spare a relation backfill, which flips that note's
+difference by more than the types block. The result is void when any typed run,
+loom-typed-aa's included, typed no entity or has a median not above 0. Each run's
+health is its notes skipped (a 5xx, a timeout or a failed read) and its notes whose
+entity types degraded, as a write's or a type read's `degraded` says: a write that
+ran without the ontology (`entity_types_unread`) or dropped its types
 (`memory.bulk_set: entity_types_dropped`), or a `facts.related` that answered
-without them. A note is counted once, as skipped when it was. On the per-note
-layout the summary applies the decision rule, each bound a 95% paired bootstrap
-over notes (`bench/bootstrap.py`), clustered by the cue-free name a few notes share
-(every other note is its own cluster): typing ships when (a) loom-typed's cue-free
-F1 minus the suffix rule's clears the A/A band at the lower bound and that F1's own
-lower bound is at least 0.6, (b) its all-entity F1's lower bound is at least 0.85,
-(c) its null precision's at least 0.9, and (d) its span and edge F1 minus
-loom-extract's are not below minus the A/A band at the lower bound. A criterion
-whose arms did not run, or whose counts are all 0 (a run with no cue-free label),
-is unresolved. The declared-verb relation F1 is reported beside (d) and decides
-nothing: only the typed arm is offered `own_by` and `depend_on`. The decision is
-withheld, as `unresolved` with the reasons and no bound, when a run skipped or
-degraded more than 2% of its notes, or when a Loom extract arm's run is missing (it
-was unavailable, or the arms ran a different number of times); a void result is
-`void`, with no bound either.
+without them. A note is counted once, as skipped when it was, and a note any run
+skipped is left out of every arm's scores, so a failed request is never a miss.
+
+On the per-note layout the summary applies the decision rule, each bound a 95%
+paired bootstrap (`bench/bootstrap.py`) over the notes the criterion's ratio counts,
+clustered by name: a cue-free note by its cue-free name, any other note by its first
+labelled entity's, since a model's type for a name repeats on every note that names
+it. Typing ships when (a) loom-typed's cue-free F1 minus the suffix rule's clears
+the A/A band at the lower bound and that F1's own lower bound is at least 0.6, (b)
+its all-entity F1's lower bound is at least 0.85, (c) its null precision's at least
+0.9, and (d) its span and edge F1 minus loom-extract's are not below minus the A/A
+band at the lower bound. A criterion whose arms did not run, or whose counts are all
+0 (a run with no cue-free label), is unresolved. The declared-verb relation F1 is
+reported beside (d) and decides nothing: only the typed arm is offered `own_by` and
+`depend_on`. A model that answers deterministically gives an A/A band of 0. The
+decision is withheld, as `unresolved` with the reasons and no bound, when a run
+skipped or degraded more than 2% of its notes, when a typed run has no prompt
+tokens, or when a run of the plan the file stores (`--arms` and `--repeats`) is
+missing: it was unavailable, the run was cut, or the file holds no plan. A void
+result is `void`, with no bound either.
 
 `--check-drafts` writes every note through loom-extract into one namespace, calls
 `namespace.tune` with `draft_entity_types` on it `--repeats` times (each call's
@@ -156,9 +167,9 @@ drafted types and verbs in a second namespace through each draft's `apply`, and
 writes every note again there. A drafted type recovers a labelled type when at
 least 60% of its members, the names its rationale lists, carry that label and it
 holds at least half of the first namespace's entities that carry it, or half of
-12 when more do: the server cuts a draft's members to 12. The reads after the last
-note of a namespace and each tune call send a 5xx again, up to 3 requests, so one
-refusal does not lose the ingests before it. A drafted verb is a declared
+12 when more do: the server cuts a draft's members to 12. Every read after a write
+and each tune call send a 5xx again, up to 3 requests, so one refusal does not lose
+the ingest before it; the write is sent once. A drafted verb is a declared
 relation's when it is `own_by` or `depend_on`. The second namespace is scored as
 loom-typed on one namespace, each drafted type read as the label it recovered and
 any other drafted type as a type.
@@ -221,6 +232,7 @@ import platform
 import random
 import re
 import resource
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -1024,9 +1036,23 @@ _LOOM_RELATIONS = {
     "use": ("depends_on", False),
     "back": ("depends_on", True),
 }
-# The templates' wordings whose subject is the labelled tail, as an extractor may phrase
-# them. The typed summary's edge test reads the verbs the triple writer stores for them
+# The templates' wordings of a declared relation, as an extractor may phrase them: those
+# whose subject is the labelled head, and those whose subject is the labelled tail. The
+# typed summary's edge test reads the verbs the triple writer stores for the second
 # reversed (`reversed_verbs`) and every other verb as stored.
+_FORWARD_WORDINGS = (
+    "is_owned_by",
+    "is_maintained_by",
+    "belongs_to",
+    "depends_on",
+    "reads_from",
+    "calls",
+    "uses",
+    "needs",
+    "writes_to",
+    "stores_in",
+    "keeps_in",
+)
 _REVERSED_WORDINGS = (
     "owns",
     "maintains",
@@ -1039,14 +1065,26 @@ _REVERSED_WORDINGS = (
 )
 
 
-@functools.cache
-def reversed_verbs() -> frozenset[str]:
-    """`_REVERSED_WORDINGS` as the triple writer stores a verb: its head-word lemma
+def _stored_verbs(wordings: tuple[str, ...]) -> frozenset[str]:
+    """`wordings` as the triple writer stores a verb: its head-word lemma
     (`canonicalize_verb`), then `canonical_relation`."""
     from server.memory.domain.search_text import canonicalize_verb
 
     canonical = _graph_quality().canonical_relation
-    return frozenset(canonical(canonicalize_verb(w)).verb for w in _REVERSED_WORDINGS)
+    return frozenset(canonical(canonicalize_verb(w)).verb for w in wordings)
+
+
+@functools.cache
+def reversed_verbs() -> frozenset[str]:
+    """The stored verbs whose subject is the labelled tail."""
+    return _stored_verbs(_REVERSED_WORDINGS)
+
+
+@functools.cache
+def relation_verbs() -> frozenset[str]:
+    """Every stored verb the edge test reads as a declared relation, in either direction:
+    `_LOOM_RELATIONS` and the templates' wordings."""
+    return frozenset(_LOOM_RELATIONS) | _stored_verbs(_FORWARD_WORDINGS) | reversed_verbs()
 
 
 def _fold(text: str) -> str:
@@ -1154,9 +1192,8 @@ def server_instrument(health: dict[str, Any]) -> dict[str, Any]:
 
 # `facts.list` lists at most this many source keys for a triple, any of them.
 SOURCE_KEYS_SHOWN = 10
-# Requests a call the arm cannot lose to one 5xx sends: an ontology registration, a
-# shared namespace's reads after its last note and a tune call. The extraction write is
-# sent once.
+# Requests a call the arm cannot lose to one 5xx sends: an ontology registration, every
+# read after a write and a tune call. The extraction write is sent once.
 RETRY_ATTEMPTS = 3
 
 
@@ -1321,7 +1358,7 @@ class LoomExtractArm:
         # The extractor states no types: its endpoints take the labels', an upper bound.
         return note.entities
 
-    def _entities(self, namespace: str, attempts: int = 1) -> list[str]:
+    def _entities(self, namespace: str) -> list[str]:
         """The entities of the memories the namespace holds (`memory.list`), each once."""
         names: set[str] = set()
         body: dict[str, Any] = {
@@ -1331,15 +1368,13 @@ class LoomExtractArm:
             "offset": 0,
         }
         while True:
-            page = self._post("memory.list", body, attempts=attempts)
+            page = self._post("memory.list", body, attempts=RETRY_ATTEMPTS)
             names.update(e for row in page["entries"] for e in row.get("entities") or [])
             if not page.get("truncated") or not page["entries"]:
                 return sorted(names)
             body["offset"] += page.get("rows_read") or len(page["entries"])
 
-    def _types(
-        self, namespace: str, names: list[str], attempts: int = 1
-    ) -> tuple[dict[str, str], list[str]]:
+    def _types(self, namespace: str, names: list[str]) -> tuple[dict[str, str], list[str]]:
         """Each of `names` with its type as `facts.related` reads it ("" for none), and the
         entity type notes of those reads' `degraded`."""
         if not self.typed:
@@ -1348,7 +1383,7 @@ class LoomExtractArm:
         degraded: list[str] = []
         for e in names:
             body = {"namespace": namespace, "top_k": 1, "entity": e}
-            got = self._post("facts.related", body, attempts=attempts)
+            got = self._post("facts.related", body, attempts=RETRY_ATTEMPTS)
             types[e] = str(got.get("entity_type") or "")
             degraded += _type_degradations(got)
         return types, degraded
@@ -1359,12 +1394,11 @@ class LoomExtractArm:
 
     def finish(self) -> None:
         """With `shared`, the namespace's entities with their types, and its triples, read
-        once after the last note: resolution and the majority of each type have run. Every
-        note is written by then, so a 5xx is sent again (`RETRY_ATTEMPTS`)."""
+        once after the last note: resolution and the majority of each type have run."""
         if not (self._shared and self.reads_entities and self._registered):
             return
         (namespace,) = self._registered
-        names = self._entities(namespace, RETRY_ATTEMPTS)
+        names = self._entities(namespace)
         body = {"namespace": namespace, "provenance": ["extracted", "inferred"], "limit": 500}
         triples: dict[tuple[str, str, str], None] = {}
         for e in names:
@@ -1372,7 +1406,7 @@ class LoomExtractArm:
             triples |= dict.fromkeys(
                 (r["subject"], r["relation"], r["object"]) for r in listed["rows"]
             )
-        types, degraded = self._types(namespace, names, RETRY_ATTEMPTS)
+        types, degraded = self._types(namespace, names)
         self.extra["loom_namespace"] = {
             "entities": types,
             "triples": [list(t) for t in triples],
@@ -1398,6 +1432,7 @@ class LoomExtractArm:
                     "limit": 100,
                 }
                 | ({"sort_by": "recency"} if self._shared else {}),
+                attempts=RETRY_ATTEMPTS,
             )
             rows = listed["rows"]
             if self._shared:  # the note's triples are those its own memories state
@@ -1928,9 +1963,10 @@ def stated_edges(labels: Labels, triples: list[list[str]]) -> set[tuple[str, str
     """The triples between two typed labels as (head, tail) edges by `name_key`, whatever
     their verb: subject first, or object first for a verb stored for a reversed wording
     (`reversed_verbs`). A triple on a pair `unjudged` holds, and not a labelled edge, is
-    left out unless its verb is a declared one (`_LOOM_RELATIONS`): there a faithful
-    extractor stores the denial or the undeclared relation under a verb of its own, and a
-    declared verb is the wrong edge, whichever arm states it."""
+    left out unless its verb states a declared relation (`relation_verbs`): there a
+    faithful extractor stores the denial or the undeclared relation under a verb of its
+    own, and a verb that states a declared relation is the wrong edge, whichever arm
+    stores it."""
     edges = {(h, t) for h, _, t in labels.relations}
     out: set[tuple[str, str]] = set()
     for s, verb, o in triples:
@@ -1938,7 +1974,7 @@ def stated_edges(labels: Labels, triples: list[list[str]]) -> set[tuple[str, str
         edge = (name_key(head), name_key(tail))
         if not (edge[0] in labels.types and edge[1] in labels.types):
             continue
-        if edge in edges or edge not in labels.unjudged or verb in _LOOM_RELATIONS:
+        if edge in edges or edge not in labels.unjudged or verb in relation_verbs():
             out.add(edge)
     return out
 
@@ -2055,9 +2091,6 @@ TYPED_ARMS = ("loom-typed", "loom-typed-aa")
 # The decision rule's floors, each on a paired lower bound: (a) the cue-free typed F1,
 # (b) the all-entity typed F1, (c) the null precision.
 CUE_FREE_FLOOR, ALL_F1_FLOOR, NULL_PRECISION_FLOOR = 0.6, 0.85, 0.9
-# A run is void when fewer than this share of its notes show the typed prompt per call
-# longer than the untyped arm's: the types block did not reach the prompt.
-BLOCK_SHARE_FLOOR = 0.9
 # The decision is withheld when a run skipped, or degraded the entity types of, more than
 # this share of its notes.
 BROKEN_SHARE_CEILING = 0.02
@@ -2069,12 +2102,11 @@ def _skipped_ids(arm: dict[str, Any]) -> list[str]:
 
 def _units(arm: dict[str, Any]) -> dict[str, tuple[dict[str, str], list[list[str]]]]:
     """Each unit a run scores, with its entities and their types and its triples: by note,
-    a note the run skipped with neither, or the one namespace's under `*`."""
+    or the one namespace's under `*`."""
     if arm["layout"] == "namespace":
         ns = arm["loom_namespace"]
         return {"*": (ns.get("entities") or {}, ns.get("triples") or [])}
-    ids = [*arm["loom_entities"], *_skipped_ids(arm)]
-    return {i: (arm["loom_entities"].get(i, {}), arm["loom_triples"].get(i, [])) for i in ids}
+    return {i: (got, arm["loom_triples"].get(i, [])) for i, got in arm["loom_entities"].items()}
 
 
 def _bootstrap() -> Any:
@@ -2092,12 +2124,15 @@ def _bound(r: Any) -> dict[str, Any] | None:
 
 
 def note_clusters(notes: list[Note]) -> dict[str, str]:
-    """The bootstrap's cluster of each note: a cue-free note's is its cue-free name, which
-    a few notes share (a polysemous name is one cluster whatever its sense); every other
-    note is its own."""
+    """The bootstrap's cluster of each note, by name: a cue-free note's is its cue-free
+    name (a polysemous name is one cluster whatever its sense), any other note's its first
+    labelled entity's name, and a note that labels none is its own. A model's type for a
+    name, and its reading of it, repeat on every note that names it, so a name's notes are
+    resampled together. A note that names two sits in one of their clusters: joining
+    notes by every name they share would join nearly the whole corpus into one."""
     out = {}
     for n in notes:
-        named = [name_key(n.text[e.start : e.end]) for e in n.cue_free]
+        named = [name_key(n.text[e.start : e.end]) for e in (*n.cue_free, *n.entities)]
         out[n.id] = f"name:{named[0]}" if named else n.id
     return out
 
@@ -2107,24 +2142,29 @@ def decide(
     resamples: int = 10_000,
     clusters: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """The decision rule, each bound a 95% paired bootstrap over notes, whole `clusters`
-    resampled (a note not in it is its own): typing ships when (a) the typed arm's
+    """The decision rule, each bound a 95% paired bootstrap over the notes the metric's
+    ratio counts in either arm, whole `clusters` resampled (a note not in it is its own):
+    typing ships when (a) the typed arm's
     cue-free F1 minus the suffix rule's clears the A/A band at the lower bound and its own
     lower bound is at least 0.6, (b) its all-entity F1's lower bound is at least 0.85, (c)
     its null precision's at least 0.9, and (d) its span and edge F1 minus the untyped arm's
     are not below minus the A/A band at the lower bound. The edge test reads every verb,
     so the untyped arm's own verbs count as the declared ones the typed arm is offered,
-    and a declared verb on a pair the labels leave unjudged is wrong for either arm; the
+    and a verb stating a declared relation on a pair the labels leave unjudged is wrong
+    for either arm; the
     declared-verb relation F1 is reported beside it and decides nothing. The A/A band is
-    the larger end of the 95% interval of loom-typed-aa minus loom-typed. A criterion
+    the larger end of the 95% interval of loom-typed-aa minus loom-typed; a model that
+    answers deterministically gives a band of 0. A criterion
     whose arms did not run, or whose ratio has no counts in an arm (a run with no
     cue-free label has no cue-free F1), is unresolved (None)."""
 
     def boot(metric: str, b: str, a: str | None = None) -> Any:
         if b not in pooled or (a is not None and a not in pooled):
             return None
+        arms = [arm for arm in (b, a) if arm]
         ids = sorted(pooled[b].keys() & pooled[a].keys() if a else pooled[b])
-        pairs = {arm: [ratio_pair(pooled[arm][i], metric) for i in ids] for arm in (b, a) if arm}
+        ids = [i for i in ids if any(ratio_pair(pooled[arm][i], metric)[1] for arm in arms)]
+        pairs = {arm: [ratio_pair(pooled[arm][i], metric) for i in ids] for arm in arms}
         if not all(sum(den for _, den in arm_pairs) for arm_pairs in pairs.values()):
             return None
         keys = [(clusters or {}).get(i, i) for i in ids]
@@ -2173,23 +2213,20 @@ def decide(
     return out
 
 
-def block_share(runs: list[dict[str, Any]]) -> float | None:
-    """The share of notes whose typed extraction prompt, per call, is longer than the
-    untyped arm's: in a namespace of its own a note's two prompts differ by the entity
-    types block. None without both arms, or when the provider reports no tokens."""
-
-    def per_call(name: str) -> dict[str, float]:
-        sums: dict[str, Counter[str]] = {}
-        for arm in (a for a in runs if a["arm"] == name):
-            for note, call in arm.get("loom_calls", {}).items():
-                sums.setdefault(note, Counter()).update(
-                    {k: call.get(k, 0) for k in ("tokens_in", "segments")}
-                )
-        return {n: c["tokens_in"] / c["segments"] for n, c in sums.items() if c["tokens_in"]}
-
-    typed, untyped = per_call("loom-typed"), per_call("loom-extract")
-    common = typed.keys() & untyped.keys()
-    return _ratio(sum(typed[n] > untyped[n] for n in common), len(common))
+def prompt_gain(typed: dict[str, Any], untyped: dict[str, Any]) -> float | None:
+    """The median over notes of a typed run's prompt tokens minus those of the untyped run
+    of the same repeat (`loom_calls` of each): in a namespace of its own a note's two
+    writes differ by the entity types block. A note's `tokens_in` totals every model call
+    its write made, and the typed arm's verbs change which calls run (a relation backfill
+    they spare), so one note's difference can flip by more than the block; the median
+    reads the block on most notes. None when no note has tokens in both runs."""
+    calls = typed.get("loom_calls", {})
+    gains = [
+        calls[n]["tokens_in"] - untyped[n]["tokens_in"]
+        for n in calls.keys() & untyped.keys()
+        if calls[n].get("tokens_in") and untyped[n].get("tokens_in")
+    ]
+    return round(statistics.median(gains), 1) if gains else None
 
 
 def run_health(arm: dict[str, Any]) -> dict[str, Any]:
@@ -2219,9 +2256,12 @@ def run_health(arm: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def missing_runs(arms: list[dict[str, Any]]) -> list[str]:
-    """Why the Loom extract arms' runs are incomplete: a run that never reached its server,
-    or arms that ran a different number of times."""
+def missing_runs(arms: list[dict[str, Any]], plan: dict[str, Any] | None) -> list[str]:
+    """Why the Loom extract arms' runs are incomplete: a file that holds no run plan, a
+    planned run the file does not hold (the run was cut), or a run that never reached its
+    server."""
+    if not plan:
+        return ["the file holds no run plan"]
     loom = [a for a in arms if a.get("arm") in ("loom-extract", *TYPED_ARMS)]
     reasons = [
         f"{a['arm']} repeat {a.get('repeat', 0)} did not run: {str(a.get('reason'))[:120]}"
@@ -2229,8 +2269,11 @@ def missing_runs(arms: list[dict[str, Any]]) -> list[str]:
         if not a.get("available")
     ]
     runs = Counter(a["arm"] for a in loom)
-    if len(set(runs.values())) > 1:
-        reasons.append("the arms ran unequally: " + ", ".join(f"{k} {n}" for k, n in runs.items()))
+    reasons += [
+        f"{arm} ran {runs[arm]} of {plan['repeats']} planned runs"
+        for arm in plan["arms"]
+        if arm in ("loom-extract", *TYPED_ARMS) and runs[arm] < plan["repeats"]
+    ]
     return reasons
 
 
@@ -2250,27 +2293,36 @@ def withheld(health: list[dict[str, Any]]) -> list[str]:
 
 
 def typed_summary(
-    notes: list[Note], arms: list[dict[str, Any]], resamples: int = 10_000
+    notes: list[Note],
+    arms: list[dict[str, Any]],
+    resamples: int = 10_000,
+    plan: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """What the labels say of each Loom extract arm's entities and triples, its repeats
     pooled, beside the no-model baselines over the same entities; each typed run's
     treatment proof; each run's health; and, on the per-note layout, the decision rule. A
-    typed run with no typed entity, or a block share under `BLOCK_SHARE_FLOOR`, makes the
-    result void; a missing run (`missing_runs`), or a run whose skipped or degraded share is
-    above `BROKEN_SHARE_CEILING`, withholds the decision. A void or withheld decision holds
-    the reasons and no bound. None when no run read entities."""
+    note any run skipped is left out of every arm. A typed run with no typed entity, or a
+    `prompt_gain` not above 0, makes the result void; a missing run (`missing_runs`
+    against `plan`, the arms and repeats the run was given), a typed run with no prompt
+    tokens, or a run whose skipped or degraded share is above `BROKEN_SHARE_CEILING`,
+    withholds the decision. A void or withheld decision holds the reasons and no bound.
+    None when no run read entities."""
     runs = [a for a in arms if a.get("available") and a.get("layout")]
     if not runs:
         return None
     ran = {i for a in runs for i in [*a.get("loom_calls", {}), *_skipped_ids(a)]}
-    notes = [n for n in notes if n.id in ran]
+    skipped = {i for a in runs for i in _skipped_ids(a)}
+    notes = [n for n in notes if n.id in ran - skipped]
     shared = runs[0]["layout"] == "namespace"
     labels = {"*": labels_of(notes)} if shared else {n.id: labels_of([n]) for n in notes}
+    untyped = {
+        a.get("repeat", 0): a.get("loom_calls", {}) for a in runs if a["arm"] == "loom-extract"
+    }
     pooled: dict[str, dict[str, Counter[str]]] = {}
     tokens: dict[str, Counter[str]] = {}
     treatment = []
     for arm in runs:
-        units = _units(arm)
+        units = {u: got for u, got in _units(arm).items() if u in labels}
         scorers = [(arm["arm"], None)]
         scorers += [
             (base, rule) for base, (source, rule) in BASELINES.items() if source == arm["arm"]
@@ -2287,12 +2339,14 @@ def typed_summary(
         if arm["arm"] in TYPED_ARMS:
             given = [t for got, _ in units.values() for t in got.values()]
             typed = sum(t in ENTITY_TYPES for t in given)
+            base = untyped.get(arm.get("repeat", 0), {})
             treatment.append(
                 {
                     "arm": arm["arm"],
                     "repeat": arm.get("repeat", 0),
                     "typed_entities": typed,
                     "typed_share": _ratio(typed, len(given)),
+                    "prompt_gain_median": None if shared else prompt_gain(arm, base),
                 }
             )
     table = {}
@@ -2304,24 +2358,32 @@ def typed_summary(
             "prompt_tokens_per_memory": _ratio(t["tokens_in"], t["written"]),
             "completion_tokens_per_memory": _ratio(t["tokens_out"], t["written"]),
         }
-    share = None if shared else block_share(runs)
     health = [run_health(a) for a in runs]
     out: dict[str, Any] = {
         "layout": runs[0]["layout"],
         "arms": table,
         "treatment": treatment,
-        "block_share": share,
         "health": health,
-        "void": (share is not None and share < BLOCK_SHARE_FLOOR)
-        or any(not t["typed_entities"] for t in treatment),
+        "void": any(_void(t) for t in treatment),
     }
     if not shared and any(a.get("arm") == "loom-typed" for a in arms):
-        reasons = missing_runs(arms) + withheld(health)
+        unproven = [
+            f"{t['arm']} repeat {t['repeat']} has no prompt tokens beside loom-extract's"
+            for t in treatment
+            if t["prompt_gain_median"] is None
+        ]
+        reasons = missing_runs(arms, plan) + unproven + withheld(health)
         if out["void"] or reasons:
             out["decision"] = {"ship": None, "withheld": reasons}
         else:
             out["decision"] = {**decide(pooled, resamples, note_clusters(notes)), "withheld": []}
     return out
+
+
+def _void(proof: dict[str, Any]) -> bool:
+    """A typed run that typed no entity, or whose median prompt gain is not above 0."""
+    gain = proof["prompt_gain_median"]
+    return not proof["typed_entities"] or (gain is not None and gain <= 0)
 
 
 _TYPED_COLUMNS = (
@@ -2378,16 +2440,12 @@ def render_typed(summary: dict[str, Any]) -> str:
     lines = [f"Typed entities, {layout}, repeats pooled:", "", *_typed_table(summary["arms"])]
     lines += ["", "Treatment proof:"]
     for t in summary["treatment"]:
+        gain = t["prompt_gain_median"]
         lines.append(
             f"  {t['arm']} repeat {t['repeat']}: {t['typed_entities']} typed entities "
-            f"(share {_cell(t['typed_share'])})" + ("  VOID" if not t["typed_entities"] else "")
-        )
-    share = summary["block_share"]
-    if share is not None:
-        lines.append(
-            "  notes whose typed prompt per call is longer than the untyped arm's: "
-            f"{_cell(share)}, floor {BLOCK_SHARE_FLOOR}"
-            + ("  VOID" if share < BLOCK_SHARE_FLOOR else "")
+            f"(share {_cell(t['typed_share'])})"
+            + ("" if gain is None else f", median prompt gain {gain:,.1f} tokens")
+            + ("  VOID" if _void(t) else "")
         )
     lines += ["", *_health_lines(summary["health"])]
     decision = summary.get("decision")
@@ -2662,7 +2720,7 @@ def rescore(report: dict[str, Any], notes: list[Note]) -> tuple[dict[str, Any], 
         except NotRescored as e:
             arms.append(arm)
             copied.append(f"{arm.get('arm')}: {e}")
-    typed = typed_summary(notes, arms)
+    typed = typed_summary(notes, arms, plan=report.get("plan"))
     return {**report, "arms": arms} | ({"typed": typed} if typed else {}), copied
 
 
@@ -2855,7 +2913,7 @@ def main() -> int:
             print(render_drafts(report))
         else:
             print(render_report(report["arms"]))
-            if "typed" in report:  # a drafts file's `typed` is its second namespace
+            if "typed" in report:
                 print("\n" + render_typed(report["typed"]))
         if copied:
             print("\n" + "\n".join(f"copied unchanged: {line}" for line in copied))
@@ -2882,18 +2940,24 @@ def main() -> int:
         result = run_arm(args.arm, spread(load_notes(args.dataset), args.limit), args)
         Path(args.result_json).write_text(json.dumps(result))
         return 0
-    report = {"dataset": dataset_name(args.dataset), "hardware": hardware(), "arms": []}
+    names = [a.strip() for a in args.arms.split(",") if a.strip()]
+    report = {
+        "dataset": dataset_name(args.dataset),
+        "hardware": hardware(),
+        "plan": {"arms": names, "repeats": args.repeats},
+        "arms": [],
+    }
 
     def finished(results: list[dict[str, Any]]) -> None:
         # Each arm as it ends, so an arm that fails later leaves the finished ones in --out.
         if args.out:
             _save(args.out, {**report, "arms": results})
 
-    results = run_arms([a.strip() for a in args.arms.split(",") if a.strip()], args, finished)
+    results = run_arms(names, args, finished)
     print(render_report(results))
     report["arms"] = results
     if any(r.get("layout") for r in results):
-        report["typed"] = typed_summary(load_notes(args.dataset), results)
+        report["typed"] = typed_summary(load_notes(args.dataset), results, plan=report["plan"])
         print("\n" + render_typed(report["typed"]))
     if args.out:
         _save(args.out, report)

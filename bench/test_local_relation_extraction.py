@@ -209,7 +209,7 @@ def test_a_model_arm_reports_the_relations_it_dropped_for_an_untyped_endpoint(
 
     # Loom stated writes the span model's candidates, so it reports what that answer lost.
     stated = lre.LoomStatedArm([GOLD], "http://loom.test", "run", spans)
-    stated._post = lambda op, body: {"rows": []}
+    stated._post = lambda op, body, attempts=1: {"rows": []}
     stated.extract(TEXT)
     assert stated.extra["untyped_endpoint_relations"] == 1
 
@@ -1193,6 +1193,17 @@ def test_a_declared_verb_on_a_denied_or_undeclared_pair_is_a_wrong_edge_for_eith
         # A declared verb read reversed is the same wrong edge.
         backed = lre.typed_counts(labels, {}, [[tail, "back", head]])
         assert backed["edge_fp"] == 1, note.text
+    # Any verb that states a declared relation counts, in either direction: an untyped arm
+    # that drops the "not" of "The <team> is not the owner of <service>." stores the
+    # team as the owner, as the typed arm's `own_by` does.
+    not_owner = next(n for n in corpus if n.negation == "is not the owner")
+    labels = lre.labels_of([not_owner])
+    team, service = (not_owner.text[e.start : e.end] for e in not_owner.entities)
+    for triple in ([team, "the_owner_of", service], [service, "own_by", team]):
+        assert lre.typed_counts(labels, {}, [triple])["edge_fp"] == 1, triple
+    for verb in ("belong_to", "write_to", "need"):
+        assert lre.typed_counts(labels, {}, [[service, verb, team]])["edge_fp"] == 1, verb
+    assert lre.typed_counts(labels, {}, [[team, "not_the_owner_of", service]])["edge_fp"] == 0
 
 
 def test_one_namespace_scores_a_polysemous_name_against_the_type_most_spans_carry() -> None:
@@ -1312,6 +1323,31 @@ def test_a_criterion_with_no_counts_in_an_arm_is_unresolved_not_zero() -> None:
     assert [decision[k]["pass"] for k in "bcd"] == [True] * 3 and decision["ship"] is None
 
 
+def test_a_and_d_read_their_lower_bounds_not_their_means() -> None:
+    # The suffix rule misses 2 of 40 cue-free entities: a gain of 0.05 whose lower bound
+    # is 0, no more than the band.
+    gain = lre.decide(_pooled(suffix_right=38), resamples=1000)["a"]
+    assert gain["minus_suffix"]["mean"] > gain["aa_band"] >= gain["minus_suffix"]["lb"]
+    assert gain["cue_free_f1"]["lb"] >= lre.CUE_FREE_FLOOR and gain["pass"] is False
+    # 15 of 40 cue-free entities typed wrong: F1 0.625 clears 0.6, its lower bound does not.
+    own = lre.decide(_pooled(cue_free_wrong=15), resamples=1000)["a"]
+    assert own["cue_free_f1"]["mean"] >= lre.CUE_FREE_FLOOR > own["cue_free_f1"]["lb"]
+    assert own["minus_suffix"]["lb"] > own["aa_band"] and own["pass"] is False
+    # Each arm loses 2 edges, or 2 spans, the other finds: the difference is 0 on average
+    # and its lower bound under minus the band of 0.
+    missed = {
+        "edge": ({"edges_missed": 2}, Counter(span_tp=2, relation_tp=1, edge_fn=1)),
+        "span": ({"spans_missed": 2}, Counter(span_tp=1, span_fn=1, relation_tp=1, edge_tp=1)),
+    }
+    for metric, (typed_misses, untyped_miss) in missed.items():
+        pooled = _pooled(**typed_misses)
+        pooled["loom-extract"] |= {"n2": untyped_miss, "n3": untyped_miss}
+        d = lre.decide(pooled, resamples=1000)["d"]
+        diff, band = d[f"{metric}_minus_untyped"], d[f"{metric}_aa_band"]
+        assert diff["mean"] == 0.0 and band == 0.0 > diff["lb"], metric
+        assert d["pass"] is False, metric
+
+
 def test_the_all_entity_floor_is_read_on_the_lower_bound_not_the_point() -> None:
     # 8 of 40 cued entities typed wrong: all-entity F1 0.9 clears 0.85, its bound does not.
     decision = lre.decide(_pooled(cued_wrong=8), resamples=500)
@@ -1385,11 +1421,20 @@ def test_clustering_the_ratio_bootstrap_widens_its_interval() -> None:
 def test_cue_free_notes_cluster_by_their_name_whatever_its_sense() -> None:
     notes = lre.load_notes(lre.TYPED_FIXTURE)
     clusters = lre.note_clusters(notes)
-    assert clusters["plain-001"] == "plain-001", "a cued note is its own cluster"
+    # A cued note is in its first labelled entity's cluster; a note that labels none is its
+    # own. The clusters are the distinct names.
+    plain = next(n for n in notes if n.id == "plain-001")
+    head = plain.entities[0]
+    assert clusters["plain-001"] == f"name:{lre.name_key(plain.text[head.start : head.end])}"
+    cued = [n for n in notes if n.entities and not n.cue_free]
+    firsts = {lre.name_key(n.text[n.entities[0].start : n.entities[0].end]) for n in cued}
+    unnamed = [n.id for n in notes if not n.entities]
+    assert len(firsts) == 47 and [clusters[i] for i in unnamed] == unnamed
     cue_free = [n for n in notes if n.category == lre.CUE_FREE]
     pools = (lre._ONE_WORD_DATASTORES, lre._ONE_NAME_PEOPLE, lre._WORDLESS_TEAMS, lre._POLYSEMOUS)
     names = {f"name:{lre.name_key(name)}" for pool in pools for name in pool}
     assert {clusters[n.id] for n in cue_free} == names
+    assert len(set(clusters.values())) == len({f"name:{f}" for f in firsts} | names) + len(unnamed)
     atlas = {n.cue_free[0].type for n in cue_free if clusters[n.id] == "name:atlas"}
     assert atlas == {"service", "team", "datastore"}
     # Clustered by name, the cue-free F1's interval is wider than by note.
@@ -1473,7 +1518,10 @@ def test_the_typed_arm_registers_its_ontology_before_each_namespace_s_first_writ
     assert [(b["kind"], b["name"], b["status"]) for b in registered] == [
         (e["args"]["kind"], e["args"]["name"], "accepted") for e in lre.ONTOLOGY
     ]
-    assert server.attempts["namespace.register_ontology"] == {lre.RETRY_ATTEMPTS}
+    # Every call but the write sends a 5xx again: a read lost after the write loses the note.
+    for op in ("namespace.register_ontology", "facts.list", "memory.list", "facts.related"):
+        assert server.attempts[op] == {lre.RETRY_ATTEMPTS}, op
+    assert server.attempts["memory.set_from_messages"] == {1}
     assert arm.extra["loom_entities"] == {"n": {"checkout-api": "service", "ledger-db": ""}}
     assert arm.extra["loom_calls"]["n"] == {
         "tokens_in": 1200,
@@ -1535,7 +1583,11 @@ def test_one_namespace_is_registered_once_and_read_after_the_last_note(
     assert ops.count("namespace.register") == 1 and ops.count("namespace.register_ontology") == 6
     assert "memory.list" not in ops, "a shared namespace is read once, after the last note"
     server.degraded["facts.related"] = ["facts.related: entity_types_unread (TimeoutError)"]
+    server.attempts.clear()
     arm.finish()
+    assert server.attempts == dict.fromkeys(
+        ("memory.list", "facts.list", "facts.related"), {lre.RETRY_ATTEMPTS}
+    )
     assert list(server.memories) == ["run-loom-typed"]
     held = server.memories["run-loom-typed"]
     names = sorted({e for v in held.values() for e in v})
@@ -1561,11 +1613,14 @@ def test_a_shared_namespace_keeps_a_note_s_triple_its_full_source_keys_left_out(
     assert [r["relation"] for r in kept] == ["depend_on", "call"]
 
 
+PLAN = {"arms": ["loom-extract", "loom-typed"], "repeats": 1}
+
+
 def test_the_typed_summary_reports_baselines_treatment_and_a_void_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     results, notes = _typed_runs(monkeypatch)
-    summary = lre.typed_summary(notes, results, resamples=50)
+    summary = lre.typed_summary(notes, results, 50, PLAN)
     assert summary is not None
     assert list(summary["arms"]) == [
         "loom-extract",
@@ -1581,34 +1636,47 @@ def test_the_typed_summary_reports_baselines_treatment_and_a_void_run(
     assert arms["suffix"]["span_recall"] == arms["loom-typed"]["span_recall"] == 1.0
     (proof,) = summary["treatment"]
     assert proof["typed_entities"] == len(notes) and not summary["void"]
-    assert summary["block_share"] == 1.0
+    assert proof["prompt_gain_median"] == 300.0
     assert [h["skipped"] + h["types_degraded"] for h in summary["health"]] == [0, 0]
-    assert summary["decision"]["a"]["pass"] is None, "no A/A pair"
-    assert summary["decision"]["withheld"] == []
+    decision = summary["decision"]
+    assert decision["a"]["pass"] is None and decision["withheld"] == [], "no A/A pair"
+    # The cue-free bound rests on the 4 notes with a cue-free label, not all 6.
+    assert decision["a"]["cue_free_f1"]["clusters"] == 4
     rendered = lre.render_typed(summary)
     assert "  (a) unresolved: cue-free typed F1" in rendered
+    assert "median prompt gain 300.0 tokens\n" in rendered
     assert "loom-typed repeat 0: 0 of 6 notes skipped, 0 with entity types degraded" in rendered
+    # A file that holds no run plan cannot show that every planned run is in it.
+    unplanned = lre.typed_summary(notes, results, resamples=50)
+    assert unplanned is not None
+    assert unplanned["decision"] == {"ship": None, "withheld": ["the file holds no run plan"]}
     # A typed run that read no type back proves nothing ran: the result is void.
     stored = results[1]["loom_entities"]
     results[1]["loom_entities"] = {k: dict.fromkeys(v, "") for k, v in stored.items()}
-    void = lre.typed_summary(notes, results, resamples=50)
+    void = lre.typed_summary(notes, results, 50, PLAN)
     assert void is not None and void["void"] and void["decision"]["ship"] is None
     assert "a" not in void["decision"], "a void result reads no bound"
     rendered = lre.render_typed(void)
     assert "Decision: void" in rendered and "(a)" not in rendered and "Run health" in rendered
-    # A rescore recomputes the summary from the entities the file stores.
-    rescored, copied = lre.rescore({"arms": results}, notes)
-    assert copied == [] and rescored["typed"]["arms"] == void["arms"]
+    # A rescore recomputes the summary from the entities and the plan the file stores.
+    rescored, copied = lre.rescore({"plan": PLAN, "arms": results}, notes)
+    assert copied == [] and rescored["typed"] == void
 
 
 def _typed_runs(
-    monkeypatch: pytest.MonkeyPatch, degraded: dict[str, list[str]] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    degraded: dict[str, list[str]] | None = None,
+    ids: list[str] | None = None,
+    aa: bool = False,
 ) -> tuple[list[dict[str, object]], list[lre.Note]]:
-    """loom-extract and loom-typed over 6 typed notes, each as a run stores it."""
+    """loom-extract, loom-typed and, with `aa`, loom-typed-aa over 6 typed notes (or the
+    notes `ids` names), each as a run stores it."""
     monkeypatch.setattr(lre._bench_namespaces(), "_MINTED", [])
-    notes = lre.load_notes(lre.TYPED_FIXTURE)[238:244]
+    corpus = lre.load_notes(lre.TYPED_FIXTURE)
+    notes = [n for n in corpus if n.id in ids] if ids else corpus[238:244]
+    arms = [("loom-extract", lre.LoomExtractArm), ("loom-typed", lre.LoomTypedArm)]
     results = []
-    for name, cls in (("loom-extract", lre.LoomExtractArm), ("loom-typed", lre.LoomTypedArm)):
+    for name, cls in arms + ([("loom-typed-aa", lre.LoomTypedArm)] if aa else []):
         arm = cls(notes, "http://loom.test", "run")
         server = _TypedLoom(notes, cls.typed)
         arm._post = server  # type: ignore[method-assign]
@@ -1620,17 +1688,111 @@ def _typed_runs(
     return results, notes
 
 
-def test_a_typed_prompt_not_longer_on_most_notes_voids_the_run(
+def _set_prompt_tokens(results: list[dict[str, object]], tokens: list[tuple[int, int]]) -> None:
+    """Each note's untyped and typed `tokens_in`, in note order."""
+    untyped, typed = (r["loom_calls"].values() for r in results[:2])  # type: ignore[attr-defined]
+    for (u, t), u_call, t_call in zip(tokens, untyped, typed, strict=True):
+        u_call["tokens_in"], t_call["tokens_in"] = u, t
+
+
+def _prompt_tokens(run: dict[str, object], tokens: int) -> None:
+    for call in run["loom_calls"].values():  # type: ignore[attr-defined]
+        call["tokens_in"] = tokens
+
+
+def test_the_types_block_is_read_on_the_median_prompt_gain_not_each_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     results, notes = _typed_runs(monkeypatch)
-    calls = results[1]["loom_calls"]
-    # One typed prompt in 6 no longer than the untyped arm's: a share of 0.833, under 0.9.
-    calls[notes[0].id]["tokens_in"] = 900  # type: ignore[index]
-    summary = lre.typed_summary(notes, results, resamples=50)
-    assert summary is not None and summary["block_share"] == 0.8333
-    assert summary["void"] and summary["decision"]["ship"] is None
-    assert "floor 0.9  VOID" in lre.render_typed(summary)
+    # Every typed write carries the 151-token block. Two untyped writes make one extra
+    # relation backfill call the typed verbs spare (-295), and one typed write makes an
+    # extra call of its own (+603): a note's tokens total all of its model calls.
+    tokens = [(13013, 13164), (13459, 13164), (13030, 13181), (13456, 13161)]
+    tokens += [(13037, 13640), (13018, 13169)]
+    _set_prompt_tokens(results, tokens)
+    gains = [t - u for u, t in tokens]
+    assert sum(g > 0 for g in gains) / len(gains) < 0.9, "a share of longer prompts voids it"
+    summary = lre.typed_summary(notes, results, 50, PLAN)
+    assert summary is not None and summary["treatment"][0]["prompt_gain_median"] == 151.0
+    assert not summary["void"]
+    assert "median prompt gain 151.0 tokens\n" in lre.render_typed(summary)
+    # A typed prompt no longer than the untyped one on most notes: the block did not reach it.
+    _set_prompt_tokens(results, [(13013, 13013)] * 3 + [(13013, 13164)] * 2 + [(13459, 13164)])
+    summary = lre.typed_summary(notes, results, 50, PLAN)
+    assert summary is not None and summary["treatment"][0]["prompt_gain_median"] == 0.0
+    assert summary["void"] and summary["decision"] == {"ship": None, "withheld": []}
+    assert "median prompt gain 0.0 tokens  VOID" in lre.render_typed(summary)
+
+
+def test_every_typed_run_shows_the_types_block_against_its_own_repeat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, notes = _typed_runs(monkeypatch, aa=True)
+    second, _ = _typed_runs(monkeypatch, aa=True)
+    for k, results in enumerate((first, second)):
+        for r in results:
+            r["repeat"] = k
+    plan = {"arms": ["loom-extract", "loom-typed", "loom-typed-aa"], "repeats": 2}
+
+    def summary() -> dict[str, object]:
+        out = lre.typed_summary(notes, [*first, *second], 50, plan)
+        assert out is not None
+        return out
+
+    proofs = summary()["treatment"]
+    assert [(t["arm"], t["repeat"], t["prompt_gain_median"]) for t in proofs] == [
+        ("loom-typed", 0, 300.0),
+        ("loom-typed-aa", 0, 300.0),
+        ("loom-typed", 1, 300.0),
+        ("loom-typed-aa", 1, 300.0),
+    ]
+    assert not summary()["void"] and summary()["decision"]["withheld"] == []
+    # The second typed repeat lacks the block. Pooled with the first by note, it would
+    # still read 150 tokens longer than the untyped arm.
+    _prompt_tokens(second[1], 900)
+    assert summary()["void"] and summary()["treatment"][2]["prompt_gain_median"] == 0.0
+    _prompt_tokens(second[1], 1200)
+    # The A/A run, which sets the noise band, lacks the block.
+    _prompt_tokens(first[2], 900)
+    assert summary()["void"]
+    _prompt_tokens(first[2], 1200)
+    # One typed run in two typed nothing: the result is void though the other did.
+    entities = first[2]["loom_entities"]
+    first[2]["loom_entities"] = {k: dict.fromkeys(v, "") for k, v in entities.items()}
+    assert summary()["void"] and "  VOID" in lre.render_typed(summary())
+    first[2]["loom_entities"] = entities
+    # A run whose provider reports no tokens cannot show the block: the decision waits.
+    _prompt_tokens(second[2], 0)
+    assert not summary()["void"]
+    assert summary()["decision"] == {
+        "ship": None,
+        "withheld": ["loom-typed-aa repeat 1 has no prompt tokens beside loom-extract's"],
+    }
+
+
+def test_a_note_any_run_skipped_is_left_out_of_every_arm(monkeypatch: pytest.MonkeyPatch) -> None:
+    results, notes = _typed_runs(monkeypatch)
+    first = notes[0].id
+    # loom-typed failed on the note after its write; loom-extract read one more name there.
+    del results[1]["loom_entities"][first], results[1]["loom_triples"][first]  # type: ignore[attr-defined]
+    results[1]["skipped"] = [f"{first}: HTTPStatusError: 503"]
+    results[0]["loom_entities"][first]["invoice"] = ""  # type: ignore[index]
+    summary = lre.typed_summary(notes, results, 50, PLAN)
+    assert summary is not None
+    assert summary["arms"]["loom-typed"]["span_recall"] == 1.0, "a failed request is no miss"
+    assert summary["arms"]["loom-extract"]["span_precision"] == 1.0, "and leaves both arms"
+    assert summary["decision"]["withheld"] == ["loom-typed repeat 0 skipped 1 of 6 notes"]
+
+
+def test_the_decision_resamples_the_notes_of_a_name_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ids = [f"cue_free-datastore-{i:03d}" for i in range(5, 11)]
+    results, notes = _typed_runs(monkeypatch, ids=ids)
+    assert {lre.note_clusters(notes)[n.id] for n in notes} == {"name:granary", "name:vault"}
+    summary = lre.typed_summary(notes, results, 50, PLAN)
+    assert summary is not None and summary["decision"]["withheld"] == []
+    assert summary["decision"]["b"]["all_f1"]["clusters"] == 2
 
 
 def test_degraded_entity_types_or_skipped_notes_withhold_the_decision(
@@ -1645,7 +1807,7 @@ def test_degraded_entity_types_or_skipped_notes_withhold_the_decision(
     }
     results, notes = _typed_runs(monkeypatch, degraded)
     assert results[1]["loom_calls"][first]["types_degraded"] == unread  # type: ignore[index]
-    summary = lre.typed_summary(notes, results, resamples=50)
+    summary = lre.typed_summary(notes, results, 50, PLAN)
     assert summary is not None and not summary["void"]
     health = {h["arm"]: h for h in summary["health"]}
     assert (health["loom-typed"]["types_degraded"], health["loom-extract"]["types_degraded"]) == (
@@ -1667,7 +1829,7 @@ def test_degraded_entity_types_or_skipped_notes_withhold_the_decision(
     calls, entities = results[0]["loom_calls"], results[0]["loom_entities"]
     del calls[first], entities[first]  # type: ignore[attr-defined]
     results[0]["skipped"] = [f"{first}: HTTPStatusError: 503"]
-    summary = lre.typed_summary(notes, results, resamples=50)
+    summary = lre.typed_summary(notes, results, 50, PLAN)
     assert summary is not None
     assert summary["decision"]["withheld"] == ["loom-extract repeat 0 skipped 1 of 6 notes"]
     assert summary["decision"] == {"ship": None, "withheld": summary["decision"]["withheld"]}
@@ -1675,7 +1837,7 @@ def test_degraded_entity_types_or_skipped_notes_withhold_the_decision(
     # A note that failed after its write keeps its call: it is counted once, as skipped.
     results, notes = _typed_runs(monkeypatch, {first: {"memory.set_from_messages": unread}})
     results[1]["skipped"] = [f"{first}: ReadTimeout"]
-    summary = lre.typed_summary(notes, results, resamples=50)
+    summary = lre.typed_summary(notes, results, 50, PLAN)
     assert summary is not None
     typed = summary["health"][1]
     assert (typed["notes"], typed["skipped"], typed["types_degraded"]) == (6, 1, 0)
@@ -1688,10 +1850,11 @@ def test_a_missing_run_withholds_the_decision(monkeypatch: pytest.MonkeyPatch) -
     again, _ = _typed_runs(monkeypatch)
     for r in again:
         r["repeat"] = 1
+    plan = {**PLAN, "repeats": 2}
     # The second typed repeat never reached its server.
     unavailable = {"arm": "loom-typed", "available": False, "reason": "connect refused"}
     runs = [*results, again[0], unavailable | {"repeat": 1, "coverage": 0.0}]
-    summary = lre.typed_summary(notes, runs, resamples=50)
+    summary = lre.typed_summary(notes, runs, 50, plan)
     assert summary is not None and not summary["void"]
     assert summary["decision"] == {
         "ship": None,
@@ -1700,14 +1863,19 @@ def test_a_missing_run_withholds_the_decision(monkeypatch: pytest.MonkeyPatch) -
     rendered = lre.render_typed(summary)
     assert "Decision: unresolved: loom-typed repeat 1 did not run" in rendered
     assert "(a)" not in rendered and "loom-extract repeat 1: 0 of 6 notes skipped" in rendered
-    # A file written before its last arm ended holds fewer runs of one arm.
-    summary = lre.typed_summary(notes, [*results, again[0]], resamples=50)
+    # A run cut before its last arm ended holds fewer runs than its plan.
+    summary = lre.typed_summary(notes, [*results, again[0]], 50, plan)
+    assert summary is not None
+    assert summary["decision"]["withheld"] == ["loom-typed ran 1 of 2 planned runs"]
+    # A run cut between repeats holds every arm's first repeat only.
+    summary = lre.typed_summary(notes, results, 50, plan)
     assert summary is not None
     assert summary["decision"]["withheld"] == [
-        "the arms ran unequally: loom-extract 2, loom-typed 1"
+        "loom-extract ran 1 of 2 planned runs",
+        "loom-typed ran 1 of 2 planned runs",
     ]
     # Every typed run missing: the decision is still withheld, not left out.
-    summary = lre.typed_summary(notes, [results[0], unavailable], resamples=50)
+    summary = lre.typed_summary(notes, [results[0], unavailable], 50, PLAN)
     assert summary is not None and summary["decision"]["ship"] is None
     assert summary["decision"]["withheld"] == ["loom-typed repeat 0 did not run: connect refused"]
 
