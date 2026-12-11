@@ -1762,6 +1762,8 @@ describe("Recent search under Verified by another person", () => {
 
     const said = await screen.findByText(/^Search failed/, undefined, { timeout: 3000 });
     expect(screen.queryByText("coffee_pref")).toBeNull();
+    // The count reads as it does for a failed search without the choice.
+    expect(toolbar()).toHaveTextContent("0 matches");
     const calls = vi.mocked(searchMemory).mock.calls.length;
     await userEvent.click(within(said).getByRole("button", { name: "Retry" }));
     // Retry runs the filtered search again; its answer's row shows.
@@ -1782,6 +1784,8 @@ describe("Recent search under Verified by another person", () => {
       await screen.findByText("No memory here was verified by another person", undefined, { timeout: 3000 }),
     ).toBeInTheDocument();
     expect(screen.queryByText("coffee_pref")).toBeNull();
+    // A filtered answer with no hit is an answer: it is counted.
+    expect(toolbar()).toHaveTextContent("0 matches");
     // Clearing the search keeps the choice, which then asks for a search.
     await userEvent.click(screen.getByRole("button", { name: "Clear search" }));
     expect(await screen.findByText("Search to see the memories another person verified")).toBeInTheDocument();

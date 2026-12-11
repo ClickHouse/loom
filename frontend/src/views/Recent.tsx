@@ -762,10 +762,11 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             )
           : `${rangeStart.toLocaleString()}–${rangeEnd.toLocaleString()} of ${listTotal.toLocaleString()}`;
   const lastCount = useRef("");
-  // A filtered list that shows no answer keeps no earlier count for its next search.
+  // "Verified by another person" keeps no earlier count for its next search before its first
+  // answer, or after an answer whose rows are withheld (`reviewFilter`).
   if (reviewedUnanswered || reviewFilter != null) lastCount.current = "";
   else if (countText && !(searching || refreshing)) lastCount.current = countText;
-  const countShown = (searching || refreshing) && !reviewedUnanswered ? lastCount.current : countText;
+  const countShown = searching || refreshing ? lastCount.current : countText;
   const busyList = refreshing || searching || ranking;
 
   // Opens the time fields. The toolbar draws it from the `sm` width up, and a phone in
