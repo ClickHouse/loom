@@ -282,6 +282,9 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
   `hub_degree`) and a node's reported `degree` read a neighbour's degree, which still counts a pair no live row
   names any more. Such a pair is not followed, but it can lower the rank of a neighbour that live rows name, or
   hold it as a hub.
+- **An erasure reads a pair's owner by key name.** A user's erasure removes the graph links of the keys that user
+  holds. Where another user's memory under the same key name names the same pair, a walk no longer follows the
+  pair on that memory's support, until a new value names the pair.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
 - **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
   `as_of`, and which rows stand behind a pair is read now. An answer to a
