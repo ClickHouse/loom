@@ -96,7 +96,7 @@ class Build:
 
     def missing(self, only: str | None = None) -> dict[str, list[str]]:
         """partition -> the columns and indexes some of its active parts lack,
-        over every partition or `only` that one."""
+        in every partition, or in `only` when it is given."""
         parts = {str(p): int(n) for p, n in self.q(bc.PARTS_SQL, table=self.table)}
         if only is not None:
             parts = {p: n for p, n in parts.items() if p == only}

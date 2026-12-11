@@ -112,12 +112,6 @@ def test_partitions_are_built_oldest_first_one_mutation_each():
     assert ch.probes == ["202403", "202401", "202402", "202401", "202402", "202403"]
 
 
-def test_patch_parts_are_not_counted():
-    # A patch part stores only the columns its UPDATE wrote.
-    for sql in (bc.PARTS_SQL, bc.COLUMN_PARTS_SQL):
-        assert "NOT startsWith(name, 'patch')" in sql
-
-
 def test_a_finished_partition_is_skipped_on_a_rerun():
     ch = FakeCH({"202401": set(BOTH), "202402": set()})
     assert mp.main([*ARGS, "--yes"], ch=ch) == 0

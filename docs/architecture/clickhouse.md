@@ -1544,11 +1544,11 @@ reads at most 64 rows of a word's identifier spellings, stopping at three eighth
 plain uses, refused above 65,536 rows. A refused read keeps the word as typed. A stopped
 read can too, and a rewrite it still makes is one the full counts make, though to a
 spelling that can differ from theirs when two identifier spellings of the word compete.
-Exact mode is off on these reads: a key's newer version may sit in a skipped granule,
-so the rows of every spelling that could lead are checked against each key's newest
-version in a read of key columns only, before the best spelling is chosen. The substring test is
-the only `PREWHERE` condition, so a part written before the columns existed computes
-them only for rows that hold the word.
+Exact mode is off on these reads: a key's newer version may sit in a skipped granule, so
+the rows of every spelling that could lead are checked against each key's newest version
+in a read of key columns only, before the best spelling is chosen. The substring test is
+the only `PREWHERE` condition, so a part written before the columns existed computes them
+only for rows that hold the word.
 
 `content_excerpt_lc`, `content_excerpt_stem` and `content_excerpt_lemma` keep no text
 index, and `memory_evidence` none: the lexical legs OR these columns together, with a

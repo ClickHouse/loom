@@ -243,6 +243,39 @@ def test_the_identifier_read_takes_its_share_of_the_lookup_deadline(monkeypatch)
     assert "max_execution_time = 0.075, timeout_overflow_mode = 'break'" in _flat(
         ch.statements[0][0]
     )
+    # A share that rounds to 0 would lift the bound: ClickHouse reads 0 as none.
+    monkeypatch.setattr(settings, "memory_search_spelling_lookup_timeout_s", 0.001)
+    ch = FakeCH([])
+    _run(ch, ["datalake"])
+    assert "max_execution_time = 0.001," in _flat(ch.statements[0][0])
+
+
+def test_one_words_error_cancels_the_other_words_reads():
+    rows = [_row(f"k{i}", ["DataLakeCatalog"]) for i in range(3)]
+    rows += [_row(f"j{i}", ["JSON"], tok=1) for i in range(3)]
+    cancelled: list[str] = []
+    boom = Exception("Code: 241. DB::Exception: Memory limit exceeded. (MEMORY_LIMIT_EXCEEDED)")
+
+    class OneFails(FakeCH):
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            if "content_excerpt_plain" in sql and params["t"] == "json":
+                raise boom
+            if "content_excerpt_plain" in sql:
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    cancelled.append(params["t"])
+                    raise
+            return await super().query_all(sql, params)
+
+    async def lookup() -> list[str]:
+        with pytest.raises(Exception, match="MEMORY_LIMIT_EXCEEDED"):
+            await spelling_rows(OneFails(rows), _q(), ["datalakecatalog", "json"])
+        await asyncio.sleep(0)  # one turn for the cancellation to land
+        # A copy: asyncio.run cancels every task still left when it ends.
+        return list(cancelled)
+
+    assert asyncio.run(lookup()) == ["datalakecatalog"]
 
 
 def test_the_words_follow_up_reads_run_side_by_side():

@@ -1,7 +1,7 @@
 """scripts/ops/materialize_partitions.py against ClickHouse: after migration
 185's statements on a table with rows in three months, the script builds the
 word columns and their text indexes into every part, and a rerun issues
-nothing."""
+nothing. A patch part that an UPDATE leaves is not a part lacking them."""
 
 from __future__ import annotations
 
@@ -26,11 +26,12 @@ def table(ch_client: Any) -> Any:
         f"""
         CREATE TABLE loom.{name}
         (org String, memory_key String, version UInt64, created_at DateTime,
-         content_excerpt String)
+         content_excerpt String, note String DEFAULT '')
         ENGINE = ReplacingMergeTree(version)
         PARTITION BY toYYYYMM(created_at)
         ORDER BY (org, memory_key)
-        SETTINGS index_granularity = 256
+        SETTINGS index_granularity = 256,
+                 enable_block_number_column = 1, enable_block_offset_column = 1
         """
     )
     yield name
@@ -48,6 +49,23 @@ def _lacking(ch: Any, table: str) -> dict[str, int]:
     return out
 
 
+def _migrate(ch: Any, table: str) -> None:
+    """Migration 185's statements, on `table` in place of memory_embeddings."""
+    migration = (MIGRATIONS_DIR / "185_memory_spelling_word_indexes.sql").read_text()
+    body = "\n".join(ln for ln in migration.splitlines() if not ln.lstrip().startswith("--"))
+    for statement in filter(str.strip, body.split(";")):
+        ch.command(statement.replace("loom.memory_embeddings", f"loom.{table}"))
+
+
+def _args(table: str) -> list[str]:
+    args = ["--table", table, "--poll-s", "0.2"]
+    for c in COLUMNS:
+        args += ["--column", c]
+    for i in INDEXES:
+        args += ["--index", i]
+    return args
+
+
 def test_the_script_builds_every_partition_and_a_rerun_issues_nothing(ch_client, table):
     texts = ["Run DataLakeCatalog and PREWHERE", "open the json file", "the JSON parser, What"]
     rows = [
@@ -60,17 +78,10 @@ def test_the_script_builds_every_partition_and_a_rerun_issues_nothing(ch_client,
         rows,
         column_names=["org", "memory_key", "version", "created_at", "content_excerpt"],
     )
-    migration = (MIGRATIONS_DIR / "185_memory_spelling_word_indexes.sql").read_text()
-    body = "\n".join(ln for ln in migration.splitlines() if not ln.lstrip().startswith("--"))
-    for statement in filter(str.strip, body.split(";")):
-        ch_client.command(statement.replace("loom.memory_embeddings", f"loom.{table}"))
+    _migrate(ch_client, table)
     assert _lacking(ch_client, table) == {name: 3 for name in [*COLUMNS, *INDEXES]}
 
-    args = ["--table", table, "--poll-s", "0.2"]
-    for c in COLUMNS:
-        args += ["--column", c]
-    for i in INDEXES:
-        args += ["--index", i]
+    args = _args(table)
     assert mp.main(args, ch=ch_client) == 4  # the plan, without --yes
     assert mp.main([*args, "--yes"], ch=ch_client) == 0
     assert _lacking(ch_client, table) == {name: 0 for name in [*COLUMNS, *INDEXES]}
@@ -99,3 +110,24 @@ def test_the_script_builds_every_partition_and_a_rerun_issues_nothing(ch_client,
         ).result_rows[0][0]
         == mutations
     )
+
+
+def test_a_patch_part_is_not_a_part_lacking_the_columns(ch_client, table):
+    rows = [("o", f"k{i}", 1, datetime(2025, 1, 10), "the JSON parser") for i in range(300)]
+    ch_client.insert(
+        f"loom.{table}",
+        rows,
+        column_names=["org", "memory_key", "version", "created_at", "content_excerpt"],
+    )
+    _migrate(ch_client, table)
+    args = _args(table)
+    assert mp.main([*args, "--yes"], ch=ch_client) == 0
+    # A lightweight UPDATE writes a patch part that stores only `note`.
+    ch_client.command(f"UPDATE loom.{table} SET note = 'x' WHERE memory_key = 'k1'")
+    patches = ch_client.query(
+        "SELECT count() FROM system.parts WHERE database = 'loom' AND table = {t:String} "
+        "AND active AND startsWith(name, 'patch')",
+        parameters={"t": table},
+    ).result_rows[0][0]
+    assert patches == 1
+    assert mp.Build(ch_client, mp.parse(args)).missing() == {}

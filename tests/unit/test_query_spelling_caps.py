@@ -139,8 +139,8 @@ def test_capped_counts_pick_as_full_counts_below_the_cap():
 
 
 def test_two_spellings_with_stale_rows_pick_as_full_counts():
-    # Four DataLake rows, two of them stale, against three current DATALAKE
-    # rows: the full counts pick DATALAKE, 3 to 2.
+    # Four JSon rows, two of them stale, against three current JSON rows:
+    # the full counts pick JSON, 3 to 2.
     rows = [{"JSon"}] * 4 + [{"JSON"}] * 3
     for stale in ({0, 1}, {2, 3}, set()):
         want = pick_spellings([TOK], _full(rows, stale))

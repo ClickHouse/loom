@@ -75,64 +75,79 @@ async def spelling_rows(ch: Any, q: SearchQuery, tokens: list[str]) -> dict[str,
         return {}
     cased = await _cased_rows(ch, q, tokens, _cased_read_s())
     out: dict[str, int] = {}
-    candidates = []
+    leaders: dict[str, tuple[str, int]] = {}
     for tok in tokens:
         counts = _counts(cased.get(tok, []))
-        if counts and max(counts.values()) >= MIN_ROWS:
-            candidates.append(tok)
+        best = max(counts.items(), key=_rank, default=("", 0))
+        if best[1] >= MIN_ROWS:
+            leaders[tok] = best
         else:
             out.update(counts)
-    if not candidates:
+    if not leaders:
         return out
     # One plain read and its version checks per word, the words side by side.
     # The words share each bound, so a word whose read is refused keeps only
-    # itself as typed.
-    plain_bound = READ_ROWS_BOUND // len(candidates)
-    key_bound = KEY_ROWS_BOUND // len(candidates)
-    for counts in await asyncio.gather(
-        *(_word_counts(ch, q, tok, cased[tok], plain_bound, key_bound) for tok in candidates)
-    ):
-        out.update(counts)
+    # itself as typed. A word's error cancels the other words' reads.
+    plain_bound = READ_ROWS_BOUND // len(leaders)
+    key_bound = KEY_ROWS_BOUND // len(leaders)
+    tasks = [
+        asyncio.create_task(_word_counts(ch, q, tok, cased[tok], best, plain_bound, key_bound))
+        for tok, best in leaders.items()
+    ]
+    try:
+        for counts in await asyncio.gather(*tasks):
+            out.update(counts)
+    finally:
+        for task in tasks:
+            task.cancel()
     return out
 
 
 def _cased_read_s() -> float:
     """The identifier read's share of the lookup's deadline, so the plain
-    reads and version checks after it still fit when an operator lowers it."""
-    return round(settings.memory_search_spelling_lookup_timeout_s * CASED_READ_SHARE, 3)
+    reads and version checks after it still fit when an operator lowers it.
+    At least a millisecond: ClickHouse reads a max_execution_time of 0 as no
+    limit."""
+    share = settings.memory_search_spelling_lookup_timeout_s * CASED_READ_SHARE
+    return max(0.001, round(share, 3))
 
 
 async def _word_counts(
-    ch: Any, q: SearchQuery, tok: str, rows: list[Row], plain_bound: int, key_bound: int
+    ch: Any,
+    q: SearchQuery,
+    tok: str,
+    rows: list[Row],
+    best: tuple[str, int],
+    plain_bound: int,
+    key_bound: int,
 ) -> dict[str, int]:
-    """The counts of one word whose best identifier spelling in `rows` reaches
-    MIN_ROWS: its plain uses, then its identifier spellings checked as far as
-    the decision needs."""
-    counts = _counts(rows)
-    spelling, n = max(counts.items(), key=_rank)
+    """The counts of one word whose best identifier spelling in `rows`,
+    `best` with its count, reaches MIN_ROWS: its plain uses, then its
+    identifier spellings checked as far as the decision needs."""
+    spelling, n = best
     cap = plain_cap(n)
     out = await _plain_counts(ch, q, tok, cap, plain_bound)
     used = sum(out.values())
     if used >= cap:
         out[spelling] = n  # the plain uses keep the word as typed whatever n is
         return out
-    current = await _current_counts(ch, q, rows, max(MIN_ROWS, LEAD * used), key_bound)
+    need = max(MIN_ROWS, LEAD * used)
+    current = await _current_counts(ch, q, rows, spelling, need, key_bound)
     if current is not None:
         out.update(current)
     return out
 
 
 async def _current_counts(
-    ch: Any, q: SearchQuery, rows: list[Row], need: int, bound: int
+    ch: Any, q: SearchQuery, rows: list[Row], spelling: str, need: int, bound: int
 ) -> dict[str, int] | None:
     """spelling -> how many of `rows` that use it are their key's latest
-    version. The best spelling's first `need` rows are checked; when that does
-    not settle which spelling leads with `need` or more, so are the other rows
-    of the leader and of every spelling that could still overtake it. The
-    answer's best is then the full checked counts' best, whenever either
-    reaches `need`. None when a check is refused at `bound`: the votes stay
-    unchecked and rewrite nothing."""
-    spelling, _ = max(_counts(rows).items(), key=_rank)
+    version. The first `need` rows of `spelling`, the best in `rows`, are
+    checked; when that does not settle which spelling leads with `need` or
+    more, so are the other rows of the leader and of every spelling that could
+    still overtake it. The answer's best is then the full checked counts'
+    best, whenever either reaches `need`. None when a check is refused at
+    `bound`: the votes stay unchecked and rewrite nothing."""
     mine = [r for r in rows if spelling in r["spellings"]]
     batch = mine[:need]
     left = mine[need:] + [r for r in rows if spelling not in r["spellings"]]
@@ -242,26 +257,6 @@ async def _plain_counts(ch: Any, q: SearchQuery, tok: str, cap: int, bound: int)
             raise
         return {tok: cap}
     return {str(r["spelling"]): int(r["n"]) for r in rows}
-
-
-async def _current_votes(
-    ch: Any, q: SearchQuery, rows: list[Row], need: int, bound: int
-) -> int | None:
-    """How many of `rows` are their key's latest version, checking the first
-    `need` rows and, when some of them are stale, the rest. None when a check
-    is refused at `bound`: the votes stay unchecked and rewrite nothing."""
-    current = 0
-    for batch in (rows[:need], rows[need:]):
-        if not batch or current >= need:
-            break
-        try:
-            newest = await _newest_versions(ch, q, batch, bound)
-        except Exception as e:
-            if error_code(e) != _ROW_BOUND_CODE:
-                raise
-            return None
-        current += sum(1 for r in batch if newest.get(_key(r), 0) <= int(r["version"]))
-    return current
 
 
 async def _newest_versions(ch: Any, q: SearchQuery, rows: list[Row], bound: int) -> dict[Key, int]:
