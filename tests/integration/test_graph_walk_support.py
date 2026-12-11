@@ -779,8 +779,8 @@ async def test_a_row_past_the_retention_window_supports_nothing_whatever_a_merge
 async def test_a_walk_tests_the_retention_window_in_force_on_the_namespace(
     org, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Fails when the walk does not read the namespace's retention window, or does not
-    # test the rows behind a pair against it.
+    # Fails when the walk or the path does not read the namespace's retention window, or
+    # does not test the rows behind a pair against it.
     from server.memory.app import facts
     from server.settings import settings
 
@@ -788,9 +788,11 @@ async def test_a_walk_tests_the_retention_window_in_force_on_the_namespace(
     assert await _reached(org) == {"dev"}
     monkeypatch.setattr(settings, "retention_memory_days", 30)
     assert await _reached(org) == {"dev"}
+    assert (await _path(org, "alice", "dev")).found
     later = facts.utc_now() + timedelta(days=40)
     monkeypatch.setattr(facts, "utc_now", lambda: later)
     assert await _reached(org) == set()
+    assert not (await _path(org, "alice", "dev")).found
 
 
 async def test_the_support_test_reads_the_newest_of_versions_no_merge_has_folded(
@@ -841,8 +843,8 @@ async def test_the_support_test_reads_the_newest_of_versions_no_merge_has_folded
     spokes = ["kept", "old", "new", "gone", "raced", "won", "back"]
     asked = "SELECT 'alice' AS a, arrayJoin({spokes:Array(String)}) AS b"
     params = {"org": org, "ns": NS, "spokes": spokes}
-    supported = await ch.query_all(supported_pairs_sql(asked), params=params)
-    named = await ch.query_all(named_pairs_sql(asked), params=params)
+    supported = await ch.query_all(supported_pairs_sql(asked, windowed=False), params=params)
+    named = await ch.query_all(named_pairs_sql(asked, windowed=False), params=params)
     # No merge folded a version: the table still holds each one.
     (held,) = await ch.query_all(
         "SELECT count() AS n FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String}",

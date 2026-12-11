@@ -8,9 +8,9 @@ graph, and a restore brings them back.
 
 Each fragment is a SELECT of `(entity_a, entity_b)` keyed by the pairs a read already
 holds (`pairs`: the SQL of a SELECT of two columns, the pair in its stored order), and
-every read in it is by key, so what it reads follows the links of the pairs asked for
-and not the namespace: the links by pair through the table's `by_fact` projection, and
-the rows those links name through their keys (`_heads_sql`). All are scoped by the
+every read in it is by key: the links by pair through the table's `by_fact` projection,
+and the rows those links name through their keys (`_heads_sql`), which visits every
+identity of the links' users under the pairs' key names. All are scoped by the
 `{org:String}` and `{ns:String}` of the statement they are placed in. A `windowed`
 fragment also takes the `{days:UInt32}` and `{now_s:UInt32}` of the retention window in
 force (`history.RETAINED_SQL`)."""
@@ -57,15 +57,26 @@ def _heads_sql(pairs: str, columns: str, test: str, *, windowed: bool) -> str:
     and the rows of those identities by the sort key, where `FINAL` folds a few
     granules. Users of one namespace share key names and a key link names no
     identity, so the identities are narrowed to the users of the pairs' links. A
-    write links a pair to its row's key whenever it links it to the row, so these are
-    the rows the links name, and the other rows of the same users under the same key
-    names, which the caller's test on the link drops.
+    link names its row's user and no agent or session: the read visits every
+    identity of those users under those key names, across agents and sessions, with
+    each stored version of it, and does not grow with the holders of a key name
+    under other users. A write links a pair to its row's key whenever it links it to
+    the row, so these are the rows the links name, and the other rows of the same
+    users under the same key names, which the caller's test on the link drops.
+    Every writer of a link stamps it with the `user_id` of the row it names: a write
+    and its replay with the identity the row is written under, and a revision, the
+    write-back after a drop and the relink worker with the row's own column. So the
+    narrowing loses no row.
 
     A link whose row is not found this way supports nothing. A user's erasure removes
-    key links by key name. A retention window removes a key's versions at its first
-    write plus the window while a later `expires_at` keeps its row: `windowed` drops
-    a row past the window, whether or not a merge has removed its versions, so a
-    version written after that brings no pair back."""
+    key links by key name. A row whose value is older than the versions mirror has
+    no stored version until its next write. A retention window removes a key's
+    versions at its first write plus the window while a later `expires_at` keeps its
+    row: `windowed` drops a row past the window, whether or not a merge has removed
+    its versions, so a version written after that brings no pair back. When the
+    window is lengthened or removed, a row it had passed supports its pairs again
+    only where no merge had removed its versions, or from the next write of its
+    key."""
     retained = RETAINED_SQL if windowed else ""
     return f"""
                   SELECT {columns}
@@ -88,7 +99,7 @@ def _heads_sql(pairs: str, columns: str, test: str, *, windowed: bool) -> str:
                   WHERE {test}{retained}"""
 
 
-def supported_pairs_sql(pairs: str, *, windowed: bool = False) -> str:
+def supported_pairs_sql(pairs: str, *, windowed: bool) -> str:
     """The pairs of `pairs` a live row names at its current value."""
     return f"""
             SELECT entity_a, entity_b
@@ -101,7 +112,7 @@ def supported_pairs_sql(pairs: str, *, windowed: bool = False) -> str:
             GROUP BY entity_a, entity_b"""
 
 
-def named_pairs_sql(pairs: str, *, windowed: bool = False) -> str:
+def named_pairs_sql(pairs: str, *, windowed: bool) -> str:
     """The pairs of `pairs` a row that was not withdrawn named, at any of its values."""
     return f"""
             SELECT entity_a, entity_b
@@ -114,7 +125,7 @@ def named_pairs_sql(pairs: str, *, windowed: bool = False) -> str:
             GROUP BY entity_a, entity_b"""
 
 
-def followed_sql(reached: str, *, past: bool, windowed: bool = False) -> str:
+def followed_sql(reached: str, *, past: bool, windowed: bool) -> str:
     """The test a read applies to each pair of `reached` (a relation with `src` and
     `dst`, and for a `past` read `open_rows` and `ended_rows`: the pair's observations
     in the read's interval with no recorded end, and with one), before it ranks them.

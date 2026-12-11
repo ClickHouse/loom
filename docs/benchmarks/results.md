@@ -2134,13 +2134,15 @@ The three reads over pairs are over the bar on p50 on both fixtures: between 2.0
 on p95 on both fixtures, and a walk from the hub and `facts.path` on `hub-small`. A call
 takes 199 to 388 ms longer than on `main`, which is 157 to 298 ms past the bar.
 
-The rows follow the links of the pairs. A walk reads 55,309 rows a call more than on
-`main` on `hub-small` and 57,752 on `relations-small`, a path 54,915 and 56,206, and a
-walk from the hub, whose first hop reaches 10,000 pairs, 79,905 and 64,746. Most of them
-are the index granules of the two link tables, 8,192 rows each, which a read cannot read
-less of, and the links are read twice, for the pairs and for their users. Each key name
-of these fixtures is held by one identity; a test holds the row read level as a key name
-gains holders (`test_a_walk_reads_no_more_memory_rows_as_a_key_name_gains_holders`).
+A walk reads 55,309 rows a call more than on `main` on `hub-small` and 57,752 on
+`relations-small`, a path 54,915 and 56,206, and a walk from the hub, whose first hop
+reaches 10,000 pairs, 79,905 and 64,746. Most of them are the index granules of the two
+link tables, 8,192 rows each, which a read cannot read less of, and the links are read
+twice, for the pairs and for their users. The row read visits every identity of the
+links' users under the pairs' key names, across agents and sessions, with each stored
+version. Each key name of these fixtures is held by one identity, so the table does not
+show that cost; a test holds the row read level as a key name gains holders under other
+users (`test_a_walk_reads_no_more_memory_rows_as_a_key_name_gains_holders`).
 
 The time is the reads, not their rows. The test adds five keyed reads to a statement
 that reads one table on `main`: the links for the pairs and for their users, the key
@@ -2154,10 +2156,21 @@ and other key names
 `test_a_walk_reads_no_more_memory_rows_as_the_namespace_grows`).
 
 Reproduce, on a ClickHouse started for the run, with a server from source with background
-workers off and the fake providers. The support-rule table needs the `graph_relink` worker
-to have run once over the fixtures on the server under test; with background workers off
-the rule is not applied. The fixtures are registered as bench namespaces: a server that
-runs the `namespace_gc` worker erases one left without a write for
+workers off and the fake providers. The support-rule table needs the first sweep of the
+`graph_relink` worker to have gone past the fixtures: until then the rule is not applied,
+and a server with background workers off never runs the worker. After `--build`, start
+the server under test with `LOOM_BACKGROUND_WORKERS=on` (the worker has no switch of its
+own) until the first number of the worker's cursor is 1 or more, then start it with
+workers off again. The cursor is the newest the worker left in `loom.worker_status`, a
+JSON list whose first number counts the sweeps it has finished:
+
+```sql
+SELECT argMax(resume_cursor, version) FROM loom.worker_status
+WHERE worker = 'graph_relink' AND resume_cursor != ''
+```
+
+The fixtures are registered as bench namespaces: a server that runs the `namespace_gc`
+worker erases one left without a write for
 `LOOM_NAMESPACE_GC_IDLE_HOURS` (24 by default), and it is then built again. `--build` refuses a
 ClickHouse that holds another organization's memory; the large fixtures take `--fixture
 hub-large --fixture relations-large`, and a run adds its fixtures to the file `--out`
