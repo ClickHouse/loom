@@ -5433,7 +5433,8 @@ settings:
   # namespace_tune_document_sample: 50
 
   # Seconds a namespace's accepted ontology (entity types, verbs and their cardinality)
-  # is cached for the extractor and the triple writer. [live]
+  # is cached for the extractor, the triple writer and the facts reads' entity types.
+  # [live]
   # namespace_ontology_cardinality_ttl_s: 60.0
 
   # Seconds a namespace's taxonomy is reused: one is four FINAL scans of the namespace

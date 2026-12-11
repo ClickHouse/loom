@@ -3589,7 +3589,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      memory row holds the value that gave it (live, not deleted, not expired, not
      `high`), so a delete, a revision, a retirement, an expiry or a `high` relabel that
      N-1 writes stops the row's vote at once; rule 14 covers an erasure N-1 runs.
-     Nothing runs after the rollout, and a rollback needs no step.
+     A rollback to N-1 after types exist leaves them in place, and an erasure N-1
+     completes then leaves the type rows in its scope, which hold entity names from the
+     erased memories: once N serves again, run
+     `loom erasure-re-verify --completed-since <rollback start> --resume`.
      `tests/unit/test_entity_type_rows_sql.py` checks the read, and the mixed-version
      gate does not check this rule.
 

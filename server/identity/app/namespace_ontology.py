@@ -3,7 +3,8 @@
 Operator/admin surface for typed entity/relation registration.
 Reads + writes loom.namespace_ontology. The accepted entries are read once
 per namespace and cached (`load_ontology`): the extraction prompt offers the
-entity types and verbs, the triple writer reads the verbs' cardinality.
+entity types and verbs, the triple writer reads the verbs' cardinality, and
+`facts.list` and `facts.related` read the accepted types.
 """
 
 from __future__ import annotations
@@ -129,7 +130,7 @@ _ontology_cache: TtlCache[tuple[str, str], tuple[float, tuple[OntologyEntry, ...
 async def load_ontology(org: str, namespace: str) -> tuple[OntologyEntry, ...]:
     """The namespace's accepted ontology entries, by kind and name.
 
-    Every extraction and triple write reads it, so the read is cached per process
+    Every extraction, triple write and typed facts read loads it, so it is cached per process
     (`namespace_ontology_cardinality_ttl_s`); register_ontology drops the entry so a
     fresh registration reaches the next write. Empty on cold namespaces. A failed read
     raises and is not cached, so the next call reads again."""

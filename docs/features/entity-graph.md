@@ -121,7 +121,9 @@ the list, and its pairs are linked to the new value.
 ### Entity types
 
 `namespace.register_ontology` with `kind: "entity_type"` and `status: "accepted"` registers a type and its
-description. While a namespace has accepted types, `memory.set_from_messages` offers the first 20 by name, each with
+description. Each replica caches a namespace's accepted entries for `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` (60
+seconds by default), so an accepted type reaches another replica's extraction and reads within that time. While a
+namespace has accepted types, `memory.set_from_messages` offers the first 20 by name, each with
 the first 160 characters of its description, in its extraction prompt (not in a session capture's), beside the first 20
 of the namespace's accepted verbs as preferred relation words. A fact may then give some of its entities a listed
 type. A type outside the accepted set is not stored and yields an `ontology_warnings` entry. Each typed entity of a
@@ -137,6 +139,8 @@ row the write stores becomes a `loom.entity_type_rows` row, under the entity's n
   not: a type belongs to the entity, not to the dated fact. A type that is no longer accepted is no longer read.
 - Only a write that stores a row types it: an extraction that restates a stored fact unchanged stores nothing, so a
   row stored before its namespace accepted a type gets one only when a write changes it.
+- `memory.consolidate` writes its summary as a new value with no type rows and retires the cluster's rows, so the
+  triples it carries to the summary read untyped until a later write types their entities again.
 - The read takes the type rows of the page's entities and checks each against its `loom.memory` row under `FINAL`,
   found by the row's identity, which the type row carries and which is that table's sort key. Both tables keep
   128-row granules, so its cost follows the page's entities and the rows that type them, about one `loom.memory`
