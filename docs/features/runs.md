@@ -793,6 +793,11 @@ run's cost is unknown when the run:
 A run of the same session that was served neither revision is not seen by the
 comparison, so a known cost can include turns such a run made inside the window.
 
+The cost is read by a statement of its own, after the one that counts a side's runs. A
+run whose receipt is recorded between the two can add its turns and cost to a side that
+does not count it yet; `runs_with_cost` never exceeds `runs`, and the next call counts
+the run.
+
 **What it leaves out.** The figure is agent execution only. `cost_not_included` names
 the work it does not cover (`capture`, `extraction`, `curation`, `embedding`, `indexing`
 and `serving`), and `shared_preparation` is `not attributed`: work done once for both

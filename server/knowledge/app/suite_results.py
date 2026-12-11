@@ -142,8 +142,10 @@ async def sets_for_contents(
     """The result-set groups of memory key `key` recorded for a content whose hash is
     one of `hashes`, as `newest_counts` returns them; None unless the caller is an
     administrator of the namespace, the role `knowledge.suites.results` requires. A
-    caller that reads the key under a lower role is told nothing of its result sets."""
-    if not await authz.row_in_scope(org, namespace, Role.ADMIN, hides_answer=False):
+    caller that reads the key under a lower role is told nothing of its result sets. A
+    role that could not be verified is answered as a lower one, and the request is
+    marked as the server's: the refusal decides this part of the answer."""
+    if not await authz.row_in_scope(org, namespace, Role.ADMIN):
         return None
     if not hashes:
         return []

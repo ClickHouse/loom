@@ -1104,7 +1104,7 @@ def test_result_sets_are_read_for_an_administrator_and_by_the_stored_hashes() ->
         patch.object(sr.repo, "newest_counts", reads),
     ):
         assert asyncio.run(sr.sets_for_contents("o", "n", KEY, {H1, H2})) is None
-        gate.assert_awaited_once_with("o", "n", Role.ADMIN, hides_answer=False)
+        gate.assert_awaited_once_with("o", "n", Role.ADMIN)
         reads.assert_not_awaited()
 
         gate.return_value = True
@@ -1114,6 +1114,24 @@ def test_result_sets_are_read_for_an_administrator_and_by_the_stored_hashes() ->
         # A record that stored neither hash matches no set, and reads none.
         assert asyncio.run(sr.sets_for_contents("o", "n", KEY, set())) == []
         assert reads.await_count == 1
+
+
+def test_a_role_that_could_not_be_verified_reads_no_set_and_marks_the_request() -> None:
+    """`sets_for_contents`. Fails when an administrator whose role could not be verified
+    is answered without the result sets and the request is left looking like a caller's
+    refusal: the answer has the form a lower role gets."""
+    from server.auth import authz
+    from server.knowledge.app import suite_results as sr
+
+    reads = AsyncMock(return_value=[_group("metrics", 4, H1)])
+    with (
+        patch.object(authz, "row_reach", AsyncMock(return_value=None)),
+        patch.object(authz, "note_answered_unverified") as noted,
+        patch.object(sr.repo, "newest_counts", reads),
+    ):
+        assert asyncio.run(sr.sets_for_contents("o", "n", KEY, {H1})) is None
+    noted.assert_called_once_with()
+    reads.assert_not_awaited()
 
 
 @pytest.mark.parametrize("failing", [1, 2, 3], ids=["the_pairs", "the_counts", "the_runs"])
