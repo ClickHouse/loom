@@ -134,7 +134,10 @@ func acquireCredentialClaim(ctx context.Context, path, kind string, wait bool) (
 			}
 			return &credentialClaim{path: path, owner: owner}, nil
 		}
-		// A reservation can belong to a paused writer. Never reclaim it by age.
+		if errors.Is(err, os.ErrExist) && reclaimCredentialClaim(path, readCredentialOwner(path)) {
+			continue
+		}
+		// A reservation can belong to a paused writer. Never reclaim it by age alone.
 		if !errors.Is(err, os.ErrExist) || !wait {
 			return nil, authUnavailable("credentials write reservation is unavailable", true)
 		}
@@ -238,13 +241,26 @@ func credentialLockStale(path, held string) bool {
 	if age > 60*time.Second {
 		return true
 	}
+	return age > 20*time.Second && credentialOwnerDead(held)
+}
+
+func credentialOwnerDead(held string) bool {
 	var owner struct {
 		Host string `json:"host"`
 		PID  int    `json:"pid"`
 	}
 	host, err := os.Hostname()
-	return err == nil && age > 20*time.Second && json.Unmarshal([]byte(held), &owner) == nil &&
+	return err == nil && json.Unmarshal([]byte(held), &owner) == nil &&
 		owner.Host == host && owner.PID > 0 && credentialPIDDead(owner.PID)
+}
+
+func reclaimCredentialClaim(path, held string) bool {
+	info, err := os.Stat(path)
+	if err != nil || time.Since(info.ModTime()) <= 20*time.Second ||
+		!credentialOwnerDead(held) || readCredentialOwner(path) != held {
+		return false
+	}
+	return removeCredentialDirectory(path) == nil
 }
 
 func removeCredentialDirectory(path string) error {

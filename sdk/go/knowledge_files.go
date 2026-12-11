@@ -330,9 +330,10 @@ func (c *clientTransport) fileOnce(
 					(failedDial(e.cause) || ambiguousNetwork(e.cause))
 			}
 			// An unread receipt or redirected refusal cannot exclude storage of the upload.
-			if method == http.MethodPost && (e.cause != nil && !failedDial(e.cause) ||
-				redirects.followed || requestMayHaveRun(e) || e.Status == http.StatusRequestTimeout ||
-				e.Status >= 300 && e.Status < 400) {
+			if method == http.MethodPost && attempts.sent > sent &&
+				(e.cause != nil && !failedDial(e.cause) ||
+					redirects.followed || requestMayHaveRun(e) || e.Status == http.StatusRequestTimeout ||
+					e.Status >= 300 && e.Status < 400) {
 				e.Retryable = false
 			}
 		}
