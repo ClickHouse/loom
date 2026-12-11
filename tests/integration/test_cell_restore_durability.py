@@ -408,7 +408,7 @@ async def test_restore_fences_survive_physical_standby_promotion(
     async def pause_before_pending(conn, name, *args, **kwargs):
         # Each run commits a flush at every recorded online index, so the standby
         # pauses only after the shipped files, when the next commit is this file's.
-        if name == pending.name and not drill.paused:
+        if name == pending.name:
             await drill.pause()
         await apply(conn, name, *args, **kwargs)
 
