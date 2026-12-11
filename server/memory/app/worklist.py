@@ -44,10 +44,11 @@ from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
-from server.knowledge.app.worklist import open_reports
+from server.knowledge.app.worklist import corrections_waiting, open_reports
 from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import definition_disputes, stewardship
 from server.memory.app.curator_citing import stale_citing
+from server.memory.app.provenance import acting_actor
 from server.memory.domain.definition_disputes import BOTH_STAND
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.stewardship import WAITING_STATES
@@ -229,6 +230,7 @@ async def _curator_drafts(
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
+    "correction": corrections_waiting,
     CURATOR_DRAFT_KIND: _curator_drafts,
     "definition_dispute": _definition_disputes,
     "report": open_reports,
@@ -351,10 +353,10 @@ async def _with_runs(
 
 
 # What one read of a lister answers for: the kind, the arguments the lister's answer
-# depends on (the caller only for a kind outside `ANY_CALLER`), the request's read scope
-# and whether the request reads sequentially. Two calls with the same key are answered
-# the same.
-_ReadKey = tuple[str, str, str, int, Caller | None, ReadFilters, bool]
+# depends on (the caller, with the request's principal, only for a kind outside
+# `ANY_CALLER`), the request's read scope and whether the request reads sequentially.
+# Two calls with the same key are answered the same.
+_ReadKey = tuple[str, str, str, int, tuple[Caller, str] | None, ReadFilters, bool]
 # What one read answers the calls that share it: the lister's answer and the notes the
 # read made.
 _Noted = tuple[_Read, list[degradations.Entry]]
@@ -432,7 +434,9 @@ async def _entries(
             org,
             namespace,
             limit,
-            None if kind.kind in ANY_CALLER else caller,
+            # A lister that reads its caller may read the request's principal: one
+            # subject is two principals under a person's token and an agent's.
+            None if kind.kind in ANY_CALLER else (caller, acting_actor()),
             request_scope(),
             # Under the Postgres authority a call the barrier sends to sequential reads
             # shares no read with a call that reads plain.

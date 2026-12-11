@@ -296,12 +296,173 @@ loom call run.reliance namespace=<team> run_id=<id> \
   namespaces:='["<collection>", "<collection>"]'
 ```
 
+## A dispute
+
+Two definitions of one name can say different things, and Loom prefers neither
+([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
+The case shows the three states such a name reads as: `suspected`, `allowed` once an
+administrator records that both apply, and `suspected` again after an edit.
+
+The fixture is `knowledge_factory_fixture/dispute/case.json` beside the example. It
+names the name `active customer` with a question about it, three definitions of that
+name, the published one, a second one and one labelled `high`, two later wordings of
+the second, two definitions of the name `churned customer` that declare different
+teams in `applies_to`, and the reason of the allow.
+
+```sh
+python sdk/python/examples/knowledge_factory.py run --case dispute \
+  --result kf-dispute.json
+```
+
+The case has five stages: `preflight`, `setup`, `dispute`, `resolution` and `reopen`. A
+run of it reads the coverage entry `disputes` as exercised, which does not gate
+`qualified`. `preflight` works as in the [two-source case](#two-sources): a case file
+that lacks a key a stage reads ends the run `not_ready`, exit code 3, and a missing op
+or field of this case ends it `unavailable`, exit code 4, before any write.
+
+Every definition is a row saved for the whole team namespace under a `definition/` key:
+each `memory.set` sends `agent: "-"` and `memory_type: "definition"`. The reader of the
+dispute is the reporter: the read needs `viewer` on the team namespace, and the reporter
+holds `writer`.
+
+`setup` registers the two namespaces with the run's marker. The curator writes the
+first definition, and the reviewer reads it and publishes it with `memory.promote` by
+its content hash. The curator then writes the second definition of the name and the two
+definitions of the other name.
+
+### The dispute
+
+1. The reporter's `memory.definitions.disputes` with `term` reads the name as one
+   dispute with the state `suspected`, the two definitions as its claims and no
+   exception. Each claim carries the id, the version and the content hash that the
+   reporter's `memory.get` of its key serves.
+2. The other name reads as `alternatives`: its two definitions are for different teams.
+3. The curator sends the second definition again as it is, and then edits it with
+   `if_match_sha256`. After each write the dispute holds both definitions, and the
+   published one keeps its version and hash. It is still governed, under the same
+   promotion: a write selects no winner.
+4. The curator's allow of the two definitions is refused for its role, 403
+   `AUTH_INSUFFICIENT`, and the dispute reads as before. An answer of
+   `resolved: false` counts as refused too.
+5. The reviewer writes a third definition of the name with `sensitivity: "high"`. The
+   read does not compare such a row. Against the answer before the write, `skipped` is
+   one higher, `disputes`, `compared`, `capped` and `unread_names` are the same, and the
+   answer holds neither the row's key, its content hash nor its text.
+
+`compared` and `skipped` count the definitions of the whole namespace, whatever `term`
+names: `compared` reads 4 here, the two definitions of each name. `skipped` counts the
+rows the read left out, so the case reads its rise by one and not its value.
+
+```text
+  active customer: suspected; churned customer: alternatives
+```
+
+### The allow
+
+`resolution` opens a run of the reporter on a new client, searches the question with the
+run's label and closes the run. The first result is the governed definition with the
+published text, and `run.reliance` lists the revision the run was served.
+
+The reviewer then reads the dispute and sends one `conflicts.resolve` with
+`decision: "allow"`: the ids of the two definitions, the content hash of each as that
+read served it, and the reason. The reporter's read then shows the state `allowed` and
+one exception that is `current`, names both keys and the reason, and reads
+`allowed_by: human:<the reviewer's subject>`. The two claims hold the hashes the allow
+named.
+
+A second run of the reporter is served the same revision as the first. The allow
+changes no memory and no served text: it records that two texts both apply, and the
+published definition still holds the hash the allow named.
+
+```text
+  active customer: allowed
+```
+
+When the reviewer's read does not show both definitions within 10 s, the stage fails
+with `not_visible_in_time` and sends no allow. An allow that Loom refuses stops the
+stage. One that gets no usable answer is not sent again: the reporter's dispute read
+says whether it was recorded, and the stage fails when the read does not show it within
+10 s. While a replica that does not read an allowed pair is live, an allow answers 503
+and the stage ends `failed`: run the case after the rollout.
+
+### After an edit
+
+`reopen` has the curator edit the second definition once more. The reporter's read
+shows the name as `suspected` with both definitions, the exception reads
+`current: false`, and the second definition holds a hash the allow did not name. An
+allow covers two texts, so an edit of either ends it.
+
+```text
+  active customer: suspected
+```
+
+With `--transport mcp` the stages `dispute`, `resolution` and `reopen` each also read
+the dispute over MCP, through `loom_op` in a session of the reporter's token, and
+compare the answer with the HTTP one on `disputes`, `compared`, `skipped`, `capped` and
+`unread_names`. An MCP answer leaves out empty values and writes a large integer as
+decimal text, so both answers are compared without them. The check is
+`mcp_read_equals_http_suspected`, `_allowed` or `_reopened`, and the stage's entry gains
+`mcp_session_id` and `mcp_read_equals_http`. The allow is sent over HTTP. The result's
+`reach` then holds `mcp`: the stage `dispute`, the first to read over MCP, and the
+operation `memory.definitions.disputes` with the tool `loom_op`; without the flag it
+holds `role` alone.
+
+### What the dispute result holds
+
+The result holds, beside the fields of the
+[result document](knowledge-factory-workflow.md#the-result-document):
+
+| Field          | Holds                                                                                                                        |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `case`         | `dispute`                                                                                                                    |
+| `qualified`    | `null`                                                                                                                       |
+| `runs`         | `before_allow` and `after_allow`, each with its `run_id` and the `revision` it was served                                    |
+| `revision`     | In `setup`: the published definition as the reviewer read it before the promotion, with `promotion_event` and `copy`         |
+| `state`        | In `dispute`, `resolution` and `reopen`: the state of the name, `suspected`, `allowed` and `suspected`                       |
+| `suspected`    | In the same three stages: the names that read `suspected`, the name, none and the name again                                 |
+| `claims`       | In `dispute`: per definition its `key`, its `source` in the fixture, and the `version` and `sha256` the read served          |
+| `alternatives` | In `dispute`: the names that read `alternatives`, with `name`, the disputed name, and `compared`, the count the read gave    |
+| `withheld`     | In `dispute`: `skipped_before`, `skipped_after` and `in_answer`, whether the answer held anything of the row                 |
+| `exception`    | In `resolution`: `keys`, the `sha256` of each text the allow named, `allowed_by` and `current`; in `reopen`: `current` alone |
+| `served`       | In `resolution`: the revisions `before` and `after` the allow                                                                |
+| `note`         | In `resolution`: `the allow changes no served text`                                                                          |
+
+`tests/unit/test_sdk_example_knowledge_factory_dispute.py` runs the case against a
+scripted server, and `tests/integration/test_sdk_example_knowledge_factory_dispute.py`
+against a live one, where it also compares the result with the fixture's
+`dispute/expected.json` and sends both writes twenty times in parallel.
+
+`cleanup` is the one of the default case. The definitions, the allow and the two runs
+are rows of the team namespace and are erased with it.
+
+On each surface:
+
+| Operation                                                                                                                         | MCP                                               | SDK                                             | CLI                                     | Dashboard                                             |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | ----------------------------------------------- | --------------------------------------- | ----------------------------------------------------- |
+| `memory.definitions.disputes` with `term`                                                                                         | `loom_op`                                         | `agent.client.memory.definitions_disputes(...)` | `loom call memory.definitions.disputes` | Review queue, Definitions tab (`/admin/review_queue`) |
+| `conflicts.resolve` with `memory_id`, `peer_id`, `decision`, `reason`, `approved_sha256`, `peer_approved_sha256`                  | `loom_op`                                         | `agent.client.conflicts.resolve(...)`           | `loom call conflicts.resolve`           | Review queue, Definitions tab (`/admin/review_queue`) |
+| `memory.set` with `memory_key`, `value`, `memory_type`, `if_match_sha256`, `sensitivity`                                          | `loom_op`                                         | `agent.client.memory.set(...)`                  | `loom call memory.set`                  | Memories (`/memories`)                                |
+| `memory.get` with `memory_key`                                                                                                    | `loom_op`                                         | `agent.client.memory.get(...)`                  | `loom call memory.get`                  | Memories (`/memories`)                                |
+| `memory.promote` with `memory_key`, `approved_sha256`, `rationale`                                                                | `loom_op`                                         | `agent.client.memory.promote(...)`              | `loom call memory.promote`              | Memories (`/memories`)                                |
+| `memory.definitions.list`                                                                                                         | `loom_op`                                         | `agent.client.memory.definitions_list(...)`     | `loom call memory.definitions.list`     | Review queue, Definitions tab (`/admin/review_queue`) |
+| `memory.lineage` with `memory_key`, `scope`                                                                                       | `loom_op`                                         | `agent.client.memory.lineage(...)`              | `loom call memory.lineage`              | Memories (`/memories`)                                |
+| `memory.search` with `query`, `namespace_scope`, `search_mode`, `rerank`, `bodies`, `retrieval_budget`, `scope`, `min_body_chars` | none: an agent searches memory with `loom_search` | `agent.client.memory.search(...)`               | `loom call memory.search`               | Memories (`/memories`)                                |
+| `run.begin` with `goal`                                                                                                           | `loom_op`                                         | `agent.client.run.begin(...)`                   | `loom call run.begin`                   | none: an agent's own step                             |
+| `run.complete` with `run_id`, `status`, `outcome`, `memories_used`                                                                | `loom_op`                                         | `agent.client.run.complete(...)`                | `loom call run.complete`                | none: an agent's own step                             |
+| `run.reliance` with `run_id`                                                                                                      | `loom_op`                                         | `agent.client.run.reliance(...)`                | `loom call run.reliance`                | Runs (`/runs`)                                        |
+
+The example makes these calls over HTTP with the Python SDK's `call_with_meta`. Over
+MCP a definition that the read compares is saved by a call that names `agent: "-"`,
+because a write otherwise lands under the client's agent. An allow needs `admin` on the
+namespace on every surface. In the dashboard the Review queue's Definitions tab lists
+the names whose definitions differ with their state, and records an allow.
+
 ## Opt-in stages
 
 A case can have stages that a run makes only when asked. `run --stage NAME` adds one
 after the case's own stages, and the flag may be repeated: a name given twice runs
 once. `run --help` lists each case's opt-in stages under the case. The default case has
-`stewardship`, and the case `two-source` has none.
+`stewardship`, and the cases `two-source` and `dispute` have none.
 
 ```sh
 python sdk/python/examples/knowledge_factory.py run --stage stewardship \
