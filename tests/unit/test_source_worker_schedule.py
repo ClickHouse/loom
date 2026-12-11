@@ -222,6 +222,15 @@ def test_a_full_request_made_during_the_turn_waits_once_its_own_is_answered() ->
     assert not {"requested_at", "full", "full_again"} & set(_ended({**own, "full_again": "yes"}))
 
 
+def test_a_count_of_absent_observations_is_read_for_its_own_turn_alone() -> None:
+    """Fails when the `absent` observations counted for one turn are read as carried by
+    another: a build without the share rule records a later turn's commit and leaves
+    the count and the turn it is of."""
+    counted = {"turn": "7.ws:abc", "absent_turn": "7.ws:abc", "absent_seen": 80}
+    assert schedule.turn_state(counted).absent_seen == 80
+    assert schedule.turn_state(counted | {"turn": "7.ws:def"}).absent_seen == 0
+
+
 def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     """Fails when a reader is shown the checkpoint or the turn's id, the counts, the
     copies the turn retired or the retirement it holds land under another name than the

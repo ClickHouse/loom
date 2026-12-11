@@ -843,16 +843,18 @@ the setting at 1 holds nothing.
 
 `knowledge.source.list` and `inspect` show a held retirement in `sync`:
 
-| Field               | Meaning                                                                                 |
-| ------------------- | --------------------------------------------------------------------------------------- |
-| `sync.absent_held`  | The number of copies the last full listing no longer named and Loom did not retire.     |
-| `sync.copies`       | The number of copies the source held when that count was taken; 0 when nothing is held. |
-| `sync.last_full_at` | When the last full listing completed: `absent_held` is no older than this.              |
+| Field               | Meaning                                                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `sync.absent_held`  | The number of copies the last full listing no longer named and Loom did not retire.                                           |
+| `sync.copies`       | The number of copies the source held when that count was taken; 0 when nothing is held.                                       |
+| `sync.last_full_at` | When a full listing last completed. A listing that named no document leaves a held count, which is then older than this time. |
 
 Every full turn whose listing completes and names at least one document decides again,
 so a listing that recovers clears `sync.absent_held` by itself, and one that comes back
-empty leaves it. When the documents did leave the source, the subject that assigned it,
-or a platform admin, accepts the loss:
+empty leaves it. A full listing that ends in a turn that resumed it also clears the
+count without comparing the copies; the next full turn that lists the source from its
+start holds again when the listing is still short. When the documents did leave the
+source, the subject that assigned it, or a platform admin, accepts the loss:
 
 ```bash
 loom knowledge source sync-now --namespace team-docs --name handbook --accept-absent
@@ -1309,7 +1311,9 @@ starts: after 2026-01-01T00:02:00+00:00
 ```
 
 For a worker source the command adds what becomes of its stored copies ("Stored copies
-are kept."), from the answer's `copies`. A source worker's registration that keeps
+are kept."), from the answer's `copies`; with `--accept-absent` it prints "Its next full
+turn retires every copy its listing no longer names." in place of that sentence, unless
+the server did not read the field. A source worker's registration that keeps
 copies takes the request from its owner or a namespace administrator: its next turn in
 the sync worker's pass reads every selected resource once. `loom knowledge source
 update --pause` pauses a registration ("Stored copies are kept and are not served while

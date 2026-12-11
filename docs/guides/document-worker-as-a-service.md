@@ -227,7 +227,8 @@ full listing completed.
 
 1. Check the upstream: the profile's filter, the credential's reach, the section the
    documents were in. When the listing recovers, the next full turn clears the count
-   and nothing is retired.
+   and nothing is retired. A count that clears after a listing that took more than one
+   turn says nothing yet: read it again after the next full turn.
 2. When the documents did leave the source, accept the loss as the subject that assigned
    the source, or as a platform admin:
 

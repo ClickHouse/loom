@@ -372,20 +372,34 @@ def test_sync_now_accept_absent_sends_a_full_acceptance(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when `--accept-absent` sends no acceptance or one that is not a full
-    request, when a call without the flag sends the field, or when a server that did
-    not read the field is not named."""
-    sent = _answers(monkeypatch, 200, {"name": "decks", "enabled": True})
+    request, when a call without the flag sends the field, when an accepted loss is
+    answered with the sentence that the copies are kept, when a server that did not
+    read the field is not named, or when a source that keeps no copies is told of a
+    retirement."""
+    kept = {"name": "decks", "enabled": True, "copies": "kept"}
+    sent = _answers(monkeypatch, 200, kept)
     assert _run([*SYNC_NOW, "--accept-absent"]) == 0
     assert (sent[-1]["full"], sent[-1]["accept_absent"]) == (True, True)
-    assert capsys.readouterr().err == ""
+    printed = capsys.readouterr()
+    assert printed.err == ""
+    assert printed.out.splitlines()[3:] == [
+        "Its next full turn retires every copy its listing no longer names."
+    ]
     assert _run(SYNC_NOW) == 0 and "accept_absent" not in sent[-1]
-    ignored = {"name": "decks", "enabled": True, "ignored_args": ["accept_absent"]}
-    _answers(monkeypatch, 200, ignored)
+    assert capsys.readouterr().out.splitlines()[3:] == ["Stored copies are kept."]
+    _answers(monkeypatch, 200, kept | {"ignored_args": ["accept_absent"]})
     assert _run([*SYNC_NOW, "--accept-absent"]) == 0
-    assert capsys.readouterr().err.strip() == (
+    printed = capsys.readouterr()
+    # A server that did not read the field accepted nothing: its own sentence stands.
+    assert printed.out.splitlines()[3:] == ["Stored copies are kept."]
+    assert printed.err.strip() == (
         "The server that answered holds no retirement: --accept-absent was not read, and "
         "the request is a full sync."
     )
+    # A source the sync worker reads answers no `copies` word and holds no retirement.
+    _answers(monkeypatch, 200, {"name": "decks", "enabled": True})
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    assert capsys.readouterr().out.splitlines()[3:] == []
 
 
 def test_list_names_each_held_retirement_on_stderr(
@@ -401,11 +415,19 @@ def test_list_names_each_held_retirement_on_stderr(
     assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer
-    assert printed.err.splitlines() == [
+    line = (
         "HELD wiki notes: 500 of 1000 documents are no longer listed and were not retired. "
         "Check the source, then accept the loss: loom knowledge source sync-now "
         "--namespace 'team docs' --name 'wiki notes' --accept-absent"
-    ]
+    )
+    assert printed.err.splitlines() == [line]
+    # The command prints the op's answer as JSON: the mark of private source text is
+    # in that answer, and no line of the commands that word theirs is added to it.
+    _answers(monkeypatch, 200, answer | {"mirrored": True})
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer | {"mirrored": True}
+    assert printed.err.splitlines() == [line]
 
 
 def test_sync_now_against_a_server_without_the_field_prints_the_next_pass(

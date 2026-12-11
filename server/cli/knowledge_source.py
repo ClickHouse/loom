@@ -580,10 +580,12 @@ def _call(
     has_status: bool = False,
     show: Callable[[dict[str, Any]], None] | None = None,
     refused: Callable[[argparse.Namespace, str, str], list[str]] | None = None,
+    notes: Callable[[dict[str, Any]], list[str]] | None = None,
 ) -> int:
-    """Call `op` and print its answer: as JSON, or through `show` for a command that
-    words it, with one line on stderr when the answer shown carries the server's mark of
-    private source text. A refusal prints one line, or what `refused` makes of that line
+    """Call `op` and print its answer: as JSON, followed on stderr by the lines `notes`
+    makes of it, or through `show` for a command that words it, with one line on stderr
+    when the answer shown carries the server's mark of private source text (the JSON
+    holds the mark itself). A refusal prints one line, or what `refused` makes of that line
     and the refusal's code. A `denied` or `unavailable` status of a call that declared
     no session protection is followed by `UNDECLARED_HINT`, and so is its refusal with
     `SESSION_PROTECTION_REQUIRED`."""
@@ -613,6 +615,8 @@ def _call(
         return 1
     if show is None:
         print(json.dumps(out, indent=2, sort_keys=True))
+        for line in notes(out) if notes is not None else []:
+            print(line, file=sys.stderr)
     else:
         show(out)
         if out.get("mirrored") is True:
@@ -651,12 +655,7 @@ def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
-    def show(out: dict[str, Any]) -> None:
-        print(json.dumps(out, indent=2, sort_keys=True))
-        for line in _held_lines(args, out):
-            print(line, file=sys.stderr)
-
-    return _call(args, "knowledge.source.list", {}, show=show)
+    return _call(args, "knowledge.source.list", {}, notes=lambda out: _held_lines(args, out))
 
 
 def _cmd_add(args: argparse.Namespace) -> int:
@@ -731,12 +730,14 @@ def _control_refusal(args: argparse.Namespace, line: str, code: str) -> list[str
     return [line]
 
 
-def _show_sync_request(out: dict[str, Any]) -> None:
+def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
     """A recorded sync request: the source, whether the server runs the sync worker, and
     when the turn starts. `starts_after` is the earliest time the request worker starts
     the turn; an empty one, and an older server's answer without the field, is a request
     that waits for a pass. A deployment with sync off starts nothing, whatever time it
-    answered. A worker source's answer also says what becomes of its stored copies."""
+    answered. A worker source's answer also says what becomes of its stored copies;
+    with `accepts`, a request that accepts a held retirement, it says what the accepted
+    turn retires in place of the sentence that the copies are kept."""
     enabled = out.get("enabled") is True
     if not enabled:
         starts = (
@@ -754,9 +755,15 @@ def _show_sync_request(out: dict[str, Any]) -> None:
     print(f"source: {out.get('name', '')}")
     print(f"sync enabled on the server: {'yes' if enabled else 'no'}")
     print(f"starts: {starts}")
-    if sentence := _copies_sentence(out):
+    ignored = "accept_absent" in (out.get("ignored_args") or [])
+    sentence = _copies_sentence(out)
+    # `kept` is a worker source's answer, the only kind that holds a retirement: a
+    # source the sync worker lists itself answers no word and takes a full request.
+    if accepts and not ignored and out.get("copies") == "kept":
+        sentence = "Its next full turn retires every copy its listing no longer names."
+    if sentence:
         print(sentence)
-    if "accept_absent" in (out.get("ignored_args") or []):
+    if ignored:
         # A server that does not read the field holds no retirement either.
         print(
             "The server that answered holds no retirement: --accept-absent was not read, "
@@ -772,7 +779,11 @@ def _cmd_sync_now(args: argparse.Namespace) -> int:
         # every document all the same.
         body |= {"full": True, "accept_absent": True}
     return _call(
-        args, "knowledge.source.sync_now", body, show=_show_sync_request, refused=_control_refusal
+        args,
+        "knowledge.source.sync_now",
+        body,
+        show=lambda out: _show_sync_request(out, accepts=args.accept_absent),
+        refused=_control_refusal,
     )
 
 
