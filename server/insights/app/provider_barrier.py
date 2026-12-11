@@ -505,9 +505,13 @@ async def sweep_stopped(*, end: float, now: float | None = None) -> None:
             await prune_retired(ch=ch)
         me = str(process_identity())
         rows = sorted(await participants(ch=ch), key=lambda r: str(r["participant_id"]))
+        saved = {b["participant_id"] for b in _sweep_stale}
         for row in rows:
             participant = str(row["participant_id"])
-            if _sweep_after is not None and participant <= _sweep_after:
+            # A row before the cursor is looked at again only when it expired
+            # after the sweep that passed it.
+            behind = _sweep_after is not None and participant <= _sweep_after
+            if behind and (participant in saved or not row.get("expired")):
                 continue
             if participant != me and row.get("expired"):
                 if not await _retire_dead_row(ch, row, end=end):
@@ -519,7 +523,8 @@ async def sweep_stopped(*, end: float, now: float | None = None) -> None:
                             "reason": "queries_running" if running else "heartbeat_expired",
                         }
                     )
-            _sweep_after = participant
+            if not behind:
+                _sweep_after = participant
         # Blockers saved by earlier sweeps of this pass count only while this
         # sweep's rows still hold them expired.
         expired = {str(r["participant_id"]) for r in rows if r.get("expired")}

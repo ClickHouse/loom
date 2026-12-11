@@ -441,6 +441,23 @@ async def test_a_blocker_saved_by_an_earlier_sweep_is_dropped_once_its_row_recov
     ]
 
 
+@pytest.mark.asyncio
+async def test_a_participant_healthy_before_the_cut_that_expires_before_the_resume_is_published(
+    setup, monkeypatch
+):
+    ids, rows = _expired_rows(3)
+    first = [_row(ids[0]), rows[1], rows[2]]
+    monkeypatch.setattr(barrier, "participants", AsyncMock(return_value=first))
+    monkeypatch.setattr(barrier, "running_queries", AsyncMock(side_effect=TimeoutError))
+    with pytest.raises(TimeoutError):
+        await barrier.sweep_stopped(end=monotonic() + 1, now=1000.0)
+    # ids[0] was passed healthy; before the next sweep its heartbeat lapses.
+    monkeypatch.setattr(barrier, "participants", AsyncMock(return_value=rows))
+    monkeypatch.setattr(barrier, "running_queries", AsyncMock(return_value=0))
+    await barrier.sweep_stopped(end=monotonic() + 1, now=2000.0)
+    assert [p["participant_id"] for p in barrier.stale_participants()] == [str(i) for i in ids]
+
+
 class _Running:
     """system.processes answers: `fail` is what the cluster read raises."""
 
