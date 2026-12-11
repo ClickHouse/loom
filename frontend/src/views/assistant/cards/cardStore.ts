@@ -220,7 +220,10 @@ export function readCard(turnId: string, gate: string | null, args?: CardArgs): 
   const org = useStore.getState().identity?.org ?? "";
   const namespace = st.namespace ?? "";
   if (!turn?.card || !org || !namespace) return;
+  // The read in flight is stopped and is the turn's no more. A read of two requests can
+  // still resolve, when its second request catches the stop; `settle` drops what it lands.
   cardReads.get(turnId)?.abort();
+  cardReads.delete(turnId);
   const { again: _again, absent: _absent, ...was } = turn.card;
   const card = { ...was, ...(args ? { args: { ...was.args, ...args } } : {}) };
   if (gate) {

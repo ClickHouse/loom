@@ -17,7 +17,7 @@ import { useStore } from "../../../lib/state";
 import { axeViolations } from "../../../test/axe";
 import { InsightsHarness, resetInsights } from "../../../test/insights";
 import { useChat, type Turn } from "../chatStore";
-import { cardLine } from "./cardStore";
+import { cardLine, readCard } from "./cardStore";
 import { storedCard, type TurnCard } from "./types";
 
 // The worklist starter's card: `namespace.worklist` for the current org and namespace with
@@ -1428,8 +1428,6 @@ describe("Assistant: the worklist card", () => {
     expect(legend.join(" ")).not.toMatch(/undefined|null/);
   });
 
-  // The drawer's read rejects after the link is used. Fails when the card's rows are gone
-  // or the card shows an error of its own.
   // Fails when the row does not navigate to the Review queue with `tab: "corrections"` and
   // the id, or when the row shows its id twice.
   it("opens the correction's record", async () => {
@@ -1593,6 +1591,42 @@ describe("Assistant: the worklist card", () => {
     expect(within(card).queryByRole("alert")).toBeNull();
   });
 
+  // The card is given a reason in place of its read while the newest correction is still
+  // being read. Fails when the stopped read lands on the card: the reason is gone and the
+  // card says the last correction could not be read.
+  it("a read stopped while the last correction is read changes nothing", async () => {
+    const turn: Turn = {
+      id: "w1",
+      question: STARTER,
+      answer: "",
+      state: "card",
+      card: { op: "namespace.worklist", args: {} },
+      at: 1,
+    };
+    useChat.setState({ id: "c1", namespace: "team-alerts", turns: [turn] });
+    vi.mocked(namespaceWorklist).mockResolvedValueOnce({ ...WORKLIST, kinds: [...WORKLIST.kinds, CORRECTIONS(1)] });
+    // The second request ends as a stopped request does: it rejects when its signal aborts.
+    vi.mocked(listCorrections).mockImplementationOnce(
+      (_scope, opts) =>
+        new Promise((_, reject) =>
+          opts.signal?.addEventListener("abort", () => reject(new DOMException("stopped", "AbortError"))),
+        ),
+    );
+    readCard("w1", null);
+    await waitFor(() => expect(listCorrections).toHaveBeenCalledTimes(1));
+    const reason = "Your token is limited to one user or session; the worklist needs a token for the whole namespace.";
+    readCard("w1", reason);
+    await act(async () => {
+      await new Promise((landed) => setTimeout(landed, 0));
+    });
+    const card = useChat.getState().turns[0].card as TurnCard;
+    expect(card.error).toBe(reason);
+    expect(card.data).toBeUndefined();
+    expect(card.busy).toBe(false);
+  });
+
+  // The drawer's read rejects after the link is used. Fails when the card's rows are gone
+  // or the card shows an error of its own.
   it("keeps the list when the runs section fails to load", async () => {
     vi.mocked(getRevisionRuns).mockRejectedValue(
       new ApiError({ status: 500, code: "INTERNAL", message: "the runs are away" }),
