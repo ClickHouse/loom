@@ -354,6 +354,7 @@ class _FakeServer:
         self.retention_cutoff: str | None = None
         self.tombstoned: set[str] = set()  # this importer's deleted msg_ids
         self.refuse: set[str] = set()  # msg_ids the import refuses, unknown to conversation.get
+        self.delete_on_import: dict[str, str] = {}  # an imported msg_id -> the one deleted then
         self.asked: list[int] = []  # how many msg_ids each deleted-turn check named
         self.imported_extraction = True  # memory_extract_declared_source_class
         self.clock = 0  # enqueued_at of the next batch, in minutes after the fixture's day
@@ -399,6 +400,8 @@ class _FakeServer:
                 return _resp({"stored": True, "reason": "duplicate"})
             mine.append(body["msg_id"])
             self.metadata[body["msg_id"]] = body.get("metadata", {})
+            if body["msg_id"] in self.delete_on_import:
+                self.tombstoned.add(self.delete_on_import[body["msg_id"]])
             return _resp({"stored": True, "reason": ""})
         if op == "memory.extraction_status":
             self.status_requests.append(body)
@@ -1126,7 +1129,7 @@ def test_deleted_turns_of_a_long_thread_are_all_found(
     _long_session(tmp_path, 2100)
     server.tombstoned = {"t001", "t1500", "t2098"}
     assert _run(monkeypatch, "--yes") == 0
-    assert server.asked == [1000, 1000, 100]
+    assert server.asked[:3] == [1000, 1000, 100]  # then each window is asked again once
     sent = [m["content"] for b in server.extracts for m in b["messages"]]
     assert len(sent) == 2097
     for gone in (1, 1500, 2098):
@@ -1212,6 +1215,23 @@ def test_a_closing_reply_is_stored_when_the_server_refuses_an_earlier_turn(
     assert server.stored["ingest-cli"] == ["t001"]
     assert server.metadata["t001"] == {}
     assert server.extracts == []
+
+
+def test_a_turn_deleted_while_the_earlier_turns_are_stored_is_not_extracted(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner deletes the closing reply after the first deleted-turn lookup, while
+    the opening turns are stored: the window is queued without it, and its import,
+    which the server refuses, leaves the window unmarked."""
+    _long_session(tmp_path, 6)
+    server.delete_on_import = {"t000": "t005"}
+    assert _run(monkeypatch, "--yes") == 0
+    [batch] = server.extracts
+    sent = [m["content"] for m in batch["messages"]]
+    assert len(sent) == 5
+    assert "turn 5 of the long session about caching" not in sent
+    assert "t005" not in server.stored["ingest-cli"]
+    assert all(not m.get("import_window_end") for m in server.metadata.values())
 
 
 def test_a_wildcard_agent_is_refused(

@@ -9,7 +9,7 @@ import hashlib
 import sys
 import unicodedata
 import urllib.error
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import partial
@@ -833,6 +833,26 @@ def _pending_turns(turns: Sequence[ExportTurn], marked: str) -> list[ExportTurn]
     return pending
 
 
+def _store_head(
+    run: _LocalRun,
+    thread_id: str,
+    state: _ThreadState,
+    write: Callable[[Sequence[ExportTurn]], int],
+    head: Sequence[ExportTurn],
+    window: Sequence[ExportTurn],
+) -> int:
+    """Store a window's turns but its closing one, then learn which of the window's
+    turns were deleted meanwhile: the closing turn is not written until the window is
+    queued, so a turn deleted in between would otherwise be extracted."""
+    code = write(head)
+    state.own.update(t.msg_id for t in head)  # a carried window does not send them again
+    if code != 0 or run.tally.logging_disabled:
+        return code
+    code, gone = _deleted_turns(run, thread_id, [t.msg_id for t in window])
+    state.deleted |= gone
+    return code
+
+
 def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     """Import one session's turns and queue each extraction window once.
 
@@ -911,10 +931,9 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
                 carry = window
                 continue
         *head, last = fresh
-        code = write(head)
+        code = _store_head(run, thread_id, state, write, head, mine(window))
         if code != 0 or run.tally.logging_disabled:
             return code
-        state.own.update(t.msg_id for t in head)  # a carried window does not send them again
         msgs = window_messages(mine(window), redact)  # after the write: it may refuse turns
         if msgs:
             code = _queue_window(run, file, msgs)
