@@ -24,6 +24,8 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "server"
 
@@ -97,7 +99,7 @@ def _filter_operand(where: str, name: str) -> bool:
 _BRACKET_UNION_OR_SELECT = re.compile(
     r"[()]|\bUNION\s+(?:ALL|DISTINCT)\b|\bSELECT\b", re.IGNORECASE
 )
-_COMMENT_OR_LITERAL = re.compile(r"--[^\n]*|#[^\n]*|/\*.*?\*/|'[^']*'", re.DOTALL)
+_COMMENT_OR_LITERAL = re.compile(r"--[^\n]*|#[^\n]*|/\*.*?\*/|'(?:[^'\\]|\\.)*'", re.DOTALL)
 
 
 def _blank(text: str, *, literals: bool) -> str:
@@ -110,12 +112,10 @@ def _blank(text: str, *, literals: bool) -> str:
 
 
 def _union_sides(level: str) -> list[str]:
-    """The sides of the UNIONs outside any bracket of `level`, without their comments. Each
-    side resolves its WHERE against its own SELECT list, and the text before the first
-    side's SELECT (a WITH) is carried onto each later side, as ClickHouse applies that
-    WITH to every side."""
-    text = _blank(level, literals=False)
-    # Brackets, UNIONs and SELECTs inside a string are text too.
+    """The sides of the UNIONs outside any bracket of `level`. Each side resolves its WHERE
+    against its own SELECT list, and the text before the first side's SELECT (a WITH) is
+    carried onto each later side, as ClickHouse applies that WITH to every side."""
+    # Brackets, UNIONs and SELECTs inside a string are text.
     masked = _blank(level, literals=True)
     sides: list[str] = []
     depth = start = 0
@@ -131,16 +131,20 @@ def _union_sides(level: str) -> list[str]:
             if select < 0:
                 select = m.start()
         else:
-            sides.append(text[start : m.start()])
+            sides.append(level[start : m.start()])
             start = m.end()
-    first, *rest = [*sides, text[start:]]
+    first, *rest = [*sides, level[start:]]
     head = first[:select] if 0 <= select < len(first) else first
     return [first, *(head + side for side in rest)]
 
 
 def _statements(sql: str) -> list[str]:
-    """Split on semicolons; each statement is linted alone."""
-    return [s for s in sql.split(";") if s.strip()]
+    """`sql` without its comments, split on the semicolons outside a string; each statement
+    is linted alone."""
+    text = _blank(sql, literals=False)
+    cuts = [i for i, c in enumerate(_blank(sql, literals=True)) if c == ";"]
+    pieces = (text[a + 1 : b] for a, b in zip([-1, *cuts], [*cuts, len(text)], strict=True))
+    return [s for s in pieces if s.strip()]
 
 
 def shadowed_aliases(sql: str) -> list[str]:
@@ -215,60 +219,102 @@ def test_detector_catches_the_literal_alias_shape() -> None:
     assert shadowed_aliases(sql.replace("scope_value = ", "user_id = ")) == ["user_id"]
 
 
-def test_detector_reads_each_side_of_a_union_alone() -> None:
-    sql = (
-        "SELECT org, scope, cost_usd AS cost FROM loom.agent_spend_hourly WHERE scope = 'n' "
-        "UNION ALL SELECT org, 't' AS scope, upstream_cost_usd AS cost FROM loom.agent_events "
-        "WHERE org = {org:String}"
-    )
-    assert shadowed_aliases(sql) == []
-    assert shadowed_aliases(sql.replace("org = {org", "scope = {org")) == ["scope"]
-    opened = "WITH 'x' AS scope SELECT v FROM t UNION ALL SELECT v FROM t WHERE scope = 'n'"
-    assert shadowed_aliases(opened) == ["scope"]
-    assert shadowed_aliases(f"INSERT INTO d {opened}") == ["scope"]
-    assert shadowed_aliases(f"SELECT * FROM ({opened})") == ["scope"]
-    assert shadowed_aliases(sql.replace("UNION ALL", "UNION DISTINCT")) == []
-    # A UNION inside a bracket is one operand of the outer SELECT, which still filters
-    # on its own alias.
-    bracketed = (
-        "SELECT 'x' AS scope FROM ((SELECT scope FROM t) UNION ALL (SELECT scope FROM t)) "
-        "WHERE scope = 'n'"
-    )
-    assert shadowed_aliases(bracketed) == ["scope"]
-    assert shadowed_aliases(bracketed.replace("'x'", "')'")) == ["scope"]
-    # A SELECT inside the WITH's string does not end the WITH; a comment carries no alias.
-    with_select = (
-        "WITH 'SELECT' AS label, 0 AS units SELECT units FROM t "
-        "UNION ALL SELECT units FROM t WHERE units > 0"
-    )
-    assert shadowed_aliases(with_select) == ["units"]
-    commented = "-- 'x' AS scope\nSELECT v FROM t UNION ALL SELECT v FROM t WHERE scope = 'n'"
-    assert shadowed_aliases(commented) == []
-    assert shadowed_aliases(commented.replace("-- 'x' AS scope\n", "/* 'x' AS scope */ ")) == []
-    assert shadowed_aliases(opened.replace("WITH ", "WITH /* SELECT */ ")) == ["scope"]
-    # A WITH that holds a bracketed query still carries its later aliases.
-    cte = (
-        "WITH spend AS (WITH 1 AS one SELECT v FROM t), 'x' AS scope SELECT v FROM spend "
-        "UNION ALL SELECT v FROM t WHERE scope = 'n'"
-    )
-    assert shadowed_aliases(cte) == ["scope"]
-    # Inside a bracket that opens with WITH, each side is read alone too.
-    derived = "SELECT * FROM (WITH 1 AS one SELECT scope FROM t WHERE scope = 'n' {} FROM t)"
-    assert shadowed_aliases(derived.format("UNION ALL SELECT 't' AS scope")) == []
+_SPEND_SHAPE = (
+    "SELECT org, scope, cost_usd AS cost FROM loom.agent_spend_hourly WHERE scope = 'n' "
+    "UNION ALL SELECT org, 't' AS scope, upstream_cost_usd AS cost FROM loom.agent_events "
+    "WHERE org = {org:String}"
+)
+_OPENED = "WITH 'x' AS scope SELECT v FROM t UNION ALL SELECT v FROM t WHERE scope = 'n'"
+_BRACKETED = (
+    "SELECT 'x' AS scope FROM ((SELECT scope FROM t) UNION ALL (SELECT scope FROM t)) "
+    "WHERE scope = 'n'"
+)
+
+
+@pytest.mark.parametrize(
+    ("sql", "shadowed"),
+    [
+        pytest.param(_SPEND_SHAPE, [], id="alias-on-the-other-side"),
+        pytest.param(_SPEND_SHAPE.replace("org = {org", "scope = {org"), ["scope"], id="same-side"),
+        pytest.param(_SPEND_SHAPE.replace("UNION ALL", "UNION DISTINCT"), [], id="distinct"),
+        # A leading WITH applies to every side, wherever the statement starts.
+        pytest.param(_OPENED, ["scope"], id="with-on-every-side"),
+        pytest.param(f"INSERT INTO d {_OPENED}", ["scope"], id="with-after-insert"),
+        pytest.param(f"SELECT * FROM ({_OPENED})", ["scope"], id="with-in-a-bracket"),
+        pytest.param(
+            "WITH spend AS (WITH 1 AS one SELECT v FROM t), 'x' AS scope SELECT v FROM spend "
+            "UNION ALL SELECT v FROM t WHERE scope = 'n'",
+            ["scope"],
+            id="with-holding-a-query",
+        ),
+        pytest.param(
+            "WITH 'SELECT' AS label, 0 AS units SELECT units FROM t "
+            "UNION ALL SELECT units FROM t WHERE units > 0",
+            ["units"],
+            id="select-in-a-with-string",
+        ),
+        pytest.param(
+            _OPENED.replace("WITH ", "WITH /* SELECT */ "), ["scope"], id="select-in-a-comment"
+        ),
+        # A UNION inside a bracket is one operand of the outer SELECT.
+        pytest.param(_BRACKETED, ["scope"], id="union-in-a-bracket"),
+        pytest.param(_BRACKETED.replace("'x'", "')'"), ["scope"], id="bracket-in-a-string"),
+        # Inside a bracket that opens with WITH, each side is read alone too.
+        pytest.param(
+            "SELECT * FROM (WITH 1 AS one SELECT scope FROM t WHERE scope = 'n' "
+            "UNION ALL SELECT 't' AS scope FROM t)",
+            [],
+            id="sides-of-a-with-bracket",
+        ),
+        pytest.param(
+            "SELECT * FROM (WITH 1 AS one SELECT v FROM t WHERE scope = 'n' "
+            "UNION ALL SELECT 2 AS v FROM t WHERE v = 2)",
+            ["v"],
+            id="shadow-in-a-with-bracket",
+        ),
+        # A comment is no SQL: it carries no alias and ends no statement.
+        pytest.param(
+            "-- 'x' AS scope\nSELECT v FROM t UNION ALL SELECT v FROM t WHERE scope = 'n'",
+            [],
+            id="alias-in-a-line-comment",
+        ),
+        pytest.param(
+            "/* 'x' AS scope */ SELECT v FROM t UNION ALL SELECT v FROM t WHERE scope = 'n'",
+            [],
+            id="alias-in-a-block-comment",
+        ),
+        pytest.param(
+            "-- the rollup; the ledger's tail\n" + _SPEND_SHAPE, [], id="semicolon-in-a-comment"
+        ),
+        pytest.param(
+            _OPENED.replace(
+                " SELECT v FROM t UNION", " -- the mark; its floor\nSELECT v FROM t UNION"
+            ),
+            ["scope"],
+            id="semicolon-in-a-with-comment",
+        ),
+        # A backslash-escaped quote does not end its string.
+        pytest.param(
+            "SELECT replaceAll(x, '\\'', '') AS x2, '--' AS sep, concat('a', toString(id)) AS id "
+            "FROM t WHERE id = 'a1'",
+            ["id"],
+            id="escaped-quote",
+        ),
+    ],
+)
+def test_detector_reads_each_side_of_a_union_alone(sql: str, shadowed: list[str]) -> None:
+    assert shadowed_aliases(sql) == shadowed
+
+
+@pytest.mark.parametrize(
+    "mention",
+    ["-- no UNION ALL\n", "/* UNION ALL */ ", "# UNION ALL\n", "'a UNION ALL b' AS label, "],
+)
+def test_a_union_named_in_a_comment_or_a_string_splits_nothing(mention: str) -> None:
     assert shadowed_aliases(
-        "SELECT * FROM (WITH 1 AS one SELECT v FROM t WHERE scope = 'n' "
-        "UNION ALL SELECT 2 AS v FROM t WHERE v = 2)"
-    ) == ["v"]
-    for mention in (
-        "-- no UNION ALL\n",
-        "/* UNION ALL */ ",
-        "# UNION ALL\n",
-        "'a UNION ALL b' AS label, ",
-    ):
-        assert shadowed_aliases(
-            f"SELECT {mention}toString(memory_id) AS memory_id FROM loom.memory "
-            "WHERE memory_id IN {ids:Array(UUID)}"
-        ) == ["memory_id"]
+        f"SELECT {mention}toString(memory_id) AS memory_id FROM loom.memory "
+        "WHERE memory_id IN {ids:Array(UUID)}"
+    ) == ["memory_id"]
 
 
 def test_detector_accepts_the_renamed_alias_and_aggregates() -> None:
