@@ -682,6 +682,7 @@ def _wire(
                 aliases=list(c.aliases),
                 body=c.body,
                 applies_to=dict(c.applies_to),
+                applies_to_invalid=c.applies_to_invalid,
                 actor=c.actor,
                 source_class=c.source_class,
                 source_resource_id=c.source_resource_id,

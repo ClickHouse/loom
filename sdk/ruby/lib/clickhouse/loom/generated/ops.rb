@@ -211,7 +211,7 @@ module ClickHouse
         "knowledge.source.push_status" => OpSpec.new("knowledge.source.push_status", "knowledge", "source_push_status", false, false, "admin", "experimental", %w[org namespace name reveal_challenge].freeze, %w[org namespace name].freeze),
         "knowledge.source.remove" => OpSpec.new("knowledge.source.remove", "knowledge", "source_remove", false, false, "writer", "experimental", %w[org namespace name confirm delete_documents].freeze, %w[org namespace name confirm].freeze),
         "knowledge.source.rotate" => OpSpec.new("knowledge.source.rotate", "knowledge", "source_rotate", false, false, "admin", "experimental", %w[org namespace name credential].freeze, %w[org namespace name credential].freeze),
-        "knowledge.source.sync_now" => OpSpec.new("knowledge.source.sync_now", "knowledge", "source_sync_now", true, false, "writer", "experimental", %w[org namespace name full].freeze, %w[org namespace name].freeze),
+        "knowledge.source.sync_now" => OpSpec.new("knowledge.source.sync_now", "knowledge", "source_sync_now", true, false, "writer", "experimental", %w[org namespace name full accept_absent].freeze, %w[org namespace name].freeze),
         "knowledge.source.update" => OpSpec.new("knowledge.source.update", "knowledge", "source_update", false, false, "writer", "experimental", %w[org namespace name add_items add_links remove_items remove_links crawl_options include mine_decisions paused].freeze, %w[org namespace name].freeze),
         "knowledge.source.worker.claim" => OpSpec.new("knowledge.source.worker.claim", "knowledge", "source_worker_claim", false, false, "writer", "experimental", %w[org readers profile_digests].freeze, %w[org readers profile_digests].freeze),
         "knowledge.source.worker.commit" => OpSpec.new("knowledge.source.worker.commit", "knowledge", "source_worker_commit", false, false, "writer", "experimental", %w[org namespace name claim seq checkpoint counts done listing error observations].freeze, %w[org namespace name claim seq].freeze),
@@ -220,6 +220,7 @@ module ClickHouse
         "knowledge.source.worker_accounts" => OpSpec.new("knowledge.source.worker_accounts", "knowledge", "source_worker_accounts", true, true, "viewer", "experimental", %w[org namespace limit after].freeze, %w[org namespace].freeze),
         "knowledge.source.worker_approve" => OpSpec.new("knowledge.source.worker_approve", "knowledge", "source_worker_approve", false, false, "admin", "experimental", %w[org namespace worker_id profile_digest modes team_access expected_generation].freeze, %w[org namespace worker_id profile_digest modes expected_generation].freeze),
         "knowledge.source.worker_assign" => OpSpec.new("knowledge.source.worker_assign", "knowledge", "source_worker_assign", false, false, "admin", "experimental", %w[org namespace name worker_subject reader ref generation profile_digest selection changed_since items max_documents paused].freeze, %w[org namespace name worker_subject reader ref generation profile_digest selection items].freeze),
+        "knowledge.source.worker_capabilities" => OpSpec.new("knowledge.source.worker_capabilities", "knowledge", "source_worker_capabilities", true, true, "viewer", "experimental", %w[org namespace worker_id profile_digest connection_id].freeze, %w[org namespace worker_id profile_digest connection_id].freeze),
         "knowledge.source.worker_disconnect" => OpSpec.new("knowledge.source.worker_disconnect", "knowledge", "source_worker_disconnect", true, false, "viewer", "experimental", %w[org namespace worker_id profile_digest].freeze, %w[org namespace worker_id profile_digest].freeze),
         "knowledge.source.worker_enroll" => OpSpec.new("knowledge.source.worker_enroll", "knowledge", "source_worker_enroll", false, false, "viewer", "experimental", %w[org namespace worker_id profile_digest connection_id connection_generation].freeze, %w[org namespace worker_id profile_digest connection_id connection_generation].freeze),
         "knowledge.source.worker_link" => OpSpec.new("knowledge.source.worker_link", "knowledge", "source_worker_link", false, false, "viewer", "experimental", %w[org namespace name connection_id].freeze, %w[org namespace name connection_id].freeze),
@@ -233,8 +234,8 @@ module ClickHouse
         "knowledge.suites.get" => OpSpec.new("knowledge.suites.get", "knowledge", "suites_get", true, false, "admin", "experimental", %w[org namespace suite revision].freeze, %w[org namespace suite].freeze),
         "knowledge.suites.list" => OpSpec.new("knowledge.suites.list", "knowledge", "suites_list", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "knowledge.suites.publish" => OpSpec.new("knowledge.suites.publish", "knowledge", "suites_publish", true, false, "admin", "experimental", %w[org namespace suite expected_revision memory_keys memory_key_prefixes source_uris source_uri_prefixes cases required].freeze, %w[org namespace suite expected_revision memory_keys memory_key_prefixes cases].freeze),
-        "knowledge.suites.results" => OpSpec.new("knowledge.suites.results", "knowledge", "suites_results", true, false, "admin", "experimental", %w[org namespace memory_key content_sha256].freeze, %w[org namespace memory_key content_sha256].freeze),
-        "knowledge.suites.submit_results" => OpSpec.new("knowledge.suites.submit_results", "knowledge", "suites_submit_results", true, false, "admin", "experimental", %w[org namespace suite revision memory_key content_sha256 outcomes config].freeze, %w[org namespace suite revision memory_key content_sha256 outcomes config].freeze),
+        "knowledge.suites.results" => OpSpec.new("knowledge.suites.results", "knowledge", "suites_results", true, false, "admin", "experimental", %w[org namespace memory_key source_uri content_sha256].freeze, %w[org namespace content_sha256].freeze),
+        "knowledge.suites.submit_results" => OpSpec.new("knowledge.suites.submit_results", "knowledge", "suites_submit_results", true, false, "admin", "experimental", %w[org namespace suite revision memory_key source_uri content_sha256 outcomes config].freeze, %w[org namespace suite revision content_sha256 outcomes config].freeze),
         "knowledge.synthesize" => OpSpec.new("knowledge.synthesize", "knowledge", "synthesize", true, false, "viewer", "experimental", %w[org namespace user_id source_uris datasets task window_chars max_answer_chars max_windows].freeze, %w[org namespace task].freeze),
         "knowledge.update_metadata" => OpSpec.new("knowledge.update_metadata", "knowledge", "update_metadata", true, false, "writer", "experimental", %w[org namespace source_uri title description tags reindex].freeze, %w[org namespace source_uri].freeze),
         "knowledge.upsert" => OpSpec.new("knowledge.upsert", "knowledge", "upsert", true, false, "writer", "experimental", %w[org namespace source_uri content title description tags metadata source_link source_modified_at original_bytes_b64 original_filename blob_content_type agent session_id source_class].freeze, %w[org namespace source_uri content].freeze),
@@ -1953,6 +1954,13 @@ module ClickHouse
           call_op("knowledge.source.worker_assign", body, fields, request_options)
         end
 
+        # `knowledge.source.worker_capabilities` (viewer, read-only, experimental).
+        # Read what the server behind the caller's own worker account supports; nothing is stored.
+        # Required: org, namespace, worker_id, profile_digest, connection_id.
+        def source_worker_capabilities(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.worker_capabilities", body, fields, request_options)
+        end
+
         # `knowledge.source.worker_disconnect` (viewer, writes, Idempotency-Key, experimental).
         # Disconnect the caller's own worker accounts on one profile of a collection.
         # Required: org, namespace, worker_id, profile_digest.
@@ -2043,14 +2051,14 @@ module ClickHouse
         end
 
         # `knowledge.suites.results` (admin, writes, Idempotency-Key, experimental).
-        # Required: org, namespace, memory_key, content_sha256.
+        # Required: org, namespace, content_sha256.
         def suites_results(body = nil, request_options: nil, **fields)
           call_op("knowledge.suites.results", body, fields, request_options)
         end
 
         # `knowledge.suites.submit_results` (admin, writes, Idempotency-Key, experimental).
         # Record how every case of a suite's current revision went for one exact content of
-        # Required: org, namespace, suite, revision, memory_key, content_sha256, outcomes, config.
+        # Required: org, namespace, suite, revision, content_sha256, outcomes, config.
         def suites_submit_results(body = nil, request_options: nil, **fields)
           call_op("knowledge.suites.submit_results", body, fields, request_options)
         end

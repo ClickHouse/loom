@@ -102,7 +102,8 @@ def test_every_volatile_name_is_a_field_of_its_cases_expected_result(case: str) 
     fixture = EXAMPLE.parent / "knowledge_factory_fixture"
     expected = json.loads((fixture / EXPECTED[case]).read_text())
     # A name is a field of the case's expected result or of what a flag adds to it.
-    added = [json.loads((fixture / name).read_text())["result"] for name in OVERLAYS[case]]
+    files = OVERLAYS[case].values()
+    added = [json.loads((fixture / name).read_text())["result"] for name in files]
     text = json.dumps([expected["result"], *added])
     assert {name for name in VOLATILE[case] if f'"{name}": ' in text} == VOLATILE[case]
     assert comparable(expected["result"], case) == expected["result"]

@@ -30,6 +30,7 @@ from server.identity.store import namespaces as namespaces_repo
 from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
 from server.memory.app.provenance import writer_actor
+from server.memory.app.review_routes import refuse_non_person
 from server.observability import audit
 
 
@@ -237,6 +238,8 @@ async def handle_namespace_restore(
                 visibility=None,
                 owner_may_complete=False,
             )
+            # A fresh target has no row and so no rule.
+            await refuse_non_person(input.org, input.target_namespace)
 
         # Idempotency: if this snapshot_id already appears as a restore
         # event on the target namespace's audit log, skip, answering its counts.

@@ -222,13 +222,13 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "source_edit_before_accept"
+        "needs": "--case correction"
       },
       "duplicate_publication_guard": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "second_accept"
+        "needs": "--case correction"
       },
       "real_agent_run": {
         "kind": "criterion",
@@ -257,7 +257,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "stewardship_stage"
+        "needs": "--case correction"
       },
       "source_schema_check": {
         "kind": "extension",
@@ -280,7 +280,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "dispute_case"
+        "needs": "--case dispute"
       },
       "use_guidance": {
         "kind": "extension",
@@ -776,13 +776,13 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "source_edit_before_accept"
+        "needs": "--case correction"
       },
       "duplicate_publication_guard": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "second_accept"
+        "needs": "--case correction"
       },
       "real_agent_run": {
         "kind": "criterion",
@@ -811,7 +811,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "stewardship_stage"
+        "needs": "--case correction"
       },
       "source_schema_check": {
         "kind": "extension",
@@ -834,7 +834,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "dispute_case"
+        "needs": "--case dispute"
       },
       "use_guidance": {
         "kind": "extension",

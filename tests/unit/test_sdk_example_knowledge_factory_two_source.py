@@ -609,7 +609,10 @@ async def test_a_run_of_another_case_reads_the_loop_entries_not_exercised_and_qu
             assert entry["gates_qualified"] is False, name
             exercised.append(name)
             continue
-        needs = "--case correction" if "by" in declared else declared["needs"]
+        by = declared.get("by", "")
+        # An entry of another case names that case, and a flag of the loop names the loop.
+        loop = "--case correction" if by else declared["needs"]
+        needs = by if by.startswith("--case ") else loop
         assert entry == {**entry, "exercised": False, "needs": needs}, name
     assert exercised == ["two_source_report", "audience"]
     assert kf.COVERAGE["two_source_report"]["kind"] == "criterion"
@@ -624,6 +627,7 @@ def test_an_entry_names_a_flag_only_when_the_registry_has_that_case_or_stage(
     kf: ModuleType,
 ) -> None:
     flags = {f"--case {name}" for name in kf.CASES} | {f"--transport {kf.MCP}"}
+    flags |= {f"--stage {stage}" for case in kf.CASES.values() for stage, _, _ in case.opt_in}
     assert kf.MCP in kf.TRANSPORTS and kf.COVERAGE["mcp_path"]["by"] == "--transport mcp"
     for name, entry in kf.COVERAGE.items():
         # One of the two: the flag that runs its checks, or the word for what is not built.
@@ -671,7 +675,7 @@ async def test_a_case_that_does_not_exist_is_refused_with_the_valid_names(
     printed = capsys.readouterr()
     assert stopped.value.code == 2 and not server.calls and not path.exists()
     assert printed.err.splitlines()[-1].endswith(
-        "argument --case: not a case; valid: correction, two-source"
+        "argument --case: not a case; valid: correction, two-source, dispute"
     )
     # The word typed may be a token: no stream holds it.
     assert typed not in printed.err + printed.out

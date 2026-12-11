@@ -27,11 +27,12 @@ def _place(cursor: Cursor) -> tuple[int, str, str]:
 async def applies(org: str, namespace: str) -> bool:
     """Whether the first relink sweep has gone past the namespace. Read from the
     worker's `loom.worker_status` row; once true for a namespace it stays true in this
-    process. An unreadable row answers as before the sweep."""
+    process. A read that fails raises, and the next call reads again: a row that could
+    not be read never answers as before the sweep."""
     global _seen, _read_at
     if not _seen.passed(org, namespace) and time.monotonic() - _read_at >= _REFRESH_SECONDS:
+        cursor = Cursor.parse(await status_store.read_resume_cursor(WORKER))
         _read_at = time.monotonic()
-        cursor = Cursor.parse(await status_store.resume_cursor(WORKER))
         if _place(cursor) > _place(_seen):
             _seen = cursor
     return _seen.passed(org, namespace)

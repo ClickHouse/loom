@@ -137,13 +137,14 @@ def org_or_sentinel(org: str) -> str:
 
 
 def is_anonymous_user(user_id: str) -> bool:
-    """Whether `user_id` names no user: the sentinel, or sent empty (stored as given)."""
+    """Whether `user_id` names no user: the sentinel, or the empty string a stored row
+    may carry."""
     return named(user_id) is None
 
 
 def session_spellings(session_id: str) -> list[str]:
-    """The stored session ids that mean `session_id`: no session is '-' or sent empty
-    (stored as given), so either spelling is the other."""
+    """The stored session ids that mean `session_id`: no session is '-', or the empty
+    string a stored row may carry, so either spelling is the other."""
     return [SENTINEL, ""] if named(session_id) is None else [session_id]
 
 

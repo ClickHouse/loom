@@ -337,6 +337,17 @@ Two query rules keep `FINAL` correct:
   to the alias and silently matches nothing. `tests/unit/test_sql_alias_shadow.py` fails
   the build on this pattern.
 
+A read of several memory keys (`memory.bulk_get` and every caller of
+`get_many_by_keys`) locates the heads under `FINAL` and fetches them by
+`(memory_id, version)` without it, which is two statements and not one snapshot. A key
+rewritten while the read runs is returned at the version the read last located: a
+located version the fetch does not return is located again, at most three times
+(`server/memory/store/relocate.py`). With `LOOM_CH_READ_YOUR_WRITES` on (the default)
+that locate reads with sequential consistency ([read-your-writes](#read-your-writes)),
+so a replica that trails does not name an older head, or none, for a live key. A key
+deleted meanwhile is left out, and a key rewritten before every fetch answers 503
+`BACKEND_UNAVAILABLE`.
+
 ## Content hashes
 
 `content_sha256` on `loom.memory` is the SHA-256 of the value's canonical JSON. It is used

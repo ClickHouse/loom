@@ -9,8 +9,9 @@ Runs in the source worker's own environment (its wheel and lock), not Loom's:
 
 `prepare` writes synthetic keys and certificates under one fixture CA, the worker's
 configuration with two profiles (one read with `resources/read`, which lists its
-resources in two pages; one read through a mapped `read_document` tool, which a mapped
-`search_documents` tool searches), a Loom routes file for that worker, one synthetic
+resources in two pages and advertises resource subscriptions; one read through a mapped
+`read_document` tool, which a mapped `search_documents` tool searches), a Loom routes
+file for that worker, one synthetic
 account per org, collection and profile, and `harness.json`, the driver's inputs (no
 credential in it).
 With `--orgs N` the one worker serves N orgs (`org_names`): each profile permits all of
@@ -38,7 +39,9 @@ and every resource answers normally, so setup's proof and the first copies succe
 `unavailable` with 503, `timeout` stalls past the worker's read deadline, `slow` adds
 `--slow-ms`, and `unsupported` returns an empty document. The key
 `urn:capacity:listing:<connection id>` names every listing and search of one account
-instead of a resource. The file is read again when it changes.
+instead of a resource, and `urn:capacity:opening:<connection id>` the request that opens
+each of its sessions, which is all a capability read waits on. The file is read again
+when it changes.
 """
 
 from __future__ import annotations
@@ -82,7 +85,7 @@ from loom_source_worker.main import _parse_settings
 from loom_source_worker.protocol import ConnectionBinding
 from loom_source_worker.read_service import ReadFailure, ReadService
 from mcp import types
-from mcp.server import Server
+from mcp.server import NotificationOptions, Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from pydantic import AnyUrl, SecretStr
 from starlette.requests import Request
@@ -122,6 +125,8 @@ LIST_PAGE = 3
 # The faults file's key for an account's listings and searches, which read no one
 # resource, before the account's connection id.
 LISTING = "urn:capacity:listing"
+# The faults file's key for the request that opens a session of one account.
+OPENING = "urn:capacity:opening"
 
 
 def listed_ids(kind: str) -> list[str]:
@@ -453,8 +458,23 @@ def _measured(app: ASGIApp, stats: _Stats) -> ASGIApp:
     return measured
 
 
+class _Subscribable(Server[Any, Any]):
+    """An SDK server that advertises resource subscriptions, which the SDK's own never
+    does."""
+
+    def get_capabilities(
+        self,
+        notification_options: NotificationOptions,
+        experimental_capabilities: dict[str, dict[str, Any]],
+    ) -> types.ServerCapabilities:
+        capabilities = super().get_capabilities(notification_options, experimental_capabilities)
+        if capabilities.resources is not None:
+            capabilities.resources.subscribe = True
+        return capabilities
+
+
 def _sdk_server(kind: str, faults: _Faults) -> StreamableHTTPSessionManager:
-    sdk: Server[Any, Any] = Server(f"capacity-{kind}")
+    sdk: Server[Any, Any] = (_Subscribable if kind == "resource" else Server)(f"capacity-{kind}")
 
     def text(resource_id: str) -> str:
         # An empty document: the worker answers `unsupported`.
@@ -522,14 +542,16 @@ def _sdk_server(kind: str, faults: _Faults) -> StreamableHTTPSessionManager:
 
 
 def _read_target(kind: str, body: bytes) -> str | None:
-    """The resource a JSON-RPC request reads, `LISTING` for a listing or a search, or
-    None for any other request."""
+    """The resource a JSON-RPC request reads, `LISTING` for a listing or a search,
+    `OPENING` for the request that opens a session, or None for any other request."""
     try:
         message = json.loads(body)
     except ValueError:
         return None
     if not isinstance(message, dict):
         return None
+    if message.get("method") == "initialize":
+        return OPENING
     # A first page may carry no params.
     if kind == "resource" and message.get("method") == "resources/list":
         return LISTING
@@ -564,10 +586,12 @@ def _upstream(
             return
         body = await request.body() if request.method == "POST" else b""
         target = _read_target(kind, body)
-        if target == LISTING:
+        opening = target == OPENING
+        if target in (LISTING, OPENING):
             target += ":" + request.headers["authorization"].removeprefix("Bearer capacity-")
         fault = faults.of(target) if target is not None else ""
-        if target is not None:
+        # An opening waits only on its own fault: the latency is a read's.
+        if target is not None and (fault or not opening):
             if latency_s:
                 await asyncio.sleep(latency_s)
             if fault == "denied":

@@ -191,6 +191,22 @@ class TestAccountGrant(unittest.TestCase):
         token = issue_account_grant(listing, issuer="loom", key=self.key, lifetime_seconds=1)
         self.assertEqual(self._verify(token)[0], listing)
 
+    def test_the_operations_include_capabilities_which_carries_no_query_and_no_cursor(
+        self,
+    ) -> None:
+        asked = AccountGrant(
+            request_id=uuid4(),
+            operation="capabilities",
+            binding=self.binding,
+            query="",
+            cursor=None,
+        )
+        token = issue_account_grant(asked, issuer="loom", key=self.key, lifetime_seconds=20)
+        self.assertEqual(self._verify(token)[0], asked)
+        for fields in ({"query": "alpha"}, {"cursor": "page-2"}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                AccountGrant.model_validate(asked.model_dump() | fields)
+
     def test_refuses_a_lifetime_outside_its_bound(self) -> None:
         for lifetime in (0, 31, 5.0, True):
             with self.subTest(lifetime=lifetime), self.assertRaises(ValueError):

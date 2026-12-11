@@ -393,25 +393,27 @@ async def head_revisions(
 
 
 class HeadHash(NamedTuple):
-    """A head's version, the user it belongs to and, when it was read, the
-    `content_sha256` its row stores."""
+    """A head's version, the user it belongs to, the revision its text was last
+    written as and, when it was read, the `content_sha256` its row stores."""
 
     version: int
     deleted: bool
     content_sha256: str
     user_id: str
+    revision: int
 
 
 async def head_hashes(org: str, namespace: str, held: Mapping[str, int]) -> dict[str, HeadHash]:
-    """The version and the user of each head among the sources of `held` (deleted ones
-    included). `held` gives the version ClickHouse holds of each source (0 for none):
+    """The version, the user and the revision of each head among the sources of `held`
+    (deleted ones included). `held` gives the version ClickHouse holds of each source (0
+    for none):
     the stored content hash is read only for a head newer than that, and is '' otherwise.
     Postgres reads a head's whole row, title and text included, to answer one key of it."""
     uris = sorted(u for u in held if not pg.unstorable(u))
     if not uris or pg.unstorable([org, namespace]):
         return {}
     got = await pg.fetch(
-        "SELECT h.source_uri, h.version, h.deleted, h.user_id, "
+        "SELECT h.source_uri, h.version, h.deleted, h.user_id, h.revision, "
         "CASE WHEN h.version > s.version THEN h.row->>'content_sha256' END "
         "AS content_sha256 FROM loom.knowledge_heads h "
         "JOIN unnest($3::text[], $4::bigint[]) AS s(source_uri, version) "
@@ -427,6 +429,7 @@ async def head_hashes(org: str, namespace: str, held: Mapping[str, int]) -> dict
             bool(r["deleted"]),
             str(r["content_sha256"] or ""),
             str(r["user_id"]),
+            int(r["revision"]),
         )
         for r in got
     }

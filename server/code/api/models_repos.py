@@ -196,10 +196,12 @@ class CodeRepoAddInput(BaseModel):
     # Blank asks the remote for its symbolic default branch.
     branch: str = ""
     # `open`: any org member joins at once; `approval`: a maintainer approves each
-    # request. A `restricted` repository is always registered as `approval`.
+    # request. A `restricted` repository is registered as `approval`, or `closed` when
+    # its name is taken back from a closed one.
     join_policy: Literal["open", "approval"] = "open"
     # `standard` or `restricted` (a reader needs an approved grant and a token that
-    # names the namespace).
+    # names the namespace). A name taken back from a soft-deleted restricted row stays
+    # `restricted`.
     classification: Literal["standard", "restricted"] = "standard"
     access_token: str = Field(
         "", description="Token for a private HTTPS remote; stored encrypted, never returned."
@@ -465,7 +467,8 @@ class CodeRepoAddOutput(BaseModel):
     provider: str = "git"
     # The branch the new index follows.
     branch: str
-    # The join policy as registered (`approval` for a restricted repository).
+    # The join policy as registered (`approval` for a restricted repository, `closed` for
+    # a branch of a closed one or a name taken back from a closed one).
     join_policy: str
     # The classification as registered: `standard` or `restricted`.
     classification: str

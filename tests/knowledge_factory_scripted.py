@@ -9,6 +9,7 @@ import functools
 import json
 import re
 import uuid
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from types import ModuleType
@@ -33,7 +34,9 @@ READS = frozenset(
         "namespace.list_mine",
         "memory.get",
         "memory.definitions.list",
+        "memory.definitions.disputes",
         "memory.lineage",
+        "memory.history",
         "knowledge.get",
         "knowledge.search",
         "knowledge.reports.get",
@@ -47,6 +50,8 @@ READS = frozenset(
         "search.query",
         "memory.proposals",
         "memory.provenance",
+        "stewardship.list",
+        "stewardship.get",
         "erasure.status",
         "erasure.list",
     }
@@ -152,6 +157,11 @@ def lean(value: Any, top: bool = True) -> Any:
     return value
 
 
+def folded(name: str) -> str:
+    """A name as two definitions are compared on it: case and spacing folded."""
+    return " ".join(name.lower().split())
+
+
 def session_run(subject: str, session: str) -> str:
     """The id of the run the server opens for the MCP session `session` of `subject`."""
     return "mcp-" + sha256(f"{ORG}|{subject}|{session}".encode()).hexdigest()[:40]
@@ -184,8 +194,10 @@ class ScriptedLoom:
     the server which stage runs: a call added to one stage does not shift another's.
     `lag` serves one subject's reads of one op from the state before the last write.
     `wrong` names what this server gets wrong: an op whose role gate is off, or one of
-    the behaviours of `FAULTS`. `served` holds the receipts: for each run that labelled a
-    read, the versions of each key it was served, by content hash.
+    the behaviours of `FAULTS`. `replays` makes an accept of an applied plan answer the
+    stored outcomes, where the server refuses it with them. `served` holds the receipts:
+    for each run that labelled a read, the versions of each key it was served, by
+    content hash.
 
     `POST /mcp` answers `initialize` and routes a `tools/call` of `loom_op` or
     `loom_search` to the handler of the op it names, under the same role checks and
@@ -205,6 +217,7 @@ class ScriptedLoom:
         self.stage = ""
         self.page = 500
         self.wrong: set[str] = set()
+        self.replays = False
         self.lacks_ops: set[str] = set()
         self.lacks_fields: set[tuple[str, str]] = set()
         self.trace_log = False
@@ -217,9 +230,13 @@ class ScriptedLoom:
         # the shared scope still read the search document of the promotion before.
         self.search_documents_late = 0
         self.erasure: dict[str, Any] = {"status": "completed", "residue_count": 0}
+        # The hash a review is recorded against in place of the one it names; '' for none.
+        self.review_binds = ""
         tables = ("namespaces", "grants", "rows", "shared", "documents", "runs", "reports")
         # A collection by name, and the names of the deleted ones, which are never free.
-        tables += ("collections", "deleted", "corrections")
+        tables += ("collections", "deleted", "corrections", "stewardship", "history")
+        # An allow of two definitions, by the namespace and the two keys in order.
+        tables += ("allows",)
         self.state: dict[str, Any] = {name: {} for name in (*tables, "erasures")} | {"audit": []}
         self.before = copy.deepcopy(self.state)
         self.lagging: dict[tuple[str, str], list[Any]] = {}
@@ -428,7 +445,14 @@ class ScriptedLoom:
         held = self.state["rows"].get(key)
         row["memory_id"] = held["memory_id"] if held else self.new_id()
         self.state["rows"][key] = row
+        self.versioned(key, row)
         return row
+
+    def versioned(self, key: str, row: dict[str, Any]) -> None:
+        """Add the version `row` holds to the history of its key."""
+        names = ("memory_id", "version", "content_sha256", "source_trace")
+        version = {name: row[name] for name in names} | {"version_text": str(row["version"])}
+        self.state["history"].setdefault(key, []).append(version)
 
     def stale(self, what: str, held: str) -> tuple[int, Any] | None:
         """The 409 for a call that names a hash the row does not hold; None when this
@@ -452,6 +476,7 @@ class ScriptedLoom:
             status="proposed" if proposed else "active",
             memory_type=body.get("memory_type") or "semantic",
             source_resource_id=body.get("source_resource_id") or "",
+            sensitivity=body.get("sensitivity") or "",
         )
         return 200, {name: row[name] for name in ("memory_key", "content_sha256", "status")}
 
@@ -475,6 +500,12 @@ class ScriptedLoom:
         # As the server answers: the row's fields, and not the key the request named.
         served = {name: value for name, value in row.items() if name != "memory_key"}
         return 200, {"found": True, **served, "version_text": str(row["version"])}
+
+    def on_memory_history(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """Every version written of the row a body names, the newest first."""
+        key = "|".join((body["namespace"], body["agent"], body["memory_key"]))
+        rows = self.state["history"].get(key, [])
+        return 200, {"rows": copy.deepcopy(rows[::-1]), "next_cursor": None}
 
     def on_memory_promote(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         row = self.row(body)
@@ -502,6 +533,8 @@ class ScriptedLoom:
         """A definition is governed while its source row holds the approved text."""
         source = {"namespace": shared["namespace"], "memory_key": shared["memory_key"]}
         row = self.row(source, agent="-")
+        if "a reviewed definition lapses" in self.wrong:
+            return False
         return row is not None and row["content_sha256"] == shared["content_sha256"]
 
     def on_memory_definitions_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
@@ -513,6 +546,125 @@ class ScriptedLoom:
                 names = {"memory_key": shared["memory_key"], "verdict": verdict[0]}
                 listed.append({**names, "lapse_reason": verdict[1]})
         return 200, {"definitions": listed}
+
+    # ---- disputes ----------------------------------------------------------------------
+
+    def definitions(self, namespace: str) -> list[dict[str, Any]]:
+        """The live definitions saved for the whole namespace under a `definition/` key."""
+        rows = self.state["rows"].items()
+        held = [row for key, row in rows if key.startswith(f"{namespace}|-|definition/")]
+        return [r for r in held if (r["memory_type"], r["status"]) == ("definition", "active")]
+
+    def apart(self, first: dict[str, Any], second: dict[str, Any]) -> bool:
+        """Whether two definitions declare different values of one `applies_to` key."""
+        one, other = (row["value"].get("applies_to") or {} for row in (first, second))
+        differ = any(folded(one[key]) != folded(other[key]) for key in one.keys() & other.keys())
+        return differ and "applies_to separates nothing" not in self.wrong
+
+    def dispute(self, namespace: str, keys: tuple[str, ...], names: list[str]) -> dict[str, Any]:
+        """One dispute as the read serves it: its claims by key, the allows recorded for
+        two of them, and its state. An allow is current while both rows hold the hashes
+        it named."""
+        rows = [self.row({"namespace": namespace, "memory_key": key}, agent="-") for key in keys]
+        exceptions, states = [], []
+        for number, first in enumerate(rows):
+            for second in rows[number + 1 :]:
+                if first["value"].get("body") == second["value"].get("body"):
+                    continue
+                pair = (first["memory_key"], second["memory_key"])
+                held = self.state["allows"].get("|".join((namespace, *pair)))
+                hashes = [first["content_sha256"], second["content_sha256"]]
+                current = held is not None and (
+                    held["sha256"] == hashes or "an allow survives an edit" in self.wrong
+                )
+                if held is not None:
+                    shown = {name: held[name] for name in ("allowed_at", "allowed_by", "reason")}
+                    shown.update(memory_key_a=pair[0], memory_key_b=pair[1], current=current)
+                    exceptions.append(shown)
+                apart = self.apart(first, second)
+                states.append("alternatives" if apart else "allowed" if current else "suspected")
+        state = next(s for s in ("suspected", "allowed", "alternatives") if s in states)
+        claims = []
+        for row in rows:
+            value = row["value"]
+            fields = ("memory_key", "memory_id", "version", "content_sha256", "actor")
+            claim = {name: row[name] for name in (*fields, "source_class", "source_resource_id")}
+            claim.update(term=value["term"], aliases=value.get("aliases", []))
+            claim.update(body=value.get("body"), applies_to=value.get("applies_to", {}))
+            claims.append({**claim, "reports": [], "reports_incomplete": False})
+        if state == "allowed" and "an allowed claim lists another hash" in self.wrong:
+            claims[0]["content_sha256"] = "0" * 64
+        served = {"names": names, "claims": claims, "state": state, "exceptions": exceptions}
+        return {**served, "confirmations": []}
+
+    def on_memory_definitions_disputes(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The names two or more compared definitions hold with different texts, or the
+        one that holds `term`. A row labelled `high` is not compared: it adds one to
+        `skipped` and nothing else."""
+        wrong, rows = self.wrong, self.definitions(body["namespace"])
+        high = [row for row in rows if row.get("sensitivity") == "high"]
+        compared = rows if "a high row is compared" in wrong else [r for r in rows if r not in high]
+        by_name: dict[str, list[dict[str, Any]]] = {}
+        for row in compared:
+            value = row["value"]
+            for name in {folded(text) for text in (value["term"], *value.get("aliases", []))}:
+                by_name.setdefault(name, []).append(row)
+        groups: dict[tuple[str, ...], list[str]] = {}
+        for name, held in by_name.items():
+            if "a dispute keeps the newer claim alone" in wrong:
+                held = [max(held, key=lambda row: row["version"])]
+            if len({json.dumps(row["value"].get("body")) for row in held}) > 1:
+                groups.setdefault(tuple(sorted(r["memory_key"] for r in held)), []).append(name)
+        term = folded(body["term"]) if body.get("term") else None
+        disputes = [
+            self.dispute(body["namespace"], keys, sorted(names))
+            for keys, names in groups.items()
+            if term is None or term in names
+        ]
+        if disputes and call.get("tool") and "an MCP read lists another hash" in wrong:
+            disputes[0]["claims"][0]["content_sha256"] = "0" * 64
+        skipped = len(rows) - len(compared)
+        skipped *= 0 if "a high row is not counted" in wrong else 1
+        skipped *= 2 if "a high row is counted twice" in wrong else 1
+        counted = len(compared) + (len(high) if "a high row is compared too" in wrong else 0)
+        answer = {"disputes": disputes, "compared": counted, "skipped": skipped, "capped": False}
+        answer.update(unread_names=[], reports_unread=False)
+        for what, field in (("key", "memory_key"), ("hash", "content_sha256"), ("words", "value")):
+            if f"a skipped row's {what} is served" in wrong:
+                answer["skipped_rows"] = [{field: row[field]} for row in high]
+        return 200, answer
+
+    def on_conflicts_resolve(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """An allow of two definitions: an administrator's, of two rows of the namespace,
+        by the content hash of each as it reads now and with a reason. It changes no
+        row. A caller who does not administer the namespace is answered as for an
+        unknown memory."""
+        assert body["decision"] == "allow" and body.get("peer_id"), body
+        namespace = body["namespace"]
+        rows = [self.row_by_id(namespace, body[name]) for name in ("memory_id", "peer_id")]
+        admin = self.role(who, namespace) >= RANK["admin"]
+        if not (admin or "a writer's allow is recorded" in self.wrong) or None in rows:
+            return 200, {"resolved": False, "decision": "allow", "affected_memory_ids": []}
+        if not body.get("reason"):
+            return 422, refusal("VALIDATION_FAILED")
+        held = [row["content_sha256"] for row in rows]
+        if [body.get("approved_sha256"), body.get("peer_approved_sha256")] != held:
+            current = {"current_sha256": held[0], "peer_current_sha256": held[1]}
+            return 409, refusal("PRECONDITION_FAILED", **current)
+        first, second = sorted(rows, key=lambda row: row["memory_key"])
+        if "an allow is recorded for another pair" in self.wrong:
+            others = [r for r in self.definitions(namespace) if r not in rows]
+            first, second = sorted((first, others[0]), key=lambda row: row["memory_key"])
+        self.clock += 1001
+        allow = {"sha256": [first["content_sha256"], second["content_sha256"]]}
+        allow.update(allowed_at=self.now().isoformat(), allowed_by=actor(who))
+        allow["reason"] = body["reason"][:512]
+        self.state["allows"]["|".join((namespace, first["memory_key"], second["memory_key"]))] = (
+            allow
+        )
+        self.audited("conflicts.resolve", who, call)
+        done = {"resolved": True, "decision": "allow", "affected_memory_ids": []}
+        return 200, {**done, "resolved_at": allow["allowed_at"], "total": None, "ignored_args": []}
 
     def on_memory_lineage(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         # A row that no promotion names answers with these fields empty.
@@ -527,6 +679,9 @@ class ScriptedLoom:
             # the answer holds its version as a number.
             late = self.search_documents_late > 0
             self.search_documents_late -= int(late)
+            if late and len(self.copies) < 2:
+                # The first promotion's search document is not written yet.
+                return 200, {"results": [], "term_leg": "off"}
             copies = self.state["shared"].values()
             hits = [
                 {
@@ -629,8 +784,12 @@ class ScriptedLoom:
     # ---- documents, runs, audit and erasure -------------------------------------------
 
     def on_knowledge_upsert(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
-        document = {"doc_id": self.new_id(), "revision": 1, "content": body["content"]}
-        self.state["documents"][body["namespace"] + "|" + body["source_uri"]] = document
+        """A first publication is revision 1; an edit of the address is the next
+        revision, under an id of its own."""
+        key = body["namespace"] + "|" + body["source_uri"]
+        revision = self.state["documents"].get(key, {}).get("revision", 0) + 1
+        document = {"doc_id": self.new_id(), "revision": revision, "content": body["content"]}
+        self.state["documents"][key] = document
         return 200, {"doc_id": document["doc_id"]}
 
     def on_knowledge_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
@@ -984,22 +1143,53 @@ class ScriptedLoom:
         self.audited("knowledge.corrections.cancel", who, call)
         return 200, {"correction": self.correction(who, held)}
 
+    def superseded(self, held: dict[str, Any]) -> list[dict[str, Any]]:
+        """The `stale` outcome of each item of a plan one of whose citations names a
+        revision that is no longer its document's newest."""
+        documents, moved = self.state["documents"], []
+        for asked in held["asked"]:
+            for ref in (cited["ref"] for cited in asked["citations"]):
+                head = documents.get(held["namespace"] + "|" + ref["key"])
+                if head is None or head["revision"] != ref["version"]:
+                    moved.append({"item": asked["item"], "state": "stale", "reason": "superseded"})
+                    break
+        return moved
+
     def on_knowledge_corrections_apply(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         """The accept: by a person who administers the namespace and did not write the
-        plan, of a plan that awaits review, by its hash. Each item is written as the
-        reviewer's own row with the correction as its trace, and promoted."""
+        plan, of a plan that awaits review, by its hash. A plan that cites a superseded
+        revision is stored `stale` and refused. Each item of any other is written as
+        the reviewer's own row with the correction as its trace, and promoted. An
+        accept of a plan that takes no decision is refused with its state and outcomes."""
         held = self.state["corrections"].get(body["correction_id"])
         if held is None or held["namespace"] != body["namespace"]:
             return 404, refusal("RESOURCE_NOT_FOUND")
         if not self.accepts(who, held):
             return 403, refusal("AUTH_INSUFFICIENT")
         waits = held["plan_state"] == "awaiting_review"
-        if not waits and "a rejected plan is accepted" not in self.wrong:
+        applied = held["plan_state"] == "applied"
+        if applied and self.replays and body["approved_sha256"] == held["plan_sha256"]:
+            self.audited("knowledge.corrections.apply", who, call)
+            served = self.correction(who, held)
+            return 200, {"correction": served, "outcomes": served["outcomes"], "reports": []}
+        again = applied and "a second accept publishes again" in self.wrong
+        if not (waits or again) and "a rejected plan is accepted" not in self.wrong:
             stored = {"state": held["state"], "plan_state": held["plan_state"]}
+            stored["outcomes"] = copy.deepcopy(held["outcomes"])
             return 409, refusal("PRECONDITION_FAILED", reason="state", **stored)
         refused = self.stale("stale accept", held["plan_sha256"])
         if refused and body["approved_sha256"] != held["plan_sha256"]:
             return refused
+        moved = self.superseded(held)
+        if moved and "a stale plan is accepted" not in self.wrong:
+            if "a stale accept leaves the plan waiting" not in self.wrong:
+                held.update(plan_state="stale", outcomes=moved)
+                for item in held["plan"]:
+                    for cited in item["citations"]:
+                        cited.update(verdict="unchecked", reason="superseded")
+            items = [{"item": found["item"], "reason": found["reason"]} for found in moved]
+            stored = {"reason": "stale", "plan_state": "stale", "items": items}
+            return 409, refusal("PRECONDITION_FAILED", **stored)
         for asked in held["asked"]:
             held["outcomes"].append(self.publish(who, held, asked))
         held["plan_state"] = "applied"
@@ -1024,6 +1214,110 @@ class ScriptedLoom:
             event = self.promote(who, promotion)
             outcome.update(promoted=True, promotion_event=event)
         return outcome
+
+    # ---- stewardship -------------------------------------------------------------------
+
+    def now(self) -> datetime:
+        """The scripted clock as a date: the instant the next version would be written at."""
+        return datetime.fromtimestamp(0, UTC) + timedelta(microseconds=self.clock // 1000)
+
+    def steward_item(self, held: dict[str, Any]) -> dict[str, Any]:
+        """A target under stewardship as every op serves it. Its state is derived from
+        its newest review and the row's live text: a review of other text reads out of
+        date, and only a confirmed review of the live text has a next review."""
+        row = self.live_row(held)
+        newest = held["reviews"][-1] if held["reviews"] else None
+        fresh = "current" if "a new assignment reads current" in self.wrong else "never_reviewed"
+        state, due, last = fresh, None, None
+        if newest is not None:
+            of_live = newest["sha256"] == row["content_sha256"]
+            state = "out_of_date" if not of_live else newest["result"]
+            if state == "confirmed":
+                late = "the next review is 60 days after the review" in self.wrong
+                days = 60 if late else held["review_every_days"]
+                state, due = "current", (newest["at"] + timedelta(days=days)).isoformat()
+            last = self.steward_review(newest)
+        names = ("target_kind", "target_key", "agent", "steward", "review_every_days")
+        item = {name: held[name] for name in names}
+        item.update(responsible=held["steward"], assigned_by=held["assigned_by"], problem=None)
+        item.update(assigned_at=held["assigned_at"].isoformat())
+        return {**item, "state": state, "next_review_at": due, "last_review": last}
+
+    def live_row(self, held: dict[str, Any]) -> Any:
+        """The memory row a target under stewardship names, as it is now."""
+        named = {"namespace": held["namespace"], "memory_key": held["target_key"]}
+        return self.row(named, agent=held["agent"])
+
+    def steward_review(self, review: dict[str, Any]) -> dict[str, Any]:
+        """One review as an answer holds it: no content and no content hash."""
+        served = {"reviewed_by": review["by"], "reviewed_at": review["at"].isoformat()}
+        served.update(result=review["result"], target_version=review["version"])
+        return {**served, "target_version_text": str(review["version"])}
+
+    def stewarded(self, body: Any) -> tuple[str, Any]:
+        """The key of the target a body names, and its assignment when it has one."""
+        key = "|".join((body["namespace"], body["target_kind"], body["target_key"], body["agent"]))
+        return key, self.state["stewardship"].get(key)
+
+    def on_stewardship_assign(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """An assignment that says what is stored answers `changed: false`. A steward is
+        stored as its subject in lower case."""
+        key, held = self.stewarded(body)
+        asked = {"steward": body["steward"].lower(), "review_every_days": body["review_every_days"]}
+        if held is not None and {name: held[name] for name in asked} == asked:
+            return 200, {"changed": False, "item": self.steward_item(held)}
+        self.clock += 1001
+        names = ("namespace", "target_kind", "target_key", "agent")
+        held = {**{name: body[name] for name in names}, **asked, "reviews": []}
+        held.update(assigned_by=actor(who), assigned_at=self.now())
+        self.state["stewardship"][key] = held
+        self.audited("stewardship.assign", who, call)
+        return 200, {"changed": True, "item": self.steward_item(held)}
+
+    def on_stewardship_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        held = [
+            h for h in self.state["stewardship"].values() if h["namespace"] == body["namespace"]
+        ]
+        if body.get("mine"):
+            held = [found for found in held if found["steward"] == who["sub"].lower()]
+        return 200, {"items": [self.steward_item(found) for found in held], "truncated": False}
+
+    def on_stewardship_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        _, held = self.stewarded(body)
+        if held is None:
+            return 200, {"found": False, "item": None, "reviews": []}
+        row = self.live_row(held)
+        reviews = [
+            {
+                **self.steward_review(found),
+                "of_current_content": found["sha256"] == row["content_sha256"],
+            }
+            for found in reversed(held["reviews"])
+        ]
+        return 200, {"found": True, "item": self.steward_item(held), "reviews": reviews}
+
+    def on_stewardship_review(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """A review is a person's, of a target under stewardship, and names the hash of
+        the live text. A confirmed one attests the memory: a new version of the row
+        with the same text."""
+        if who["sa"]:
+            return 403, refusal("AUTH_INSUFFICIENT")
+        _, held = self.stewarded(body)
+        if held is None:
+            return 422, refusal("VALIDATION_FAILED")
+        row = self.live_row(held)
+        refused = self.stale("stale review", row["content_sha256"])
+        if refused and body["if_match_sha256"] != row["content_sha256"]:
+            return refused
+        self.clock += 1001
+        if body["result"] == "confirmed":
+            row["version"] = self.clock
+            self.versioned("|".join((held["namespace"], held["agent"], held["target_key"])), row)
+        review = {"by": actor(who), "at": self.now(), "result": body["result"]}
+        review.update(sha256=self.review_binds or body["if_match_sha256"], version=row["version"])
+        held["reviews"].append(review)
+        self.audited("stewardship.review", who, call)
+        return 200, {"item": self.steward_item(held)}
 
     def on_run_begin(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         run_id = uuid.UUID(self.new_id()).hex
@@ -1112,10 +1406,10 @@ class ScriptedLoom:
         namespace = body["scope_value"]
         if self.role(who, namespace) < RANK["admin"]:
             return 403, refusal("AUTH_INSUFFICIENT")
-        for table in ("rows", "shared", "documents"):
+        for table in ("rows", "shared", "documents", "history", "allows"):
             kept = self.state[table].items()
             self.state[table] = {k: v for k, v in kept if not k.startswith(namespace + "|")}
-        for table in ("runs", "reports", "corrections"):
+        for table in ("runs", "reports", "corrections", "stewardship"):
             kept = self.state[table].items()
             self.state[table] = {k: v for k, v in kept if v["namespace"] != namespace}
         erasure_id = self.new_id()

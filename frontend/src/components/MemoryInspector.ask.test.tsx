@@ -135,7 +135,7 @@ describe("Ask about this in the memory drawer", () => {
   it("closes the drawer, opens the panel with the memory in the chip and the focus in its field", async () => {
     const user = await openDrawer();
     await user.click(footer().getByRole("button", { name: "Ask AI about this memory" }));
-    await waitFor(() => expect(screen.getByLabelText("Question")).toHaveFocus(), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByLabelText("Question")).toHaveFocus());
     expect(screen.queryByText("the public API allows 100 requests a minute")).not.toBeInTheDocument();
     expect(useDock.getState().open).toBe(true);
     expect(useDock.getState().item).toMatchObject({

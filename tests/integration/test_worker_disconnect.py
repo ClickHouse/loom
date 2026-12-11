@@ -371,7 +371,7 @@ async def test_a_live_read_is_denied_before_the_companion_answers(scene: _Scene)
 
 @pytest.mark.asyncio
 async def test_stored_copies_are_kept_and_the_source_is_not_retired(
-    scene: _Scene, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+    scene: _Scene, ch_client: Any, monkeypatch: pytest.MonkeyPatch, worker_source_org: Any
 ) -> None:
     from server.code.app.index.pass_budget import PassBudget
     from server.core.diagnostics import private_work
@@ -416,7 +416,7 @@ async def test_stored_copies_are_kept_and_the_source_is_not_retired(
         reader_policy="owner_only",
     )
     source = encode_worker_source(
-        org=scene.org,
+        org=worker_source_org(scene.org),
         namespace=scene.namespace,
         name="handbook",
         source_id=uuid4(),

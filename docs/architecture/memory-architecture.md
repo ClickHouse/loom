@@ -224,7 +224,11 @@ admits such a fill only while the head holds the stub's content. A filled row th
 other text keeps it until its key is written again or `memory.reindex` runs with `force`;
 one with no key-axis vector is also given it by `loom reembed --key-only`. A row that keeps
 failing accrues `embed_attempts` and is marked `embed_failed_at` so it cannot stall the
-batch. Every vector leg filters `embedding_dim > 0`.
+batch. A key the provider refuses (401, outside the bearer mode) is no row's failure: the
+writer's rows are held for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` with no attempt
+spent, after one call, and the pass records a failed leg with the status and error code,
+never the provider's message, which can quote part of the key. A 403 stays each row's
+failure, stored the same short way. Every vector leg filters `embedding_dim > 0`.
 
 ### Repair walks
 
@@ -887,6 +891,68 @@ co-occurrence edges are written when it is proposed. Its triples are not, and ac
 it (`memory.proposal_decide`) writes none: they are graphed once a later write states
 them. A rejection, by `memory.proposal_decide` or `memory.reject` (of any row), only
 flips the status: it ends none of the row's edges or triples.
+
+A read decides which co-occurrence pairs a walk follows; it waits for no close. An
+unlabeled `facts.traverse` and a `facts.path` over pairs keep a pair only while a row
+links it (`loom.entity_edge_rows`) at the value the row holds now and that row is an
+edge holder (`EDGE_HOLDER_SQL`: live, not deleted, not expired, its `valid_to` not
+passed). One fragment (`server/memory/store/graph_support.py`) holds the test. A hop or
+a path frontier reads its pairs from `loom.entity_edges`, then reads the links of
+exactly those pairs through the link table's `by_fact` projection and the current rows
+those links name, and drops the pairs with no such row before it ranks them. Every read
+of the test is by key. `memory_id` is no key of `loom.memory`, so the rows are found
+through their keys: the keys that name the pairs (`loom.entity_edge_memories`, by pair),
+the identities that hold those keys (`loom.memory_versions`, through its `by_key`
+projection) and the rows of those identities by the sort key. Users of one namespace
+share key names and a key link names no identity, so the identities are narrowed to the
+users of the pairs' links. A link names its row's user and no agent or session, so the
+read visits every identity of those users under those key names, across agents and
+sessions, with each stored version. The row read does not grow with other users' holders
+of a key name. The identity read skips them only inside one agent's run of a key name:
+holders under other agents are read and dropped. A write links a pair to its row's key
+whenever it links it to the row, so these are the rows the links name and the other rows
+of the same users under the same key names, which the test on the link drops. A link
+whose row is not found this way supports nothing, in three cases. A user's erasure
+removes key links by key name, so where another user's row under the same key name names
+a pair, that row stops supporting it. A row whose value is older than the versions
+mirror has no stored version, and supports its pairs from its next write. A retention
+window removes a key's versions at its first write plus the window, and a later
+`expires_at` keeps the row. The test drops a row past the window in force, by the test a
+history read applies to a version (`RETAINED_SQL` in `server/memory/store/history.py`),
+so the answer does not turn on what a merge has removed, and a later write of the key
+brings no pair back. When the window is lengthened or removed, a row it had passed
+supports its pairs again only where no merge had removed its versions, or from the next
+write of its key.
+
+So a delete, an expiry at the second it passes, a rejection, a supersession and an ended
+validity stop a row's pairs with the statements those writes already issue, a pair
+another live row names stays, a restored row's pairs return, and a revision's pairs are
+those of its new value. The read ends and deletes nothing: an edge row keeps its
+interval and its weight. With `as_of` the interval is tested at that time and the rows
+now: an observation with no recorded end needs the pair supported now, and one with a
+recorded end needs a row that named the pair, at any value, that is not deleted,
+rejected or an unaccepted proposal. A link at no value, which the relink worker writes
+for a pair a row's key names and the row does not hold, is no value of the row: another
+row of the key name would stand behind a pair it never named. So a pair that only a
+value written before rows were linked named is not read at a past time when that value
+was replaced before the worker linked its row. A namespace is read this way once the
+relink worker's first sweep has gone past it (`graph_support.applies`, read from the
+worker's newest `loom.worker_status` row and kept per process); before that it follows
+every open pair. A read of that row that fails fails the walk or the path, and the next
+one reads it again: a row that could not be read never answers as before the sweep.
+A pass queues a status row with its cursor, dropped if its insert fails, and the table
+keeps a row for 30 days. A pass whose loop handed it no cursor reads the stored one
+before it starts a sweep at zero, and fails when that read fails: a cursor that could
+not be read never starts the count of sweeps again. Where no worker ran for 30 days the
+row is gone: the worker starts a first sweep again, and a new process reads a namespace
+as before the sweep until that sweep has gone past it. A remembered walk is dropped by
+the graph write mark: the insert observer records one for an insert into `loom.memory`
+of a row that holds no edge, and a revision of the value, or a revision or a touch of a
+row that held no edge (`graph_write_marks.note_revision`), a restore, a rollback page,
+an expiry pass and an accepted proposal record one where they write
+(`graph_write_marks.note_rows`). A write over a live row that retires nothing and
+changes no value records none. Under the Postgres memory authority the test reads the
+published copy of the row.
 
 A `high` row holds the edges of the entities on the row and nothing else of the graph.
 Its value is never mined: `memory.set` and `memory.bulk_set` project only the edges of

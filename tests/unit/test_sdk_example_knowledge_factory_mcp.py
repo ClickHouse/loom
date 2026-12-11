@@ -130,13 +130,14 @@ async def test_the_mcp_result_equals_the_expected_document(
     code, result = await run_mcp(kf, tmp_path / "result.json")
     printed = capsys.readouterr()
     expected = json.loads((kf.FIXTURE / "expected.json").read_text())["result"]
-    (name,) = OVERLAYS[kf.DEFAULT_CASE]
+    name = OVERLAYS[kf.DEFAULT_CASE]["--transport mcp"]
     assert (name,) == load_example(MODULE).FIXTURE_FILES
     over = json.loads((kf.FIXTURE / name).read_text())["result"]
     assert code == 0 and result["status"] == "passed"
     assert comparable(result) == overlaid(expected, over)
     assert json.loads(printed.out) == result
-    assert printed.err.splitlines()[-1] == "13 of 24 coverage entries exercised; qualified: false"
+    assert printed.err.splitlines()[-1] == "15 of 24 coverage entries exercised; qualified: true"
+    assert result["qualified"] is True and expected["qualified"] is True
     assert [entry["stage"] for entry in result["stages"]] == [*kf.STAGES, STAGE]
     # The overlay holds what the flag adds and nothing the default result holds as is.
     assert over["transport"] == "mcp" and expected["transport"] == "http"
@@ -793,7 +794,7 @@ async def test_an_mcp_check_fails_when_the_server_gets_its_property_wrong(
 
 
 def test_every_check_of_the_mcp_expected_result_has_a_fault(kf: ModuleType) -> None:
-    (name,) = OVERLAYS[kf.DEFAULT_CASE]
+    name = OVERLAYS[kf.DEFAULT_CASE]["--transport mcp"]
     over = json.loads((kf.FIXTURE / name).read_text())["result"]
     checked = {check["name"] for check in over["checks"]}
     assert set().union(*(failing for *_, failing in FAULTS)) == checked

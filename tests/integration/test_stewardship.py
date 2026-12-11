@@ -9,6 +9,7 @@ ceiling under eight callers."""
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -24,7 +25,7 @@ from server.memory.domain.stewardship import MAX_ITEMS
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.tasks.domain.reminders import REMINDER_KIND
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit_sync, unique_org
 from tests.integration.test_namespace_reminder import ERIN, Pass, _Api, _reminded
 from tests.integration.test_namespace_reminder import api as api  # an org's admin calls
 from tests.integration.test_namespace_reminder import own_passes as own_passes  # the pass
@@ -1041,3 +1042,143 @@ def test_a_document_review_reads_the_committed_head_under_the_postgres_authority
         assert library.item(uri)["state"] == "current"
         sha = rewrite()
         assert library.item(uri)["state"] == "out_of_date"
+
+
+def _reviewed(team: _Team, library: _Library, uri: str, title: str, text: str) -> dict[str, Any]:
+    """A document of the namespace, assigned and confirmed by a person: the item the
+    review answered."""
+    team.grant("ana@example.com")
+    read = library.write(uri, title, text)
+    assert library.assign(uri).status_code == 200
+    confirmed = library.review(team.person("ana@example.com"), uri, read["content_sha256"])
+    assert confirmed.status_code == 200, confirmed.text
+    item = dict(confirmed.json()["item"])
+    assert item["last_review"]["target_revision"] == read["revision"]
+    assert (item["state"], item["rewritten_since_review"]) == ("current", False)
+    return item
+
+
+def _revisions(ch_client: Any, org: str) -> list[tuple[Any, ...]]:
+    """Each stewardship row's event and the revision it stores, oldest first."""
+    return list(
+        ch_client.query(
+            "SELECT event, target_revision FROM loom.stewardship_events "
+            "WHERE org = {org:String} ORDER BY at",
+            parameters={"org": org},
+        ).result_rows
+    )
+
+
+def test_a_reupload_with_only_indentation_changed_reads_rewritten_since(
+    control_plane_url: str, mint_test_token, ch_client
+) -> None:
+    """A document written again with its lines indented keeps its content hash, so its
+    review stays current, and the item says the text was stored again since: on the
+    list, on the get and on the review's own row, which names the revision it read. The
+    next review clears the mark. It fails when the item reads like one nobody touched."""
+    team = _Team(control_plane_url, mint_test_token, "steward-rewritten")
+    library = _Library(team)
+    uri, title = "handbook/escalation.md", "Escalation"
+    text = f"Page the lead first.\nThen page the manager.\nCase note {uuid.uuid4().hex}."
+    item = _reviewed(team, library, uri, title, text)
+    first = item["last_review"]["target_revision"]
+
+    indented = library.write(uri, title, text.replace("\n", "\n    "))
+    assert indented["content"] != text and indented["revision"] == first + 1
+    marked = library.item(uri)
+    assert marked == {**item, "rewritten_since_review": True}
+    got = team.call("stewardship.get", **library.target(uri))
+    assert got["item"] == marked
+    assert [(r["target_revision"], r["of_current_content"]) for r in got["reviews"]] == [
+        (first, True)
+    ]
+
+    again = library.review(team.person("ana@example.com"), uri, indented["content_sha256"])
+    assert again.status_code == 200, again.text
+    cleared = again.json()["item"]
+    assert cleared["rewritten_since_review"] is False
+    assert cleared["last_review"]["target_revision"] == first + 1
+    assert library.item(uri) == cleared
+    assert _revisions(ch_client, team.org) == [
+        ("assign", -1),
+        ("review", first),
+        ("review", first + 1),
+    ]
+
+
+def test_a_reupload_with_a_word_changed_reads_out_of_date(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """Other words than the reviewed ones outdate the review and carry no mark: the
+    mark is for the same words stored again."""
+    team = _Team(control_plane_url, mint_test_token, "steward-reworded")
+    library = _Library(team)
+    uri, title = "handbook/escalation.md", "Escalation"
+    text = f"Page the lead first. Case note {uuid.uuid4().hex}."
+    _reviewed(team, library, uri, title, text)
+    library.write(uri, title, text.replace("the lead", "the manager"))
+    item = library.item(uri)
+    assert (item["state"], item["rewritten_since_review"]) == ("out_of_date", False)
+
+
+def test_a_title_edit_reads_out_of_date_and_a_tag_edit_reads_neither(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """An edit of the tags or the description writes a new row version and carries the
+    revision: the item reads as it did. The same edit with `reindex` stores the text
+    again, which sets the mark. A title edit changes the hash: the review is out of
+    date and the mark is gone."""
+    team = _Team(control_plane_url, mint_test_token, "steward-metadata")
+    library = _Library(team)
+    uri = "handbook/escalation.md"
+    reviewed = _reviewed(
+        team, library, uri, "Escalation", f"Page the lead first. Case note {uuid.uuid4().hex}."
+    )
+    team.call("knowledge.update_metadata", source_uri=uri, tags=["oncall"], description="Who.")
+    assert library.item(uri) == reviewed
+    team.call("knowledge.update_metadata", source_uri=uri, tags=["oncall", "pager"], reindex=True)
+    assert library.item(uri) == {**reviewed, "rewritten_since_review": True}
+    team.call("knowledge.update_metadata", source_uri=uri, title="Escalation path")
+    item = library.item(uri)
+    assert (item["state"], item["rewritten_since_review"]) == ("out_of_date", False)
+
+
+def test_rewrites_during_lists_never_read_out_of_date(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """50 re-uploads of one reviewed document that change its spacing alone, one after
+    the other, while the list is read in a loop: no answer reads `out_of_date`, and
+    after the last write the item says the text was stored again."""
+    team = _Team(control_plane_url, mint_test_token, "steward-rewrites")
+    library = _Library(team)
+    uri, title = "handbook/escalation.md", "Escalation"
+    text = f"Page the lead first.\nThen page the manager.\nCase note {uuid.uuid4().hex}."
+    reviewed = _reviewed(team, library, uri, title, text)
+    done = threading.Event()
+
+    def listed() -> dict[str, Any]:
+        r = past_rate_limit_sync(lambda: team.refused("stewardship.list"))
+        assert r.status_code == 200, r.text
+        (item,) = r.json()["items"]
+        return dict(item)
+
+    def reads() -> list[dict[str, Any]]:
+        seen = [listed()]
+        while not done.is_set():
+            seen.append(listed())
+        return seen
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        reading = pool.submit(reads)
+        try:
+            for n in range(1, 51):
+                body = {"source_uri": uri, "title": title}
+                body["content"] = text.replace("\n", "\n" + " " * n)
+                written = past_rate_limit_sync(lambda b=body: team.refused("knowledge.upsert", **b))
+                assert written.status_code == 200, written.text
+        finally:
+            done.set()
+        seen = reading.result(timeout=120)
+    assert {item["state"] for item in seen} == {"current"}
+    assert {item["next_review_at"] for item in seen} == {reviewed["next_review_at"]}
+    assert listed() == {**reviewed, "rewritten_since_review": True}

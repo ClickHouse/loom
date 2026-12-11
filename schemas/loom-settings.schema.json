@@ -1163,7 +1163,7 @@
         "code_embed_recovery_full_scan_seconds": {
           "default": 1800,
           "type": "integer",
-          "description": "The pending scan reads above a version watermark; once per this many seconds it scans from version 0 to catch late rows. 0 = always from 0."
+          "description": "The pending scan reads above a version watermark; once per this many seconds it scans from version 0 to catch late rows. 0 = always from 0. Also the longest an org whose key the provider refused (401) waits before it is asked again (its default when this is 0)."
         },
         "code_embed_recovery_idle_interval_seconds": {
           "default": 120,
@@ -3320,7 +3320,7 @@
           "default": 600.0,
           "minimum": 0,
           "type": "number",
-          "description": "Seconds a background job leaves the work of an identity the gateway refused (an answer listed under \"refused\") before it calls for it again; 0 calls again at once."
+          "description": "Seconds a background job leaves the work of an identity the gateway refused (an answer listed under \"refused\") before it calls for it again; 0 calls again at once. The memory embedding worker leaves a writer's memories as long when the embedding provider refuses the key (401), with no embedding attempt spent."
         },
         "inference_system_customer": {
           "default": "loom",
@@ -3859,6 +3859,13 @@
           "minimum": 2,
           "type": "integer",
           "description": "How many fused hits a rerank reads (the legs fetch at least this many)."
+        },
+        "knowledge_source_absent_share_max": {
+          "default": 0.1,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source of fewer than 20 copies is not held; 1 never holds."
         },
         "knowledge_source_acl_max_entries": {
           "default": 10000,

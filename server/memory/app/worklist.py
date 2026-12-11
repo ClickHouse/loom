@@ -4,7 +4,10 @@ A kind of live memory rows is read by the ranking statement, the most served key
 Three statements make that part of the answer: the ranking read, the listed rows' own
 usage totals, and the sum of the served reads the namespace recorded in the window. A
 failed statement fails the call: a list ordered without its counts would be a wrong
-answer, and a zero for a sum that failed would say no read was recorded. The runs the
+answer, and a zero for a sum that failed would say no read was recorded. The rows of the
+changed-evidence kind are those the curator's citing rule names (`stale_citing`), read
+before the ranking statement on every call; that read failing makes its own kind
+unavailable and the other kinds answer. The runs the
 listed keys were served to are read next, from the read receipts, where the deployment
 records them; that read failing leaves the run numbers unread and the list whole. A kind
 that is not a memory row is read by its lister, after the statements and one lister
@@ -41,12 +44,16 @@ from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
-from server.knowledge.app.worklist import open_reports
+from server.knowledge.app.worklist import corrections_waiting, open_reports
 from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import definition_disputes, stewardship
+from server.memory.app.curator_citing import stale_citing
+from server.memory.app.provenance import acting_actor
 from server.memory.domain.definition_disputes import BOTH_STAND
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
+    EVIDENCE_CHANGED,
     KINDS,
     RUNS_EXAMINED,
     Caller,
@@ -63,8 +70,9 @@ from server.memory.domain.worklist import (
     run_numbers,
     steward_fields,
 )
-from server.memory.store import receipt_reads, served, usage
+from server.memory.store import learnings, receipt_reads, served, usage
 from server.memory.store import worklist as store
+from server.memory.store.curator import SCAN_CAP
 from server.memory.store.lifecycle import served_rows
 from server.memory.store.rows import version_time
 from server.observability import degradations
@@ -183,9 +191,47 @@ async def _definition_disputes(
     return len(waits), read.capped or bool(read.unread_names), entries
 
 
+# The most open drafted answers one read counts: past it the kind's total is a floor.
+# not a setting: a bound on one count
+DRAFT_COUNT_CAP = 1000
+
+
+async def _curator_drafts(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The curator's drafted answers that wait for review, the oldest proposed first:
+    the count up to `DRAFT_COUNT_CAP`, and at most `limit` of them. The kind's listing
+    role already asked the caller for admin, the role that reads and decides a draft. An
+    entry names the candidate, and the key and agent an accepted draft is written under;
+    it holds no text of the draft, its question or its evidence."""
+    counted = await learnings.open_curator_drafts(org, namespace, limit=DRAFT_COUNT_CAP + 1)
+    total, capped = min(counted, DRAFT_COUNT_CAP), counted > DRAFT_COUNT_CAP
+    if limit == 0:
+        return total, capped, []
+    rows = await learnings.open_curator_draft_rows(org, namespace, limit=limit)
+    entries = [
+        Entry(
+            kind=CURATOR_DRAFT_KIND,
+            target_kind="memory",
+            target_key=str(r["memory_key"]),
+            agent=str(r["agent"]) or SENTINEL,
+            # The id the settling op takes.
+            ref=str(r["candidate_id"]),
+            revision=None,
+            state="pending",
+            label=str(r["memory_key"]),
+            waiting_since=r["proposed_at"],
+        )
+        for r in rows
+    ]
+    return total, capped, entries
+
+
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
+    "correction": corrections_waiting,
+    CURATOR_DRAFT_KIND: _curator_drafts,
     "definition_dispute": _definition_disputes,
     "report": open_reports,
     "review": _reviews,
@@ -195,7 +241,32 @@ LISTERS: dict[str, Lister] = {
 # The kinds whose lister answers every caller of a namespace the same: one read of such
 # a kind answers the calls of them all. The read of a kind not named here is shared by
 # the calls of one caller only, so a lister that reads its caller is left out.
-ANY_CALLER: frozenset[str] = frozenset({"definition_dispute", "report", "review", "skill_draft"})
+ANY_CALLER: frozenset[str] = frozenset(
+    {CURATOR_DRAFT_KIND, "definition_dispute", "report", "review", "skill_draft"}
+)
+
+
+def _unavailable(kind: Kind, error: Exception) -> NotListed:
+    """The kind as one whose read failed, with the error's code and a note that the
+    answer is smaller than the whole. The log line holds the error's class, not its
+    text."""
+    log.warning("worklist kind %s could not be read: %s", kind.kind, type(error).__name__)
+    code = error.code if isinstance(error, LoomServerError) else LoomServerError.code
+    degradations.partial("namespace.worklist", "kind_unavailable", kind.kind)
+    return NotListed(kind.kind, "unavailable", kind.listing_role, code)
+
+
+async def _changed_evidence(
+    kind: Kind, org: str, namespace: str
+) -> tuple[dict[str, str], bool] | NotListed:
+    """The served facts whose cited document changed or is gone, each id with the citing
+    rule's code, and whether the rule's scan stopped at its cap; or the kind as
+    unavailable when that read fails. Which fact is stale is the citing rule's alone."""
+    try:
+        findings, cut = await stale_citing(org, namespace, SCAN_CAP)
+    except Exception as e:  # noqa: BLE001 — a failed citing read must not hide the other kinds
+        return _unavailable(kind, e)
+    return {f.memory_id: f.code for f in findings}, cut
 
 
 async def _rows(
@@ -205,12 +276,17 @@ async def _rows(
     limit: int,
     scope: ReadFilters,
     listed: frozenset[str],
+    evidence: dict[str, str],
 ) -> tuple[dict[str, int], list[Listed], int]:
     """The memory-row kinds: each kind's whole count, the rows of the kinds in `listed`
-    under the limit, and the served reads the namespace recorded in the window."""
+    under the limit, and the served reads the namespace recorded in the window.
+    `evidence` holds the rows of the changed-evidence kind by id, each with the state
+    its item carries."""
     # The statement has no count-only form: each kind's first row carries the kind's
     # whole count, so one row a kind answers the totals.
-    ranked = await store.ranked(org, namespace, since, limit if listed else 1, scope=scope)
+    ranked = await store.ranked(
+        org, namespace, since, limit if listed else 1, scope=scope, evidence_ids=list(evidence)
+    )
     totals = {str(r["kind"]): int(r["total"]) for r in ranked}
     # After the limit: a row whose head the Postgres authority no longer serves at this
     # version leaves the list and stays in its kind's count.
@@ -241,6 +317,7 @@ async def _rows(
                 last_served_at=r["last_served_at"],
                 used_count=used,
                 harm_count=harm,
+                state=evidence.get(str(r["id"]), "") if r["kind"] == EVIDENCE_CHANGED else "",
             )
         )
     return totals, items, served_total
@@ -276,10 +353,10 @@ async def _with_runs(
 
 
 # What one read of a lister answers for: the kind, the arguments the lister's answer
-# depends on (the caller only for a kind outside `ANY_CALLER`), the request's read scope
-# and whether the request reads sequentially. Two calls with the same key are answered
-# the same.
-_ReadKey = tuple[str, str, str, int, Caller | None, ReadFilters, bool]
+# depends on (the caller, with the request's principal, only for a kind outside
+# `ANY_CALLER`), the request's read scope and whether the request reads sequentially.
+# Two calls with the same key are answered the same.
+_ReadKey = tuple[str, str, str, int, tuple[Caller, str] | None, ReadFilters, bool]
 # What one read answers the calls that share it: the lister's answer and the notes the
 # read made.
 _Noted = tuple[_Read, list[degradations.Entry]]
@@ -357,7 +434,9 @@ async def _entries(
             org,
             namespace,
             limit,
-            None if kind.kind in ANY_CALLER else caller,
+            # A lister that reads its caller may read the request's principal: one
+            # subject is two principals under a person's token and an agent's.
+            None if kind.kind in ANY_CALLER else (caller, acting_actor()),
             request_scope(),
             # Under the Postgres authority a call the barrier sends to sequential reads
             # shares no read with a call that reads plain.
@@ -367,12 +446,7 @@ async def _entries(
         degradations.restore(notes)
         return answer
     except Exception as e:  # noqa: BLE001 — one kind's read must not hide the others
-        log.warning("worklist kind %s could not be read: %s", kind.kind, type(e).__name__)
-        code = e.code if isinstance(e, LoomServerError) else LoomServerError.code
-        # The answer names the kind and the code in `not_listed`; the note says the answer
-        # is smaller than the whole.
-        degradations.partial("namespace.worklist", "kind_unavailable", kind.kind)
-        return NotListed(kind.kind, "unavailable", kind.listing_role, code)
+        return _unavailable(kind, e)
 
 
 async def waiting(
@@ -396,14 +470,24 @@ async def waiting(
     named = {k.kind for k in readable} if kinds is None else set(kinds)
     listers = [k for k in readable if not k.row]
     rows = frozenset(k.kind for k in readable if k.row and k.kind in named)
-    # The memory rows, then the listers: one statement at a time. A failed row statement
-    # fails the call before any lister reads.
-    totals, items, served_total = await _rows(org, namespace, since, limit, scope, rows)
+    # The citing read, the memory rows, then the listers: one statement at a time. The
+    # citing read runs whatever `kinds` names: the kind's total needs it. A failed row
+    # statement fails the call before any lister reads.
+    read: dict[str, _Read | NotListed] = {}
+    evidence: dict[str, str] = {}
+    # Whether the citing rule's scan stopped at its cap.
+    cut = False
+    citing = next((k for k in readable if k.kind == EVIDENCE_CHANGED), None)
+    if citing is not None:
+        found = await _changed_evidence(citing, org, namespace)
+        if isinstance(found, NotListed):
+            read[citing.kind] = found
+        else:
+            evidence, cut = found
+    totals, items, served_total = await _rows(org, namespace, since, limit, scope, rows, evidence)
     runs_evidence, items = await _with_runs(org, namespace, since, items)
-    answers = [
-        await _entries(k, org, namespace, limit if k.kind in named else 0, caller) for k in listers
-    ]
-    read = dict(zip((k.kind for k in listers), answers, strict=True))
+    for k in listers:
+        read[k.kind] = await _entries(k, org, namespace, limit if k.kind in named else 0, caller)
     counted: list[Counted] = []
     entries: list[Entry] = []
     not_listed: list[NotListed] = []
@@ -413,10 +497,10 @@ async def waiting(
         answer = read.get(k.kind)
         if k not in readable:
             not_listed.append(NotListed(k.kind, "role", k.listing_role, ""))
-        elif k.row:
-            counted.append(Counted(k, totals.get(k.kind, 0), False))
         elif isinstance(answer, NotListed):
             not_listed.append(answer)
+        elif k.row:
+            counted.append(Counted(k, totals.get(k.kind, 0), cut and k is citing))
         elif answer is not None:
             counted.append(Counted(k, answer[0], answer[1]))
             entries.extend(answer[2])
