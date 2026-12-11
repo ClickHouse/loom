@@ -569,6 +569,8 @@ def _install_claude_code_capture(server_url: str, token: str, *, dry_run: bool) 
     namespace/org come from the token."""
     import json as _json
 
+    from server.cli.doctor_client import plugin_endpoint
+
     path = Path(os.path.expanduser("~/.claude/settings.json"))
     existing: dict[str, Any] = {}
     if path.exists():
@@ -608,8 +610,6 @@ def _install_claude_code_capture(server_url: str, token: str, *, dry_run: bool) 
     print("  then install the capture plugin (hooks):")
     print("    claude plugin marketplace add ClickHouse/loom")
     print("    claude plugin marketplace update loom")
-    from server.cli.doctor_client import plugin_endpoint
-
     endpoint = plugin_endpoint(server_url)
     print(f'    claude plugin install clickhouse-loom@loom --config "server_url={endpoint}"')
     return True
