@@ -118,12 +118,16 @@ def test_a_pasted_issue_is_titled_by_its_first_line() -> None:
     assert tp.task_title("\n  add a new tracker op \n") == "add a new tracker op"
     assert tp.task_title("### Describe the bug\nIt fails.") == "Describe the bug"
     assert tp.task_title("#3246: a long task is refused") == "#3246: a long task is refused"
+    head = tp.render(_ISSUE, [], [], [], [], [], [], 0).splitlines()[0]
+    assert head == "# Task briefing: Query.change_aliases raises an AssertionError"
+
+
+def test_a_long_task_is_matched_by_its_title_or_not_at_all() -> None:
     body = " The new tracker column is lost." * 20
     assert tp.title_match_text("Saving drops a column\n" + body) == "Saving drops a column"
     assert tp.title_match_text("### Describe the bug\n" + body) == ""
     assert tp.title_match_text("Traceback (most recent call last):\n" + body) == ""
-    head = tp.render(_ISSUE, [], [], [], [], [], [], 0).splitlines()[0]
-    assert head == "# Task briefing: Query.change_aliases raises an AssertionError"
+    assert tp.title_match_text("add a new tracker op") == "add a new tracker op"
 
 
 def test_a_pasted_issue_matches_merged_prs_by_its_title_alone() -> None:

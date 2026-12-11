@@ -385,7 +385,7 @@ Briefing at the START of a task, instead of exploring file by file.
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `pr_number` | `int` | `0` | Indexed merged PR -> precomputed pack; 0 -> orientation map; unknown PR -> explicit abstention. ge=0 because a negative number would reach ClickHouse as a UInt32 bind and surface as a 500. |
-| `task` | `str` | `''` | The change about to be made ("add a new tracker op"), or a pasted issue. |
+| `task` | `str` | `''` | The change about to be made ("add a new tracker op"), or a pasted issue: a briefing instead of the map. |
 | `token_budget` | `int` | `0` | Estimated-token cap on context; 0 (default) is unlimited. |
 | `sections` | `list[Literal['symbols', 'co_change', 'tests', 'reviews', 'prs', 'qa', 'files']]` | *(computed)* | Precomputed packs only. |
 

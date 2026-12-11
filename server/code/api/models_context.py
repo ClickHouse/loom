@@ -21,11 +21,8 @@ class CodeContextPackInput(_CodeIdentity, _ResultLessons):
     # -> explicit abstention. ge=0 because a negative number would reach
     # ClickHouse as a UInt32 bind and surface as a 500.
     pr_number: int = Field(default=0, ge=0)
-    # The change about to be made ("add a new tracker op"), or a pasted issue. Without a
-    # PR, a task gets a briefing — where it lives, what such a change also touches, the
-    # merged PRs that did one — instead of the map. The whole text is searched, clipped
-    # like code.search's query; its first line titles the briefing and is matched
-    # against merged PR titles.
+    # The change about to be made ("add a new tracker op"), or a pasted issue: a
+    # briefing instead of the map. Searched whole, clipped like code.search's query.
     task: str = ""
 
     @field_validator("task", mode="before")

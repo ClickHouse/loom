@@ -79,9 +79,10 @@ def task_terms(task: str) -> set[str]:
     return out
 
 
-# A task up to this long is matched against merged PR titles whole; a longer one, a
-# pasted issue, by its title: its body shares a word with most titles.
-TITLE_MATCH_WHOLE_CHARS = 500
+# Not a limit on the task. A task up to this long (the most the op once accepted) is
+# matched against merged PR titles whole, as it was; a longer one, a pasted issue, by
+# its title, since its body shares a word with most titles.
+SHORT_TASK_CHARS = 500
 
 
 _HEADING_MARK = re.compile(r"^#{1,6}\s+")
@@ -102,7 +103,7 @@ def task_title(task: str) -> str:
 def title_match_text(task: str) -> str:
     """What merged PR titles are matched against: a long task's title, or nothing when
     it has none (no template beats an unrelated one)."""
-    if len(task) <= TITLE_MATCH_WHOLE_CHARS:
+    if len(task) <= SHORT_TASK_CHARS:
         return task
     return "" if _NOT_A_TITLE.match(_first_line(task)) else task_title(task)
 
