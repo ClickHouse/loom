@@ -1,17 +1,36 @@
-import { type MouseEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  forwardRef,
+  type HTMLAttributes,
+  type MouseEvent,
+  type MouseEventHandler,
+  type ReactNode,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
+import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import {
   ApiError,
+  compareRevisions,
+  type CompareRevisionsResponse,
+  type CompareRevisionsSide,
+  type CompareRevisionsSuite,
+  type CompareRevisionsSuiteCounts,
+  type CompareRevisionsTaskSet,
   getRevisionRuns,
   type RevisionRunsKind,
   type RevisionRunsListedRun,
   type RevisionRunsResponse,
   type RevisionRunsRevision,
 } from "../api";
-import { Chip, ExternalLink, ListTime, Loading, SectionHeading } from "../components/ui";
+import { Chip, ExternalLink, ListTime, Loading, SectionHeading, Unavailable } from "../components/ui";
 import { docsUrl } from "../lib/docsLinks";
 import { fmtDuration } from "../lib/duration";
 import { errorLine } from "../lib/errorWords";
@@ -22,6 +41,7 @@ import { isOpAbsent } from "../lib/opAbsent";
 import { runNamespaces } from "../lib/runNamespaces";
 import { navigationHref, useIdentity, useStore, type View } from "../lib/state";
 import { useOpReason } from "../lib/useOpReason";
+import { usd } from "../lib/usd";
 
 const TITLE = "Served revisions";
 /** The windows the control offers, in days; the section opens on the middle one. */
@@ -31,6 +51,18 @@ const DAY_MS = 86_400_000;
 const NONE: readonly string[] = [];
 /** What the server's refusal of the run rows over their ceiling names as the way to ask for less. */
 const FEWER_RUN_NAMESPACES = "fewer run namespaces";
+const SELECT_TWO = "Select two revisions to compare.";
+const TWO_SELECTED = "Two revisions are selected. Clear one to pick another.";
+const NOT_COMPARABLE = "This revision has no recorded version, so it cannot be compared.";
+/** The run-row fields a comparison filters on, in the server's order, under their chips' labels. */
+const TASK_SET_FIELDS = [
+  ["agent", "Agent"],
+  ["environment", "Environment"],
+  ["model", "Model"],
+  ["consumer", "Client"],
+] as const;
+type TaskSetField = keyof CompareRevisionsTaskSet;
+const NO_FILTER: CompareRevisionsTaskSet = { agent: [], environment: [], model: [], consumer: [] };
 
 type Load =
   | { at: "loading" }
@@ -39,7 +71,19 @@ type Load =
   | { at: "failed"; line: string; again: boolean }
   // `dropped`: the read named other namespaces, the server refused it, and this answer is
   // the read of the item's namespace alone, with how many it dropped and the server's words.
-  | { at: "ready"; answer: RevisionRunsResponse; dropped: { names: number; message: string } | null };
+  // `read`: the other namespaces the answer was read with, none once it dropped them.
+  | {
+      at: "ready";
+      answer: RevisionRunsResponse;
+      dropped: { names: number; message: string } | null;
+      read: readonly string[];
+    };
+
+/** The two revisions Compare was pressed on. `press` makes every press a read of its own. */
+type Pair = { baseline: RevisionRunsRevision; compared: RevisionRunsRevision; press: number };
+
+/** The rows' checkboxes: the versions ticked, and what a press of one does. */
+type Selection = { picked: readonly string[]; onPick: (version: string) => void };
 
 /** The server refused a read because of the run namespaces it named: it may not read one of
  *  them, or their run rows are more than one request reads. */
@@ -50,6 +94,14 @@ function refusedRunNamespaces(e: unknown): e is ApiError {
 
 const namespaces = (n: number) => (n === 1 ? "namespace" : "namespaces");
 
+/** Whether a comparison can name the revision: the record holds a version of it. */
+const comparable = (revision: RevisionRunsRevision) =>
+  revision.revision_recorded && revision.comparable && revision.versions.length > 0;
+
+/** What a comparison names a revision by: its lowest version, the first of the ascending
+ *  list, as the text the listing gave. */
+const lowest = (revision: RevisionRunsRevision) => revision.versions[0];
+
 /**
  * The revisions of one memory, document or skill that reads were served, with the runs
  * behind each: the answer of `run.revision_runs`, read when the section mounts and when
@@ -58,7 +110,9 @@ const namespaces = (n: number) => (n === 1 ? "namespace" : "namespaces");
  * The read names the other namespaces the signed-in person can read, so the runs stored
  * there are graded too; refused for them, it is made again for the item's namespace alone.
  * `note` is a line under the table. `onAbsent` runs when the server does not know the
- * read: the section then draws nothing. It writes nothing.
+ * read: the section then draws nothing. Two revisions with a version can be ticked and
+ * compared: the answer of `run.compare_revisions` opens under the table, read for the
+ * window and the namespaces the listing was read with. It writes nothing.
  */
 export function ServedRevisions({
   namespace,
@@ -75,11 +129,18 @@ export function ServedRevisions({
 }) {
   const { org } = useIdentity();
   const reason = useOpReason("run.revision_runs", namespace);
+  const compareReason = useOpReason("run.compare_revisions", namespace);
   const [days, setDays] = useState<number>(FIRST_WINDOW);
   const [load, setLoad] = useState<Load>({ at: "loading" });
   // The first answer or refusal has landed: the window control stays from then on.
   const [answered, setAnswered] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // The lowest version of each revision ticked for a comparison: two at most.
+  const [picked, setPicked] = useState<readonly string[]>(NONE);
+  // The comparison under the table; null while none is open.
+  const [pair, setPair] = useState<Pair | null>(null);
+  // The server does not know the comparison: its controls are not drawn again.
+  const [cannotCompare, setCannotCompare] = useState(false);
   const mine = useStore((s) => s.myNamespaces);
   const { names, leftOut } = useMemo(() => runNamespaces(mine, namespace), [mine, namespace]);
   // One read for each set of names: the rows reload with the same names more often than not.
@@ -91,6 +152,8 @@ export function ServedRevisions({
     if (reason) return;
     let live = true;
     setLoad({ at: "loading" });
+    // An open comparison was read for the listing this read replaces.
+    setPair(null);
     const since = new Date(Date.now() - days * DAY_MS).toISOString();
     const named = sent ? sent.split("\n") : NONE;
     const read = (runNamespaces: readonly string[]) =>
@@ -104,7 +167,10 @@ export function ServedRevisions({
       })
       .then((answer) => {
         if (!live) return;
-        setLoad({ at: "ready", answer, dropped });
+        setLoad({ at: "ready", answer, dropped, read: dropped ? NONE : named });
+        // A ticked revision stays ticked while this listing still holds a row it names.
+        const held = new Set(answer.revisions.filter(comparable).map(lowest));
+        setPicked((was) => (was.every((v) => held.has(v)) ? was : was.filter((v) => held.has(v))));
         setAnswered(true);
       })
       .catch((e: unknown) => {
@@ -127,15 +193,43 @@ export function ServedRevisions({
   if (reason) return <p className="m-0 text-xs text-text-muted">{reason}</p>;
   // A server a release behind: no line stands where the section would be.
   if (load.at === "absent") return null;
+  const listed = load.at === "ready" ? load.answer.revisions.filter(comparable) : [];
+  // The checkboxes and the button are drawn for a listing a comparison can be made in.
+  const comparing = !cannotCompare && listed.length >= 2;
+  const pick = (version: string) =>
+    setPicked((was) =>
+      was.includes(version) ? was.filter((v) => v !== version) : was.length < 2 ? [...was, version] : was,
+    );
+  const compare = () => {
+    const [first, second] = picked.map((version) => listed.find((revision) => lowest(revision) === version));
+    if (!first || !second) return;
+    // The older revision is the baseline. A memory version is above 2^53, where a number
+    // rounds two versions to one: they are compared as integers of any size.
+    const older = BigInt(lowest(first)) < BigInt(lowest(second));
+    setPair((was) => ({
+      baseline: older ? first : second,
+      compared: older ? second : first,
+      press: (was?.press ?? 0) + 1,
+    }));
+  };
   return (
     <div className="space-y-2 text-sm">
       {answered && (
-        <ButtonGroup
-          aria-label="Window"
-          selected={String(days)}
-          onClick={(value) => setDays(Number(value))}
-          options={WINDOWS.map((d) => ({ value: String(d), label: `${d} days` }))}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <ButtonGroup
+            aria-label="Window"
+            selected={String(days)}
+            onClick={(value) => setDays(Number(value))}
+            options={WINDOWS.map((d) => ({ value: String(d), label: `${d} days` }))}
+          />
+          {comparing && (
+            <Unavailable reason={compareReason ?? (picked.length < 2 ? SELECT_TWO : null)}>
+              <Button type="secondary" htmlType="button" onClick={compare}>
+                Compare
+              </Button>
+            </Unavailable>
+          )}
+        </div>
       )}
       {load.at === "loading" && <Loading layout="inline" label="Loading served revisions" />}
       {load.at === "failed" && (
@@ -159,6 +253,30 @@ export function ServedRevisions({
           dropped={load.dropped}
           leftOut={leftOut}
           note={note}
+          selection={comparing ? { picked, onPick: pick } : null}
+        />
+      )}
+      {load.at === "ready" && !comparing && !cannotCompare && (
+        <p className="m-0 text-xs text-text-muted">A comparison needs two revisions with a recorded version.</p>
+      )}
+      {cannotCompare && (
+        // A status: the line stands where a press of Compare withdrew the controls.
+        <p role="status" className="m-0 text-xs text-text-muted">
+          This server cannot compare revisions.
+        </p>
+      )}
+      {load.at === "ready" && comparing && pair && (
+        <Comparison
+          key={pair.press}
+          namespace={namespace}
+          kind={kind}
+          itemKey={itemKey}
+          baseline={pair.baseline}
+          compared={pair.compared}
+          runNamespaces={load.read}
+          since={load.answer.since}
+          until={load.answer.until}
+          onAbsent={() => setCannotCompare(true)}
         />
       )}
     </div>
@@ -173,6 +291,7 @@ function Answer({
   dropped,
   leftOut,
   note,
+  selection,
 }: {
   answer: RevisionRunsResponse;
   kind: RevisionRunsKind;
@@ -181,11 +300,12 @@ function Answer({
   dropped: { names: number; message: string } | null;
   leftOut: number;
   note?: string;
+  selection: Selection | null;
 }) {
   const listed = answer.revisions.length;
   const memory = kind === "memory";
   const skill = kind === "skill";
-  const columns = skill ? 3 : memory ? 8 : 6;
+  const columns = (skill ? 3 : memory ? 8 : 6) + (selection ? 1 : 0);
   return (
     <div className="space-y-2">
       {answer.statement && <p className="m-0 wrap-anywhere">{answer.statement}</p>}
@@ -202,6 +322,7 @@ function Answer({
             <caption className="sr-only">{TITLE}</caption>
             <thead>
               <tr>
+                {selection && <th scope="col">Compare</th>}
                 <th scope="col">Versions</th>
                 {memory && <th scope="col">Written</th>}
                 {!skill && <th scope="col">First served</th>}
@@ -215,7 +336,14 @@ function Answer({
             <tbody>
               {answer.revisions.map((revision, i) => (
                 // The list never reorders: a revision has no id of its own on the wire.
-                <RevisionRows key={i} revision={revision} kind={kind} namespace={namespace} columns={columns} />
+                <RevisionRows
+                  key={i}
+                  revision={revision}
+                  kind={kind}
+                  namespace={namespace}
+                  columns={columns}
+                  selection={selection}
+                />
               ))}
             </tbody>
           </table>
@@ -268,18 +396,71 @@ function revisionName(revision: RevisionRunsRevision): { text: string; mono: boo
   return { text: "No version recorded", mono: false, hint: "It cannot be named in a comparison." };
 }
 
+/** What a row's checkbox is called: the revision it selects, by its versions. */
+function compareName(revision: RevisionRunsRevision): string {
+  if (!revision.revision_recorded) return "Compare the reads with no recorded revision";
+  if (revision.versions.length === 0) return "Compare the revision with no recorded version";
+  return `Compare the revision at ${revision.versions.join(", ")}`;
+}
+
+/**
+ * A row's checkbox, as the child `ui/Unavailable` takes. Click UI's Checkbox hands its
+ * button no ref, so the tooltip is anchored on a box around it, which also takes the
+ * tooltip's hover and focus handlers; the unavailable mark and its description go on the
+ * checkbox, with Click UI's own disabled look (`data-disabled`) and not a button's.
+ */
+const CompareBox = forwardRef<
+  HTMLDivElement,
+  Omit<HTMLAttributes<HTMLDivElement>, "onClick"> & {
+    name: string;
+    checked: boolean;
+    onPick: () => void;
+    onClick?: MouseEventHandler<HTMLButtonElement>;
+    "data-unavailable"?: string;
+  }
+>(function CompareBox(
+  {
+    name,
+    checked,
+    onPick,
+    onClick,
+    "aria-disabled": unavailable,
+    "aria-describedby": describedBy,
+    "data-unavailable": _buttonLook,
+    ...anchor
+  },
+  ref,
+) {
+  return (
+    <div ref={ref} {...anchor} className="inline-flex">
+      <Checkbox
+        aria-label={name}
+        checked={checked}
+        aria-disabled={unavailable}
+        aria-describedby={describedBy}
+        {...(unavailable && { "data-disabled": "" })}
+        onClick={onClick}
+        onCheckedChange={onPick}
+      />
+    </div>
+  );
+});
+
 /** One revision: its counts, then the server's sentence and flags under them. A revision
- *  with runs or problem reports to list unfolds to them. */
+ *  with runs or problem reports to list unfolds to them. With a `selection`, the row leads
+ *  with the checkbox that ticks it for a comparison. */
 function RevisionRows({
   revision,
   kind,
   namespace,
   columns,
+  selection,
 }: {
   revision: RevisionRunsRevision;
   kind: RevisionRunsKind;
   namespace: string;
   columns: number;
+  selection: Selection | null;
 }) {
   const [open, setOpen] = useState(false);
   const details = useId();
@@ -289,9 +470,25 @@ function RevisionRows({
   const elsewhere = revision.runs > 0 && revision.runs_readable === 0;
   const unfolds = revision.runs_listed.length > 0 || elsewhere || !!revision.reports;
   const label = <span className={name.mono ? "font-mono break-all" : ""}>{name.text}</span>;
+  const ticked = !!selection && comparable(revision) && selection.picked.includes(lowest(revision));
   return (
     <>
       <tr>
+        {selection && (
+          <td>
+            <Unavailable
+              reason={
+                !comparable(revision) ? NOT_COMPARABLE : !ticked && selection.picked.length >= 2 ? TWO_SELECTED : null
+              }
+            >
+              <CompareBox
+                name={compareName(revision)}
+                checked={ticked}
+                onPick={() => selection.onPick(lowest(revision))}
+              />
+            </Unavailable>
+          </td>
+        )}
         <th scope="row" className="font-normal">
           {unfolds ? (
             <button
@@ -480,6 +677,384 @@ function Reports({
         <div className="flex flex-wrap items-baseline gap-x-2">
           <span>Resolved by this revision:</span>
           {links(resolved, "Resolved by this revision")}
+        </div>
+      )}
+    </div>
+  );
+}
+
+type Compared =
+  | { at: "loading" }
+  | { at: "failed"; line: string }
+  // The server's words for a comparison it will not read as asked: they say how to narrow it.
+  | { at: "refused"; message: string }
+  | { at: "ready"; answer: CompareRevisionsResponse };
+
+const filtering = (taskSet: CompareRevisionsTaskSet) => TASK_SET_FIELDS.some(([field]) => taskSet[field].length > 0);
+
+/**
+ * Two revisions of the item compared by the runs each was served: the answer of
+ * `run.compare_revisions`, read when the panel opens and when a filter changes. Every
+ * count, share, interval and sentence is the server's: the panel formats numbers, adds its
+ * states, names no winner and draws no difference between the sides. The chips are the
+ * values of the answer read with no filter, so a filtered answer never removes the chip
+ * that undoes it. `onAbsent` runs when the server does not know the read.
+ */
+function Comparison({
+  namespace,
+  kind,
+  itemKey,
+  baseline,
+  compared,
+  runNamespaces,
+  since,
+  until,
+  onAbsent,
+}: {
+  namespace: string;
+  kind: RevisionRunsKind;
+  itemKey: string;
+  baseline: RevisionRunsRevision;
+  compared: RevisionRunsRevision;
+  runNamespaces: readonly string[];
+  since: string;
+  until: string;
+  onAbsent: () => void;
+}) {
+  const { org } = useIdentity();
+  const [taskSet, setTaskSet] = useState(NO_FILTER);
+  const [load, setLoad] = useState<Compared>({ at: "loading" });
+  const [unfiltered, setUnfiltered] = useState<CompareRevisionsResponse | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const heading = useId();
+  const absent = useRef(onAbsent);
+  absent.current = onAbsent;
+  const from = lowest(baseline);
+  const to = lowest(compared);
+  // `attempt` is a dependency so that Try again reads once more.
+  useEffect(() => {
+    let live = true;
+    setLoad({ at: "loading" });
+    compareRevisions(
+      { org, namespace },
+      { kind, key: itemKey, baseline: from, compared: to, taskSet, runNamespaces, since, until },
+    )
+      .then((answer) => {
+        if (!live) return;
+        if (!filtering(taskSet)) setUnfiltered(answer);
+        setLoad({ at: "ready", answer });
+      })
+      .catch((e: unknown) => {
+        if (!live) return;
+        if (isOpAbsent(e)) {
+          absent.current();
+          return;
+        }
+        const refusal = e instanceof ApiError && e.status === 422 ? e.serverMessage : "";
+        setLoad(refusal ? { at: "refused", message: refusal } : { at: "failed", line: errorLine(e, { read: true }) });
+      });
+    return () => {
+      live = false;
+    };
+  }, [org, namespace, kind, itemKey, from, to, taskSet, runNamespaces, since, until, attempt]);
+
+  const answer = load.at === "ready" ? load.answer : null;
+  const toggle = (field: TaskSetField, value: string) =>
+    setTaskSet((was) => ({
+      ...was,
+      [field]: was[field].includes(value) ? was[field].filter((v) => v !== value) : [...was[field], value],
+    }));
+  const clear = () => {
+    // The button leaves with the filters: the focus goes to the panel's heading.
+    document.getElementById(heading)?.focus();
+    setTaskSet(NO_FILTER);
+  };
+  return (
+    <section aria-labelledby={heading} className="space-y-2 border-t border-border pt-2">
+      <SectionHeading id={heading} level={4} label="Comparison" focusable />
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        <SideName label="Baseline:" revision={baseline} />
+        <SideName label="Compared:" revision={compared} />
+      </div>
+      {answer?.found && <p className="m-0 text-xs text-text-muted wrap-anywhere">{answer.note}</p>}
+      {unfiltered && (
+        <Filters
+          unfiltered={unfiltered}
+          differs={answer?.differs ?? NONE}
+          taskSet={taskSet}
+          onToggle={toggle}
+          onClear={clear}
+        />
+      )}
+      {load.at === "loading" && <Loading layout="inline" label="Loading the comparison" />}
+      {load.at === "refused" && (
+        <div role="alert" className="text-xs text-text-muted wrap-anywhere">
+          {load.message}
+        </div>
+      )}
+      {load.at === "failed" && (
+        <div className="space-y-2">
+          <div role="alert" className="text-xs text-text-muted wrap-anywhere">
+            {`Couldn't load the comparison: ${load.line}`}
+          </div>
+          <Button type="secondary" htmlType="button" onClick={() => setAttempt((n) => n + 1)}>
+            Try again
+          </Button>
+        </div>
+      )}
+      {answer &&
+        !answer.found &&
+        answer.missing.map((side) => (
+          <p key={side} className="m-0">
+            {side === "baseline"
+              ? "The record holds no read of the baseline revision in this window."
+              : "The record holds no read of the compared revision in this window."}
+          </p>
+        ))}
+      {answer?.baseline && answer.compared && (
+        <>
+          <Figures kind={kind} baseline={answer.baseline} compared={answer.compared} />
+          <p className="m-0 wrap-anywhere">{answer.statement}</p>
+          <div className="space-y-0.5 text-xs text-text-muted">
+            <p className="m-0">{`Runs served both revisions: ${fmtInt(answer.served_both)}`}</p>
+            <p className="m-0">{`Runs outside the filters: ${fmtInt(answer.outside_task_set)}`}</p>
+            <p className="m-0 wrap-anywhere">{`Not in the cost: ${answer.cost_not_included.join(", ")}`}</p>
+            <p className="m-0 wrap-anywhere">{`Shared preparation: ${answer.shared_preparation}`}</p>
+          </div>
+          {answer.suites && <Suites suites={answer.suites} note={answer.suites_note} namespace={namespace} />}
+        </>
+      )}
+    </section>
+  );
+}
+
+/** One side of the comparison, named as the section names a revision: by its versions. */
+function SideName({ label, revision }: { label: string; revision: RevisionRunsRevision }) {
+  return (
+    <span>
+      <span className="text-text-muted">{label}</span>{" "}
+      <span className="font-mono break-all">{revision.versions.join(", ")}</span>
+    </span>
+  );
+}
+
+type FieldValue = { value: string; baseline: number | null; compared: number | null };
+
+/** One task-set field's values: the baseline's in the server's order, then those only the
+ *  compared side lists, each with the runs the server gave a side, null where that side's
+ *  list does not hold the value. */
+function fieldValues(answer: CompareRevisionsResponse, field: TaskSetField): FieldValue[] {
+  const baseline = answer.baseline?.values[field].top ?? [];
+  const compared = answer.compared?.values[field].top ?? [];
+  const runsOf = (side: typeof baseline, value: string) => side.find((v) => v.value === value)?.runs ?? null;
+  return [
+    ...baseline.map((v) => ({ value: v.value, baseline: v.runs, compared: runsOf(compared, v.value) })),
+    ...compared
+      .filter((v) => runsOf(baseline, v.value) === null)
+      .map((v) => ({ value: v.value, baseline: null, compared: v.runs })),
+  ];
+}
+
+/** A count as the server sent it: a dash for one it sent none of. */
+const count = (n: number | null | undefined) => (n == null ? "—" : fmtInt(n));
+
+/** The task-set filters: a group of toggle chips for each field that holds a value on
+ *  either side. A field whose values differ between the sides of the answer shown carries
+ *  a badge; the runs past the values listed are text after the chips. */
+function Filters({
+  unfiltered,
+  differs,
+  taskSet,
+  onToggle,
+  onClear,
+}: {
+  unfiltered: CompareRevisionsResponse;
+  differs: readonly string[];
+  taskSet: CompareRevisionsTaskSet;
+  onToggle: (field: TaskSetField, value: string) => void;
+  onClear: () => void;
+}) {
+  const labels = useId();
+  const groups = TASK_SET_FIELDS.map(([field, label]) => ({
+    field,
+    label,
+    values: fieldValues(unfiltered, field),
+    other: [unfiltered.baseline?.values[field].other ?? 0, unfiltered.compared?.values[field].other ?? 0],
+  })).filter((group) => group.values.length > 0);
+  if (groups.length === 0) return null;
+  return (
+    <div className="space-y-1.5">
+      {groups.map(({ field, label, values, other }) => (
+        // biome-ignore lint/a11y/useSemanticElements: a labelled cluster of toggle chips, not form fields
+        <div
+          key={field}
+          role="group"
+          aria-labelledby={`${labels}-${field}`}
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          <span id={`${labels}-${field}`} className="text-xs text-text-muted">
+            {label}
+          </span>
+          {differs.includes(field) && <Badge size="sm" state="neutral" text="Differs between the sides" />}
+          {values.map((v) => (
+            <Chip
+              key={v.value}
+              label={`${v.value || "No value recorded"} · Baseline ${count(v.baseline)} · Compared ${count(v.compared)}`}
+              selected={taskSet[field].includes(v.value)}
+              onClick={() => onToggle(field, v.value)}
+            />
+          ))}
+          {(other[0] > 0 || other[1] > 0) && (
+            <span className="text-xs text-text-muted">
+              {`Other values: Baseline ${fmtInt(other[0])}, Compared ${fmtInt(other[1])}`}
+            </span>
+          )}
+        </div>
+      ))}
+      {filtering(taskSet) && (
+        <Button type="empty" htmlType="button" onClick={onClear}>
+          Clear filters
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** A share the server rounded to 4 places, as a percentage. */
+const percent = (share: number) => share.toLocaleString("en-US", { style: "percent", maximumFractionDigits: 2 });
+
+function passShare(side: CompareRevisionsSide): string {
+  if (side.pass_share == null) return "no graded run";
+  const interval = side.pass_share_interval;
+  return interval
+    ? `${percent(side.pass_share)} (${percent(interval.low)} to ${percent(interval.high)})`
+    : percent(side.pass_share);
+}
+
+const duration = (ms: number | null) => (ms == null ? "no duration recorded" : fmtDuration(ms));
+
+/** One row of the comparison: its label, and what it prints for a side. */
+type Figure = [string, (side: CompareRevisionsSide) => string];
+
+/** The figures of the two sides, one row each, every cell the server's number. A share, a
+ *  duration and a cost the server sent none of are said in words, never as zero. */
+function Figures({
+  kind,
+  baseline,
+  compared,
+}: {
+  kind: RevisionRunsKind;
+  baseline: CompareRevisionsSide;
+  compared: CompareRevisionsSide;
+}) {
+  // The server answers the reliance of a memory alone.
+  const reliance: Figure[] = [
+    ["Reported as relied on", (side) => count(side.reported)],
+    ["Retrieved only", (side) => count(side.retrieved_only)],
+    ["Reliance unknown", (side) => count(side.reliance_unknown)],
+  ];
+  const rows: Figure[] = [
+    ["Runs", (side) => fmtInt(side.runs)],
+    ["Passed", (side) => count(side.grades.pass)],
+    ["Failed", (side) => count(side.grades.fail)],
+    ["Ungraded", (side) => count(side.grades.ungraded)],
+    ["Pass share", passShare],
+    ...(kind === "memory" ? reliance : []),
+    ["Median duration", (side) => duration(side.duration_ms_p50)],
+    ["90th percentile duration", (side) => duration(side.duration_ms_p90)],
+    ["Runs with no duration", (side) => fmtInt(side.runs_without_duration)],
+    [
+      "Agent execution cost",
+      (side) => (side.cost.agent_execution_usd == null ? "unknown" : usd(side.cost.agent_execution_usd)),
+    ],
+    ["Turns", (side) => fmtInt(side.cost.turns)],
+    ["Runs with a cost", (side) => fmtInt(side.cost.runs_with_cost)],
+    ["Runs with unknown cost", (side) => fmtInt(side.cost.runs_cost_unknown)],
+  ];
+  return (
+    <div className="rounded-lg border border-border overflow-x-auto">
+      <table className="native-table text-sm">
+        <caption className="sr-only">Comparison</caption>
+        <thead>
+          <tr>
+            <td />
+            <th scope="col">Baseline</th>
+            <th scope="col">Compared</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(([label, cell]) => (
+            <tr key={label}>
+              <th scope="row" className="font-normal">
+                {label}
+              </th>
+              <td className="tabular-nums">{cell(baseline)}</td>
+              <td className="tabular-nums">{cell(compared)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** The result sets the regression suites hold for the two contents, as the server sent
+ *  them to this caller: each suite's name links to its page. */
+function Suites({
+  suites,
+  note,
+  namespace,
+}: {
+  suites: readonly CompareRevisionsSuite[];
+  note: string;
+  namespace: string;
+}) {
+  const sets = (side: CompareRevisionsSuiteCounts | null) =>
+    side ? (
+      <Counts
+        of={[
+          ["Sets", side.sets],
+          ["Passed", side.passed],
+          ["Failed", side.failed],
+          ["Unavailable", side.unavailable],
+        ]}
+      />
+    ) : (
+      "no set under this revision's stored hash"
+    );
+  return (
+    <div className="space-y-2">
+      <SectionHeading level={4} label="Regression suites" />
+      {note && <p className="m-0 text-xs text-text-muted wrap-anywhere">{note}</p>}
+      {suites.length === 0 ? (
+        <p className="m-0">No suite has a result set for either revision.</p>
+      ) : (
+        <div className="rounded-lg border border-border overflow-x-auto">
+          <table className="native-table text-sm">
+            <caption className="sr-only">Regression suites</caption>
+            <thead>
+              <tr>
+                <th scope="col">Suite</th>
+                <th scope="col">Suite revision</th>
+                <th scope="col">Baseline</th>
+                <th scope="col">Compared</th>
+              </tr>
+            </thead>
+            <tbody>
+              {suites.map((suite) => (
+                <tr key={`${suite.suite}/${suite.revision}`}>
+                  <th scope="row" className="font-normal">
+                    <PageLink view="admin:suites" query={{ suite: suite.suite }} namespace={namespace}>
+                      {suite.suite}
+                    </PageLink>
+                  </th>
+                  <td className="tabular-nums">{fmtInt(suite.revision)}</td>
+                  <td>{sets(suite.baseline)}</td>
+                  <td>{sets(suite.compared)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
     </div>
