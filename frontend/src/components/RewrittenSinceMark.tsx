@@ -7,11 +7,12 @@ import { TipTarget } from "./ui";
 /**
  * The mark of a document whose text was stored again after its last review under the
  * reviewed content hash, with a link to the document. It is drawn beside the state's badge,
- * never in its place: the review still stands. `onOpen` runs after the link navigates, for a
- * dialog that closes itself.
+ * never in its place: the review still stands. The link opens the document in the Library
+ * under the header's namespace, or through `open` where the host holds the document itself.
+ * `onOpen` runs after it, for a dialog that closes itself.
  */
-export function RewrittenSinceMark({ uri, onOpen }: { uri: string; onOpen?: () => void }) {
-  const navigate = useStore((s) => s.navigate);
+export function RewrittenSinceMark({ uri, open, onOpen }: { uri: string; open?: () => void; onOpen?: () => void }) {
+  const openDocument = useStore((s) => s.openDocument);
   return (
     <>
       <TipTarget tip={REWRITTEN_SINCE_WHY}>
@@ -22,7 +23,8 @@ export function RewrittenSinceMark({ uri, onOpen }: { uri: string; onOpen?: () =
         type="button"
         size="sm"
         onClick={() => {
-          navigate("knowledge", { query: { doc: uri } });
+          if (open) open();
+          else openDocument(uri);
           onOpen?.();
         }}
       >

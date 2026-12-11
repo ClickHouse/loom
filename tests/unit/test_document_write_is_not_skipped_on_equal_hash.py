@@ -5,8 +5,9 @@ normalized, so two texts that differ only in spacing share it. A review binds th
 hash, and it also stores the revision it read: the item says that the text was stored
 again since the review only because every text write numbers a new revision. A write
 path that answered "unchanged" from the hash alone would keep the old text and the old
-revision, and the reviewer would never be told. The one skip is the source worker's
-upload at the source revision the stored copy already names.
+revision, and the reviewer would never be told. The one skip on the hash is the source
+worker's upload at the source revision the stored copy already names; a replacing bulk
+load skips only an entry whose exact text and metadata are stored.
 """
 
 from __future__ import annotations

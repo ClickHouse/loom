@@ -3622,7 +3622,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      once N serves. The dashboard's Stewardship tab sends no `fields` on its list, so it
      names no field an older replica refuses. `tests/unit/test_stewardship_state.py`
      checks that a review without a stored revision is never flagged, and the
-     mixed-version gate does not check this rule
+     mixed-version gate checks the read of a review stored without the column
      ([stewardship](stewardship.md#rolling-upgrades)).
 
 ## What checks them

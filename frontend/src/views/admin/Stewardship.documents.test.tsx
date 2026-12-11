@@ -454,34 +454,44 @@ describe("a document whose text was stored again since its review", () => {
     ["needs_evidence", "Needs evidence"],
   ];
 
+  /** What the store holds once the link was followed: the Library is the view, and the
+   *  document is the one it opens when its rows land. The store is the real one: a
+   *  navigation alone shows the Library's list with no document open. */
+  const expectOpensInLibrary = (uri: string) => {
+    expect(useStore.getState().view).toBe("knowledge");
+    expect(useStore.getState().pendingDocSourceUri).toBe(uri);
+    expect(new URLSearchParams(window.location.search).get("doc")).toBe(uri);
+  };
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/admin/review_queue?tab=stewardship");
+    act(() => useStore.setState({ view: "admin:review_queue", pendingDocSourceUri: null }));
+  });
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+    useStore.setState({ pendingDocSourceUri: null });
+  });
+
   // Fails when the mark takes the place of the state's badge, when a state that can carry
   // it draws none, when its help or its link is missing, or when the link opens another
-  // address than the document's.
+  // address than the document's or leaves the Library with no document to open.
   it("the mark renders beside each state that can carry it and never replaces the state's label", async () => {
     vi.mocked(listStewardship).mockResolvedValue(list(CARRIES.map(([state]) => reviewed(state, true))));
-    const navigate = vi.fn();
-    const real = useStore.getState().navigate;
     seed("viewer");
-    act(() => useStore.setState({ navigate }));
-    try {
-      render(<StewardshipPanel />);
-      const table = await screen.findByRole("table", { name: "Stewardship" });
-      for (const [state, label] of CARRIES) {
-        const row = within(table).getByRole("row", { name: new RegExp(`handbook/${state}\\.md`) });
-        // The State cell holds the state's own badge, then the mark. The Last review cell
-        // repeats a result's words, so the state's label is looked for in its own cell.
-        const cell = within(row).getByText(MARK).closest("td") as HTMLElement;
-        expect(within(cell).getByText(label)).toBeVisible();
-        expect(within(cell).getByRole("button", { name: "Open the document" })).toBeVisible();
-      }
-      const current = within(table).getByRole("row", { name: /handbook\/current\.md/ });
-      await userEvent.hover(within(current).getByText(MARK));
-      expect((await screen.findAllByText(WHY))[0]).toBeVisible();
-      await userEvent.click(within(current).getByRole("button", { name: "Open the document" }));
-      expect(navigate).toHaveBeenCalledWith("knowledge", { query: { doc: "handbook/current.md" } });
-    } finally {
-      act(() => useStore.setState({ navigate: real }));
+    render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Stewardship" });
+    for (const [state, label] of CARRIES) {
+      const row = within(table).getByRole("row", { name: new RegExp(`handbook/${state}\\.md`) });
+      // The State cell holds the state's own badge, then the mark. The Last review cell
+      // repeats a result's words, so the state's label is looked for in its own cell.
+      const cell = within(row).getByText(MARK).closest("td") as HTMLElement;
+      expect(within(cell).getByText(label)).toBeVisible();
+      expect(within(cell).getByRole("button", { name: "Open the document" })).toBeVisible();
     }
+    const current = within(table).getByRole("row", { name: /handbook\/current\.md/ });
+    await userEvent.hover(within(current).getByText(MARK));
+    expect((await screen.findAllByText(WHY))[0]).toBeVisible();
+    await userEvent.click(within(current).getByRole("button", { name: "Open the document" }));
+    expectOpensInLibrary("handbook/current.md");
   });
 
   // Fails when an absent field, or a false one, draws the mark: a server one release
@@ -514,42 +524,62 @@ describe("a document whose text was stored again since its review", () => {
   });
 
   // Fails when the dialog of a rewritten document shows its state alone, drops the help or
-  // the link, links to another address, or draws the mark for an item that carries no flag.
+  // the link, links to another address, leaves the Library with no document to open, or
+  // draws the mark for an item that carries no flag.
   it("the dialog of a document draws the mark and links to the document", async () => {
     vi.mocked(getStewardship).mockResolvedValue({
       found: true,
       item: item({ state: "current", rewritten_since_review: true }),
       reviews: [],
     });
-    const navigate = vi.fn();
-    const real = useStore.getState().navigate;
     seed("viewer");
-    act(() => useStore.setState({ navigate }));
     const onClose = vi.fn();
-    try {
-      const view = render(
-        <StewardshipDialog org="acme" namespace="team" target={{ kind: "document", uri: URI }} onClose={onClose} />,
-      );
-      const box = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
-      expect(await within(box).findByText("Up to date")).toBeVisible();
-      expect(within(box).getByText(MARK)).toBeVisible();
-      await userEvent.hover(within(box).getByText(MARK));
-      expect((await screen.findAllByText(WHY))[0]).toBeVisible();
-      await userEvent.click(within(box).getByRole("button", { name: "Open the document" }));
-      expect(navigate).toHaveBeenCalledWith("knowledge", { query: { doc: URI } });
-      // The dialog closes: opened from the Library, it would cover the document.
-      expect(onClose).toHaveBeenCalledTimes(1);
-      view.unmount();
+    const view = render(
+      <StewardshipDialog org="acme" namespace="team" target={{ kind: "document", uri: URI }} onClose={onClose} />,
+    );
+    const box = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
+    expect(await within(box).findByText("Up to date")).toBeVisible();
+    expect(within(box).getByText(MARK)).toBeVisible();
+    await userEvent.hover(within(box).getByText(MARK));
+    expect((await screen.findAllByText(WHY))[0]).toBeVisible();
+    await userEvent.click(within(box).getByRole("button", { name: "Open the document" }));
+    expectOpensInLibrary(URI);
+    // The dialog closes: it would cover the document.
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
 
-      vi.mocked(getStewardship).mockResolvedValue({ found: true, item: item({ state: "current" }), reviews: [] });
-      render(
-        <StewardshipDialog org="acme" namespace="team" target={{ kind: "document", uri: URI }} onClose={() => {}} />,
-      );
-      const plain = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
-      expect(await within(plain).findByText("Up to date")).toBeVisible();
-      expect(within(plain).queryByText(MARK)).toBeNull();
-    } finally {
-      act(() => useStore.setState({ navigate: real }));
-    }
+    vi.mocked(getStewardship).mockResolvedValue({ found: true, item: item({ state: "current" }), reviews: [] });
+    render(
+      <StewardshipDialog org="acme" namespace="team" target={{ kind: "document", uri: URI }} onClose={() => {}} />,
+    );
+    const plain = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
+    expect(await within(plain).findByText("Up to date")).toBeVisible();
+    expect(within(plain).queryByText(MARK)).toBeNull();
+  });
+
+  // Fails when a host that holds the document (the Library, which may show a collection
+  // the address of a navigation would leave) is not the one that opens it.
+  it("the dialog of a host that holds the document opens it through the host", async () => {
+    vi.mocked(getStewardship).mockResolvedValue({
+      found: true,
+      item: item({ state: "current", rewritten_since_review: true }),
+      reviews: [],
+    });
+    seed("viewer");
+    const order: string[] = [];
+    render(
+      <StewardshipDialog
+        org="acme"
+        namespace="team"
+        target={{ kind: "document", uri: URI }}
+        onClose={() => order.push("close")}
+        onOpenDocument={() => order.push("open")}
+      />,
+    );
+    const box = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
+    await userEvent.click(await within(box).findByRole("button", { name: "Open the document" }));
+    expect(order).toEqual(["open", "close"]);
+    expect(useStore.getState().view).toBe("admin:review_queue");
+    expect(useStore.getState().pendingDocSourceUri).toBeNull();
   });
 });

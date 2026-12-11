@@ -149,9 +149,11 @@ revision the review stored.
 | A refresh of the permission lists, a restore              | Neither: a new row version at the same revision. |
 
 An edit of the title, or of a word of the text, changes the hash: the item reads
-`out_of_date` and carries no flag. A source worker's upload at the source revision the
-stored copy names, with text that has the stored hash, is answered `unchanged` and
-stores nothing. A byte-identical write of the text sets the flag: revisions are
+`out_of_date` and carries no flag. Two writes store nothing and set no flag, and each is
+answered `unchanged`: a source worker's upload at the source revision the stored copy
+names, with text that has the stored hash, and an entry of `knowledge.bulk_add` with
+`replace: true` whose live document already holds its title, description, text, tags
+and metadata. Every other byte-identical write of the text sets the flag: revisions are
 compared, not texts. Row versions and write times are not compared, because a tag edit,
 a refresh of the permission lists and a restore write a new row version with the text
 untouched.
@@ -159,12 +161,15 @@ untouched.
 A review of a memory never carries the flag and stores no revision: a memory's hash is
 exact, and a confirming review itself writes the memory.
 
-Two limits:
+Three limits:
 
 - A review stored without a revision holds -1 and never carries the flag until the item
   is reviewed again.
 - Under the ClickHouse storage authority two writes of one document's text at the same
   moment can number one revision. A rewrite that loses that race is not flagged.
+- A review stores the revision that is live when it is recorded. A write of the same
+  words between the reviewer's read and the review is taken as read: the review stores
+  the later revision and the item carries no flag.
 
 ## Assigning
 
