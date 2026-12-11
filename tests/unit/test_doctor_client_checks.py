@@ -7,7 +7,8 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import subprocess
+import plistlib
+import re
 import sys
 import time
 from pathlib import Path
@@ -39,6 +40,7 @@ def _outside_any_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     managed settings."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setitem(dc._CLAUDE_MANAGED_DIRS, sys.platform, tmp_path / "managed")
+    monkeypatch.setitem(dc._CLAUDE_MDM_FILES, sys.platform, tmp_path / "mdm.plist")
 
 
 def _args(**kw: Any) -> argparse.Namespace:
@@ -479,10 +481,10 @@ def test_the_project_settings_decide_whether_the_plugin_loads(tmp_path: Path) ->
     assert _grades(checks)["client:claude-code:plugin"] == "PASS"
 
 
-def test_managed_settings_win_and_the_start_dir_comes_from_claude_pid(tmp_path: Path) -> None:
-    """Claude Code applies its managed settings over every other file, and the
-    project settings of the directory its process runs in, wherever the Bash
-    tool has moved since."""
+def test_the_start_dir_and_the_managed_settings_decide(tmp_path: Path) -> None:
+    """Claude Code applies the project settings of the directory it started
+    in, wherever its Bash tool has moved since, and over every file its
+    managed settings: the MDM profile when it sets a key, else the files."""
     home, project = tmp_path / "home", tmp_path / "repo"
     record = home / ".claude" / "plugins" / "installed_plugins.json"
     record.parent.mkdir(parents=True)
@@ -490,41 +492,43 @@ def test_managed_settings_win_and_the_start_dir_comes_from_claude_pid(tmp_path: 
     record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
     (project / ".claude").mkdir(parents=True)
     (project / "server").mkdir()
-    (project / ".claude" / "settings.json").write_text(
-        json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}})
-    )
-    claude = subprocess.Popen(["sleep", "30"], cwd=project)
-    try:
-        get_json, post_json, _ = _http()
-        env = {
-            "LOOM_BASE_URL": "https://loom.test",
-            "LOOM_API_KEY": TOKEN,
-            "PWD": str(project / "server"),
-            "CLAUDE_PID": str(claude.pid),
-        }
+    off = {"enabledPlugins": {"clickhouse-loom@loom": False}}
+    on = {"enabledPlugins": {"clickhouse-loom@loom": True}}
+    (project / ".claude" / "settings.json").write_text(json.dumps(off))
+    get_json, post_json, _ = _http()
+    env = {
+        "LOOM_BASE_URL": "https://loom.test",
+        "LOOM_API_KEY": TOKEN,
+        "PWD": str(project / "server"),
+        "CLAUDE_CODE_SESSION_ID": "s-1",
+    }
 
-        def grade() -> str:
-            checks = dc.client_checks(
-                _args(),
-                get_json=get_json,
-                post_json=post_json,
-                home=home,
-                env=env,
-                tmp=tmp_path,
-                now=NOW,
-            )
-            return _grades(checks)["client:claude-code:plugin"]
-
-        assert grade() == "WARN"  # the start directory's settings disable it
-        drop_ins = tmp_path / "managed" / "managed-settings.d"
-        drop_ins.mkdir(parents=True)
-        (drop_ins / "10-loom.json").write_text(
-            json.dumps({"enabledPlugins": {"clickhouse-loom@loom": True}})
+    def grade() -> str:
+        checks = dc.client_checks(
+            _args(),
+            get_json=get_json,
+            post_json=post_json,
+            home=home,
+            env=env,
+            tmp=tmp_path,
+            now=NOW,
         )
-        assert grade() == "PASS"
-    finally:
-        claude.kill()
-        claude.wait()
+        return _grades(checks)["client:claude-code:plugin"]
+
+    assert grade() == "PASS"  # no transcript: the subdirectory, with no settings
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(project.resolve()))
+    (home / ".claude" / "projects" / slug).mkdir(parents=True)
+    (home / ".claude" / "projects" / slug / "s-1.jsonl").write_text("")
+    assert grade() == "WARN"  # the start directory's settings disable it
+    drop_ins = tmp_path / "managed" / "managed-settings.d"
+    drop_ins.mkdir(parents=True)
+    (drop_ins / "10-loom.json").write_text(json.dumps(on))
+    assert grade() == "PASS"
+    mdm = tmp_path / "mdm.plist"
+    mdm.write_bytes(plistlib.dumps({"managedSourcesBehavior": "first-wins"}))
+    assert grade() == "PASS"  # a profile with only control keys is not a source
+    mdm.write_bytes(plistlib.dumps(off))
+    assert grade() == "WARN"  # the profile outranks the files
 
 
 def test_client_checks_name_an_override_in_the_directory_they_run_in(tmp_path: Path) -> None:

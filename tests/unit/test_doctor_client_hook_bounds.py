@@ -4,9 +4,27 @@ doctor names every hand-set override and what it does."""
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
+import pytest
+
 import server.cli.doctor_client as dc
+
+
+@pytest.fixture(autouse=True)
+def _no_managed_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(dc._CLAUDE_MANAGED_DIRS, sys.platform, tmp_path / "managed")
+    monkeypatch.setitem(dc._CLAUDE_MDM_FILES, sys.platform, tmp_path / "mdm.plist")
+
+
+def test_an_override_in_the_managed_settings_names_who_changes_it(tmp_path: Path) -> None:
+    (tmp_path / "managed").mkdir()
+    (tmp_path / "managed" / "managed-settings.json").write_text(
+        json.dumps({"env": {"LOOM_HOOK_TIMEOUT_MS": "8000"}})
+    )
+    ((_, _, line),) = dc.hook_override_check(tmp_path, {}, None)
+    assert "whoever manages this machine" in line
 
 
 def _texts(checks: list[tuple[str, str, str]]) -> list[str]:

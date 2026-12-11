@@ -38,13 +38,14 @@ function fixture() {
     PATH: bin,
     LOOM_NODE_SYSTEM_DIRS: "",
     LOOM_CLAUDE_MANAGED_DIR: path.join(dir, "managed"),
+    LOOM_CLAUDE_MDM_FILE: path.join(dir, "mdm.plist"),
     TEST_BIN: bin,
     TMPDIR: dir,
   };
   const runAt = (script, ...args) => spawnSync("/bin/sh", [script, ...args], { encoding: "utf8", env, cwd: dir });
   const run = (...args) => runAt(helper, ...args);
   // The helper and the launcher it calls run under these.
-  for (const command of ["sh", "dirname", "env"]) fs.symlinkSync(whichSync(command), path.join(bin, command));
+  for (const command of ["sh", "dirname", "env", "tr"]) fs.symlinkSync(whichSync(command), path.join(bin, command));
   return { dir, bin, env, put, run, runAt };
 }
 
@@ -159,7 +160,7 @@ test("loom-status Node check warns when only this shell's environment finds Node
     assert.equal(shellOnly.status, 0, shellOnly.stderr);
     assert.match(
       shellOnly.stdout,
-      /ready: .*\nFound only with this shell's environment: Claude Code .*such as "\/opt\/homebrew\/bin:\/usr\/bin:\/bin:\/usr\/sbin:\/sbin"\. A PATH in the \.claude\/settings\.json or settings\.local\.json of the directory Claude Code starts in wins over it\.\n$/,
+      /ready: .*\nFound only with this shell's environment: Claude Code .*such as "\/opt\/homebrew\/bin:\/usr\/bin:\/bin:\/usr\/sbin:\/sbin"\.\n$/,
     );
     // Claude Code's settings env reaches a GUI-started agent: a PATH there
     // counts; LOOM_NODE does not, since its hooks run the node on PATH.
@@ -211,25 +212,29 @@ test("loom-status Node check applies the settings of the directory Claude Code s
     write(path.join(f.dir, ".claude"), "settings.json", { LOOM_NODE_SYSTEM_DIRS: "", PATH: f.bin });
     write(path.join(elsewhere, ".claude"), "settings.json", { PATH: "/nowhere" });
     assert.match(at(elsewhere), /Found only/);
-    // The Bash tool moved into a subdirectory: the Claude Code process's
-    // directory decides (found with macOS lsof, as the check runs on macOS only).
+    // The Bash tool moved into a subdirectory: the start directory is the one
+    // that holds this session's transcript.
     const sub = path.join(project, "server");
     write(path.join(sub, ".claude"), "settings.json", { PATH: "/nowhere" });
-    assert.match(at(sub), /Found only/);
-    if (process.platform === "darwin") {
-      const claude = spawn("sleep", ["30"], { cwd: project });
-      try {
-        f.env.CLAUDE_PID = String(claude.pid);
-        assert.doesNotMatch(at(sub), /Found only/);
-      } finally {
-        claude.kill();
-        delete f.env.CLAUDE_PID;
-      }
-    }
-    // The managed settings win over every file.
-    assert.doesNotMatch(at(project), /Found only/);
+    const found = at(sub);
+    assert.match(found, /Found only/);
+    assert.ok(found.includes(`env block of ${fs.realpathSync(sub)}/.claude/settings.json to`), found);
+    f.env.CLAUDE_CODE_SESSION_ID = "s-1";
+    const slug = fs.realpathSync(project).replace(/[^A-Za-z0-9]/g, "-");
+    fs.mkdirSync(path.join(f.dir, ".claude", "projects", slug), { recursive: true });
+    fs.writeFileSync(path.join(f.dir, ".claude", "projects", slug, "s-1.jsonl"), "");
+    assert.doesNotMatch(at(sub), /Found only/);
+    // The managed settings win over every file, and only an administrator
+    // changes them.
     write(path.join(f.dir, "managed", "managed-settings.d"), "10-path.json", { PATH: "/nowhere" });
-    assert.match(at(project), /Found only/);
+    assert.match(at(sub), /Found only.*managed-settings\.d\/10-path\.json.*ask whoever manages this Mac/);
+    if (process.platform === "darwin") {
+      // An MDM profile setting a key outranks the managed files.
+      const plist = path.join(f.dir, "mdm.plist");
+      fs.writeFileSync(plist, JSON.stringify({ env: { PATH: f.bin } }));
+      spawnSync("/usr/bin/plutil", ["-convert", "xml1", plist]);
+      assert.doesNotMatch(at(sub), /Found only/);
+    }
   } finally {
     fs.rmSync(f.dir, { recursive: true, force: true });
   }

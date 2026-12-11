@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -876,6 +877,7 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
     sources: list[tuple[dict[str, Any], str]] = [(env, "the environment")]
     for path, label in _claude_settings_files(home, project):
         sources.append((_settings_object(path, "env"), f"{label} env"))
+    managed = {f"{label} env" for _, label in _claude_managed_files()}
     found: list[tuple[str, str, str]] = []
     for name in _HOOK_OVERRIDES:
         for where, source in sources:
@@ -910,17 +912,29 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
                 f"{name}={raw} in {source} is below the built-in floor; captures over a slow link "
                 "will be dropped — remove it and let the measured round trip set the bound."
             )
+        if source in managed:
+            why += " It is in the managed settings: ask whoever manages this machine."
         out.append(("client:hook-override", WARN, why))
     return out
+
+
+def _settings_document(path: Path) -> dict[str, Any]:
+    """A Claude Code settings file, JSON or an MDM plist; {} when it is missing
+    or not an object."""
+    try:
+        if path.suffix == ".plist":
+            doc = plistlib.loads(path.read_bytes())
+        else:
+            doc = json.loads(_read(path) or "{}")
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
 
 
 def _settings_object(path: Path, key: str) -> dict[str, Any]:
     """One object of a Claude Code settings file; {} when the file or the key
     is missing or not an object."""
-    try:
-        value = json.loads(_read(path) or "{}").get(key)
-    except (ValueError, AttributeError):
-        return {}
+    value = _settings_document(path).get(key)
     return value if isinstance(value, dict) else {}
 
 
@@ -930,32 +944,29 @@ _CLAUDE_MANAGED_DIRS = {
     "linux": Path("/etc/claude-code"),
     "win32": Path("C:/Program Files/ClaudeCode"),
 }
+# The MDM profile, which outranks the managed files: Claude Code uses the
+# highest managed source that sets any key, without merging the others.
+_CLAUDE_MDM_FILES = {
+    "darwin": Path("/Library/Managed Preferences/com.anthropic.claudecode.plist"),
+}
+_CLAUDE_CONTROL_KEYS = {"managedSourcesBehavior", "wslInheritsWindowsSettings"}
 
 
-def _claude_start_dir(env: dict[str, str]) -> Path:
-    """The directory Claude Code started in: run from its Bash tool, which may
-    have changed directory since, the working directory of the Claude Code
-    process (CLAUDE_PID); otherwise this one."""
-    pid = env.get("CLAUDE_PID", "")
-    if pid.isdigit():
-        try:
-            return Path(os.readlink(f"/proc/{pid}/cwd"))
-        except OSError:
-            pass
-        try:
-            out = subprocess.run(
-                ["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            ).stdout
-        except (OSError, subprocess.SubprocessError):
-            out = ""
-        for line in out.splitlines():
-            if line.startswith("n/"):
-                return Path(line[1:])
-    return Path(env.get("PWD") or os.getcwd())
+def _claude_start_dir(home: Path, env: dict[str, str]) -> Path:
+    """The directory Claude Code started in. Its Bash tool keeps a `cd`
+    between calls, so from there it is the nearest directory up from PWD that
+    holds this session's transcript (CLAUDE_CODE_SESSION_ID), in a folder named
+    for that path with each character other than a letter or digit as `-`.
+    Otherwise PWD."""
+    here = Path(env.get("PWD") or os.getcwd()).resolve()
+    session = env.get("CLAUDE_CODE_SESSION_ID", "")
+    projects = Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects"
+    if re.fullmatch(r"[\w-]+", session):
+        for d in (here, *here.parents):
+            slug = re.sub(r"[^A-Za-z0-9]", "-", str(d))
+            if (projects / slug / f"{session}.jsonl").is_file():
+                return d
+    return here
 
 
 def _claude_settings_files(home: Path, project: Path | None) -> list[tuple[Path, str]]:
@@ -973,13 +984,22 @@ def _claude_settings_files(home: Path, project: Path | None) -> list[tuple[Path,
             # user's own; its settings.local.json still applies.
             if path.resolve() != user.resolve():
                 files.append((path, str(path)))
+    return files + _claude_managed_files()
+
+
+def _claude_managed_files() -> list[tuple[Path, str]]:
+    """The managed settings, which override every other file and only whoever
+    manages the machine can change: the MDM profile when it sets a key, else
+    `managed-settings.json` and the `managed-settings.d/*.json` after it."""
+    mdm = _CLAUDE_MDM_FILES.get(sys.platform)
+    if mdm is not None and set(_settings_document(mdm)) - _CLAUDE_CONTROL_KEYS:
+        return [(mdm, str(mdm))]
     managed = _CLAUDE_MANAGED_DIRS.get(sys.platform)
-    if managed is not None:
-        found = (managed / "managed-settings.d").glob("*.json")
-        drop_ins = sorted(p for p in found if not p.name.startswith("."))
-        for path in [managed / "managed-settings.json", *drop_ins]:
-            files.append((path, str(path)))
-    return files
+    if managed is None:
+        return []
+    found = (managed / "managed-settings.d").glob("*.json")
+    drop_ins = sorted(p for p in found if not p.name.startswith("."))
+    return [(path, str(path)) for path in [managed / "managed-settings.json", *drop_ins]]
 
 
 def _claude_merged(home: Path, project: Path | None, key: str) -> dict[str, Any]:
@@ -1300,7 +1320,7 @@ def client_checks(
     agent = agent_mode(env)
     checks.append(token_check(token, tok_src, claims, now, base_url, agent=agent))
     checks.extend(token_shadow_check(token, tok_src, home, env))
-    project = _claude_start_dir(env)
+    project = _claude_start_dir(home, env)
     checks.extend(hook_override_check(home, env, project))
     auth, rows = (
         auth_check(base_url, token, claims, post_json, agent=agent)
