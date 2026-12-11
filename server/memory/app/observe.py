@@ -329,11 +329,14 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
     }
     if has_error:
         value["error"] = _coerce_str(error, _ERROR_LIMIT)
+    # The key hashes the value as it was before the call fields existed, so a request
+    # lands on the same key on a build without them: a replay across a rolling upgrade is
+    # one observation. `content_sha256` is the hash of the whole stored value, which is
+    # what memory.get serves and a write precondition compares.
+    memory_key = _observation_memory_key(input.session_id, _content_sha256(value))
     if not blacklisted:
         value.update(_call_fields(input.metadata))
-
     content_sha = _content_sha256(value)
-    memory_key = _observation_memory_key(input.session_id, content_sha)
 
     # Marker + kind + kind-tags + file basenames (so search-by-tag finds
     # "everything that touched config.py") + caller tags. PENDING by default.

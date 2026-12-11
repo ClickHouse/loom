@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_observe import ObserveCrystallizeInput, ObserveRecordInput
 from server.memory.app import observe as observe_handlers
@@ -829,7 +831,9 @@ async def test_record_without_metadata_stores_the_value_it_always_did(install_ch
 
 
 @pytest.mark.asyncio
-async def test_record_tells_two_identical_calls_apart_by_their_call_id(install_ch):
+async def test_record_takes_two_identical_calls_that_differ_only_in_call_id_for_one_observation(
+    install_ch,
+):
     install_ch(StubCH())
     base = dict(
         org="o", namespace="n", agent="a", session_id="s", tool_name="Bash", tool_input={"c": 1}
@@ -838,13 +842,52 @@ async def test_record_tells_two_identical_calls_apart_by_their_call_id(install_c
         ObserveRecordInput(**base, metadata={"tool_use_id": "toolu_a"})
     )
     second = await handle_observe_record(
-        ObserveRecordInput(**base, metadata={"tool_use_id": "toolu_b"})
+        ObserveRecordInput(**base, metadata={"tool_use_id": "toolu_b", "duration_ms": 5})
     )
-    again = await handle_observe_record(
-        ObserveRecordInput(**base, metadata={"tool_use_id": "toolu_a"})
+    assert first.memory_key == second.memory_key
+
+
+@pytest.mark.asyncio
+async def test_record_keys_a_request_with_call_fields_as_the_build_without_them_does(install_ch):
+    # A replay across a rolling upgrade lands on both builds: the key must be the one the
+    # build before the call fields computed, from {kind, tool_name, narrative, file_paths}.
+    ch = install_ch(StubCH())
+    request = dict(
+        org="o", namespace="n", agent="a", session_id="s", tool_name="Bash", tool_input={"c": 1}
     )
-    assert first.memory_key != second.memory_key
-    assert first.memory_key == again.memory_key
+    out = await handle_observe_record(ObserveRecordInput(**request, metadata=_CALL_FIELDS))
+    stored = json.loads(ch.insert_calls[-1][1][0]["value"])
+    old_value = {
+        "kind": stored["kind"],
+        "tool_name": "Bash",
+        "narrative": stored["narrative"],
+        "file_paths": stored["file_paths"],
+    }
+    old_sha = hashlib.sha256(
+        json.dumps(old_value, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    assert out.memory_key == f"obs:s:{old_sha[:8]}"
+    assert stored["duration_ms"] == 1235 and stored["tool_use_id"] == "toolu_01"
+    without = await handle_observe_record(ObserveRecordInput(**request))
+    assert without.memory_key == out.memory_key
+
+
+@pytest.mark.asyncio
+async def test_record_stores_the_hash_of_the_whole_value_under_the_old_key(install_ch):
+    ch = install_ch(StubCH())
+    out = await handle_observe_record(
+        ObserveRecordInput(
+            org="o",
+            namespace="n",
+            agent="a",
+            session_id="s",
+            tool_name="Bash",
+            metadata=_CALL_FIELDS,
+        )
+    )
+    row = ch.insert_calls[-1][1][0]
+    assert out.content_sha256 == row["content_sha256"]
+    assert out.content_sha256 == sha256_value(json.loads(row["value"]))
 
 
 def _blacklist_on(monkeypatch, label: str) -> list[str]:
