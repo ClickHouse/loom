@@ -1522,11 +1522,13 @@ Postgres deployment with no router has none, and its org ops answer 503
   (`org_names.reserved` in `server/core/org_names.py`) are the built-in list and
   `LOOM_ORG_RESERVED_NAMES`, with a router or without one; the router's `org.create` and the
   configuration commit add the first labels of the cells' hosts and of the shared host.
-  `org.create` (except a platform admin's), sign-up and the configuration commit refuse a
-  new org outside the rule, and a name in the built-in list or `LOOM_ORG_RESERVED_NAMES` has
-  no org host. A placement reads no reserved names: an org placed before the rule, or one
-  `place` takes, at a first sign-in or through `loom cell place`, keeps its name, and its
-  row is marked `legacy_name` when the name breaks the label rule or is in the built-in
+  `org.create` and sign-up refuse a name outside the label rule, and sign-up also refuses a
+  reserved name; a platform admin's `org.create` may take one. The configuration commit
+  refuses either for a new configured org, except an end-user issuer's exact org, which it
+  places. A name in the built-in list or `LOOM_ORG_RESERVED_NAMES` has no org host. A
+  placement reads no reserved names: an org placed before the rule, one `place` takes at a
+  first sign-in or through `loom cell place`, or one the commit places keeps its name, and
+  its row is marked `legacy_name` when the name breaks the label rule or is in the built-in
   list. The mark leaves out `LOOM_ORG_RESERVED_NAMES`, which routing checks on every
   refresh, and the cells' and the shared host's labels, which keep only new orgs from a
   name, so an org's mark does not depend on when its row is written.

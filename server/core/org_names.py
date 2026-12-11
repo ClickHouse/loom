@@ -12,8 +12,8 @@ from typing import Literal
 
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 # Host labels a deployment serves itself under: an org of one of these names would shadow
-# them. Sign-up and org.create refuse one, except a platform admin's org.create, and an org
-# of one of these names has no org host.
+# them. Sign-up and a cell's newly configured orgs refuse one, a platform admin's org.create
+# may take one, and an org of one of these names has no org host.
 BUILT_IN_RESERVED = frozenset(
     {"www", "api", "app", "admin", "auth", "login", "oauth", "mail", "status", "docs", "mcp"}
 )

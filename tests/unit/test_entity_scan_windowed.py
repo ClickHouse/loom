@@ -223,28 +223,19 @@ async def _passes_failing(
 
 
 @pytest.mark.asyncio
-async def test_a_key_left_after_an_llm_error_has_its_slice_read_again(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    repo = _Repo(fresh=[], slices=[[_key(1), _key(2)], [_key(9)]])
-    read = await _passes_failing(monkeypatch, repo, lambda key, n: key == "k1" and n == 1, 3)
-    first, second = KeySlice("o", None, ("n", "a", "u", "s", "end1")), repo.ends[-1]
-    # pass 1 reads the slice and k1 fails; pass 2 reads it again; pass 3 moves on
-    assert read == [first, first, KeySlice("o", second, None)]
-
-
-@pytest.mark.asyncio
-async def test_an_unparseable_reply_has_its_slice_read_again(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("unparseable", [False, True])
+async def test_a_key_left_for_another_attempt_has_its_slice_read_again(
+    monkeypatch: pytest.MonkeyPatch, unparseable: bool
 ) -> None:
     # a streak an earlier test left for k1, or a lower cap, would stamp it on the first reply
     monkeypatch.setattr(settings, "memory_entity_extract_parse_fail_max", 3)
     monkeypatch.setattr(w, "_parse_fail_streaks", {})
     repo = _Repo(fresh=[], slices=[[_key(1), _key(2)], [_key(9)]])
     read = await _passes_failing(
-        monkeypatch, repo, lambda key, n: key == "k1" and n == 1, 3, unparseable=True
+        monkeypatch, repo, lambda key, n: key == "k1" and n == 1, 3, unparseable=unparseable
     )
     first, second = KeySlice("o", None, ("n", "a", "u", "s", "end1")), repo.ends[-1]
+    # pass 1 reads the slice and k1 fails; pass 2 reads it again; pass 3 moves on
     assert read == [first, first, KeySlice("o", second, None)]
 
 

@@ -94,13 +94,8 @@ class EntityExtractorResult:
     # Rows of an org whose model calls are switched off, left for later.
     skipped_switched_off: int = 0
     # LLM replies that were not a parseable JSON array. The row is left unwritten, not
-    # stamped `_none_` ("genuinely no entities" forever). The windowed read retries a fresh
-    # row only while it is inside `entity_extract_recent_seconds` (never at 0), and newer
-    # fresh rows, read newest first up to `batch_size` a pass, can crowd it out before then;
-    # the walk retries it after that, when its slice comes round. A row the pass took from
-    # the backlog has its slice read again once the queue has drained, up to
-    # `memory_entity_extract_parse_fail_max` reads of the slice in all; past that the walk
-    # moves on and the row waits for the walk's next lap.
+    # stamped `_none_` ("genuinely no entities" forever), and retried as "The candidate
+    # read is a queue" below describes.
     parse_failures: int = 0
     # Rows that exhausted `memory_entity_extract_parse_fail_max` and were stamped `_parse_failed_`.
     parse_poisoned: int = 0
@@ -193,6 +188,14 @@ async def _extract(value_str: str) -> list[str] | None:
 # slice once the queue has drained, or reads it again when a key was left for another
 # attempt. Phase two reads type and value for exactly the keys the pass will work on.
 # Module state, like the entity heal's clock.
+#
+# A key left for another attempt (an LLM error, an unparseable reply, a failed read) is
+# retried this way. A fresh row is read again only while it is inside
+# `entity_extract_recent_seconds` (never at 0), and newer fresh rows, read newest first up
+# to `batch_size` a pass, can crowd it out before then; the walk retries it after that,
+# when its slice comes round. A key the pass took from the backlog has its slice read again
+# once the queue has drained, up to `memory_entity_extract_parse_fail_max` reads of the
+# slice in all; past that the walk moves on and the key waits for the walk's next lap.
 _backlog_keys: deque[dict[str, Any]] = deque()
 _walk = repair_walk.Walk("entity_extractor")
 
@@ -225,7 +228,7 @@ def _swap_queued(new: _QueuedSlice | None) -> _QueuedSlice | None:
 def _read_slice_again(row: dict[str, Any] | None = None) -> None:
     """Have the queued slice read again: `row`, one of the keys this pass took from it, was
     left for another attempt; with no row, a read of its keys failed. A fresh row from
-    outside the slice does not count (see `EntityExtractorResult.parse_failures`)."""
+    outside the slice does not count (see "The candidate read is a queue")."""
     if _queued is not None and (row is None or identity_key(row) in _queued.in_pass):
         _queued.again = True
 
@@ -425,9 +428,9 @@ async def run_pass(
                 continue
             if entities is None:
                 # Parse failure, NOT "no entities": leave the row for another attempt (see
-                # `EntityExtractorResult.parse_failures`); after
-                # `memory_entity_extract_parse_fail_max` consecutive failures stamp the
-                # distinct `_parse_failed_` sentinel so it stops costing an LLM call.
+                # "The candidate read is a queue"); after `memory_entity_extract_parse_fail_max`
+                # consecutive failures stamp the distinct `_parse_failed_` sentinel so it
+                # stops costing an LLM call.
                 result.parse_failures += 1
                 row_key = identity_key(r)
                 streak = _note_parse_failure(row_key)

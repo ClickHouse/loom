@@ -424,9 +424,9 @@ class AuthSettings(BaseModel):
     # answers 404 ORG_NOT_FOUND. Needs LOOM_CELL; never undone once set on the cell.
     org_registry_required: Annotated[bool, LIVE] = False
     # Comma-separated org names reserved beside the built-in list (www, api, admin, ...),
-    # with a router or without one. Only org.create (except a platform admin's), sign-up and
-    # a cell's newly configured orgs refuse one; an org that comes any other way, such as a
-    # first sign-in, `loom cell place` or a token's claim, keeps its name. A reserved name
+    # with a router or without one. Sign-up and a cell's newly configured orgs refuse one; a
+    # platform admin's org.create may take one, and an org that comes any other way, such as
+    # a first sign-in, `loom cell place` or a token's claim, keeps its name. A reserved name
     # has no org host under LOOM_ORG_HOST_SUFFIX, so adding one takes that org's host away
     # (docs/architecture/cells.md, "The name rule"). "" = the built-in list alone.
     org_reserved_names: Annotated[str, LIVE] = ""
