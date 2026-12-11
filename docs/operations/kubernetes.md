@@ -13,8 +13,7 @@ a laptop, and `values-clickhouse-cloud.yaml`, over the EKS one, adds ClickHouse 
 Postgres as the memory authority ([ClickHouse Cloud and Managed
 Postgres](./clickhouse-cloud.md)). `values-cell.yaml` configures a deployment that holds
 many orgs, over both for a cell behind a router, or over the EKS one alone with ClickHouse
-only ([a cell of a multi-org
-deployment](./clickhouse-cloud.md#a-cell-of-a-multi-org-deployment)).
+only ([a multi-org deployment](./clickhouse-cloud.md#a-multi-org-deployment)).
 
 | Object                                | What it does                                                                                                                                                                                                                       |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -29,7 +28,7 @@ deployment](./clickhouse-cloud.md#a-cell-of-a-multi-org-deployment)).
 | Optional `<release>-analytics-export` | A daily CronJob and its own ServiceAccount (`analyticsExport.enabled`, [below](#analytics-export)).                                                                                                                                |
 | Optional `<release>-extractor`        | The document extractor's Deployment, Service and NetworkPolicy (`extractor.enabled`, [below](#document-extractor)).                                                                                                                |
 | NetworkPolicy `<release>`             | Full policy with `networkPolicy.enabled`; else all egress but [`egressExcept`](#instance-metadata-service), unless it is `[]` or `guardMetadata: false`.                                                                           |
-| Optional `<release>-code-tiers`       | A PrometheusRule on the failing code-index tiers (`alerts.prometheusRule.enabled`, [below](#alert-rules)).                                                                                                                         |
+| Optional `<release>-alerts`           | The PrometheusRule holding every alert group (`alerts.prometheusRule.enabled`, [below](#alert-rules)); the Postgres and delivery groups only with `postgres.host`.                                                                 |
 | Optional dev ClickHouse               | `devClickhouse.enabled`: one ClickHouse pod with embedded Keeper. For test clusters only.                                                                                                                                          |
 
 ## Before you install
@@ -242,11 +241,13 @@ it held; a client's retry lands on another pod.
 Scaling is `replicaCount`, `kubectl scale` or the HPA. It changes no pod config, so it
 rolls nothing. With `autoscaling.enabled` each revision records the Deployment's live
 replica count (at least `autoscaling.minReplicas`), so turning the HPA on does not first
-scale it down. A `helm rollback` writes the count its revision recorded, and the HPA
-then corrects it: size `minReplicas` for the load a rollback must carry. The workers lease moves when its holder stops: within seconds on a
-graceful stop, and within the 30 s lease TTL when a pod or node dies. Every pod is
-labelled `deploy:k8s:<pod>`, so a new leader runs the workers whose last pass is
-overdue rather than waiting out their interval again.
+scale it down. A `helm rollback` writes the count its revision recorded, and the HPA then
+corrects it: size `minReplicas` for the load a rollback must carry.
+
+The workers lease moves when its holder stops: within seconds on a graceful stop, and
+within the 30 s lease TTL when a pod or node dies. Every pod is labelled
+`deploy:k8s:<pod>`, so a new leader runs the workers whose last pass is overdue rather
+than waiting out their interval again.
 
 A pod that dies without stopping leaves its provider participant row. A missing
 or replaced pod object, a Failed/Succeeded API phase and a completed rollout do
@@ -297,12 +298,15 @@ the publish revision brings that strategy back too: follow it the same way. Then
 - **New root secret:** tokens the old root signed (kid `default`) stop verifying at once;
   mint new ones. Tokens signed with a keyring key (`loom signing-key rotate`) keep
   verifying. Set `secrets.jwtSecretPrevious` to the old root in the same upgrade, and what
-  it sealed keeps opening: after the rollout a `post-upgrade` Job runs `loom secrets
-reseal`, which seals the stored credentials, signing keys and rebuild recipes again under
-  the new root (the publish Job checks first that it can, so a failing one publishes
-  nothing). The previous root only opens sealed values; it never verifies a token. Remove
-  it in a later upgrade once `kubectl exec deploy/loom -- loom secrets reseal --check`
-  exits 0. Until then it also counts the SSO sign-ins in flight (a code, a device grant,
+  it sealed keeps opening: after the rollout a `post-upgrade` Job runs
+  `loom secrets reseal`, which seals the stored credentials, signing keys and rebuild
+  recipes again under the new root (the publish Job checks first that it can, so a
+  failing one publishes nothing). The reseal and that check refuse while a model change
+  is pending, so the upgrade stops before it publishes: let a rebuild finish, and retry
+  or discard a failed one in Admin › Models first. The previous root only opens sealed
+  values; it never verifies a token. Remove it in a later upgrade once
+  `kubectl exec deploy/loom -- loom secrets reseal --check` exits 0. Until then it also
+  counts the SSO sign-ins in flight (a code, a device grant,
   an approval or link awaiting its click) whose identity-provider token only the old root
   opens: they are not rewritten, and expire within minutes; the check names when the last
   one does. A value it lists as opening with neither root was lost before this rotation:
@@ -725,20 +729,36 @@ own ([exporting usage to a data warehouse](./analytics-export.md)).
 
 ## Alert rules
 
-`alerts.prometheusRule.enabled: true` adds a PrometheusRule (the Prometheus Operator's
-CRD, which the chart does not install) for a deployment that exports Loom's metrics over
-OTLP into Prometheus: `LoomCodeTierFailing` for a code-index tier the `code_tier_failing`
-health problem reports, and `LoomCodeTierFailingFarBehind` for a tier the problem
-grades `error`. Their thresholds are the `LOOM_CODE_TIER_FAILING_*` settings
+`alerts.prometheusRule.enabled: true` adds the PrometheusRule `<release>-alerts` (the
+Prometheus Operator's CRD, which the chart does not install) for a deployment that exports
+Loom's metrics over OTLP into Prometheus. It holds one group per file of the chart's
+`rules/` directory: request faults and one pod's own ClickHouse path (`requests`), the
+ClickHouse pool (`clickhouse`), missing telemetry and file descriptors (`process`), failing
+workers and the audit verifier (`workers`), the code-index fleet (`code-tiers`), retention
+TTLs (`retention`), the org usage measure (`org-usage`) and the usage meter (`meter`).
+With `postgres.host` it adds the Postgres pools, retention sweeps, bloat, wraparound and
+the vacuum horizon (`postgres`), and the delivery pipeline (`delivery`). Each alert's
+runbook is a section of [alerts](./alerts.md), which its `runbook_url` annotation links
+under `alerts.prometheusRule.runbookUrl`.
+
+Every pod of the release exports under the OTel `service.name` `otelServiceName`, by
+default `<fullname>.<namespace>`, which the chart sets as `LOOM_OTEL_SERVICE_NAME` and
+refuses in `env`, `extraEnv`, `secrets.extra` and `settingsFile`. Prometheus's OTLP
+receiver turns it into the job `loom/<name>`; every rule selects that job and carries it as
+a label, so two releases that feed one Prometheus keep their series and their alerts
+apart. Spans, logs and metric rows carry the same `ServiceName`.
+
+The thresholds are starting values. The ones taken from `alerts.prometheusRule` state their
+formula beside them in `values.yaml`: `deliveryOldestPendingSeconds` (twice
+`LOOM_PG_REQUEST_LEASE_SECONDS` plus `LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS`),
+`backlogNotReadSeconds` (three `LOOM_OTEL_METRICS_EXPORT_INTERVAL_S` periods),
+`sweepRescanAlertSeconds` (twice `LOOM_PG_SWEEP_RESCAN_SECONDS`) and `sweepBehindSeconds`;
+change them with those settings. The code-index rules' ratios and floors are the
+`codeTier*` and `codeLinksBehindRiseRatio` values; when an entry counts as failing is the
+`LOOM_CODE_TIER_FAILING_*` settings
 ([when a tier fails](./code-index-operations.md#when-a-tier-fails)).
-`LoomAuditVerifyBehind` fires when audit rows older than four hours are not verified yet
-([audit verifier behind](./monitoring.md#audit-verifier-behind)).
-Under the Postgres memory authority, `LoomRetentionRestampBehind` fires when a
-retention change is not on a table's existing rows after two days, and
-`LoomRetentionHoldUnapplied` when a lengthened retention is missing from a table's TTL.
-In both modes `LoomRetentionTtlUnapplied` fires when a table's planned retention TTL
-cannot be installed ([retention restamp behind](./monitoring.md#retention-restamp-behind)).
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
+`make check-alerts` renders the rules and runs their promtool tests.
 
 ## Checks
 

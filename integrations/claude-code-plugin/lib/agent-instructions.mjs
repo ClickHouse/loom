@@ -434,7 +434,7 @@ export function unreadCause({ because, spelled }) {
  *  runs only when invoked. */
 export function missingBlockMessage(status) {
   const { file, state, client } = status;
-  const run = client === "codex" ? "$loom-setup" : "/loom:loom-setup";
+  const run = client === "codex" ? "$loom-setup" : "/clickhouse-loom:loom-setup";
   if (state === "unneeded")
     return `${file} holds a Loom instruction block, which a checkout whose prompts get Loom's code pointers does not need; \`${run}\` removes it`;
   if (state === "alone")

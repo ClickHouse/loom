@@ -40,6 +40,14 @@ export interface KnowledgeSourceSync {
   /** How many copies of an assigned source are withheld now; null or absent for a source
    *  that is not withheld or is past its deletion time. */
   copies_withheld?: number | null;
+  /** Only on an assigned source: seconds between its last two turns that ended without an
+   *  error, and until the first turn of its second pass the seconds its schedule gives.
+   *  Absent from an older server. */
+  verified_gap_seconds?: number;
+  /** Only on an assigned source: `withhold` or `delete` when its turns arrive less often
+   *  than the bound past which its copies are withheld or deleted; "" when neither. Absent
+   *  from an older server. */
+  outside_bound?: string;
   /** Only on an assigned source: when its next turn is due; "" while it waits for a person. */
   next_due_at?: string;
   documents_seen: number;
@@ -614,6 +622,16 @@ export function copiesWithheld(sync: KnowledgeSourceSync, createdAt: string, now
   const since = listTimeTitle(sync.verified_at) || listTimeTitle(createdAt);
   const deleted = listTimeTitle(sync.copies_delete_at);
   return `${withheld}: not verified since ${since}. Deleted on ${deleted} unless the worker verifies them.`;
+}
+
+/** What an assigned source's row says when its turns arrive less often than a copy bound;
+ *  "" when they do not, and for a word this build does not know. */
+export function outsideBound(sync: Pick<KnowledgeSourceSync, "outside_bound">): string {
+  if (sync.outside_bound === "withhold")
+    return "Turns arrive less often than the bound: its copies will be withheld between turns.";
+  if (sync.outside_bound === "delete")
+    return "Turns arrive less often than the bound: its copies will be deleted between turns.";
+  return "";
 }
 
 /** The last sync as one badge. A turn that ended `ok` with a `cut_reason` reads

@@ -1,0 +1,36 @@
+# promtool tests for rules/org-usage.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py). Every series carries the job a
+# release named loom in namespace loom exports under, and every attribute its
+# instrument records.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: a measure 40 minutes old for 15 minutes
+    interval: 1m
+    input_series:
+      - series: loom_org_usage_measure_age_s{job="loom/loom.loom",instance="web-1"}
+        values: 2400x30
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomOrgUsageStale
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoomOrgUsageStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: The org limits count from a measure older than 30 minutes
+              description: The org_usage_measure worker has not counted the orgs' live memories and sources for 40m 0s.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomorgusagestale
+  - name: a measure 10 minutes old
+    interval: 1m
+    input_series:
+      - series: loom_org_usage_measure_age_s{job="loom/loom.loom",instance="web-1"}
+        values: 600x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomOrgUsageStale
+        exp_alerts: []

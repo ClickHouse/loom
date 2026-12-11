@@ -147,9 +147,24 @@ async def apply_windows(ch: Any) -> AsyncIterator[Apply]:
 
 
 def _expire(ch_client: Any) -> None:
-    """What a merge does in its own time: the rows past the table's TTL leave now."""
-    ch_client.command(f"ALTER TABLE {TABLE} MATERIALIZE TTL SETTINGS mutations_sync = 2")
-    ch_client.command(f"OPTIMIZE TABLE {TABLE} FINAL")
+    """What a merge does in its own time: the rows past the table's TTL leave now.
+
+    ClickHouse applies the TTL to each part on its own: with the table's
+    `materialize_ttl_recalculate_only` off, `MATERIALIZE TTL` rewrites every part
+    without its expired rows and returns when all are written. The table's own value,
+    which leaves the rows to a merge, is set again afterwards.
+
+    A forced merge does not serve: `OPTIMIZE ... FINAL` merges all the parts of a
+    partition, and ClickHouse refuses that while one of them lacks the table's
+    projection (a part a merge emptied, or one whose every row an erasure deleted) or a
+    replaced part still sits between two of them. Other tests leave both, and neither
+    goes at a time a test can wait for."""
+    setting = f"ALTER TABLE {TABLE} MODIFY SETTING materialize_ttl_recalculate_only"
+    ch_client.command(f"{setting} = 0")
+    try:
+        ch_client.command(f"ALTER TABLE {TABLE} MATERIALIZE TTL SETTINGS mutations_sync = 2")
+    finally:
+        ch_client.command(f"{setting} = 1")
 
 
 def _versions(ch_client: Any, me: dict[str, str]) -> dict[str, list[int]]:

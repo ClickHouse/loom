@@ -103,10 +103,11 @@ async def run_tier[R: TierResult](
     that tree. A failed gc (a checkout this user cannot search) is logged, not recorded:
     a later pass with nothing due could not clear it. Each entry's outcome is its
     `health_tier` record (default: `producer`; `tier_health.record`): a failure, or a
-    success unless `run_repo` returned False (it attempted nothing: the entry was not
-    due) or added a skip. An entry the tier does not own, or one another Loom instance
-    indexes (no tier of this deployment runs it), drops its record
-    (`tier_health.forget`)."""
+    success unless `run_repo` added a skip; when it returned False (it attempted nothing:
+    the entry was not due) the entry gets an ok record only if it holds none
+    (`tier_health.owned`), so the tier's records count the entries it owns. An entry
+    the tier does not own, or one another Loom instance indexes (no tier of this
+    deployment runs it), drops its record (`tier_health.forget`)."""
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index import CodeRepo
 
@@ -125,8 +126,7 @@ async def run_tier[R: TierResult](
         except TierDegraded as e:
             await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
         else:
-            if ran and len(result.skipped) == skips:
-                await tier_health.record(repo, cfg.org, cfg.namespace, tier)
+            await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
         if gc_checkout:
             await _gc_checkout(cfg, producer)
 
@@ -171,6 +171,20 @@ async def run_tier[R: TierResult](
         log_pass_errors(logger, worker, result.errors)
         rec.outcome = tier_outcome(result, **(extras(result) if extras else {}))
     return result
+
+
+async def _record_success(
+    repo: CodeRepo, cfg: RepoConfig, tier: str, *, ran: bool, skipped: bool
+) -> None:
+    """The entry's record after a run that raised nothing: a skipped entry keeps it as it
+    was, a run records its success, and one that found the entry not due gives it an ok
+    record when it holds none (`tier_health.owned`)."""
+    if skipped:
+        return
+    if ran:
+        await tier_health.record(repo, cfg.org, cfg.namespace, tier)
+    else:
+        await tier_health.owned(repo, cfg.org, cfg.namespace, tier)
 
 
 async def _gc_checkout(cfg: RepoConfig, producer: str) -> None:

@@ -6,7 +6,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextvars
-import os
 import time
 import weakref
 from pathlib import Path
@@ -382,14 +381,14 @@ def test_the_workers_child_runs_its_own_postgres_sizes(monkeypatch) -> None:
     assert env["LOOM_PG_DEDICATED_LONG_MAX_SESSIONS"] == "3"
 
 
-@pytest.mark.asyncio
-async def test_every_session_sends_the_dead_client_checks(monkeypatch) -> None:
-    """The pool, a dedicated session and the retirement proof each start with keepalives
-    and with the connection check, which stops a statement whose client is gone."""
-    sent: list[dict[str, str]] = []
+class _Stop(Exception):
+    pass
 
-    class _Stop(Exception):
-        pass
+
+@pytest.fixture
+def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
+    """Records each new pool's and session's `server_settings`; a session then raises `_Stop`."""
+    sent: list[dict[str, str]] = []
 
     async def create_pool(_dsn: str, **kw: Any) -> FakePool:
         sent.append(kw["server_settings"])
@@ -401,6 +400,13 @@ async def test_every_session_sends_the_dead_client_checks(monkeypatch) -> None:
 
     monkeypatch.setattr(asyncpg, "create_pool", create_pool)
     monkeypatch.setattr(asyncpg, "connect", connect)
+    return sent
+
+
+@pytest.mark.asyncio
+async def test_every_session_sends_the_dead_client_checks(monkeypatch, sent) -> None:
+    """The pool, a dedicated session and the retirement proof each start with keepalives
+    and with the connection check, which stops a statement whose client is gone."""
     monkeypatch.setattr(settings, "pg_dsn", "postgres://u@h/d")
     monkeypatch.setattr(pg, "_pools", weakref.WeakKeyDictionary())
     await pg.open_pool()
@@ -411,9 +417,27 @@ async def test_every_session_sends_the_dead_client_checks(monkeypatch) -> None:
     assert not await pg.retirement_settled(pg.UUID(int=1), recorded, legacy=False, end=end)
     assert len(sent) == 3
     for startup in sent:
-        assert pg._DEAD_CLIENT_CHECKS.items() <= startup.items(), startup
+        assert pg.DEAD_CLIENT_CHECKS.items() <= startup.items(), startup
         assert startup["client_connection_check_interval"] == "10s"
         assert startup["tcp_keepalives_idle"] == "30"
+
+
+@pytest.mark.asyncio
+async def test_the_router_directory_sessions_send_the_dead_client_checks(monkeypatch, sent) -> None:
+    """The router's pool and its `loom router migrate` session end with a killed or
+    vanished process too, so a stopped index build frees its lock for the next run."""
+    from server.router import directory
+
+    monkeypatch.setattr(settings, "router_pg_dsn", "postgres://u@h/router")
+    monkeypatch.setattr(directory, "_pool", None)
+    await directory.pool()
+    with pytest.raises(_Stop):
+        async with directory._dedicated():
+            pass
+    assert len(sent) == 2
+    for startup in sent:
+        assert pg.DEAD_CLIENT_CHECKS.items() <= startup.items(), startup
+        assert startup["application_name"] == "loom-router"
 
 
 def test_the_readings_carry_no_tenant() -> None:
@@ -430,8 +454,8 @@ def test_the_readings_carry_no_tenant() -> None:
     assert set(reading["dedicated"]) == {"short", "long", "proof"}
 
 
-def test_every_reading_names_its_process(monkeypatch) -> None:
-    """A web pod runs several processes: each point carries `loom.pid`, so they add up."""
+def test_no_reading_names_its_process(monkeypatch) -> None:
+    """A process id is a label per restart; each process exports under its own resource."""
     from server.observability import metrics_gauges
 
     monkeypatch.setattr(settings, "pg_dedicated_max_sessions", 3)
@@ -449,7 +473,7 @@ def test_every_reading_names_its_process(monkeypatch) -> None:
     )
     for name, (callback,) in gauges.items():
         for point in callback(None):
-            assert point.attributes["loom.pid"] == str(os.getpid()), name
+            assert "loom.pid" not in (point.attributes or {}), name
     (most,) = gauges["loom.pg.dedicated.max"]
     caps = {point.attributes["class"]: point.value for point in most(None)}
     assert caps == {"short": 3, "long": 2, "proof": 1}, caps

@@ -30,6 +30,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from loom.cli_curator import _line, _session_options
+from loom.cli_declaration import agent_options
 
 OP = "namespace.list_mine"
 _HEADER = ("NAMESPACE", "ROLE", "KIND", "IN YOUR SESSIONS")
@@ -59,7 +60,14 @@ async def _mine(args: argparse.Namespace, base_url: str | None) -> tuple[str, li
     """The org asked about and the rows `namespace.list_mine` answers for it."""
     from loom.agent import Agent
 
-    agent = Agent(args.org or "", "", "loom-cli", base_url=base_url, profile=args.profile)
+    agent = Agent(
+        args.org or "",
+        "",
+        "loom-cli",
+        base_url=base_url,
+        profile=args.profile,
+        **agent_options(),
+    )
     try:
         # The identity an op needs, from the token unless given, as `loom call` reads it.
         claims = agent.transport.token_claims()

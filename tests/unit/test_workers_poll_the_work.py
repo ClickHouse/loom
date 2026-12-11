@@ -66,6 +66,35 @@ def test_a_clean_pass_left_behind_waits_the_behind_interval() -> None:
     assert sup.next_interval_seconds(WorkerSpec("w", 3600, _noop), behind) == 3600.0
 
 
+def test_a_behind_pass_with_a_failed_leg_waits_the_behind_interval_when_it_moved_work() -> None:
+    async def _noop() -> None:
+        pass
+
+    moved = pass_context.PassContext(worker="w", behind=True, behind_despite_failures=True)
+    behind = pass_context.PassContext(worker="w", behind=True)
+    spec = WorkerSpec("w", 900, _noop, behind_interval_seconds=60)
+    assert sup.next_interval_seconds(spec, moved, partial=True) == 60.0
+    assert sup.next_interval_seconds(spec, moved) == 60.0
+    # The mark never lengthens the wait a partial pass gets.
+    weekly = WorkerSpec("w", 7 * 24 * 3600, _noop, behind_interval_seconds=7200)
+    assert sup.next_interval_seconds(weekly, moved, partial=True) == min(
+        7200.0, settings.worker_partial_retry_s
+    )
+    # A plain mark on a partial pass keeps the partial-retry wait.
+    assert (
+        sup.next_interval_seconds(weekly, behind, partial=True) == settings.worker_partial_retry_s
+    )
+
+
+def test_mark_behind_says_whether_failed_legs_stopped_the_progress() -> None:
+    with pass_context.ensure_pass("w") as ctx:
+        pass_context.mark_behind()
+        assert (ctx.behind, ctx.behind_despite_failures) == (True, False)
+    with pass_context.ensure_pass("w") as ctx:
+        pass_context.mark_behind(despite_failures=True)
+        assert (ctx.behind, ctx.behind_despite_failures) == (True, True)
+
+
 def test_a_failed_leg_on_a_long_interval_worker_retries_within_the_hour_then_backs_off() -> None:
     async def _noop() -> None:
         pass
@@ -159,6 +188,10 @@ def test_the_three_workers_carry_their_idle_interval_in_the_registry(
         by_name["audit_verifier"].behind_interval_seconds
         == settings.audit_verifier_behind_interval_seconds
     )
+    # the copy rule schedule worker comes back soon while due rules are left
+    copy_rules = by_name["copy_rule_runs"]
+    assert copy_rules.behind_interval_seconds == settings.copy_rule_runs_behind_interval_seconds
+    assert copy_rules.behind_interval_seconds < copy_rules.interval_seconds
 
 
 # ------------------------------------------------------- code_embed_recovery

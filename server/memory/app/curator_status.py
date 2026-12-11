@@ -1,6 +1,8 @@
 """`curator.status`: what in a namespace needs a person, computed on every call from
-rows Loom already holds. The proposal queue in counts, the accepted facts with a harm
-report or a failed graded run, and the served facts whose linked code or source document
+rows Loom already holds. The proposal queue in counts, the accepted facts with an open
+report that they are incorrect or outdated, a harm report or a failed graded run, with
+the namespace's open problem reports in counts and its reported documents
+(`report_counts`), and the served facts whose linked code or source document
 changed, those whose cited document holds another title or text or is gone included
 (`curator_citing`); each finding names `memory.update_by_id`, guarded by the fact's
 current content hash, for a person to run under their own name. The primer measures the
@@ -49,17 +51,21 @@ from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.api.models_namespace_tune import TuneApply
 from server.identity.app.namespace_guide import current_guide
 from server.identity.app.request_scope import request_scope
+from server.knowledge.app.report_counts import open_report_counts, reported_targets
 from server.memory.api.models_curator import (
     CuratorBudget,
     CuratorCode,
     CuratorFinding,
     CuratorFindings,
+    CuratorFlagged,
     CuratorLastPass,
     CuratorLastReminder,
     CuratorOpinions,
     CuratorPrimer,
     CuratorProposals,
     CuratorQuestionCount,
+    CuratorReportedDocument,
+    CuratorReports,
     CuratorRequest,
     CuratorSetup,
     CuratorStatusInput,
@@ -116,12 +122,14 @@ class _Listed:
 class _Section:
     """The facts a section lists, cut to its limit, or why it lists none. `partial` is
     the code of what a listed section leaves out, and `citing_unavailable` why the
-    `stale` section lists no fact for its cited document."""
+    `stale` section lists no fact for its cited document. `reports` is the namespace's
+    open problem reports, which the `flagged` section alone carries."""
 
     listed: tuple[_Listed, ...] = ()
     unavailable: str = ""
     partial: str = ""
     citing_unavailable: str = ""
+    reports: CuratorReports | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,8 +141,8 @@ class _Pin:
 
 
 # The calls a process computes at once; a call past them waits its turn. A call that
-# names no section holds 25 ClickHouse connections at its widest: two such calls leave
-# the other operations 14 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`), and
+# names no section holds 27 ClickHouse connections at its widest: two such calls leave
+# the other operations 10 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`), and
 # three ask for more than that pool holds, so a statement past it waits and is refused
 # once it has waited `ch_pool_wait_ms`. The bound is on the calls that are computing: a
 # call that raises gives its turn back while the statements gathered beside the failed
@@ -203,7 +211,7 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
         last_pass=running.last_pass,
         setup=running.setup,
         proposals=proposals,
-        flagged=_findings(org, ns, flagged, revisions),
+        flagged=_flagged_findings(org, ns, flagged, revisions),
         stale=_findings(org, ns, stale, revisions),
         primer=primer,
         pin=_findings(org, ns, pin, revisions),
@@ -442,17 +450,74 @@ async def _proposals(org: str, ns: str) -> CuratorProposals:
     )
 
 
+async def _reported(org: str, ns: str, limit: int) -> tuple[list[_Listed], CuratorReports]:
+    """The accepted facts with an open `incorrect` or `outdated` report, most open
+    reports first, each with its newest report's id, and the namespace's open reports:
+    the counts by kind, when the oldest was filed, and the reported documents the
+    namespace holds, `limit` of them. A report names one row identity, and the fact
+    listed is the row at it: a target with no accepted row there, a mirrored copy and an
+    address the namespace holds no document at are counted as not listed. With more
+    targets than the scan cap nothing is listed and no memory is read; with a report
+    read that failed nothing is counted either, and the answer says so: a count of 0
+    would read as no open report."""
+    try:
+        counts, found = await asyncio.gather(
+            open_report_counts(org, ns), reported_targets(org, ns, store.SCAN_CAP)
+        )
+    except Exception as e:  # noqa: BLE001 — an unread report table is said and must not fail the status
+        degradations.partial("curator.status", "reports_unread", e)
+        return [], CuratorReports(unavailable=codes.UNREADABLE)
+    reports = CuratorReports(
+        missing=counts.missing,
+        incorrect=counts.incorrect,
+        outdated=counts.outdated,
+        oldest_at=None if counts.oldest_at is None else _at(counts.oldest_at),
+    )
+    if found.filled:
+        return [], reports.model_copy(update={"unavailable": codes.TOO_LARGE})
+    at = {(t.agent, t.user_id, t.session_id, t.key): t for t in found.targets if t.kind == "memory"}
+    rows = await store.rows_by_identity(org, ns, list(at), statuses=_ACCEPTED)
+    ids = {
+        (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"])): str(
+            r["id"]
+        )
+        for r in rows
+    }
+    # In the targets' order, which the statement gave: most open reports first.
+    listed = [
+        _Listed(ids[identity], codes.PROBLEM_REPORTED, t.reports, t.newest_report_id)
+        for identity, t in at.items()
+        if identity in ids
+    ]
+    documents = [
+        CuratorReportedDocument(source_uri=t.key, count=t.reports, ref=t.newest_report_id)
+        for t in found.targets
+        if t.held
+    ]
+    return listed, reports.model_copy(
+        update={
+            "documents": documents[:limit],
+            "not_listed": len(found.targets) - len(listed) - len(documents),
+        }
+    )
+
+
 async def _flagged(org: str, ns: str, limit: int) -> _Section:
-    """Harm reports first, most first, then the facts failed graded runs relied on, most
-    runs first. Each read asks for one row over the scan cap: getting it means more
-    facts are reported than the section reads, so its list would be cut."""
+    """Facts with an open `incorrect` or `outdated` report first, most open reports
+    first, then harm reports, most first, then the facts failed graded runs relied on,
+    most runs first. A harm report and a failed run never age out, so with them first a
+    namespace with `limit` of them would list no reported fact. Each harm and failed-run
+    read asks for one row over the scan cap: getting it means more
+    facts are reported than the section reads, so its list would be cut, and the section
+    then lists nothing and still serves the open reports."""
     cap = store.SCAN_CAP
-    harmed, failed = await asyncio.gather(
+    harmed, failed, (reported, reports) = await asyncio.gather(
         store.harmed(org, ns, limit=cap + 1),
         store.failed_keys(org, ns, limit=cap + 1),
+        _reported(org, ns, limit),
     )
     if max(len(harmed), len(failed)) > cap:
-        return _Section(unavailable=codes.TOO_LARGE)
+        return _Section(unavailable=codes.TOO_LARGE, reports=reports)
     fails = {str(f["memory_key"]): int(f["fails"]) for f in failed}
     statuses, by_key = await asyncio.gather(
         statuses_by_ids(org, ns, [str(h["id"]) for h in harmed], scope=request_scope()),
@@ -460,10 +525,10 @@ async def _flagged(org: str, ns: str, limit: int) -> _Section:
     )
     # A run names a key, and every identity that holds the key holds a fact under it.
     if len(by_key) > cap:
-        return _Section(unavailable=codes.TOO_LARGE)
+        return _Section(unavailable=codes.TOO_LARGE, reports=reports)
     # A deleted fact's status reads `deleted`, so it is not an accepted one.
     accepted = {s["memory_id"] for s in statuses if s["status"] in _ACCEPTED}
-    listed = [
+    listed = reported + [
         _Listed(str(h["id"]), codes.HARM_REPORTED, count=int(h["harm"]))
         for h in harmed
         if str(h["id"]) in accepted
@@ -475,7 +540,7 @@ async def _flagged(org: str, ns: str, limit: int) -> _Section:
         _Listed(str(r["id"]), codes.GRADED_FAILS, count=fails[str(r["memory_key"])])
         for r in by_fails
     ]
-    return _Section(tuple(listed[:limit]))
+    return _Section(tuple(listed[:limit]), reports=reports)
 
 
 async def _stale(org: str, ns: str, limit: int) -> _Section:
@@ -717,6 +782,16 @@ def _findings(
         partial=partial,
         citing_unavailable=section.citing_unavailable,
     )
+
+
+def _flagged_findings(
+    org: str, ns: str, section: _Section | None, revisions: Mapping[Any, dict[str, Any]]
+) -> CuratorFlagged | None:
+    """The `flagged` section's findings with the open reports it carries."""
+    findings = _findings(org, ns, section, revisions)
+    if findings is None or section is None:
+        return None
+    return CuratorFlagged(**dict(findings), reports=section.reports)
 
 
 def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApply | None:

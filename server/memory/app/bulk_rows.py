@@ -32,7 +32,7 @@ from server.memory.app.bulk_verdicts import NOT_LANDING, BulkVerdictPlan, verdic
 from server.memory.app.projections import (
     resolved_entity_list,
 )
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import capture_origin, revision_capture_origin, writer_actor
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, set_next
 from server.memory.domain import lock as _lock
@@ -63,7 +63,7 @@ def _with_sensitivity_tag(tags: list[str], level: str) -> list[str]:
         return list(tags)
 
 
-def _with_attribute_tags(tags: Any, value: str, namespace: str) -> list[str]:
+def _with_attribute_tags(tags: Any, value: str) -> list[str]:
     """Append `attribute:<class>` labels to a batch row's tags; counts each label. Never
     raises: a label must not fail a write."""
     base = [str(t) for t in (tags or [])]
@@ -71,7 +71,7 @@ def _with_attribute_tags(tags: Any, value: str, namespace: str) -> list[str]:
         from server.memory.domain.sensitivity import attribute_tags
 
         extra = attribute_tags(value, base)
-        count_attribute_tags(namespace, extra)
+        count_attribute_tags(extra)
         return [*base, *extra]
     except Exception:  # noqa: BLE001 — tagging is optional; base tags
         return base
@@ -305,8 +305,14 @@ def _full_version_row(
 
     live = state.existing_rows.get(str(memory_row["memory_key"]))
     if live is not None:
-        return memory_repo.build_revision_row(live, memory_row)
-    return memory_repo.build_first_version_row(memory_row, now=now)
+        return memory_repo.build_revision_row(
+            live,
+            memory_row,
+            capture_origin=revision_capture_origin(
+                str(live.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
+            ),
+        )
+    return memory_repo.build_first_version_row(memory_row, now=now, capture_origin=capture_origin())
 
 
 def _bulk_locked(state: _BulkWriteState, memory_key: str, action: _lock.LockAction) -> bool:
@@ -834,7 +840,7 @@ async def _bulk_build_rows(
         entry_entities = resolved_entity_list(entry.entities or [], entity_resolution)
         # The protected-attribute and sensitivity labels ride the row's tags, and the
         # embedding row's: the ranking reads them there.
-        base_tags = _with_attribute_tags(entry_tags, decoded_value, input.namespace)
+        base_tags = _with_attribute_tags(entry_tags, decoded_value)
         row_tags = _with_sensitivity_tag(base_tags, entry_sensitivity)
         state.entry_metas.append((entry, serialized_value, row_tags, entry_entities, expires_at))
         memory_row = {

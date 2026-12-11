@@ -83,7 +83,14 @@ def trial(monkeypatch: pytest.MonkeyPatch) -> Any:
         return {}
 
     # The namespace holds no regression suite: no proposal lists checks.
-    ch = LocalCH(ddl("memory"), ddl("agent_runs"), ddl("knowledge_suites"), _MEMORY, _RUNS)
+    ch = LocalCH(
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("agent_runs"),
+        ddl("knowledge_suites"),
+        _MEMORY,
+        _RUNS,
+    )
     monkeypatch.setattr(proposals, "policy_for", _policy)
     monkeypatch.setattr(proposals_ops, "_usage_counts", _empty)
     monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
@@ -135,18 +142,22 @@ async def test_the_policy_counts_the_whole_namespace(monkeypatch: pytest.MonkeyP
     async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
         return ProposalPolicy(mode="auto", reject_after_fails=2)
 
-    async def _proposed(*_a: Any, **_k: Any) -> list[str]:
-        return ["trial"]
-
     async def _decide(_org: str, _ns: str, keys: list[str], decision: str, **_k: Any) -> Any:
         assert decision == "reject"
         return [proposals.DecideResult(key, True, "rejected") for key in keys]
 
     monkeypatch.setattr(proposals, "policy_for", _policy)
-    monkeypatch.setattr(proposals, "proposal_keys_among", _proposed)
     monkeypatch.setattr(proposals, "decide", _decide)
+    # The policy reads the pending row of the key, which it judges, and its history: the
+    # key never held other text, so every run counts.
     ch = LocalCH(
-        ddl("agent_runs"), _runs(_run("r1", "u", "s1", "fail"), _run("r2", "v", "s1", "fail"))
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("agent_runs"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
+        "memory_key, value, status, content_sha256, version) VALUES ('o', 'n', 'a', '-', '-', "
+        f"'00000000-0000-0000-0000-000000000001', 'trial', 'a fact', 'proposed', '{'a' * 64}', 1)",
+        _runs(_run("r1", "u", "s1", "fail"), _run("r2", "v", "s1", "fail")),
     )
     with acting_as(principal("admin", org="o", namespaces=("n",), read_user_id="u")):
         assert request_scope() == _OWN_USER

@@ -272,5 +272,46 @@
       "replayed": "not_proposed",
       "pending": 0
     }
+  ],
+  "recommendation_fields": {
+    "change": "what happens to a proposal with a served opinion: `edit`, the writer proposes other text under the key; `guide`, the namespace's guide gets a new revision; `none`, nothing, and the model step runs again. `reader` has no opinion: the proposal states a conversation as its source and is listed by a person who cannot read that conversation",
+    "expect": "what is served after the change. `withheld`: the reason of the proposal's entry in `opinions.withheld` of `curator.status`, which lists no verdict for it. `served`: `curator.status` lists the verdict it listed before. `advice`: the proposal's `advice` in `memory.proposals`. `advice_reason`: a code its `advice_reasons` hold. `set_aside`: its `graded_set_aside`, the graded runs that relied on the earlier text. `source_state` and `refs`: the `state` of its `source` and the number of its `refs`, as the reader is served them. `calls`: the model calls made after the change"
+  },
+  "recommendations": [
+    {
+      "id": "edit_withholds",
+      "about": "An opinion on a proposal whose writer then proposes other text: no verdict is served, the entry says the text changed, and the graded runs of the earlier text no longer advise an acceptance.",
+      "change": "edit",
+      "expect": {
+        "withheld": "proposal_changed",
+        "advice": "",
+        "advice_reason": "proposal_changed",
+        "set_aside": 2,
+        "calls": 0
+      }
+    },
+    {
+      "id": "guide_withholds",
+      "about": "An opinion given under a revision of the guide the namespace no longer has: no verdict is served, and the entry says the guide changed, not the text.",
+      "change": "guide",
+      "expect": { "withheld": "evidence_changed", "calls": 0 }
+    },
+    {
+      "id": "unchanged_reuses",
+      "about": "An opinion on a proposal whose text and guide are the ones the model read: the model step asks nothing again and the stored verdict is served.",
+      "change": "none",
+      "expect": { "served": true, "calls": 0 }
+    },
+    {
+      "id": "unreadable_source",
+      "about": "A proposal that states a conversation as its source, listed by a person who cannot read that conversation: the answer says only that the source is unavailable, as it does for a deleted one.",
+      "change": "reader",
+      "expect": {
+        "source_state": "unavailable",
+        "refs": 0,
+        "advice_reason": "source_unavailable",
+        "calls": 0
+      }
+    }
   ]
 }

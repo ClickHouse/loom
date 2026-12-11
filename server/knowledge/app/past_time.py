@@ -147,8 +147,14 @@ async def _coverage(org: str, namespace: str, asked: _Asked, found: _Found) -> C
     chunk_days = await _retention_days(org, namespace)
     audit_days = int(settings.retention_audit_log_days)
     # A chunk the window removed is gone, and so is a restore's record: either may have
-    # left since a time older than its window.
-    if any(days > 0 and at < now - timedelta(days=days) for days in (chunk_days, audit_days)):
+    # left since a time older than its window. So may a replaced version of a document
+    # of class `imported`: it was live at the time asked and the purge deletes it once
+    # the window has passed, in a namespace that holds such a document.
+    windows = (timedelta(days=chunk_days), timedelta(days=audit_days))
+    purge = timedelta(seconds=int(settings.knowledge_retired_version_purge_seconds))
+    if any(window and at < now - window for window in windows) or (
+        purge and at < now - purge and await store.holds_imported(org, namespace)
+    ):
         reasons.append(("retention_window", None))
     if not asked.instants.settled:
         reasons.append(("pending", None))
@@ -553,6 +559,7 @@ def _query_at(
     from server.knowledge.domain.date_range import date_range
     from server.knowledge.domain.exact_keys import query_keys
 
+    words = knowledge_bm25.tokenize(input.query)
     return search.HybridSearchQuery(
         org=input.org,
         namespaces=(input.namespace,),
@@ -568,7 +575,9 @@ def _query_at(
         source_classes=list(input.source_classes),
         formats=list(input.formats),
         block_types=list(input.block_types),
-        tokens=knowledge_bm25.tokenize(input.query) if input.search_mode != "semantic" else [],
+        every_token=words if input.match == "all" else [],
+        contains=input.contains or "",
+        tokens=words if input.search_mode != "semantic" else [],
         keys=query_keys(input.query) if input.search_mode == "hybrid" else [],
         record_ns=asked.k,
     )

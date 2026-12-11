@@ -10,10 +10,16 @@ import re
 from collections.abc import Awaitable, Callable, Collection
 from typing import Any, NamedTuple
 
-from server.code.api.models_repos import CodeReposInput, CodeReposOutput, CodeRepoSummary
+from server.code.api.models_repos import (
+    CodeRepoDocuments,
+    CodeReposInput,
+    CodeReposOutput,
+    CodeRepoSummary,
+)
 from server.code.app.common import require_code_intel
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
 from server.code.app.spans import set_code_span_attributes
+from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
@@ -176,6 +182,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         return_exceptions=True,
     )
     every = list(configured_repos())  # every entry, not only the listed ones
+    readable_keys = {(c.org, c.namespace) for c in readable_entries}
     bound = await _bound_trackers()
     for cfg, readable in gated:
         key = (cfg.org, cfg.namespace)
@@ -190,6 +197,15 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             stage = st.state.get(STAGE_KEY) or {}
             members = repo_members(cfg.org, cfg.repo, every)
             trunk_ns = members[0].namespace if members else ""
+            # The trunk's rows hold the option; a branch row shows them only to a
+            # caller who reads the trunk.
+            trunk_state = (
+                st.state
+                if trunk_ns == cfg.namespace
+                else (await _repo_status_cached(members[0])).state
+                if (cfg.org, trunk_ns) in readable_keys
+                else None
+            )
             my_role = _my_role(auth, state, key, readable=True)
             out.append(
                 CodeRepoSummary(
@@ -225,6 +241,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     has_maintainer=has_maintainer,
                     docs_namespace=trunk_ns,
                     primary_namespace=trunk_ns,
+                    documents=_documents(trunk_ns, trunk_state),
                     # The links as they are, said only to the maintainer
                     bound_trackers=bound(cfg.org, cfg.namespace) if my_role == "admin" else None,
                 )
@@ -252,6 +269,29 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 )
             )
     return out
+
+
+def _documents(namespace: str, state: Any) -> CodeRepoDocuments | None:
+    """The repository's file documents block from its trunk's state rows (None: the
+    caller does not read the trunk): the option, and what the last pass that brought
+    the tree over left."""
+    if state is None:
+        return None
+    options = (
+        repo_documents.parse(_s((state.get(repo_documents.STATE_KEY) or {}).get("detail")))
+        or repo_documents.Options()
+    )
+    row = state.get(repo_documents.HEAD_KEY) or {}
+    was = repo_documents.brought(_s(row.get("value")), _s(row.get("detail")))
+    return CodeRepoDocuments(
+        enabled=options.enabled,
+        paths=list(options.paths),
+        link_template=options.link_template,
+        namespace=namespace,
+        count=was.count,
+        head=was.head,
+        left_out=was.left_out,
+    )
 
 
 async def _bound_trackers() -> Any:

@@ -2483,13 +2483,17 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      dashboard then says under the list that other namespaces were not read, and treats
      an item with no `namespace` as the run's own. A call that names no other namespace
      reads the same rows on both builds. N-1 has no `run.revision_runs` and answers 404
-     for it; N's SDKs and command line surface that error, and no dashboard page calls
-     the op. Both ops only read `loom.read_receipts`, whose columns N-1 already writes,
+     for it; N's SDKs and command line surface that error, and N's dashboard draws no
+     Served revisions section for a read an N-1 replica answered: a document's preview
+     and a skill's Fetches tab read again the next time they are opened, and the memory
+     drawer leaves the section out for the rest of the tab's session, seven days at
+     most. Both ops only read `loom.read_receipts`, whose columns N-1 already writes,
      so a rollback leaves nothing behind. No gate holds the rollout.
      `tests/unit/test_run_reliance.py`, `tests/integration/test_run_reliance.py` and
      `tests/integration/test_run_revision_runs.py` check N's side, the dashboard's
-     `RunReliance.test.tsx` checks the ignored field, and the mixed-version gate does
-     not check this rule.
+     `RunReliance.test.tsx` checks the ignored field, its `ServedRevisions.test.tsx` and
+     `MemoryInspector.sections.test.tsx` check the absent op, and the mixed-version gate
+     does not check this rule.
 
 135. **Schema checks** (`loom.knowledge_schema_checks`, migration
      `157_knowledge_schema_checks.sql`): N-1 answers `knowledge.schema_checks.set` as an
@@ -3404,10 +3408,163 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_read_receipts_passages.py` check N's side, and the
      mixed-version gate checks both (`passage_receipts_across`).
 
+182. **Taking back a soft-deleted name asks the gate** (no migration): N decides whether
+     `code.repo.add`, `code.repo.add_branch` or `tracker.source.add` may register a
+     soft-deleted namespace again with the gate's ADMIN check for every signed-in
+     caller, as `namespace.register` does; N-1 reads the caller's raw grant there for any
+     caller but a delegated token. Until the rollout ends the two answer apart both ways:
+     an N-1 replica takes a restricted name back for a token that does not name it, or a
+     name for a scoped token whose own role there is below admin, which an N replica
+     refuses as taken; an N replica takes a name back for a caller the gate admits
+     without a grant there (an admin claim covering it, platform reach, a service
+     account through its creator), which an N-1 replica refuses as taken. Nothing is
+     written differently and a rollback needs no step. `tests/unit/test_namespace_claimable.py` checks N's side,
+     and the mixed-version gate does not check this rule.
+183. **Discarding a failed model change** (no migration): N rewrites a failed
+     transition's own `provider_configuration` row as `active` or `environment`, values
+     every build reads, with its parent's settings. An N-1 process holding admission for
+     that transition reopens through its own matching-commit check at its next refresh,
+     with no restart, and its coordinator never runs a failed row. The route
+     (`POST /v1/admin/models/discard`) is not found on an N-1 replica: discard from an N
+     replica. A failed transition still holds N's boot fence. One that failed before
+     publication is passed by applying N's migrations with `loom migrate` and then
+     discarding it, never retrying it, since its frozen view recipe predates them; one
+     that failed at publication or later is retried to the end on N-1 before the upgrade.
+     `tests/unit/test_provider_runtime.py` and `tests/unit/test_provider_discard.py`
+     check N's side, and the mixed-version gate does not check this rule.
+
+184. **A SQL user whose grant names its views** (migration `183_sql_runs_view.sql`, the
+     view `loom.sql_v1_runs`; the settings profile `loom_sql_surface_views`). N's
+     `loom sql-access grant` puts its user on the profile `loom_sql_surface_views` alone
+     and gives it `SELECT` on exactly the views its grant names. N-1 tells a SQL user of
+     the surface by the profile `loom_sql_surface` and gives every user it grants the five
+     views it knows, so it must not manage a user N granted: it finds no such profile on
+     that user, its `grant` refuses the name as a ClickHouse user that is not a SQL user
+     of the surface, and its `revoke` takes the user's scope rows away and leaves the
+     user to be dropped by hand. Manage a user N granted from N. A user N-1 created
+     keeps the first profile and its five views until N grants it; N recognises both
+     profiles. N's `grant` creates and alters both profiles with the same settings, and
+     N-1's alters only the first, so a changed read cap reaches the second profile at
+     the next `grant` run from N. The migration creates the view before either build
+     serves, and N-1 never names it: no N-1 user holds `SELECT` on it. The view stores
+     nothing, so a rollback leaves nothing to remove; a user N granted the runs view
+     keeps reading it until N revokes it.
+     `tests/integration/test_sql_surface_live_ch.py` runs N-1's recognition statement
+     against a user N created and against one N-1 created that N then granted, and the
+     mixed-version gate does not check this rule.
+
+185. **Hint rows for unmarked long literals** (Postgres migration
+     `031_memory_refusals_unmarked.sql`, rows of kind `unmarked` in
+     `loom.memory_refusals`): the migration writes a hint beside every stored literal
+     longer than eight tokens that has no `anchored` mark, before N serves, and N's
+     writer adds one for each such literal it inserts. N-1 (v1.4.2) records every long
+     literal with its mark and writes the table only through that path, so no row it
+     stores needs a hint, and every N-1 statement on the table names the kinds it reads,
+     so it never reads a hint. v1.4.1 and older store long literals without a mark, and
+     the migration does not run again: an upgrade starts from v1.4.2 or later and never
+     rolls back past it ([upgrades](../operations/upgrades.md), step 22). An instance
+     export leaves hints out, and N's import writes them for what it stores.
+     `tests/integration/test_pg_refusal_hints.py` checks N's side, and the
+     mixed-version gate does not check this rule.
+
+186. **Every word and an exact string on a search** (`match` and `contains` on
+     `knowledge.search`; no migration): N keeps the chunks that hold every word of the
+     query (`match: "all"`) or the string of `contains`, and refuses a `match: "all"`
+     query of more than 32 words with 422 `TOO_MANY_TOKENS`. N-1 does not know the
+     fields: it answers as it does without them and names each in `ignored_args`, so a
+     page from an N-1 replica is not filtered and N-1 refuses no query for its length.
+     Sent `order: "recent"` with `contains` and a query that holds no word, a build that
+     orders by date and does not read `contains` refuses the call with 422
+     `ORDER_RECENT_NEEDS_A_WORD`. A client that filters during a rollout reads
+     `ignored_args` on each answer and sends the call again until no answer names the
+     fields; the Python client's `search` and `search_page` raise on such an answer. A
+     cursor's digest holds each of the two fields the request sets, so a build that
+     reads cursors and not these fields refuses with `CURSOR_FILTERS_CHANGED` the cursor
+     N issued for such a request, and N refuses that build's; a request that sets
+     neither pages across both. The change adds no column, no gate holds the rollout,
+     and after a rollback N-1 ignores the fields again.
+     `tests/unit/test_search_match_contains.py` and
+     `tests/unit/test_sdk_knowledge_date_filters.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+187. **Captured provenance and the captured conflict policy** (migration 186:
+     `capture_origin` and `capture_sha256` on `loom.memory` and `loom.memory_versions`,
+     `captured_conflict_policy` and `captured_conflict_confidence` on `loom.namespaces`;
+     `capture_origin` on `me.service_accounts.create`; the op `conflicts.bulk_accept`).
+     N stamps a version with the integration a service-account token's signed
+     `capture_origin` claim names and with the content hash that origin holds for, and a
+     read takes the origin only while `capture_sha256` equals the row's `content_sha256`
+     (`rows.CAPTURE_ORIGIN_SQL`). N-1 ignores the claim and writes as the token's roles
+     allow. Its touch, status change or tombstone keeps both columns (rule 2) and the
+     value they hold for; its revision carries them onto a new `content_sha256`, so N
+     reads that version as caller-written. The captured policy only adds retirements:
+     under `resolver_update`, N's resolver also retires the older of two captured rows of
+     one agent and user that it judged an update at the configured confidence, where the
+     general policy would flag it or leave it. N-1 settles every pair by the general
+     policy alone, so while both serve the general policy's action is the same on each,
+     and only that extra retirement depends on the replica that judged the pair. N-1's
+     `namespace.register` writes the row without the two settings, which then read back
+     as `manual_review` and 0.98: re-set them once the rollout ends, and after a rollback.
+     N keeps a deferred `memory.set_from_messages` request's origin in its queue payload;
+     an N-1 worker that replays the request ignores the key, so its rows are
+     caller-written. A snapshot, a restore, an instance import and a copy into another
+     namespace carry no provenance. N-1 does not serve `conflicts.bulk_accept`; a Review
+     queue request that reaches it fails as an unknown op and changes nothing. No gate
+     holds the rollout. `tests/unit/test_provenance.py`,
+     `tests/unit/test_conflict_resolver.py` and
+     `tests/integration/test_conflict_resolver_ch.py` check N's side, and the
+     mixed-version gate does not check this rule.
+
+188. **A skill draft built from memories** (`from_memories`, `name` and `description`
+     on `skill.check`, and `draft` and `evidence` on its answer; no migration, nothing
+     stored): N-1 reads none of the three fields. `skill.check` changes no state, so
+     N-1 serves the call as a check of the files sent, which are none, names the three
+     fields in `ignored_args` and answers no `draft`. `loom skill save --from-memory`
+     reads `ignored_args` before anything else of the answer: it prints "this server
+     does not render drafts yet", exits 2 and sends no save, so the check of an empty
+     folder is never saved as a draft. A caller of the op does the same check. A draft
+     N built is saved by `skill.save` as any folder is, and rule 157 covers its
+     evidence. A rollback needs no step.
+     `tests/unit/test_sdk_skill_from_memory.py` checks the command against an answer
+     that names the field, and the mixed-version gate does not check this rule.
+
+189. **The name-in-use lookup reads one tenant's rows** (migration
+     `187_name_lookup_projections.sql`: the projections `by_namespace` on
+     `loom.sso_links` and `loom.sql_access` and `by_scope` on `loom.erasure_requests`).
+     Each table gets the two settings a projection needs,
+     `deduplicate_merge_projection_mode` and `lightweight_mutation_projection_mode`,
+     both `rebuild`, and a copy of its parts' key columns sorted by the name. It adds no
+     column and no statement to a write: ClickHouse writes the projection with every
+     part, whichever build inserts. N's lookup lists the name's keys from the
+     projection, then reads those keys through the table's own key; N-1's reads the
+     whole table. Both answer alike. `MATERIALIZE PROJECTION` is a mutation that writes
+     the sorted copy into each stored part in the background, and the migration waits
+     for it as rule 124 says. A part that does not hold the projection yet is read in
+     the table's order, so it changes the rows a lookup reads and never its answer.
+     After a rollback the projections and the settings stay and N-1 keeps writing
+     through them. No gate holds the rollout. `tests/unit/test_signup_name_in_use.py`
+     and `tests/integration/test_name_in_use_scale.py` check N's side.
+
+190. **A document source's exclusion list** (no migration; a row of
+     `loom.code_index_state` keyed `knowledge_source_exclusions:<source name>`): N-1
+     does not read the row. An excluded document a worker uploads through an N-1
+     replica is stored, and the next `knowledge.source.worker.claim` an N replica
+     answers retires that copy before the turn starts. An N-1 replica that removes a
+     source leaves its row, which names the removed source's id and is read by no later
+     source of the name. `knowledge.source.exclude` is not found on an N-1 replica: call
+     it on an N replica. A `remove` made while a turn that a request started runs is
+     kept in the source's sync state as `full_again`, which the turn's last commit on an
+     N replica writes as a full sync request. An N-1 replica that answers that commit
+     leaves the key and writes no request, so the document returns with the source's
+     next full turn, and the key becomes a full request at the end of the next turn a
+     request starts. `tests/unit/test_source_exclusions.py` checks N's side, and the
+     mixed-version gate does not check this rule
+     ([a source's exclusion list](document-sources.md#a-sources-exclusion-list)).
+
 ## What checks them
 
-`scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
-once with a Keeper and once without) boots the base build on an empty ClickHouse, then
+`scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
+boots the base build on an empty ClickHouse, then
 this build, which applies its migrations, then the base again on the newer schema, and a
 third process of this build with a changed dashboard bundle and one no-op migration more
 (N+1). It checks:
@@ -3433,7 +3590,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a `context.pack` with documents and a `memory.ask` that this build serves under a run
   leave a receipt for the document passage each shows, which `run.reliance` lists on
   either build; the same reads served by a base build that writes no passage receipt
-  list the run's memory and no document (`passage_receipts_across`, rule 181);
+  list the run's memory and no document (`passage_receipts_across`, rule 181). Beside a
+  base build without the receipt table this build writes no receipt, so both builds
+  serve the two reads and what a run lists is skipped;
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
   the shared copies with a count (`shared_history_across`, rule 158);
@@ -3469,6 +3628,20 @@ It does not check new enum values (rule 3), wire formats (rule 4), signing keys 
 than `default` (rule 5), new revocation keys (rule 18), an `/assistant` history entry
 (rule 46), or a process killed mid-migration. It skips with exit 0 where docker is
 unreachable; CI passes `--require`, which fails there instead.
+
+The CI job runs the gate twice, each on its own empty ClickHouse:
+
+- The first run takes `HEAD~1` as the base build and boots in the order above. It also
+  checks that the base build creates its schema on an empty ClickHouse and restarts on
+  this build's schema.
+- The second run takes a published release as the base build and passes
+  `--schema-from-head`: this build boots first on the empty ClickHouse and applies its
+  migrations, and the published build starts once, on that schema. It checks that the
+  published build serves beside this build on this build's schema. It does not check
+  that the published build creates its schema on an empty ClickHouse, or that this
+  build's migrations apply to a schema the published build created: the migrations of a
+  published build are fixed, and the ClickHouse release under test can refuse a
+  statement of theirs.
 
 ### Analyst event storage cutover
 
@@ -3532,7 +3705,7 @@ provider identities, sealed credentials and source history still need canonical-
 cleanup and its census. Namespace or end-user erasure cannot substitute for that exact
 owner key. `loom reconcile --apply` ends connection authority before publication for
 either restored store. On a ClickHouse-only deployment, stop all serving processes,
-restore the configured stores, then run `python dev/restore_connected_accounts.py` first
+restore the configured stores, then run `loom restore-cleanup` first
 without flags and then with `--apply`. It refuses recent worker activity and never
 remaps a scratch restore target into the deployment client. Both paths fence all
 historical connection keys and verify physical owner-history deletion. Complete the

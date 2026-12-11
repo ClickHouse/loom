@@ -324,8 +324,12 @@ A fresh `bench-…` namespace is classed `bench`, so a load test does not starve
 class); the org tier is three times the namespace tier. A subject tier per (org,
 credential, op class) takes a fraction of the org bucket (`LOOM_RATELIMIT_SUBJECT_FRACTION`,
 default 1.0, the org bucket's size). An optional per-actor tier takes a fraction of the
-namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 = off). A call must pass every
-bucket, and a refusal decrements none.
+namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 = off). For the two worker classes
+(`source.worker.poll`, `source.worker.write`) a trust-domain tier per (org, trust of the
+calling agent, op class) divides the org's limit among the trust domains active in the
+last minute; it is drawn and given back with the org bucket
+([many sources in one org](document-sources.md#many-sources-in-one-org)). A call must pass
+every bucket, and a refusal decrements none.
 
 A call draws its buckets in two charges:
 
@@ -523,15 +527,16 @@ raise it with `retry_after`. Health checks take nothing.
 Each process also counts every org's calls (`server/core/tenant_slots.py`), so one org
 cannot take a process's pools. A call over its org's share gets 429 `RATE_LIMITED`.
 
-| Count      | Per process                                                                                                                    | Counts                                                                                                                    |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| Requests   | `LOOM_TENANT_MAX_CONCURRENT_REQUESTS` (256) over replicas × web workers, at least `LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS` (16) | Every call that is not held, from its early rate charge until it ends (on MCP, each `tools/call` entry), uploads included |
-| Held calls | `LOOM_TENANT_MAX_CONCURRENT_HELD` (256) over replicas × web workers, at least 1                                                | `task.watch` and `knowledge.download` until their last byte, assistant answers, and long-polls moved to the held pool     |
+| Count      | Per process                                                                                                                    | Counts                                                                                                                                                                                                                                                                                             |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Requests   | `LOOM_TENANT_MAX_CONCURRENT_REQUESTS` (256) over replicas × web workers, at least `LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS` (16) | Every call that is not held, from its early rate charge until it ends (on MCP, each `tools/call` entry), uploads included. A call whose token names no org (a wildcard-org token's, or one with no token) is counted from its authorization, against its target's org (on an org host, the host's) |
+| Held calls | `LOOM_TENANT_MAX_CONCURRENT_HELD` (256) over replicas × web workers, at least 1                                                | `task.watch` and `knowledge.download` until their last byte, assistant answers, long-polls moved to the held pool, and MCP calls moved there while they wait out a namespace rate limit                                                                                                            |
 
 - **Held calls do not take request slots.** An org whose agents wait on their inboxes keeps
-  its whole request share for its other ops. A long-poll moves only when both its
-  process's held pool and its org's held share have room; otherwise it waits as a
-  request and is never refused. A stream past its org's held share gets 429.
+  its whole request share for its other ops. A long-poll, or an MCP call waiting out a
+  namespace rate limit, moves only when both its process's held pool and its org's held
+  share have room; otherwise it waits as a request and is never refused. A stream past
+  its org's held share gets 429.
 - **The held share's floor is one, not 16,** because each held call re-reads ClickHouse
   every 2 s while it waits and is charged once: one org's held re-reads come to at most
   the larger of `LOOM_TENANT_MAX_CONCURRENT_HELD` and the process count, over 2, reads per

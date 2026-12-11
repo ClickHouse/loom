@@ -244,6 +244,38 @@ async def test_impact_symbol_shape_is_exact(intel) -> None:
     assert repo.coverage_asked == []
 
 
+@pytest.mark.parametrize(
+    "shape",
+    [
+        {"name": "DB::A::insert"},
+        {"files": ["src/A.cpp"]},
+        {
+            "diff": (
+                "diff --git a/src/A.cpp b/src/A.cpp\n"
+                "--- a/src/A.cpp\n"
+                "+++ b/src/A.cpp\n"
+                "@@ -12,1 +11,0 @@\n"
+                "-x\n"
+            )
+        },
+    ],
+)
+async def test_impact_marks_a_stale_seed_file_as_a_lower_bound(intel, shape) -> None:
+    repo = _Repo()
+    repo.stale_paths = {"src/A.cpp"}
+    out = await _impact(impact, repo, **shape)
+    assert out.epistemic == "lower_bound"
+    assert out.causes == ["scip_stale_files"]
+
+
+async def test_impact_does_not_mark_a_treesitter_only_seed_as_scip_stale(intel) -> None:
+    repo = _Repo(seed_tier="treesitter", scip_paths=set())
+    repo.stale_paths = {"src/A.cpp"}
+    out = await _impact(impact, repo, name="DB::A::insert")
+    assert out.epistemic == "lower_bound"
+    assert out.causes == ["treesitter_only_files"]
+
+
 async def test_impact_declined_sites_make_a_lower_bound(intel) -> None:
     repo = _Repo(misses={"insert": {"unresolved": 4, "ambiguous": 0}})
     out = await _impact(impact, repo, name="DB::A::insert")

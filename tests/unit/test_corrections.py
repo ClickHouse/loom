@@ -627,11 +627,16 @@ def test_cancel_is_offered_to_the_opener_and_an_admin_while_open(
 def test_a_cancel_writes_the_next_version_inside_the_fence(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # A second between the open and the cancel gives the cancel a later stored time, and
+    # the clock's sub-millisecond start shows that the stored time is cut to the millisecond.
+    clock = [datetime(2030, 1, 1, 12, 0, 0, microsecond=123456)]
+    monkeypatch.setattr(corrections_app, "naive_utc_now", lambda: clock[0])
     _as(monkeypatch, "alice")
     opened = _open().correction
     first = dict(store.rows[opened.correction_id])
     asked = _erasure(monkeypatch, False)
     _as(monkeypatch, "erin", Role.ADMIN)
+    clock[0] += timedelta(seconds=1)
     out = _cancel(opened.correction_id, "  The host stopped.\n").correction
     second = store.inserts[-1]
     assert {k for k in second if second[k] != first[k]} == {
@@ -652,7 +657,7 @@ def test_a_cancel_writes_the_next_version_inside_the_fence(
         "human:erin",
         "asserted",
     )
-    assert second["updated_at"].microsecond % 1000 == 0
+    assert second["updated_at"] == datetime(2030, 1, 1, 12, 0, 1, microsecond=123000)
     assert (out.version, out.state, out.reason, out.decided_by) == (
         2,
         "cancelled",
@@ -867,11 +872,16 @@ def _conflict(call: Any) -> dict[str, Any]:
 def test_a_stage_is_the_next_version_with_the_server_s_cost_source(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # As in the cancel's test: the stage comes a second after the open, so its version
+    # shows a later time to the millisecond the row keeps.
+    clock = [datetime(2030, 1, 1, 12, 0, 0, microsecond=123456)]
+    monkeypatch.setattr(corrections_app, "naive_utc_now", lambda: clock[0])
     _as(monkeypatch, "alice")
     cid = _open(inputs=[RUN], limits={"max_usd": 5}).correction.correction_id
     first = dict(store.rows[cid])
     asked = _erasure(monkeypatch, False)
     store.missing.add(MEMORY)
+    clock[0] += timedelta(seconds=1)
     out = _stage(
         cid,
         "read:1",
@@ -891,6 +901,7 @@ def test_a_stage_is_the_next_version_with_the_server_s_cost_source(
         "cost_usd",
         "updated_at",
     }
+    assert second["updated_at"] == datetime(2030, 1, 1, 12, 0, 1, microsecond=123000)
     (kept,) = json.loads(second["stages"])
     assert kept == {
         "stage": "read:1",
@@ -1449,6 +1460,91 @@ def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() 
     ((sql, params),) = asked
     assert "FINAL" not in sql and "select_sequential_consistency = 1" in sql
     assert (params["org"], params["ns"], params["ids"]) == (ORG, NS, ids)
+
+
+def test_the_live_versions_send_no_postgres_statement_on_clickhouse_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import reads
+
+    async def no_postgres(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("Postgres was read")
+
+    for name in ("fetch", "fetchrow", "execute"):
+        monkeypatch.setattr(pg, name, no_postgres)
+    mid = str(uuid.UUID(int=1))
+
+    class _Ch:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [{"id": mid, "newest": 7, "deleted": 0, "lapsed": 0}]
+
+    assert not pg.enabled()
+    found = asyncio.run(reads.versions_by_ids(ORG, NS, [mid], scope=WHOLE_NAMESPACE, ch=_Ch()))
+    assert found == {mid: 7}
+
+
+def test_a_stage_read_from_postgres_is_unchanged_when_clickhouse_lags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a stage reads a memory row from Postgres; the revision
+    it is compared with now comes from Postgres too, not from ClickHouse, which still
+    holds the version before it."""
+    from server.core import pg
+    from server.memory.store import pg_memory, reads
+
+    mid = str(uuid.UUID(int=1))
+    ref = f"memory:{mid}"
+    head = {
+        "org": ORG,
+        "namespace": NS,
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s",
+        "memory_key": "k",
+        "memory_id": mid,
+        "memory_type": "semantic",
+        "value": "v",
+        "version": 8,
+        "confidence": 1.0,
+        "pinned": False,
+        "created_at": datetime(2026, 1, 1),
+    }
+    newest: dict[str, int] = {mid: 8}
+
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any]:
+        record = {"folded_evidence": None, "folded_recall": None, "folded_recalled_at": None}
+        return {**record, "row": pg_memory.encode_row(head)}
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return [
+            {"memory_id": uuid.UUID(m), "version": v, "lapsed": False} for m, v in newest.items()
+        ]
+
+    class _Lagging:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [{"id": mid, "newest": 7, "deleted": 0, "lapsed": 0}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(reads, "_default_client", _Lagging)
+    scope = {"org": ORG, "namespace": NS}
+
+    async def served(own: bool) -> dict[str, Any]:
+        read = await report_refs._read(scope, ref, admin=False, person="u")
+        assert read is not None
+        entry = {"ref": ref, "kind": "memory", "revision": read.revision, "sha256": read.sha256}
+        now = await report_refs.revisions_now(scope, [ref], admin=False, person="u")
+        return rules.shown(entry, now[ref], own=own)
+
+    assert asyncio.run(served(own=True))["changed_since"] is False
+    newest[mid] = 9  # revised in Postgres after the stage read it
+    assert asyncio.run(served(own=True))["changed_since"] is True
+    newest.clear()  # deleted in Postgres
+    blanked = asyncio.run(served(own=False))
+    assert (blanked["ref"], blanked["revision"], blanked["changed_since"]) == ("", 0, None)
 
 
 def test_the_local_single_user_opens_as_you(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:

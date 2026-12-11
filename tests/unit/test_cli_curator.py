@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from loom import cli
+from loom import cli, cli_curator
 
 HASH = "ab" * 32
 
@@ -1260,3 +1261,548 @@ def test_a_draft_value_is_printed_only_as_json(
     wire.reply = {"drafts": {"open": 0, "cap": 20, "items": [], "unavailable": "unreadable"}}
     assert _status(capsys, "--org", "acme")[1] == "drafts: not computed (unreadable)\n"
     assert len(wire.bodies) == 4
+
+
+# ---------------------------------------------------------------- the open reports
+
+REPORTS: dict[str, Any] = {
+    "missing": 4,
+    "incorrect": 2,
+    "outdated": 1,
+    "oldest_at": "2026-03-01T08:00:00.000Z",
+    "documents": [{"source_uri": "kb://handbook/returns.md", "count": 3, "ref": "rep-7"}],
+    "not_listed": 3,
+    "unavailable": "",
+}
+# Twelve days and seven hours after the oldest report was filed.
+CLOCK = datetime(2026, 3, 13, 15, 0, tzinfo=UTC)
+REPORTED = _item(
+    "refund-window", "problem_reported", "Reported incorrect or outdated", count=2, ref="rep-9"
+)
+
+
+def _report_lines(flagged: dict[str, Any]) -> list[str]:
+    """The lines the command prints for a `flagged` section at CLOCK."""
+    printed = cli_curator.render({"flagged": flagged}, "loom curator status", "support", now=CLOCK)
+    return printed.split("\n")
+
+
+def test_status_prints_reported_lines_and_open_counts() -> None:
+    """Fails when a reported fact's line lacks its report's id, when a reported document
+    has no line, when the counts are not in the order incorrect, outdated, missing
+    knowledge, when the oldest report's age is not counted in whole days to the clock
+    given, or when the items that are not listed are not said."""
+    harmed = _item("retry-policy", "harm_reported", "Reported harmful", count=4)
+    flagged = {"items": [REPORTED, harmed], "unavailable": "", "reports": REPORTS}
+    assert _report_lines(flagged) == [
+        "flagged: 2",
+        "  Reported incorrect or outdated (2): refund-window (report rep-9)"
+        "  fix with memory.update_by_id",
+        "  Reported harmful (4): retry-policy  fix with memory.update_by_id",
+        "  Reported document (3): kb://handbook/returns.md (report rep-7)",
+        "reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest 12 days",
+        "reports: 3 reported items are not listed",
+        "`loom curator status --namespace support --json` prints each write's arguments.",
+    ]
+    one = {**REPORTS, "not_listed": 1, "oldest_at": None, "documents": []}
+    assert _report_lines({"items": [], "unavailable": "", "reports": one}) == [
+        "flagged: 0",
+        "reports: 2 incorrect, 1 outdated, 4 missing knowledge",
+        "reports: 1 reported item is not listed",
+    ]
+    # An address is its writer's text: a line break in it is shown escaped.
+    broken = {**REPORTS, "documents": [{"source_uri": "kb://a\nb", "count": 1, "ref": "rep-1"}]}
+    lines = _report_lines({"items": [], "unavailable": "", "reports": broken})
+    assert lines[1] == "  Reported document (1): kb://a\\nb (report rep-1)"
+
+
+@pytest.mark.parametrize("code", ["unreadable", "a_later_code"])
+def test_status_says_the_reports_were_not_read_and_prints_no_zero(code: str) -> None:
+    """Fails when reports that were not read, or a code this build has no words for,
+    print a count: a zero would read as no open report."""
+    unread = {
+        "missing": 0,
+        "incorrect": 0,
+        "outdated": 0,
+        "oldest_at": None,
+        "documents": [],
+        "not_listed": 0,
+        "unavailable": code,
+    }
+    harmed = _item("retry-policy", "harm_reported", "Reported harmful", count=4)
+    lines = _report_lines({"items": [harmed], "unavailable": "", "reports": unread})
+    assert lines[:3] == [
+        "flagged: 1",
+        "  Reported harmful (4): retry-policy  fix with memory.update_by_id",
+        f"reports: not computed ({code})",
+    ]
+    assert not any(c.isdigit() for c in lines[2])
+
+
+def test_status_keeps_the_counts_when_there_are_too_many_reported_items() -> None:
+    """Fails when the counts by kind are dropped for a namespace with more reported
+    items than the server lists, when the line does not say so, or when the reports are
+    not printed under a flagged section that was not computed itself."""
+    many = {**REPORTS, "documents": [], "not_listed": 0, "unavailable": "too_large"}
+    counted = (
+        "reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest 12 days; "
+        "too many reported items to list"
+    )
+    assert _report_lines({"items": [], "unavailable": "", "reports": many}) == [
+        "flagged: 0",
+        counted,
+    ]
+    assert _report_lines({"items": [], "unavailable": "too_large", "reports": many}) == [
+        "flagged: not computed (too_large)",
+        counted,
+    ]
+    assert _report_lines({"items": [], "unavailable": "too_large", "reports": REPORTS})[1:] == [
+        "  Reported document (3): kb://handbook/returns.md (report rep-7)",
+        "reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest 12 days",
+        "reports: 3 reported items are not listed",
+    ]
+
+
+def test_a_server_without_reports_prints_no_report_line(
+    wire: _Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an answer with no `reports`, a null one or one with no open report
+    prints a report line."""
+    none_open = {
+        "missing": 0,
+        "incorrect": 0,
+        "outdated": 0,
+        "oldest_at": None,
+        "documents": [],
+        "not_listed": 0,
+        "unavailable": "",
+    }
+    for flagged in (
+        {"items": [], "unavailable": ""},
+        {"items": [], "unavailable": "", "reports": None},
+        {"items": [], "unavailable": "", "reports": none_open},
+    ):
+        assert _report_lines(flagged) == ["flagged: 0"]
+        wire.reply = {"flagged": flagged}
+        assert _status(capsys, "--org", "acme") == (0, "flagged: 0\n", "")
+    # The command counts the age to this machine's clock, and `--json` prints the answer.
+    wire.reply = {"flagged": {"items": [], "unavailable": "", "reports": REPORTS}}
+    code, out, _ = _status(capsys, "--org", "acme")
+    assert code == 0 and "reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest " in out
+    code, out, _ = _status(capsys, "--org", "acme", "--json")
+    assert code == 0 and json.loads(out) == wire.reply
+
+
+# ---- `loom curator opinions`: a request for the model's opinion on chosen proposals ----
+
+ID_DEPLOY = "019a0000-0000-7000-8000-000000000001"
+ID_REFUND = "019a0000-0000-7000-8000-000000000002"
+ID_ON_CALL = "019a0000-0000-7000-8000-000000000003"
+ID_PAYROLL = "019a0000-0000-7000-8000-000000000004"
+# A second pending proposal under `deploy-window`.
+ID_DEPLOY_TWO = "019a0000-0000-7000-8000-000000000005"
+# The pending proposals of the namespace, as `memory.proposals` lists them.
+PENDING = [
+    {"memory_id": ID_DEPLOY, "memory_key": "deploy-window"},
+    {"memory_id": ID_REFUND, "memory_key": "refund-window"},
+    {"memory_id": ID_ON_CALL, "memory_key": "on-call"},
+    {"memory_id": ID_PAYROLL, "memory_key": "payroll-note"},
+]
+SHARED = [*PENDING, {"memory_id": ID_DEPLOY_TWO, "memory_key": "deploy-window"}]
+ALL_KEYS = ("deploy-window", "refund-window", "on-call", "payroll-note")
+REQUEST_ID = "curq-1799999940"
+STARTS = "starts at the curator's next check, within 5 minutes; a sent request cannot be withdrawn"
+PLAN_LINES = [
+    f"  deploy-window  {ID_DEPLOY}",
+    f"  refund-window  {ID_REFUND}",
+    f"  on-call        {ID_ON_CALL}",
+    "passed over 1:",
+    "  payroll-note: Marked or read as sensitive",
+    "estimated cost: $0.0042 for 3 calls",
+    STARTS,
+]
+OVER = "loom curator: at most 20 proposals a request\n"
+
+
+class _Asker:
+    """A server that lists the pending proposals under the keys asked for and answers a
+    request for opinions with its plan: every id asked about but the ones in
+    `passed_over`. It keeps each op called and each body. `refusal`, when set, answers
+    the request instead, with status 409."""
+
+    def __init__(self) -> None:
+        self.pending = PENDING
+        self.passed_over = {ID_PAYROLL: ("sensitive", "Marked or read as sensitive")}
+        self.usd: float | None = 0.0042
+        self.refusal: dict[str, Any] | None = None
+        self.next_cursor = ""
+        self.calls: list[str] = []
+        self.listed: list[dict[str, Any]] = []
+        self.requests: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/")
+        body = json.loads(request.content)
+        self.calls.append(op)
+        if op == "memory.proposals":
+            self.listed.append(body)
+            rows = [p for p in self.pending if p["memory_key"] in body["memory_keys"]]
+            return httpx.Response(200, json={"proposals": rows, "next_cursor": self.next_cursor})
+        assert op == "curator.opinions_request", op
+        self.requests.append(body)
+        if self.refusal is not None:
+            return httpx.Response(409, json={"detail": self.refusal})
+        return httpx.Response(200, json=self.answer(body))
+
+    def answer(self, body: dict[str, Any]) -> dict[str, Any]:
+        keys = {p["memory_id"]: p["memory_key"] for p in self.pending}
+        asked = [i for i in body["memory_ids"] if i not in self.passed_over]
+        filed = bool(asked) and not body["dry_run"]
+        return {
+            "dry_run": body["dry_run"],
+            "asked": [{"memory_id": i, "memory_key": keys.get(i, "")} for i in asked],
+            "passed_over": [
+                {
+                    "memory_id": i,
+                    "memory_key": keys.get(i, ""),
+                    "code": self.passed_over[i][0],
+                    "title": self.passed_over[i][1],
+                }
+                for i in body["memory_ids"]
+                if i in self.passed_over
+            ],
+            "estimate": {"calls": len(asked), "usd": self.usd, "priced": self.usd is not None},
+            "starts_within_s": 300,
+            "request_id": REQUEST_ID if filed else "",
+            "state": "queued" if filed else "" if body["dry_run"] else "nothing_to_ask",
+        }
+
+
+@pytest.fixture
+def asker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Asker:
+    return _wired(monkeypatch, tmp_path, _Asker())
+
+
+def _opinions(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, list[str], str]:
+    """The exit code, the lines of stdout and stderr of `loom curator opinions`."""
+    argv = ["curator", "opinions", "--namespace", "support", "--org", "acme", *args]
+    code = cli.main(argv, prog="loom")
+    printed = capsys.readouterr()
+    return code, printed.out.splitlines(), printed.err
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)])
+def test_opinions_prints_the_plan_the_cost_and_the_wait_and_sends_nothing(
+    asker: _Asker, capsys: pytest.CaptureFixture[str], flags: tuple[str, ...]
+) -> None:
+    """Fails when a dry run sends `dry_run` false, when the keys are read with more
+    than one listing, or when the plan leaves out a proposal asked about, one passed
+    over with why, the estimated cost, the wait or the dry-run line."""
+    code, out, err = _opinions(capsys, *ALL_KEYS, *flags)
+    assert (code, err) == (0, "")
+    assert out == [
+        "would ask the model about 3 proposals:",
+        *PLAN_LINES,
+        "dry run: nothing was sent; re-run with --apply to send it",
+    ]
+    assert asker.calls == ["memory.proposals", "curator.opinions_request"]
+    assert asker.listed[0]["memory_keys"] == list(ALL_KEYS)
+    (sent,) = asker.requests
+    assert sent["dry_run"] is True
+    assert sent["memory_ids"] == [ID_DEPLOY, ID_REFUND, ID_ON_CALL, ID_PAYROLL]
+    assert (sent["org"], sent["namespace"]) == ("acme", "support")
+
+
+def test_apply_sends_the_request_and_names_the_status_command(
+    asker: _Asker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--apply` sends a dry run, makes a second request, or prints no
+    request id or no command that shows the request's state."""
+    code, out, err = _opinions(capsys, *ALL_KEYS, "--apply")
+    assert (code, err) == (0, "")
+    assert out == [
+        "asks the model about 3 proposals:",
+        *PLAN_LINES,
+        f"sent: request {REQUEST_ID} is queued",
+        "`loom curator status --namespace support` shows its state and the opinions",
+    ]
+    (sent,) = asker.requests
+    assert sent["dry_run"] is False
+    assert asker.calls == ["memory.proposals", "curator.opinions_request"]
+
+
+def test_a_key_with_several_pending_rows_needs_an_id(
+    asker: _Asker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a key two pending proposals hold is asked about without the caller
+    choosing one: the model would be sent a text the caller did not name."""
+    asker.pending = SHARED
+    code, out, err = _opinions(capsys, "deploy-window", "--apply")
+    assert (code, out) == (1, [])
+    assert err == (
+        "loom curator: deploy-window is held by 2 pending proposals; name one with --id: "
+        f"{ID_DEPLOY}, {ID_DEPLOY_TWO}\n"
+    )
+    assert asker.calls == ["memory.proposals"]
+    # The id of another key's row does not choose between them.
+    code, _, err = _opinions(capsys, "deploy-window", "--id", ID_REFUND)
+    assert code == 1 and "is held by 2 pending proposals" in err
+    assert asker.requests == []
+
+
+def test_an_id_picks_one_row_of_a_shared_key(
+    asker: _Asker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--id` on a shared key asks about both rows or the other one, and
+    when an `--id` with no key is not asked about."""
+    asker.pending = SHARED
+    code, out, _ = _opinions(capsys, "deploy-window", "refund-window", "--id", ID_DEPLOY_TWO)
+    assert code == 0
+    assert asker.requests[-1]["memory_ids"] == [ID_DEPLOY_TWO, ID_REFUND]
+    assert out[1:3] == [f"  deploy-window  {ID_DEPLOY_TWO}", f"  refund-window  {ID_REFUND}"]
+    # An id alone names a proposal with no key, and no listing is read for it.
+    asker.calls.clear()
+    code, _, _ = _opinions(capsys, "--id", ID_ON_CALL)
+    assert code == 0
+    assert asker.calls == ["curator.opinions_request"]
+    assert asker.requests[-1]["memory_ids"] == [ID_ON_CALL]
+    # A key and the id of its one row name one proposal, once.
+    code, _, _ = _opinions(capsys, "refund-window", "--id", ID_REFUND)
+    assert code == 0 and asker.requests[-1]["memory_ids"] == [ID_REFUND]
+
+
+def test_a_key_with_no_pending_proposal_stops_the_command(
+    asker: _Asker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a key that names no pending proposal is dropped and the others are
+    asked about, or when a listing cut by its limit is read as the whole of the keys."""
+    code, out, err = _opinions(capsys, "deploy-window", "no-such\nkey", "--apply")
+    assert (code, out) == (1, [])
+    # A line break in the key stays on the line.
+    assert err == "loom curator: no pending proposal holds no-such\\nkey\n"
+    assert asker.requests == []
+    # A command that names no proposal makes no call.
+    asker.calls.clear()
+    code, _, err = _opinions(capsys)
+    assert (code, asker.calls) == (1, [])
+    assert err == "loom curator: name a proposal by its KEY or with --id\n"
+    asker.next_cursor = "more"
+    code, _, err = _opinions(capsys, "deploy-window")
+    assert code == 1 and "more proposals wait under these keys than one listing reads" in err
+    assert asker.requests == []
+
+
+def test_twenty_one_proposals_stop_the_command_before_any_request(
+    asker: _Asker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the bound is left to the server's refusal of a request, and when ids
+    and keys that together name 21 proposals are sent."""
+    keys = [f"key-{n}" for n in range(21)]
+    code, out, err = _opinions(capsys, *keys, "--apply")
+    assert (code, out, err) == (1, [], OVER)
+    assert asker.calls == []
+    # 20 keys are inside the bound.
+    asker.pending = [{"memory_id": f"id-{n}", "memory_key": f"key-{n}"} for n in range(20)]
+    code, out, _ = _opinions(capsys, *keys[:20])
+    assert code == 0 and out[0] == "would ask the model about 20 proposals:"
+    # 20 keys and the id of another proposal are 21.
+    asker.calls.clear()
+    code, _, err = _opinions(capsys, *keys[:20], "--id", ID_PAYROLL)
+    assert (code, err) == (1, OVER)
+    assert asker.calls == ["memory.proposals"]
+
+
+def test_an_unknown_price_prints_unknown(asker: _Asker, capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when a model with no listed price prints a zero cost."""
+    asker.usd = None
+    code, out, _ = _opinions(capsys, "deploy-window")
+    assert code == 0
+    assert out == [
+        "would ask the model about 1 proposal:",
+        f"  deploy-window  {ID_DEPLOY}",
+        "estimated cost: unknown (the model has no listed price) for 1 call",
+        STARTS,
+        "dry run: nothing was sent; re-run with --apply to send it",
+    ]
+
+
+def test_a_refusal_prints_its_reason(asker: _Asker, capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when a refused request ends without what is not met and who changes it, or
+    without the open request's state and id, and when a refusal exits 0."""
+    asker.refusal = {
+        "code": "PRECONDITION_FAILED",
+        "message": "`The org's model calls are on` does not hold; an org admin can change it",
+        "gate": "model_calls",
+        "title": "The org's model calls are on",
+        "changed_by": "org_admin",
+    }
+    code, out, err = _opinions(capsys, "deploy-window", "--apply")
+    assert (code, out) == (1, [])
+    first, second = err.splitlines()
+    assert first == "not met: The org's model calls are on; an org admin can change it"
+    assert second.startswith("loom curator: [PRECONDITION_FAILED] ")
+    asker.refusal = {
+        "code": "PRECONDITION_FAILED",
+        "message": f"a request for opinions is running in the namespace: {REQUEST_ID}",
+        "request_id": REQUEST_ID,
+        "state": "running",
+    }
+    code, out, err = _opinions(capsys, "deploy-window", "--apply")
+    assert (code, out) == (1, [])
+    assert err.splitlines()[0] == f"a request is already running: {REQUEST_ID}"
+    # The mode gate's title says the mode is on, which it is in `findings`: the server's
+    # message names the mode, and the command adds no line to it.
+    not_assist = (
+        "the namespace's curator mode is `findings`; opinions are asked for in `assist` "
+        "mode, which a namespace admin sets"
+    )
+    asker.refusal = {
+        "code": "PRECONDITION_FAILED",
+        "message": not_assist,
+        "gate": "mode",
+        "title": "The namespace's curator mode is on",
+        "changed_by": "namespace_admin",
+    }
+    code, out, err = _opinions(capsys, "deploy-window", "--apply")
+    assert (code, out) == (1, [])
+    assert err == f"loom curator: [PRECONDITION_FAILED] {not_assist}\n"
+    # A refusal that names neither prints the dispatcher's line alone.
+    asker.refusal = {"code": "PRECONDITION_FAILED", "message": "refused"}
+    code, _, err = _opinions(capsys, "deploy-window")
+    assert (code, err) == (1, "loom curator: [PRECONDITION_FAILED] refused\n")
+
+
+def test_nothing_to_ask_prints_the_passed_over_rows(
+    asker: _Asker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a request that asked about nothing reads as sent, or when a row
+    passed over with no key prints an empty name."""
+    asker.passed_over["id-of-none"] = ("not_pending", "Not a pending proposal of this namespace")
+    code, out, err = _opinions(capsys, "payroll-note", "--id", "id-of-none", "--apply")
+    assert (code, err) == (0, "")
+    assert out == [
+        "nothing to ask: every proposal named was passed over",
+        "  payroll-note: Marked or read as sensitive",
+        "  id-of-none: Not a pending proposal of this namespace",
+    ]
+    assert asker.requests[-1]["dry_run"] is False
+    # A plan that would ask about nothing says the same, and names no --apply.
+    code, out, err = _opinions(capsys, "payroll-note")
+    assert (code, err) == (0, "")
+    assert out == [
+        "nothing to ask: every proposal named was passed over",
+        "  payroll-note: Marked or read as sensitive",
+    ]
+
+
+def test_json_prints_the_answer_alone(asker: _Asker, capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when `--json` puts a line that is not the operation's answer on stdout."""
+    argv = ["curator", "opinions", "--namespace", "support", "--org", "acme", *ALL_KEYS, "--json"]
+    assert cli.main(argv) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == asker.answer(asker.requests[-1])
+    assert asker.requests[-1]["dry_run"] is True
+    assert printed.err == "dry run: nothing was sent; re-run with --apply to send it\n"
+    assert cli.main([*argv, "--apply"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["request_id"] == REQUEST_ID
+    assert printed.err == ""
+
+
+def test_the_opinions_help_says_what_is_sent_and_that_nothing_is_without_apply(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when `loom curator opinions --help` leaves out what goes to the model
+    provider, the cut, the bound, that a sent request stays sent, or who may ask, and
+    when the cut or the bound it states is not the server's."""
+    from server.memory.api.models_curator import CuratorOpinionsRequestInput
+    from server.memory.domain import curator as codes
+
+    with pytest.raises(SystemExit) as shown:
+        cli.main(["curator", "opinions", "--help"])
+    assert shown.value.code == 0
+    said = " ".join(capsys.readouterr().out.split())
+    for words in (
+        "the namespace's guide and the text of each named proposal, cut to 2,000 characters",
+        "the deployment's model provider",
+        "Nothing is sent to a model without `--apply`",
+        "at most 20 proposals",
+        "A sent request cannot be withdrawn",
+        "The caller is a namespace admin",
+    ):
+        assert words in said, words
+    assert codes.OPINION_TEXT_MAX == 2000
+    bound = next(
+        m.max_length
+        for m in CuratorOpinionsRequestInput.model_fields["memory_ids"].metadata
+        if hasattr(m, "max_length")
+    )
+    assert bound == cli_curator.OPINIONS_MAX == 20
+
+
+def _request(**fields: Any) -> dict[str, Any]:
+    """A request as `curator.status` serves it under `opinions.request`."""
+    return {
+        "request_id": REQUEST_ID,
+        "state": "done",
+        "filed_at": "2027-01-15T07:59:00.000Z",
+        "asked": 3,
+        "answered": 3,
+        "calls": 3,
+        "usd": 0.0041,
+        "model": "",
+        "model_title": "",
+        **fields,
+    }
+
+
+DONE = f"request {REQUEST_ID}: done, 3 of 3 answered, $0.0041"
+
+
+def _request_lines(
+    wire: _Wire, capsys: pytest.CaptureFixture[str], request: Any, **section: Any
+) -> list[str]:
+    wire.reply = {"opinions": {"items": [], "withheld": [], "request": request, **section}}
+    code, out, err = _status(capsys)
+    assert (code, err) == (0, "")
+    return out.splitlines()
+
+
+def test_status_prints_the_newest_request(wire: _Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when the request line leaves out the state, the answered count or the
+    spend, prints a spend for a request no call was made for, prints a zero for an
+    unknown cost, or drops the model's words for a request that stopped early."""
+    assert _request_lines(wire, capsys, _request()) == [DONE]
+    queued = _request(state="queued", answered=0, calls=0, usd=0.0)
+    assert _request_lines(wire, capsys, queued) == [
+        f"request {REQUEST_ID}: queued, 0 of 3 answered"
+    ]
+    unpriced = _request(state="running", answered=1, usd=None)
+    assert _request_lines(wire, capsys, unpriced) == [
+        f"request {REQUEST_ID}: running, 1 of 3 answered, cost unknown"
+    ]
+    over_cap = "The curator's share of the namespace's daily cost cap is spent"
+    early = _request(answered=1, usd=0.0014, model="over_cap", model_title=over_cap)
+    assert _request_lines(wire, capsys, early) == [
+        f"request {REQUEST_ID}: done, 1 of 3 answered, $0.0014 ({over_cap})"
+    ]
+    # The model's words are for a request that stopped early: all answered prints none.
+    assert _request_lines(wire, capsys, _request(model_title=over_cap)) == [DONE]
+    # The line follows the opinions lines, and a section that was not computed keeps it.
+    wire.reply = {"opinions": {**OPINIONS, "request": _request()}}
+    _, out, _ = _status(capsys)
+    assert out.splitlines() == [*SERVED, DONE]
+    assert _request_lines(wire, capsys, _request(), unavailable="too_large") == [
+        "opinions: not computed (too_large)",
+        DONE,
+    ]
+
+
+def test_status_prints_no_request_line_for_an_answer_without_one(
+    wire: _Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a namespace with no request, or a server that sends none, prints a
+    request line."""
+    for section in ({"items": [], "withheld": [], "request": None}, {"items": [], "withheld": []}):
+        wire.reply = {"opinions": section}
+        assert _status(capsys) == (0, "\n", "")

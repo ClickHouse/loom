@@ -544,7 +544,7 @@
         "ch_read_your_writes_window_s": {
           "default": 20.0,
           "type": "number",
-          "description": "Seconds a namespace counts as just written: its reads at the search barrier and facts.traverse use select_sequential_consistency (docs/architecture/clickhouse.md#read-your-writes). 0 = off (the empty-pool retry remains the backstop)."
+          "description": "Seconds a namespace counts as just written: searches of it (both storage modes), any read admitted at the Postgres barrier and facts.traverse read it with select_sequential_consistency. 0 turns the window off; the empty-pool retry and, under Postgres, the barrier's wait for an owed delivery and the sequential read after it stay. See docs/architecture/clickhouse.md#read-your-writes."
         },
         "ch_reader_user": {
           "default": "",
@@ -2717,10 +2717,31 @@
           "type": "integer",
           "description": "Only threads with a turn in the last this-many hours are titled."
         },
+        "copy_rule_runs_behind_interval_seconds": {
+          "default": 60,
+          "maximum": 900,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the copy rule schedule worker waits, instead of its 900, after a pass that stopped at a bound with due rules left and moved them (1 to 900)."
+        },
         "copy_rule_runs_enabled": {
           "default": true,
           "type": "boolean",
           "description": "Scheduled and requested runs of copy rules: a run made with nobody signed in, on the authority of the rule's owner. Off: the schedule's worker runs no rule from its next pass on, and a service account's `memory.copy_rule.run` is refused; an owner's consent to a schedule is still stored, and the owner still runs the rule by hand."
+        },
+        "copy_rule_runs_max_runs_per_pass": {
+          "default": 50,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most scheduled runs one pass of the copy rule schedule worker makes (1 to 1000); the rules left are due at its next pass, the longest due first."
+        },
+        "copy_rule_runs_pass_seconds": {
+          "default": 60,
+          "maximum": 600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds after which a pass of the copy rule schedule worker starts no further run (1 to 600). A run in flight ends inside its claim, so the pass ends inside its deadline."
         },
         "cors_origins": {
           "default": "",
@@ -3789,6 +3810,19 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds the repository-docs read for a brief may take."
+        },
+        "knowledge_retired_purge_behind_interval_seconds": {
+          "default": 300,
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that stopped at its 16 delete statements a table or at its time budget (1 to 3600)."
+        },
+        "knowledge_retired_version_purge_seconds": {
+          "default": 604800,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds a replaced chunk version of a document of class `imported` is kept before knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version."
         },
         "knowledge_search_fanout_kinds": {
           "default": "memory,collection,personal",
@@ -5755,7 +5789,7 @@
           "default": 6,
           "minimum": 0,
           "type": "integer",
-          "description": "A query of at most this many words embeds each all-lowercase word of 4+ letters in the identifier spelling the caller's rows in the addressed namespace use most (\"datalakecatalog\" -> \"DataLakeCatalog\"; never \"what\" -> \"What\"). One read of the namespace beside the embed (100-300 ms for 40k rows), reused for a minute; fail-open. 0 = off."
+          "description": "A query of at most this many words embeds each all-lowercase word of 4+ letters in the identifier spelling the caller's rows in the addressed namespace use most (\"datalakecatalog\" -> \"DataLakeCatalog\"; never \"what\" -> \"What\"). A bounded read of each word's rows through two text indexes, beside the embed, reused for a minute; fail-open. 0 = off."
         },
         "memory_search_recency_pool_weight": {
           "default": 0.0,
@@ -5813,7 +5847,7 @@
           "default": 0.4,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds the query-spelling lookup may take; it reads every row of the namespace it may read (100-300 ms server-side for 40k rows) and overlaps the embed on a cache miss."
+          "description": "Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss. Its reads are bounded in rows and time whatever the namespace's size, and its identifier read stops at three eighths of this bound."
         },
         "memory_search_tier_stop_similarity": {
           "default": 0.4,
@@ -6299,7 +6333,7 @@
           "description": "A session's procedure and hint (observe notes) are mined only once the session holds this many non-trivial observations. 0 = any."
         },
         "observe_skip_tools": {
-          "default": "mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree",
+          "default": "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree",
           "type": "string",
           "description": "Tool names (case-insensitive globs, comma-separated) whose observations are stored content-less and already distilled: loom's own MCP tools (observing one copies a memory outside the key the user can delete) and the harness's meta tools, which say nothing about the task. \"\" disables the skip."
         },
@@ -6435,7 +6469,7 @@
         "org_reserved_names": {
           "default": "",
           "type": "string",
-          "description": "Comma-separated org names, beside the built-in list (www, api, admin, ...) and the cells' own host labels, that only a platform admin's org.create may take; read by the router. \"\" = the built-in list alone."
+          "description": "Comma-separated org names reserved beside the built-in list (www, api, admin, ...), with a router or without one. Sign-up and a cell's newly configured orgs refuse one; a platform admin's org.create may take one, and an org that comes any other way, such as a first sign-in, `loom cell place` or a token's claim, keeps its name. A reserved name has no org host under LOOM_ORG_HOST_SUFFIX, so adding one takes that org's host away (docs/architecture/cells.md, \"The name rule\"). \"\" = the built-in list alone."
         },
         "org_usage_measure_interval_s": {
           "default": 300,
@@ -6483,11 +6517,6 @@
           "type": "integer",
           "description": "Orphaned keys one pass re-emits tombstones for (at least 1)."
         },
-        "otel_agent_labels_max_namespaces": {
-          "default": 20,
-          "type": "integer",
-          "description": "Max namespaces `loom.memory.agent_labels_24h` names per probe (top N by label total); the rest sum under `loom.namespace = \"other\"`. 0 = no cap."
-        },
         "otel_census_scope": {
           "default": "leader",
           "enum": [
@@ -6495,17 +6524,7 @@
             "process"
           ],
           "type": "string",
-          "description": "Who takes the whole-table censuses (invariants, code-plane counts, retention, agent labels, storage): \"leader\" = only the supervisor-lease holder, \"process\" = every process (costly)."
-        },
-        "otel_code_counts_cache_s": {
-          "default": 3600,
-          "type": "integer",
-          "description": "Seconds between refreshes of the per-namespace code-plane COUNT gauges (one FINAL scan each of code_files, code_chunks, code_symbols, code_edges and memory_code_links, on the lease holder). The counts move once an index run, so an hour is enough; each refresh reads every live code row. 0 = every export."
-        },
-        "otel_code_grep_replay_cache_s": {
-          "default": 3600,
-          "type": "integer",
-          "description": "Seconds between recounts of the code.grep wrong-abstain gauge (a `content` scan per namespace with abstains). 0 = gauge off."
+          "description": "Who takes the whole-table censuses (invariants, code-tier lags, agent trusts, storage): \"leader\" = only the supervisor-lease holder, \"process\" = every process (costly)."
         },
         "otel_enabled": {
           "default": true,
@@ -6542,16 +6561,16 @@
           "type": "integer",
           "description": "Write a gauge point only when its value changed or this many seconds after the last write; 0 = every export. The ClickHouse exporter only (LOOM_OTEL_EXPORTER=ch); OTLP exports every point. Off because gauge tiles fill gaps with 0 and would draw a sawtooth."
         },
-        "otel_invariants_orgs_per_pass": {
-          "default": 200,
-          "minimum": 0,
-          "type": "integer",
-          "description": "Registered orgs one census pass reads; an org with no registry row is read in the slice its name sorts into. 0 = every org in each pass."
-        },
         "otel_invariants_probe_s": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds between passes of the state probe's census (embed backlog, integrity invariants), taken on the lease holder only. The invariants read 0 and exist to catch drift, so an hour is enough; each pass is one FINAL pass over memory, memory_embeddings and entity_vectors for one slice of orgs. The invariant gauges read the sums of the last full rotation and the embed backlog each org's last reading. A process's first rotation runs a pass at every state-probe refresh (30 s)."
+          "description": "Seconds between readings of the census's two levels (pending mutations, the last relink pass's unlinked facts), and the least time between the starts of two walks of the integrity census over every org (embed backlog, integrity invariants), taken on the lease holder only."
+        },
+        "otel_invariants_step_s": {
+          "default": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between two steps of the integrity census's walk; a step reads one slice of `repair_slice_rows` memory keys of one org. The state probe refreshes every 30 s, so a shorter value steps at that."
         },
         "otel_metrics_cardinality_limit": {
           "default": 20000,
@@ -6569,15 +6588,22 @@
           "type": "integer",
           "description": "Metric export cadence, seconds. Spans keep their own 3 s batch delay, which bounds span loss at SIGTERM."
         },
-        "otel_retention_census_s": {
-          "default": 3600,
-          "type": "integer",
-          "description": "Seconds between retention censuses (`loom.retention.*`: per-org counts over 7- and 45-day windows; one FINAL pass over loom.memory on the lease holder). 0 = every export."
-        },
         "otel_service_name": {
           "default": "loom",
           "type": "string",
           "description": "The OTel resource `service.name` stamped on every span, log and metric."
+        },
+        "otel_trust_surge_agents": {
+          "default": 50,
+          "minimum": 1,
+          "type": "integer",
+          "description": "An active agent trust that made this many agents or more in the last `otel_trust_surge_window_s` seconds counts in loom.auth.trusts_surging."
+        },
+        "otel_trust_surge_window_s": {
+          "default": 600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds of agent provisioning loom.auth.trusts_surging looks back over."
         },
         "password_link_ttl_seconds": {
           "default": 86400,
@@ -7022,7 +7048,7 @@
           "default": 50000,
           "minimum": 1,
           "type": "integer",
-          "description": "Rows of loom.memory one step of a repair walk reads: the embedding worker's orphan scan and the entity extractor's backlog read walk every org's memories in slices of this many rows of the sort key, one slice a pass."
+          "description": "Rows of loom.memory one step of a repair walk reads: the embedding worker's orphan scan, the entity extractor's backlog read and the integrity census walk every org's memories in slices of this many rows of the sort key, one slice a pass or step."
         },
         "repair_walk_interval_seconds": {
           "default": 1800,
@@ -8118,6 +8144,12 @@
           "type": "string",
           "description": "Comma-separated peer addresses or CIDRs whose X-Forwarded-For/Proto headers uvicorn applies; any other peer's are ignored. \"*\" trusts all. Required behind a load balancer: at the default every client counts as the balancer's address for the sign-in and sign-up limits."
         },
+        "usage_fold_behind_interval_seconds": {
+          "default": 10,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between usage-fold passes while the last one stopped at its time budget with rows left, instead of `usage_fold_interval_seconds`."
+        },
         "usage_fold_enabled": {
           "default": true,
           "type": "boolean",
@@ -8129,12 +8161,30 @@
           "type": "integer",
           "description": "Seconds between usage-fold passes; under the Postgres authority, how far memory.get's and memory.bulk_get's usage counters can lag the totals."
         },
+        "usage_fold_visibility_lag_seconds": {
+          "default": 120,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the usage fold keeps re-reading behind the earliest read of its last pass: a usage event a replica shows later than this after it was stamped is folded only by its memory's next event (under the Postgres authority, by the reconcile walk). 1 re-reads the boundary second alone."
+        },
         "usage_meter_flush_interval_s": {
           "default": 60.0,
           "maximum": 300,
           "minimum": 10,
           "type": "number",
           "description": "Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing record): a crash loses at most this much metering; read at each pass."
+        },
+        "usage_reconcile_interval_seconds": {
+          "default": 86400,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds from the start of one usage reconcile walk to the start of the next, under the Postgres authority."
+        },
+        "usage_reconcile_slice_rows": {
+          "default": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows of loom.memory_usage_totals' sort key one step of the usage reconcile walk reads."
         },
         "vector_codec_required": {
           "default": false,
@@ -8227,6 +8277,12 @@
           ],
           "type": "string",
           "description": "auto mode: where the lease holder runs the workers. child = a separate process it starts and stops with the lease, so the passes do not share the event loop that serves requests; inline = in the serving process."
+        },
+        "working_memory_lease_wait_s": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a working_memory.set, append, replace or delete waits for another write to the same block to finish; past it the write answers 503 and writes nothing."
         },
         "workload_exchanges_per_agent": {
           "default": 300,

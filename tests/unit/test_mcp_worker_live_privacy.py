@@ -516,7 +516,7 @@ async def test_a_non_string_tool_name_is_invalid_params_not_a_server_error(
     from server.transport import mcp
     from server.transport.mcp_config import INVALID_PARAMS, UNSUPPORTED_PROTOCOL_VERSION
 
-    auth = SimpleNamespace(org="test-org", subject="test-subject")
+    auth = SimpleNamespace(org="test-org", subject="test-subject", is_service_account=False)
     monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=auth))
     request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}}
     ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}

@@ -235,7 +235,10 @@ Each op declares `required_role`.
   it only to a subject whose org's owner claim it redeemed, at sign-in and while its
   `loom.org_admins` row is live, on a cell and with no router alike
   ([owner claims](cells.md#owner-claims)). Removing it ends that org's `org_admin` tokens of
-  the subject, never the same name's tokens in another org.
+  the subject, never the same name's tokens in another org. No new account takes a name
+  holding a live `loom.org_admins` row: self-signup refuses it as a taken name and JIT
+  sign-in passes to the next name, so a row a failed redeem left live makes nobody an org
+  admin.
 - Self-signup and agent sign-up make the name the account's subject, so they refuse a
   trusted caller's subject, a platform-admin handle and any subject holding an unrevoked
   grant (a pending join request included), a namespace, an unrevoked token, a task inbox's
@@ -1332,19 +1335,24 @@ there (`steps_pg.pg_holds_namespace`). Every other table keyed by namespace is e
 with a reason (`tests/unit/test_in_use_coverage.py`), which a new table cannot skip. A
 namespace can hold such rows without a registry row when auto-registration failed or was
 off, for data older than it, and for a grant made before the first write. The ClickHouse
-read is one statement that stops at the first row in each table
-(`server/identity/store/namespace_census.py`, `in_use`), read under the name's claim and
-the account's (`account_change`, which `namespace.register` and `namespace.restore` hold
-too) with sequential consistency; when it cannot be read the sign-up fails and nothing
-is provisioned. The personal-namespace auto-claim passes over a name in use to its
-fallback name, a workload trust's exchange refuses an agent name in use, and a first
-write's auto-registration names no owner on a name in use (rows a read or a run leaves
-aside, `namespace_autoregister.READ_TRACES`, which a fresh `namespace.register` still
-counts), so only an admin of the name completes the registration, a writer that is one
-included. It names none either for a token of another org (a platform administrator's,
-`namespace_autoregister.maybe_autoregister`): a name in a tenant org is that org's to
-own. The exchange sets aside the rows a request writes about itself under the name it
-names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
+read is one statement with a branch per table (`server/identity/store/namespace_census.py`,
+`in_use`). A branch stops at its first row; a fresh name matches none, so each branch reads
+to the end of the name's range, or of the org's for the few tables keyed by org alone, and
+never another org's rows. `sso_links`, `sql_access` and `erasure_requests` are not sorted by
+the name: their branches list the name's keys from a projection sorted by it, then read
+those keys through the table's own key. The statement is read under the name's claim and the
+account's (`account_change`, which `namespace.register` and `namespace.restore` hold too)
+with sequential consistency, which costs one Keeper round trip per table read on a
+replicated or shared table and nothing on a plain MergeTree table; when it cannot be read
+the sign-up fails and nothing is provisioned. The personal-namespace auto-claim passes
+over a name in use to its fallback name, a workload trust's exchange refuses an agent name
+in use, and a first write's auto-registration names no owner on a name in use (rows a read
+or a run leaves aside, `namespace_autoregister.READ_TRACES`, which a fresh
+`namespace.register` still counts), so only an admin of the name completes the registration,
+a writer that is one included. It names none either for a token of another org (a platform
+administrator's, `namespace_autoregister.maybe_autoregister`): a name in a tenant org is
+that org's to own. The exchange sets aside the rows a request writes about itself under the
+name it names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
 trace), so a lookup of an agent's name before its first exchange does not take the name
 from the agent; a run's ledger row counts there. Every other path that registers a name
 as new and makes its caller admin (`namespace.register`, `namespace.restore` into a
@@ -1447,7 +1455,11 @@ downloads everything else, PDF and SVG included.
 class) and per (org, credential, op class), plus an optional per-actor tier
 (`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket refuses, none is decremented. The org and
 credential buckets are drawn from the verified token before authorization reads anything,
-so a caller that earns only refusals still spends its own credential's budget.
+so a caller that earns only refusals still spends its own credential's budget. For the two
+worker classes an agent's call (`sa:<trust>:<agent>`, a service account's token) also draws
+its trust domain's bucket per (org, trust, op class), sized as the org's limit divided by
+the trust domains of the org active in the last minute, so one trust's fleet cannot take
+the part of the org's worker budget that another's draws.
 
 | Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                                                                                                                                       |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -2085,11 +2097,26 @@ a separate warehouse enrollment record.
 ## The SQL surface
 
 The [SQL surface](../reference/sql-surface.md) lets an org's own SQL user read a
-tenant's memories, history, conversations and request ledger through five versioned views.
-It is the one place a principal outside Loom's request path reads Loom's tables, so its
-isolation lives in ClickHouse:
+tenant's memories, history, conversations, request ledger and runs through six versioned
+views. It is the one place a principal outside Loom's request path reads Loom's tables, so
+its isolation lives in ClickHouse:
 
-- The user holds `SELECT` on the views and nothing else, under a `readonly = 1` profile:
+- A grant names its views: `loom sql-access grant --views` gives the user `SELECT` on
+  exactly the views named, with ClickHouse's own grant on each view, over the namespaces
+  of its scope rows. A grant of the runs view alone on a member's personal namespace serves
+  that namespace's run rows and no memory or conversation stored there. The runs view
+  carries a run's identity, status, times and grade and the number of memory keys it
+  reported: no goal, request, response, metadata, memory key or grade reason. The command
+  takes away the views a user is not to read before it writes the scope rows, grants last,
+  reads an existing user's views back and takes away any that another grant gave
+  meanwhile, so a step that fails leaves fewer views or a narrower scope than the command
+  named, never a view or a namespace it did not name. Two grants of one user at once are
+  the exception: each writes the scope rows from the scope it read, so both sets of
+  namespaces can stay granted until the next `grant`. A
+  grant that names no view gives a new user the five views
+  other than the runs view and leaves an existing user's views as they are; it refuses a
+  user whose views it cannot read.
+- The user holds `SELECT` on those views and nothing else, under a `readonly = 1` profile:
   a statement changes no setting but four that leave a view's rows as they are, since an
   overflow mode or a table filter could cut a view's own filter short. The profile holds
   the deleted mask, the query and condition caches off, the `FINAL` modes, every overflow

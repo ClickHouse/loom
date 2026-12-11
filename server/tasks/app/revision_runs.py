@@ -40,6 +40,7 @@ from server.tasks.domain.revision_outcomes import (
     RevisionReports,
     answer_statement,
     entries_of,
+    iso_ms,
     listed_runs,
     names_listed_revision,
     names_listed_version,
@@ -57,10 +58,6 @@ from server.tasks.domain.revision_outcomes import (
 from server.tasks.store import runs as runs_store
 
 
-def _iso(value: datetime) -> str:
-    return value.replace(tzinfo=None).isoformat(timespec="milliseconds") + "Z"
-
-
 def _listed(run: ListedRun) -> RunRevisionRunsListedRun:
     return RunRevisionRunsListedRun(
         namespace=run.namespace,
@@ -68,7 +65,7 @@ def _listed(run: ListedRun) -> RunRevisionRunsListedRun:
         status=run.status,
         grade=run.grade,
         grade_source=run.grade_source,
-        graded_at=_iso(run.graded_at) if run.graded_at else "",
+        graded_at=iso_ms(run.graded_at) if run.graded_at else "",
         duration_ms=run.duration_ms,
         reported=run.reported,
     )
@@ -89,8 +86,8 @@ def _revision(
     kind, revision = input.kind, entry.revision
     listed = listed_runs(kind, input.namespace, tally.listed if tally else (), by_label)
     written = written_at(kind, revision)
-    written_text = _iso(written) if written else None
-    first, last = _iso(counts.first_served), _iso(counts.last_served)
+    written_text = iso_ms(written) if written else None
+    first, last = iso_ms(counts.first_served), iso_ms(counts.last_served)
     runs = run_outcomes(kind, tally)
     return RunRevisionRunsRevision(
         versions=[str(v) for v in revision.versions] if revision else [],
@@ -258,8 +255,8 @@ async def handle_run_revision_runs(input: RunRevisionRunsInput) -> RunRevisionRu
                 key="",
                 report=_report(opened),
                 reason=reason,
-                since=_iso(window[0]),
-                until=_iso(window[1]),
+                since=iso_ms(window[0]),
+                until=iso_ms(window[1]),
                 statement=no_item_statement(reason, opened),
             )
         input = input.model_copy(
@@ -304,7 +301,7 @@ async def _item_answer(
     # as naming no listed revision.
     reports = report_counts(revisions, await _report_refs(ch, input))
     opened = _opened(report, revisions) if report else None
-    since_text, until_text = _iso(since), _iso(until)
+    since_text, until_text = iso_ms(since), iso_ms(until)
     tallies: dict[int, RunTally] = {}
     by_label: dict[str, Mapping[str, Any]] = {}
     if any(counts[n].runs for n, _ in kept):

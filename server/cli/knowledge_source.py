@@ -1,16 +1,20 @@
-"""`loom knowledge source list|add|update|sync-now|assign|remove|worker-*`: a namespace's
-document sources over a running server's `knowledge.source.*` ops, as the token's
+"""`loom knowledge source list|add|update|sync-now|assign|exclude|remove|worker-*`: a
+namespace's document sources over a running server's `knowledge.source.*` ops, as the token's
 principal. Items are given as pasted links (`--link`) or as JSON objects (`--item-json`);
 a credential is read from a file, never from the command line. `update --pause` and
 `--resume` pause and resume a worker source. `sync-now` records a sync request and
 prints when its turn starts. `assign` names the worker subject that syncs a source and
-takes no credential. `remove` retires a source of any kind and sends nothing unless the
-name is typed again. A pause, a resume, a refresh and a removal of a worker source say
-what becomes of its stored copies (`_copies_sentence`). The `worker-*` commands call the
-source worker setup ops: a selection is given as `--resource` flags or a JSON file, and
-`worker-preview --save` writes the answer `worker-register --preview-file` reads. `live`
-reads one resource of a worker source and stores nothing. Those ops answer only a call
-that declares session protection (`server.cli._client.declares`)."""
+takes no credential. `exclude` keeps documents out of a source by their addresses, and
+with `--remove` lets them back in. `remove` retires a source of any kind and sends
+nothing unless the name is typed again. A pause, a resume, a refresh and a removal of a
+worker source say what becomes of its stored copies (`_copies_sentence`). The `worker-*`
+commands call the source worker setup ops: a selection is given as `--resource` flags or
+a JSON file, and `worker-preview --save` writes the answer `worker-register
+--preview-file` reads. `live` reads one resource of a worker source and stores nothing.
+Those ops answer only a call that declares session protection
+(`server.cli._client.declares`). `search` names up to three connected sources in one
+`knowledge.search` and prints each source's hits and outcome, never the stored
+passages."""
 
 from __future__ import annotations
 
@@ -36,6 +40,7 @@ from server.cli._client import (
     resolve_token,
 )
 from server.cli._paths import create_private
+from server.cli._transcript_exports import sanitize_display_title
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
 _NO_MINING = "Do not mine decisions from this source's documents."
@@ -147,9 +152,35 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         help="Also retire the documents a namespace source wrote; they stay by default",
     )
     p_remove.set_defaults(func=_cmd_remove)
+    _register_exclude(ssub)
     _register_worker_setup(ssub)
     _register_worker_links(ssub)
     _register_live(ssub)
+    _register_search(ssub)
+
+
+def _register_exclude(ssub: Any) -> None:
+    text = (
+        "Keep documents of this source out of search: each copy is retired, and the turns of "
+        "a source assigned to a worker subject store the document no more. --id is a "
+        "document's address, its source_uri as knowledge.source.inspect and a search hit "
+        "show it. With --remove the documents return at the next full turn "
+        "(knowledge.source.exclude)."
+    )
+    p_exclude = ssub.add_parser("exclude", help=text, description=text)
+    _common(p_exclude)
+    p_exclude.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_exclude.add_argument(
+        "--id",
+        action="append",
+        required=True,
+        metavar="ADDRESS",
+        help="A document's address; repeat for more, 100 at most",
+    )
+    p_exclude.add_argument(
+        "--remove", action="store_true", help="Let the named documents back into the source"
+    )
+    p_exclude.set_defaults(func=_cmd_exclude)
 
 
 def _register_update(ssub: Any) -> None:
@@ -313,6 +344,30 @@ def _register_live(ssub: Any) -> None:
     p_live.add_argument("--resource", required=True, metavar="ID", help="The resource's ID")
     p_live.add_argument("--json", action="store_true", help="Print the answer as JSON")
     p_live.set_defaults(func=_cmd_live)
+
+
+def _register_search(ssub: Any) -> None:
+    text = (
+        "Search up to three connected sources now, beside the namespace's documents, and "
+        "print each source's hits and what happened to it; nothing is stored "
+        "(knowledge.search). A source answers only a call that declares session protection: "
+        "at a terminal, or with LOOM_SESSION_PROTECTION=v1."
+    )
+    p_search = ssub.add_parser("search", help=text, description=text)
+    p_search.add_argument("query", help="What to search for")
+    _common(p_search, "The namespace searched; a --source with no namespace is one of its sources")
+    p_search.add_argument(
+        "--source",
+        action="append",
+        required=True,
+        metavar="[NAMESPACE/]NAME",
+        help="A connected source to search, split at its last /; repeatable, at most three",
+    )
+    p_search.add_argument(
+        "--top-k", type=int, default=10, help="The hits returned, at most; default 10"
+    )
+    p_search.add_argument("--json", action="store_true", help="Print the live section as JSON")
+    p_search.set_defaults(func=_cmd_search)
 
 
 def _common(
@@ -500,7 +555,8 @@ def _call(
     words it, with one line on stderr when the answer shown carries the server's mark of
     private source text. A refusal prints one line, or what `refused` makes of that line
     and the refusal's code. A `denied` or `unavailable` status of a call that declared
-    no session protection is followed by `UNDECLARED_HINT`."""
+    no session protection is followed by `UNDECLARED_HINT`, and so is its refusal with
+    `SESSION_PROTECTION_REQUIRED`."""
     principal = _principal(args)
     if principal is None:
         return 2
@@ -521,6 +577,8 @@ def _call(
         line = detail_line(status, phrase, None if isinstance(detail, str) else detail)
         code = str(detail.get("code") or "") if isinstance(detail, dict) else ""
         lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", code)
+        if code == "SESSION_PROTECTION_REQUIRED" and not declares():
+            lines.append(UNDECLARED_HINT)
         print("\n".join(lines), file=sys.stderr)
         return 1
     if show is None:
@@ -671,6 +729,13 @@ def _cmd_remove(args: argparse.Namespace) -> int:
     # carries `documents_pending` and, for a worker source, `copies`.
     body = {"name": args.name, "confirm": args.confirm, "delete_documents": args.delete_documents}
     return _call(args, "knowledge.source.remove", body, show=_show_removed)
+
+
+def _cmd_exclude(args: argparse.Namespace) -> int:
+    # The answer printed carries `excluded`, the list's size, and `retired`, the
+    # addresses of the copies the call retired.
+    body = {"name": args.name, "remove" if args.remove else "add": args.id}
+    return _call(args, "knowledge.source.exclude", body)
 
 
 def _show_removed(out: dict[str, Any]) -> None:
@@ -994,6 +1059,114 @@ def _cmd_live(args: argparse.Namespace) -> int:
     body = {"name": args.name, "resource_id": args.resource}
     show = None if args.json else _show_live
     return _call(args, "knowledge.source.live", body, has_status=True, show=show)
+
+
+# not a setting: the most entries `live_sources` of `knowledge.search` takes.
+_MAX_LIVE_SOURCES = 3
+# An outcome's status and reason in words; a word not listed is printed as sent.
+_LIVE_STATUS = {"cut_off": "cut off", "not_found": "not found"}
+_LIVE_REASON = {
+    ("skipped", "kind"): "not a connected source with its own search",
+    ("skipped", "owner"): "another person's connected source",
+    ("skipped", "inactive"): "not active",
+    ("skipped", "limit"): "over the number of sources one search asks",
+    ("cut_off", "hits"): "the hit budget was spent before it",
+    ("cut_off", "time"): "the search ran out of time",
+}
+_NOT_SERVED = "This deployment or this token serves no live search."
+_NO_LIVE_SECTION = "This server does not search live sources by name."
+
+
+def _live_selection(args: argparse.Namespace) -> list[dict[str, str]] | None:
+    """The sources `--source` names, in order, each `{namespace, name}`: a value is split
+    at its last `/` and a bare name is a source of `--namespace`. None, with the reason
+    printed, for more than three, an empty part or one source named twice."""
+    if len(args.source) > _MAX_LIVE_SOURCES:
+        print(f"--source: at most {_MAX_LIVE_SOURCES} sources", file=sys.stderr)
+        return None
+    chosen: list[dict[str, str]] = []
+    for value in args.source:
+        namespace, slash, name = value.rpartition("/")
+        ref = {"namespace": namespace if slash else args.namespace, "name": name}
+        if not ref["namespace"] or not name:
+            print(f"--source: not [<namespace>/]<name>: {value[:80]}", file=sys.stderr)
+            return None
+        if ref in chosen:
+            print(f"--source: {ref['namespace']}/{name} is named twice", file=sys.stderr)
+            return None
+        chosen.append(ref)
+    return chosen
+
+
+def _source_name(ref: Any) -> str:
+    """`<namespace>/<name>` of a hit's source or an outcome, on one line."""
+    named = ref if isinstance(ref, dict) else {}
+    return sanitize_display_title(f"{named.get('namespace', '')}/{named.get('name', '')}")
+
+
+def _outcome_line(outcome: dict[str, Any]) -> str:
+    """One source's outcome: its status in words, the hits the server counted and its
+    reason in words. `not_found` says nothing else."""
+    status = str(outcome.get("status") or "")
+    line = f"{_source_name(outcome)}: {_LIVE_STATUS.get(status, sanitize_display_title(status))}"
+    if status == "not_found":
+        return line
+    hits = outcome.get("hits", 0)
+    line = f"{line}, {hits} hit{'' if hits == 1 else 's'}"
+    reason = str(outcome.get("reason") or "")
+    why = _LIVE_REASON.get((status, reason), sanitize_display_title(reason))
+    return f"{line} ({why})" if why else line
+
+
+def _show_live_search(live: dict[str, Any]) -> None:
+    """A `live` section in words: each hit on one line with its excerpt under it, one
+    line per named source, and why no source was searched. Text a source sent is kept on
+    its line with its control characters escaped."""
+    for hit in live.get("results") or []:
+        title = sanitize_display_title(str(hit.get("title") or "")) or "(no title)"
+        url = sanitize_display_title(str(hit.get("url") or ""))
+        print(f"{title} ({_source_name(hit.get('source'))}) {url}")
+        if hit.get("content"):
+            print(f"  {sanitize_display_title(str(hit['content']))}")
+    for outcome in live.get("sources") or []:
+        print(_outcome_line(outcome))
+    reason = str(live.get("reason") or "")
+    # `not_declared` is said by the command, with or without `--json`.
+    if reason and reason != "not_declared":
+        print(_NOT_SERVED if reason == "not_served" else sanitize_display_title(reason))
+
+
+def _cmd_search(args: argparse.Namespace) -> int:
+    selection = _live_selection(args)
+    if selection is None:
+        return 2
+    body: dict[str, Any] = {
+        "query": args.query,
+        "top_k": args.top_k,
+        "namespace_scope": "this",
+        "live_sources": selection,
+    }
+    # Each selection's namespace is one the request reads.
+    others = dict.fromkeys(r["namespace"] for r in selection if r["namespace"] != args.namespace)
+    if others:
+        body["namespaces"] = list(others)
+    unanswered: list[bool] = []
+
+    def show(out: dict[str, Any]) -> None:
+        live = out.get("live")
+        if not isinstance(live, dict):
+            # The server ignored the selection: said, never shown as a search with no hit.
+            unanswered.append(True)
+            print(_NO_LIVE_SECTION, file=sys.stderr)
+        elif args.json:
+            print(json.dumps(live, indent=2, sort_keys=True))
+        else:
+            _show_live_search(live)
+        if isinstance(live, dict) and live.get("reason") == "not_declared" and not declares():
+            print(UNDECLARED_HINT, file=sys.stderr)
+
+    code = _call(args, "knowledge.search", body, show=show)
+    return 1 if unanswered else code
 
 
 __all__ = ["register_knowledge_source_cli"]
