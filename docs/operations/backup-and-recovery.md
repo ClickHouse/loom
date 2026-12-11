@@ -217,8 +217,8 @@ remains required before serving mirrored content.
 
 `loom restore-cleanup` ends restored connections and crawl sources. A `memory.delete`
 or `memory.clear` made after the backup is not in the copy: the value is served again
-and its refusal is absent. A `blacklist.add`, an erasure or a `grants.revoke` from
-after the backup is absent the same way. After the cleanup, start the server with its
+and its refusal is absent. A `blacklist.add`, an erasure or a `grants.revoke` made
+after the backup is absent from the copy too. After the cleanup, start the server with its
 workers off (`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for,
 and issue each recorded removal again as [step 4 of restoring Lite](#restoring-lite)
 does: the same delete, an `erasure.request` with the same scope, a `blacklist.add` with
@@ -503,6 +503,10 @@ completes.
 | Code index tables                                          | rebuildable                        | `loom code backfill` re-derives them from the git mirror ([code index operations](./code-index-operations.md#first-index))                                                                         |
 | Rows removed by an opt-in retention TTL                    | no                                 | TTL deletes are final; only a backup taken before them                                                                                                                                             |
 
+On a single self-managed OSS node, schedule `BACKUP DATABASE` (or `clickhouse-backup`)
+to storage off the host. ClickHouse Cloud replicates and backs up the service itself, so
+the portable dump there is for moving data, not for durability.
+
 ## A backup from before a delete
 
 `memory.delete` and `memory.clear` write the refusal into the same store as the
@@ -529,10 +533,6 @@ Postgres authority `loom reconcile` runs again an erasure the other store record
 completed after the point. On a ClickHouse-only server and on Lite, a backup from
 before the erasure brings the scope back until `erasure.request` is sent again with the
 same scope.
-
-On a single self-managed OSS node, schedule `BACKUP DATABASE` (or `clickhouse-backup`)
-to storage off the host. ClickHouse Cloud replicates and backs up the service itself, so
-the portable dump there is for moving data, not for durability.
 
 ## The Postgres journal and a ClickHouse restore
 
