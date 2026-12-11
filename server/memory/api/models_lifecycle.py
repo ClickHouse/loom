@@ -151,6 +151,18 @@ class MemoryDefinitionsDisputesInput(BaseModel):
     term: str | None = None
 
 
+class DefinitionClaimReport(BaseModel):
+    """An open correction request on a claim: a report (`knowledge.reports.submit`) about
+    the claim's key at its current `content_sha256`. Its words and its reporter are read
+    with `knowledge.reports.get`."""
+
+    report_id: str
+    # The report's kind and state, as the report operations name them.
+    kind: str
+    state: str
+    updated_at: datetime
+
+
 class DefinitionClaim(BaseModel):
     """One live namespace-wide definition that holds a disputed name."""
 
@@ -169,6 +181,18 @@ class DefinitionClaim(BaseModel):
     # declares none, and when `applies_to` is not an object of those two keys with string
     # values of at most 64 characters.
     applies_to: dict[str, str] = Field(default_factory=dict)
+    # Who wrote the current version: `human:<subject>` or `process:<subject>`.
+    actor: str = ""
+    # How the current version's content entered memory, as the row stores it.
+    source_class: str = ""
+    # The resource the current version was lifted from; '' when none.
+    source_resource_id: str = ""
+    # The open correction requests on this text the caller may read, newest change
+    # first, at most twenty: every one for an administrator of the namespace, and for
+    # anyone else the ones they filed. A request decides nothing about the dispute.
+    reports: list[DefinitionClaimReport] = Field(default_factory=list)
+    # True when the caller may read more requests on this text than `reports` lists.
+    reports_incomplete: bool = False
 
 
 class DefinitionException(BaseModel):
@@ -247,6 +271,9 @@ class MemoryDefinitionsDisputesOutput(BaseModel):
     # request's text bound); a call with `term` set to one reads it when its definitions
     # fit the bound.
     unread_names: list[str] = Field(default_factory=list)
+    # True when the correction requests could not be read: every claim's `reports` is
+    # then empty whatever is filed, and the disputes are served as they are.
+    reports_unread: bool = False
 
 
 # ============================================================

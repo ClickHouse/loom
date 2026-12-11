@@ -75,7 +75,7 @@ def test_a_failed_lookup_fails_its_step() -> None:
 def test_the_release_checks_its_clickhouse_before_pinning_it() -> None:
     job = _jobs("release.yml")["clickhouse"]
     script = "\n".join(step.get("run", "") for step in job["steps"])
-    assert "server.core.schema.migrate" in script and "make schema-check" in script
+    assert "server.cli migrate" in script and "make schema-check" in script
     assert "clickhouse" in _needs(_jobs("release.yml")["verify"])
 
 

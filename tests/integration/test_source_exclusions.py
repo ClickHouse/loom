@@ -1,8 +1,9 @@
 """`knowledge.source.exclude` against a real ClickHouse and a running server: the list
 row the op writes is read back field by field, the excluded copy is retired when the op
-answers, a later upload of the document stores nothing, a claim retires a copy that is
-live under a list that names it, a row that does not decode starts no turn, and a caller
-without the role is answered as for a source that does not exist."""
+answers, a later upload of the document stores nothing, a claimed turn names the
+upstream ids of the list as it is then, a claim retires a copy that is live under a list
+that names it, a row that does not decode starts no turn, and a caller without the role
+is answered as for a source that does not exist."""
 
 from __future__ import annotations
 
@@ -104,8 +105,9 @@ def test_an_excluded_document_is_retired_and_not_stored_again(
 ) -> None:
     """Fails when the row the op writes differs in any field from what it was asked to
     keep, the copy is live when the op answers, a later upload of the document is
-    stored, a removed entry leaves no full sync request, a claim starts a turn over a
-    live copy of a listed document, or a row that does not decode is read as empty."""
+    stored, a claimed turn does not name the upstream id of each listed document and
+    no other, a removed entry leaves no full sync request, a claim starts a turn over
+    a live copy of a listed document, or a row that does not decode is read as empty."""
     base = control_plane_url
     org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "exclude")
     host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
@@ -115,6 +117,7 @@ def test_an_excluded_document_is_retired_and_not_stored_again(
 
     turn = _claimed(base, worker, org)
     source_id = turn["source"]["source_id"]
+    assert turn["source"]["excluded"] == []  # a source with no list
     first, second = (_put(base, worker, turn, org, one) for one in ("page-1", "page-2"))
     assert (first["status"], second["status"]) == ("stored", "stored")
     uri, kept = first["source_uri"], second["source_uri"]
@@ -157,6 +160,8 @@ def test_an_excluded_document_is_retired_and_not_stored_again(
     # The next turn's upload of the document stores nothing, under a status a worker
     # that does not know the list already takes.
     turn = _next_turn(base, host, worker, org)
+    # The turn is told the upstream's id of the listed document, never its address.
+    assert turn["source"]["excluded"] == ["page-1"]
     again = _put(base, worker, turn, org, "page-1")
     assert (again["status"], again["source_uri"]) == ("unchanged", uri)
     assert _live(ch_client, org) == {kept}
@@ -171,7 +176,7 @@ def test_an_excluded_document_is_retired_and_not_stored_again(
     }
     assert _row(ch_client, org) == (source_id, "")
     turn = _claimed(base, worker, org)
-    assert turn["source"]["full"] is True
+    assert turn["source"]["full"] is True and turn["source"]["excluded"] == []
     assert _put(base, worker, turn, org, "page-1")["status"] == "stored"
     _end(base, worker, turn, org)
     assert _live(ch_client, org) == {uri, kept}
@@ -181,6 +186,7 @@ def test_an_excluded_document_is_retired_and_not_stored_again(
     _write_row(ch_client, org, source_id, json.dumps([entry]))
     turn = _next_turn(base, host, worker, org)
     assert _live(ch_client, org) == {kept}
+    assert turn["source"]["excluded"] == ["page-1"]
     _end(base, worker, turn, org)
 
     # A row that does not decode starts no turn and reads `blocked` to every reader.

@@ -318,7 +318,12 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
    `loom cell restore --cell <cell>` with its configuration and the router operator
    credential, keeping every process stopped. It repairs cell metadata and pending cell
    Postgres schema before reconciliation
-   ([cell restore](../architecture/cells.md#restoring-a-cell)).
+   ([cell restore](../architecture/cells.md#restoring-a-cell)). A backup taken while a
+   model change was pending restores that change, and `loom migrate` on a later build
+   then refuses: restore with the build the backup was taken on, settle the change in
+   Admin › Models once the restore is done, then upgrade. A failed one that stopped
+   before publication can instead be discarded by
+   `loom migrate --discard-failed-model-change`.
 4. Run `loom reconcile --restored clickhouse --point <time>` (or `--restored postgres`),
    which prints what it would run again; then the same with `--apply`.
 5. Start the deployment. For a cell step 3 closed, reopen it with
@@ -799,7 +804,9 @@ removed since. The restore ends both before any client reaches it:
    `LOOM_JWT_SECRET` is set. Just after a stop it refuses while a worker's last pass is
    within two lease terms (a minute by default): run it again. A directory with source
    worker history is refused and no rerun clears it, as on a server, so this procedure
-   cannot restore it. A Lite that turned mirrored sources on follows the [mirror restore
+   cannot restore it. A copy taken while a model change was pending refuses the migration
+   on a later release: restore it with the release it was taken on, settle the change in
+   Admin › Models, then upgrade. A Lite that turned mirrored sources on follows the [mirror restore
    procedure](../architecture/document-sources.md#rolling-upgrades) before serving.
 
    Then, with sign-in on, issue again under the same settings each revocation step 2

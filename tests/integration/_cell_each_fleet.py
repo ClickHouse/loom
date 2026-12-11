@@ -102,7 +102,9 @@ def child(command: list[str], env: dict[str, str]) -> subprocess.CompletedProces
             "error_kinds": sorted(set(kinds)),
             "clickhouse_codes": sorted(set(codes))[:8],
         }
-        raise AssertionError(f"Private fixture command {command[:1]} failed: {detail}")
+        # A CLI subcommand carries no credential; other arguments may.
+        name = command[:2] if command[0] == "server.cli" else command[:1]
+        raise AssertionError(f"Private fixture command {name} failed: {detail}")
     return result
 
 
@@ -285,7 +287,7 @@ def fleet(home: Path) -> Iterator[dict[str, Any]]:
             pg_name, dsn = asyncio.run(create_database(admin))
             stack.callback(lambda n=pg_name: asyncio.run(drop_database(admin, n)))
             env = _cell_env(name, dsn, database, router, certificate[0])
-            child(["server.core.schema.migrate"], env)
+            child(["server.cli", "migrate"], env)
             result = home / f"{name}.json"
             org = unique_org("each-" + name)
             child(["tests.integration.fixtures.cell_each_seed", str(result), org], env)

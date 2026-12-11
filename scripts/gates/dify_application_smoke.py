@@ -924,7 +924,7 @@ class Runtime:
                 wait_fixture_ready(client, "http://127.0.0.1:18471/ping", 80),
             )
         self.phase = "loom-migrations"
-        self.command([sys.executable, "-m", "server.core.schema.migrate"], timeout=300)
+        self.command([sys.executable, "-m", "server.cli", "migrate"], timeout=300)
         self.loom_pid = self.launch(["sh", "scripts/serve.sh"], logged=True).pid
         self.phase = "loom-readiness"
         with httpx.Client(timeout=5, trust_env=False) as client:

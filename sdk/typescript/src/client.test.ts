@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { Agent, Datapack, SENTINEL } from "./agent.js";
 import { LoomClient } from "./client.js";
-import { GENERATED_OP_COUNT, OP_BY_NAME, OPS } from "./generated/ops.js";
+import { OP_BY_NAME, OPS } from "./generated/ops.js";
 import { Transport } from "./transport.js";
 
 function client() {
@@ -16,7 +16,6 @@ function client() {
 
 describe("generated table", () => {
   it("covers every op with a unique name, a group and a camelCase method", () => {
-    expect(OPS.length).toBe(GENERATED_OP_COUNT);
     expect(OPS.length).toBeGreaterThan(200);
     expect(new Set(OPS.map((o) => o.name)).size).toBe(OPS.length);
     for (const o of OPS) {

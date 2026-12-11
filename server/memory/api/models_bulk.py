@@ -295,7 +295,9 @@ class _RefusedFact(BaseModel):
     # budget; retry in a smaller one, or shorten it) | pinned | locked | rejected
     # (close to a pinned row) | forgotten (its writer deleted the value, or text it
     # contains) | checks_required (a required regression suite covers the key and holds
-    # no passing results for the extracted text, which is not kept).
+    # no passing results for the extracted text, which is not kept) | review_required
+    # (the namespace requires independent review and the key holds an accepted fact,
+    # which a writer who is not a person does not change).
     verdict: str
 
 
@@ -307,10 +309,15 @@ class MemorySetFromMessagesOutput(BaseModel):
     # Key and version of each extracted fact written; empty on a deferred call.
     written: list[_BulkSetResult] = Field(default_factory=list)
     # The extracted facts the write refused (a blacklisted or unchecked value, a pinned or
-    # locked key, a pinned row close by, a value its writer deleted, or a key a required
-    # regression suite covers), with the verdict;
+    # locked key, a pinned row close by, a value its writer deleted, a key a required
+    # regression suite covers, or a key that holds a fact where the namespace requires
+    # independent review), with the verdict;
     # not in `written` or the counts.
     refused: list[_RefusedFact] = Field(default_factory=list)
+    # The keys among `written` stored as a proposal, in order: where the namespace
+    # requires independent review, a new fact from a writer who is not a person is
+    # served once an admin accepts it.
+    proposed: list[str] = Field(default_factory=list)
     # Prompt tokens of the extraction LLM calls.
     tokens_in: int = 0
     # Completion tokens of the extraction LLM calls.
@@ -425,10 +432,16 @@ FORGOTTEN = "forgotten"
 # answers 409 CHECKS_REQUIRED): its key is covered and the suite holds no satisfied
 # checks for that text.
 CHECKS_REQUIRED = "checks_required"
+# The verdict of an entry over a key that holds an accepted fact, in a namespace that
+# requires independent review, from a writer who is not a person (memory.set answers
+# 409 KEY_HOLDS_FACT): the fact is left as it is.
+REVIEW_REQUIRED = "review_required"
 # The verdicts of an entry refused outright (version 0): the message produced no row,
 # so nothing it carries attaches to the stored one. A restatement of the stored value
 # is not among them.
-REFUSED = frozenset({BLACKLISTED, UNCHECKED, PINNED, LOCKED, REJECTED, CHECKS_REQUIRED})
+REFUSED = frozenset(
+    {BLACKLISTED, UNCHECKED, PINNED, LOCKED, REJECTED, CHECKS_REQUIRED, REVIEW_REQUIRED}
+)
 
 
 class _BulkSetResult(BaseModel):
@@ -443,7 +456,9 @@ class _BulkSetResult(BaseModel):
     # of its key is answered so too, to be sent again after it), `pinned` or
     # `locked` (refused, version 0; a restatement of a pinned or locked key's value is not),
     # or `checks_required` (a required regression suite holds the text, version 0;
-    # `skipped_checks_required` names the suite and the hash to record results under).
+    # `skipped_checks_required` names the suite and the hash to record results under),
+    # or `review_required` (the namespace requires independent review and the key holds
+    # an accepted fact, version 0).
     # Empty when the entry was not checked (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
@@ -484,6 +499,14 @@ class MemoryBulkSetOutput(BaseModel):
     # results for that hash with knowledge.suites.submit_results, the same entry is
     # written. One per entry, so a key sent twice with two held texts is listed twice.
     skipped_checks_required: list[ChecksHeld] = Field(default_factory=list)
+    # Where the namespace requires independent review, for a batch from a writer who is
+    # not a person: the keys that hold an accepted fact, whose entries are not written
+    # (result version=0), where memory.set would answer 409 KEY_HOLDS_FACT.
+    skipped_review_required: list[str] = Field(default_factory=list)
+    # The keys of the entries stored as a proposal (`status=proposed`), in entry order:
+    # under the same rule every other entry of such a batch, served once an admin
+    # accepts it. A proposal retires, supersedes and flags no other row.
+    proposed: list[str] = Field(default_factory=list)
     # Conflict verdicts, the same four memory.set produces:
     # canonical restatement of an existing row → not inserted, existing row
     # reinforced; close to a pinned peer → not inserted; same fact in other

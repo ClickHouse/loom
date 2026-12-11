@@ -16,6 +16,8 @@ import json
 from collections.abc import Collection, Iterable
 from typing import NamedTuple
 
+from server.knowledge.domain.assigned_source import assigned_uri
+
 STATE_KEY_PREFIX = "knowledge_source_exclusions:"
 MAX_ENTRIES = 1000  # not a setting: the exclude op's wire contract
 MAX_BYTES = 256 * 1024  # not a setting: the bound of one state row's detail
@@ -85,6 +87,18 @@ def of_source(source_id: str, stored_source_id: str, detail: str) -> tuple[Exclu
     return ()
 
 
+def upstream_ids(source_id: str, entries: Iterable[Exclusion]) -> list[str]:
+    """The upstream ids a turn of the assigned source `source_id` skips: the id of each
+    entry whose address is the one the source stores that id at. An entry at any other
+    address (another source's, or one whose copy named no upstream id) is left out, so
+    a turn skips only a document whose upload would store nothing."""
+    return [
+        entry.document_id
+        for entry in entries
+        if entry.source_uri == assigned_uri(source_id, entry.document_id)
+    ]
+
+
 def encode(entries: Iterable[Exclusion]) -> str:
     """The `detail` that stores `entries`, '' for none. ExclusionsFull past
     MAX_ENTRIES entries or MAX_BYTES bytes."""
@@ -126,4 +140,5 @@ __all__ = [
     "encode",
     "of_source",
     "state_key",
+    "upstream_ids",
 ]

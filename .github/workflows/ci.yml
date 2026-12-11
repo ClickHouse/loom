@@ -451,12 +451,12 @@ jobs:
       - name: Start ClickHouse (loom config + lemmagen dictionary)
         run: bash dev/ci_start_clickhouse.sh
       - name: Apply every migration to fresh ClickHouse
-        run: python -m server.core.schema.migrate
+        run: python -m server.cli migrate
       # The ledger reader the deploy preflight relies on:
       # after applying everything, ledger ⊆ repo files, no checksum drift,
       # nothing pending — or the strict dry-run exits 1.
       - name: Ledger is a subset of the repo (strict dry-run)
-        run: python -m server.core.schema.migrate --dry-run --strict
+        run: python -m server.cli migrate --dry-run --strict
       - name: Verify schemas/schema.sql matches what migrations produce
         id: schema_current
         run: make schema-check
@@ -976,7 +976,7 @@ jobs:
         run: bash dev/ci_start_clickhouse.sh
       - name: Apply migrations
         id: migrate
-        run: python -m server.core.schema.migrate
+        run: python -m server.cli migrate
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: matrix.part == '1'
         with:
@@ -1239,12 +1239,13 @@ jobs:
             extractor.log
 
   # The seconds per test file of both suites, which the next split balances by when
-  # the artifact is committed as tests/shard_weights.json (tests/_shards.py). It runs
+  # the artifact is committed as tests/shard_weights.json (tests/_shards.py), and those
+  # of the Postgres storage parts, as tests/shard_weights_postgres.json. It runs
   # after a failed part too, and not in a cancelled run. A file no report names keeps
   # its committed seconds.
   shard-weights:
-    name: test file seconds of the unit and integration parts
-    needs: [validate-ref, unit, integration]
+    name: test file seconds of the unit, integration and Postgres storage parts
+    needs: [validate-ref, unit, integration, integration-postgres]
     if: ${{ !cancelled() && needs.validate-ref.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1283,29 +1284,57 @@ jobs:
         run: |
           shopt -s nullglob
           python -m tests._shards junit-unit-*.xml junit-integration-*.xml
+      # One major's reports, so each file weighs one run's seconds; both majors run the
+      # same files.
+      - name: Download the Postgres 18 storage parts' test times
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: junit-postgres-18-storage-*
+          merge-multiple: true
+      - name: Merge this run's Postgres storage seconds into their weights
+        id: merge_postgres
+        if: hashFiles('junit-postgres-18-storage-*.xml') != ''
+        env:
+          LOOM_TEST_SHARD_WEIGHTS: tests/shard_weights_postgres.json
+        run: python -m tests._shards junit-postgres-18-storage-*.xml
       - name: Upload shard weights
-        if: steps.merge.outcome == 'success'
+        if: steps.merge.outcome == 'success' || steps.merge_postgres.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: shard-weights
-          path: tests/shard_weights.json
+          path: |
+            tests/shard_weights.json
+            tests/shard_weights_postgres.json
           # A re-run of a failed part merges again and replaces the first attempt's file.
           overwrite: true
 
+  # Each job is its own runner, stores and server. The storage profile runs in parts:
+  # each runs its share of the profile's files (LOOM_TEST_SHARD, whole files:
+  # tests/_shards.py, dealt by the Postgres seconds in tests/shard_weights_postgres.json),
+  # then the reconcile drills over its own database. The isolation profile runs whole.
   integration-postgres:
-    name: pytest integration (Postgres ${{ matrix.postgres }}, ${{ matrix.profile }})
+    name: pytest integration (Postgres ${{ matrix.postgres }}, ${{ matrix.profile == 'storage' && format('storage part {0} of 4', matrix.part) || matrix.profile }})
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # The storage profile runs its files in one pytest step, then the durability drills
-    # and the reconcile drills: the limit covers all of them, with room for the list to
-    # grow until the profile is split like the integration parts.
+    # The isolation profile takes about half of it. A storage part's files weigh about a
+    # quarter of it in tests/shard_weights_postgres.json, before the setup, the reconcile
+    # drills and, in part 1, the durability drills.
     timeout-minutes: 90
-    # The oldest supported major and the newest.
     strategy:
       fail-fast: false
       matrix:
+        # The oldest supported major and the newest.
         postgres: ["16", "18"]
-        profile: [storage, isolation]
+        profile: [storage]
+        # The storage part count, 4, is also in this job's name, the storage step's
+        # LOOM_TEST_SHARD, the docs bullet on parts and this job's row
+        # (docs/development/testing.md) and the loom-investigate-ci row.
+        part: ["1", "2", "3", "4"]
+        include:
+          - postgres: "16"
+            profile: isolation
+          - postgres: "18"
+            profile: isolation
     env:
       LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
       LOOM_CH_HOST: localhost
@@ -1401,7 +1430,7 @@ jobs:
           LOOM_PGCH_POSTGRES: ${{ matrix.postgres }}
         run: bash dev/ci_start_pg_clickhouse.sh
       - name: Apply migrations
-        run: python -m server.core.schema.migrate
+        run: python -m server.cli migrate
       # The service in front of Loom that signs a token per end user, so the isolation
       # gates' end-user cases run against the Postgres read paths too.
       - name: Test end-user issuer
@@ -1423,8 +1452,11 @@ jobs:
         env:
           NATIVE_BOT_BOOTSTRAP_RECEIPT: ${{ runner.temp }}/native-bot-bootstrap-receipt.json
           NATIVE_PREPARED_BOT_PROOF: ${{ runner.temp }}/native-prepared-bot-proof.json
+          LOOM_TEST_SHARD: ${{ matrix.part }}/4
+          LOOM_TEST_SHARD_WEIGHTS: tests/shard_weights_postgres.json
+          REPORT: junit-postgres-${{ matrix.postgres }}-storage-${{ matrix.part }}.xml
         run: >-
-          pytest -q
+          pytest -q --durations=20 --junitxml="$REPORT"
           tests/integration/test_pg_authority.py
           tests/integration/test_pg_connection_budget.py
           tests/integration/test_mcp_worker_pg_fence.py
@@ -1559,22 +1591,53 @@ jobs:
           tests/integration/test_marked_rollup_migration_native.py
           tests/integration/test_marked_durable_folds_native.py
           tests/integration/test_marked_sql_surface_native.py
-      - name: Upload native bot bootstrap receipt
+      # Also after a failure: the part's seconds per test file. The shard-weights job
+      # merges the Postgres 18 parts'.
+      - name: Upload this part's test times
+        if: ${{ always() && matrix.profile == 'storage' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-postgres-${{ matrix.postgres }}-storage-${{ matrix.part }}
+          path: junit-postgres-${{ matrix.postgres }}-storage-${{ matrix.part }}.xml
+          if-no-files-found: warn
+          # A re-run of one failed part replaces the report its first attempt uploaded.
+          overwrite: true
+      # A native bot test writes its receipt in the part that runs its file, the part
+      # whose report names it; that part fails when the receipt is missing. A test file
+      # named here that no longer exists fails the step.
+      - name: Native bot receipts this part owes
+        id: receipts
         if: ${{ !cancelled() && steps.storage_pytest.outcome != 'skipped' }}
+        env:
+          REPORT: junit-postgres-${{ matrix.postgres }}-storage-${{ matrix.part }}.xml
+        run: |
+          for name in cell_bot_bootstrap_native cell_prepared_bot_native; do
+            test -f "tests/integration/test_$name.py"
+            if grep -qsE "classname=\"tests\.integration\.test_${name}[\".]" "$REPORT"; then
+              echo "$name=true" >> "$GITHUB_OUTPUT"
+            fi
+          done
+      - name: Upload native bot bootstrap receipt
+        if: ${{ !cancelled() && steps.receipts.outputs.cell_bot_bootstrap_native == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-bot-bootstrap-postgres-${{ matrix.postgres }}
           path: ${{ runner.temp }}/native-bot-bootstrap-receipt.json
           if-no-files-found: error
+          # A re-run of the part replaces the receipt its first attempt uploaded.
+          overwrite: true
       - name: Upload prepared bot proof
-        if: ${{ !cancelled() && steps.storage_pytest.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.receipts.outputs.cell_prepared_bot_native == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prepared-bot-proof-postgres-${{ matrix.postgres }}
           path: ${{ runner.temp }}/native-prepared-bot-proof.json
           if-no-files-found: error
+          overwrite: true
+      # The durability drills run on physical pairs of their own, apart from the part's
+      # stores and rows, so they run once per major, in the first storage part.
       - name: pytest online-index durability on a private physical standby
-        if: ${{ matrix.profile == 'storage' }}
+        if: ${{ matrix.profile == 'storage' && matrix.part == '1' }}
         timeout-minutes: 8
         env:
           LOOM_PG_IMAGE: postgres:${{ matrix.postgres }}
@@ -1603,7 +1666,7 @@ jobs:
           docker update --memory 1g --memory-swap 1g loom-scale-index-drill-pg loom-scale-index-drill-pg-standby
           pytest -q tests/integration/test_pg_online_index_durability.py
       - name: pytest restore durability on a private physical standby
-        if: ${{ matrix.profile == 'storage' }}
+        if: ${{ matrix.profile == 'storage' && matrix.part == '1' }}
         timeout-minutes: 8
         env:
           LOOM_PG_IMAGE: postgres:${{ matrix.postgres }}
@@ -1643,7 +1706,7 @@ jobs:
           docker update --memory 1g --memory-swap 1g loom-scale-restore-drill-pg loom-scale-restore-drill-pg-standby
           pytest -q tests/integration/test_cell_restore_durability.py
       - name: pytest placement durability on a private physical standby
-        if: ${{ matrix.profile == 'storage' }}
+        if: ${{ matrix.profile == 'storage' && matrix.part == '1' }}
         timeout-minutes: 8
         env:
           LOOM_PG_IMAGE: postgres:${{ matrix.postgres }}
@@ -1735,8 +1798,9 @@ jobs:
           tests/integration/test_copy_rule_preview.py::test_a_rule_with_served_to_runs_under_the_postgres_authority
           -k "not test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope
           and not test_a_superseded_hit_never_names_a_successor_outside_the_scope"
-      # Last in the storage profile: `loom reconcile` acts on the whole database,
-      # the storage tests' rows included, so it runs after them in its file's order.
+      # Last in each storage part: `loom reconcile` acts on the whole database, the
+      # part's storage tests' rows included, so it runs after them in its file's order.
+      # Every part runs it, so it reconciles what each storage file leaves behind.
       - name: pytest (loom reconcile drills)
         if: ${{ !cancelled() && matrix.profile == 'storage' }}
         run: pytest -q -p no:randomly tests/integration/test_restore_reconcile.py
@@ -1744,7 +1808,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: server-log-postgres-${{ matrix.postgres }}-${{ matrix.profile }}
+          name: server-log-postgres-${{ matrix.postgres }}-${{ matrix.profile }}${{ matrix.part && format('-part-{0}', matrix.part) || '' }}
           path: |
             server.log
             server-auth.log

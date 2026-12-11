@@ -52,6 +52,8 @@ async def search_repo_decisions(
         # Kept whole here: the merge elides them as the home search elides its own.
         explain=True,
         tags=mem_input.tags,
+        # The scoped repository's decisions pass the same review check as the home rows.
+        reviewed_only=mem_input.reviewed_only,
         # Pinned to the stored clip, so a `unit` request spends no body budget on this
         # leg; an excerpt would serve a decision as stored too. bodies="none" still serves
         # keys only.

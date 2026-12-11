@@ -51,6 +51,14 @@ def test_every_mark_read_is_a_key_prefix_read() -> None:
     )
 
 
+def test_both_sides_of_the_spend_read_start_at_the_hour_a_day_ago() -> None:
+    """The rollup keeps two days of hours, so its side and the ledger's tail are each
+    bounded to the day's window, from the start of the hour a day ago."""
+    spend = _flat(budget.spend_sql("org = {org:String}"))
+    assert "toStartOfHour(now() - INTERVAL 1 DAY) AS since" in spend
+    assert "AND hour >= since" in spend and "AND ts >= since" in spend
+
+
 def test_a_user_is_held_to_their_cap_across_operations() -> None:
     snap = budget.BudgetSnapshot(
         cap=0.0,

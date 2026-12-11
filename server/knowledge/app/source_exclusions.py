@@ -14,7 +14,9 @@ ops enforce the list: `knowledge.source.worker.put` stores nothing for a listed 
 (`refuses`), and `knowledge.source.worker.claim` retires any copy of one before it
 starts a turn (`retire_held`), which removes a copy written through a replica that does
 not read the list, or by an upload that passed its check before the document was
-listed.
+listed. The claim answers the turn the upstream ids of the list, so the worker reads
+none of them. A turn of a source the sync worker reads itself asks `refuses` before it
+fetches or writes a document.
 
 A row that cannot be decoded is never an empty list (`ExclusionsUnreadable`): the turn
 ops start and store nothing for the source, and a call of this op writes the list again.
@@ -69,14 +71,13 @@ def _retirement(src: KnowledgeSource) -> queue.Retirement:
     )
 
 
-async def retire_held(src: KnowledgeSource) -> int:
+async def retire_held(src: KnowledgeSource, listed: tuple[Exclusion, ...]) -> int:
     """Retire the live copies the assigned source `src` holds of the documents on its
-    list, and answer how many: one read of the list, and for a list that names any, one
-    read of the addresses and one bulk delete for each 500 entries. Only an address in
-    the source's own key range is looked at. The caller holds the source's turn lease.
-    ExclusionsUnreadable as `held`."""
+    list `listed` (`held`), and answer how many: for a list that names any, one read of
+    the addresses and one bulk delete for each 500 entries. Only an address in the
+    source's own key range is looked at. The caller holds the source's turn lease."""
     prefix = assigned_prefix(src.source_id)
-    uris = [entry.source_uri for entry in await held(src) if entry.source_uri.startswith(prefix)]
+    uris = [entry.source_uri for entry in listed if entry.source_uri.startswith(prefix)]
     item = _retirement(src)
     retired = 0
     for page in itertools.batched(uris, source_retirements.ASSIGNED_PAGE):

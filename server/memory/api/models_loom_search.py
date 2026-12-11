@@ -73,6 +73,12 @@ class SearchInput(BaseModel):
     explain: bool = False
     # Search the asker's connected sources without storing their results; off by default.
     live: StrictBool = False
+    # Keep only memory rows that a person other than their writer attested at their current
+    # content. Only the memory section answers; `knowledge`, `profile` and `conversations`
+    # answer `{"results": [], "skipped": "reviewed_only"}`, and the tracker section and live
+    # sources are not run. Send it on every page call. Not combinable with `bodies: "unit"`
+    # or a time field.
+    reviewed_only: bool = False
     # A `memory.next_page` handle from an earlier answer, to read the memory leg's next page;
     # empty = the first page.
     page: str = Field(default="", max_length=120)

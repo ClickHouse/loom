@@ -548,9 +548,11 @@ class MemorySetOutput(BaseModel):
     noop: bool = False
     # Echo of the request's dry_run so a tool-call transcript is unambiguous.
     dry_run: bool = False
-    # One line per thing the server noticed about the VALUE
-    # that the agent should fix on its side — currently only "base64-encoded".
-    # The write succeeded regardless; this is advice, not a verdict.
+    # One line per thing the writer should know about the write: a shape of the value
+    # to fix on the agent's side (base64, JSON inside a string, an oversized value), and
+    # `review_required: ...` when the namespace's review rule stored the write as a
+    # proposal. A line may begin with its code and a colon. The write succeeded
+    # regardless; this is advice, not a verdict.
     advisories: list[str] = Field(default_factory=list)
     # Verbatim chunk rows this write added to the chunk plane
     # for a long searchable value (0 for a short value, a non-searchable type,

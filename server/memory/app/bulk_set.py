@@ -59,6 +59,7 @@ from server.memory.app.bulk_rows import (
 from server.memory.app.bulk_verdicts import (
     BulkVerdictPlan,
     apply_bulk_verdicts,
+    stamp_proposals,
 )
 from server.memory.app.edge_links import drop_undeclared_edges_beside, owes_undeclared_drop
 from server.memory.app.edge_repair import EdgeClose, end_overtaken_edges, record_edges_closes
@@ -85,13 +86,13 @@ from server.memory.app.set_commit import set_next, set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
-from server.memory.domain import standing
+from server.memory.domain import review_policy, standing
 from server.memory.domain.conflicts import APPEND_ONLY_POLICY, ConflictResult, kept_versions
 from server.memory.domain.memory_types import is_definition, is_embedded
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import conflicts as conflicts_store
-from server.memory.store import identity_key, pg_memory, pg_publish
+from server.memory.store import identity_key, pg_memory, pg_publish, review_gate
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
     Admission,
@@ -189,7 +190,8 @@ async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWrit
     hash is the one the commit computes. A read that fails ends the call with 503.
     memory.append_batch is all or nothing and makes no such read: its commit refuses
     the whole call."""
-    if state.strict_append:
+    # A covered batch stores proposals, which the commit's suite check does not hold.
+    if state.strict_append or state.review:
         return
     scope = {
         "org": input.org,
@@ -397,6 +399,14 @@ def _bulk_log_skips(state: _BulkWriteState) -> None:
             "y" if len(state.skipped_checks_required) == 1 else "ies",
             [held.memory_key for held in state.skipped_checks_required],
         )
+    if state.skipped_review_required:
+        log.warning(
+            "bulk_set: skipped %d entr%s under the namespace's review rule, over key(s) "
+            "that hold a fact: %s",
+            len(state.skipped_review_required),
+            "y" if len(state.skipped_review_required) == 1 else "ies",
+            state.skipped_review_required,
+        )
 
 
 async def _bulk_verdicts(
@@ -483,6 +493,9 @@ def _apply_verdicts(
         },
     )
     write_step_results(state, plan)
+    if state.review:
+        # A substitution a proposal cannot make answers `conflict`, before the insert.
+        _answer_conflict(state, plan, stamp_proposals(plan))
     state.memory_rows = plan.memory_rows
     state.embedding_rows = plan.embedding_rows
     return plan
@@ -613,7 +626,7 @@ def _answer_conflict(
 ) -> None:
     """The entries of `held` (key -> the peers left live) answer `conflict` with those
     peers, not `refines`: each was left live and flagged beside the entry's row, as
-    `memory.set` answers."""
+    `memory.set` answers, or, under the review rule, recorded on the proposal alone."""
     if not held:
         return
     plan.refined = [k for k in plan.refined if k not in held]
@@ -1148,7 +1161,12 @@ def _bulk_record_write_metrics(state: _BulkWriteState) -> None:
             ("created", state.n_created),
             ("updated", state.n_updated),
             ("blacklisted", len(state.skipped_blacklisted)),
-            ("rejected", len(state.skipped_pinned) + len(state.skipped_locked)),
+            (
+                "rejected",
+                len(state.skipped_pinned)
+                + len(state.skipped_locked)
+                + len(state.skipped_review_required),
+            ),
             # NOT the point path's `merged` (a canonical-form conflict merge).
             # This is a byte-identical restatement, so it gets its own label
             # rather than being indistinguishable in the same series.
@@ -1537,6 +1555,48 @@ async def _bulk_set_once(
     if pg.enabled():
         # The verdicts below must see every commit through these generations (`catch_up`, below).
         state.generations, _ = await pg_memory.capture(input.org, input.namespace)
+    rules = await _bulk_review(ch, input, state)
+    # The commit check of this pass reads the rule no second time.
+    with review_policy.known(rules):
+        return await _bulk_phases(
+            ch, input, state, embedder, _bulk_work, _bulk_clock, dry_run=dry_run
+        )
+
+
+async def _bulk_review(
+    ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState
+) -> review_policy.Rules:
+    """Phase 0, once a pass: whether the namespace's review rule decides the batch, and
+    the rule read for it ({} for a batch the rule does not cover: a person's, one to a
+    user's or a session's scope, a strict append, which is never split). With the rule
+    on, `state.review` is set and `state.fact_keys` holds the batch's keys that hold an
+    accepted fact, read once. A failed rule read refuses the batch with 503."""
+    import server.memory.store as memory_repo
+
+    covered = review_policy.applies(review_gate.writer(), input.user_id, input.session_id)
+    if state.strict_append or not covered:
+        return {}
+    rules = await review_gate.rule_of(ch, input.org, input.namespace)
+    if review_policy.rule_on(rules[(input.org, input.namespace)]):
+        state.review = True
+        state.fact_keys = await memory_repo.keys_holding_facts(
+            input.org, input.namespace, [entry.memory_key for entry in input.entries], ch=ch
+        )
+    return rules
+
+
+async def _bulk_phases(
+    ch: Any,
+    input: MemoryBulkSetInput,
+    state: _BulkWriteState,
+    embedder: Any,
+    _bulk_work: dict[str, Any],
+    _bulk_clock: StageClock,
+    *,
+    dry_run: bool,
+) -> MemoryBulkSetOutput:
+    """The phases of a pass once the review rule's outcome is known."""
+    strict_append = state.strict_append
     await _bulk_existing_lookup(ch, input, state)
     await _bulk_suite_holds(ch, input, state)
 
@@ -1567,7 +1627,8 @@ async def _bulk_set_once(
     _bulk_log_skips(state)
 
     _intra_pairs: list[tuple[str, str]] = []
-    if not strict_append:
+    # A batch of proposals marks and supersedes no row, its own included.
+    if not strict_append and not state.review:
         await _bulk_mark_same_key(ch, input, state)
         _intra_pairs = await _bulk_intra_batch_pairs(ch, input, state)
 
@@ -1619,6 +1680,13 @@ def _bulk_output(
         identity_duplicates=state.identity_duplicates,
         skipped_blacklisted=state.skipped_blacklisted,
         skipped_checks_required=state.skipped_checks_required,
+        skipped_review_required=state.skipped_review_required,
+        # A key sent twice is one proposal.
+        proposed=list(
+            dict.fromkeys(
+                str(r["memory_key"]) for r in state.memory_rows if r.get("status") == "proposed"
+            )
+        ),
         stage_ms=dict(work.get("stage_ms", {})),
     )
 
@@ -1640,6 +1708,16 @@ async def _bulk_follow_ups(
         # Fresh episodic occurrences have no semantic or graph projections to settle.
         _bulk_record_write_metrics(state)
         await _bulk_audit(input, state, plan)
+        return
+    if state.review:
+        # A batch of proposals changes no row but its own: nothing is retired, superseded
+        # or linked, and the triple plane has no retirement to follow.
+        last_value_updates_linked.set(0)
+        _bulk_record_write_metrics(state)
+        await _bulk_run_projections(
+            ch, input, state, plan, embedder, entity_resolution, entity_embeddings
+        )
+        clock.mark("projections")
         return
     await _record_intra_batch_retirements(input, state, intra_pairs)
     await _refuse_intra_batch_outranked(input, state)
@@ -1670,10 +1748,13 @@ async def _bulk_follow_ups(
 async def _bulk_announce(state: _BulkWriteState) -> None:
     """The written rows, to the namespace's webhooks: a key that was live, or
     that an earlier entry of this batch wrote, is revised; any other is
-    written. An unchanged restatement writes no row and sends nothing."""
+    written. An unchanged restatement writes no row and sends nothing, and neither
+    does a proposal, as on memory.set."""
     seen = set(state.existing_ids)
     changes: list[tuple[EventType, dict[str, Any]]] = []
     for row in state.memory_rows:
+        if row.get("status") == "proposed":
+            continue
         key = str(row["memory_key"])
         changes.append(("memory.revised" if key in seen else "memory.written", row))
         seen.add(key)

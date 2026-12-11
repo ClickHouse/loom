@@ -171,6 +171,14 @@ A pass that spent LLM or embedder money, or failed, also writes one
 spend appears in the same ledger as request spend. The runbook for a worker
 that keeps failing is in [Troubleshooting](../operations/troubleshooting.md).
 
+The entries a deferred extraction did not write are not on its queue row. The
+`extraction_queue` worker's log holds one `bulk_set: skipped` line for each kind, with
+the count and the keys: a pinned key, a locked key, a text a required regression suite
+holds, and a key that holds a fact where the namespace requires independent review
+([under the review rule](../features/memory/extraction.md#under-the-review-rule)). The
+counter `loom.memory.writes` counts the pinned, the locked and the review-rule skips
+under the outcome `rejected`.
+
 ## Reading the table
 
 | Column              | Meaning                                                                                                                                                                                                                                                                                |

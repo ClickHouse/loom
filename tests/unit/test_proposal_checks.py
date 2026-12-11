@@ -424,8 +424,11 @@ def _set(
     namespace: str = "n",
 ) -> str:
     ids = ["card-number", "old-window", "refund-window"]
+    # The columns a result set names; `target_kind` takes its default.
     return (
-        "INSERT INTO loom.knowledge_suite_results VALUES "
+        "INSERT INTO loom.knowledge_suite_results (org, namespace, suite, memory_key, "
+        "content_sha256, suite_revision, case_ids, candidate, baseline, config, runner, "
+        "recorded_at) VALUES "
         f"('o', '{namespace}', '{suite}', '{key}', '{sha}', {revision}, {ids}, {candidate}, "
         f"['pass', '', 'fail'], {{'model': 'm-1'}}, 'runner', '{at}')"
     )

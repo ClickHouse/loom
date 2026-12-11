@@ -2708,9 +2708,42 @@ common payload field names, and read the client name from their third argument
 that can only export a transcript, see
 [transcript capture hooks](index.md#transcript-capture-hooks).
 
+## Search your past sessions
+
+The plugin stores chat turns with `conversation.append`, and only when conversation
+logging is on for the namespace. An old session that was never recorded is not
+searchable until you import it
+([import chat history](../../guides/import-chat-history.md)).
+
+1. An admin turns logging on with `conversation.set_logging` (`enabled` true) or the
+   **Record conversations** switch. `conversation.threads` then lists the session.
+   While the switch is off, `conversation.append` answers `stored: false` and
+   `reason` `logging_disabled`.
+2. Ask the agent what an earlier session decided. It calls `loom_search`. The
+   `conversations` section of that result is `conversation.search`: cosine similarity
+   on the turn embeddings, and a substring match only when the embedder is down.
+   A hit is an excerpt, the first 240 characters unless
+   `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` is changed. Read the whole turn with
+   `conversation.get` through `loom_op`
+   (`{"op": "conversation.get", "arguments": {"thread_id": "<id>", "include_messages": true, ...}}`).
+   `conversation.get` is not on the default tool list.
+3. Pass `agent` `*` on `conversation.threads` and `conversation.search` when the
+   turns were written by another agent, including `ingest-cli` from an import.
+
+A token whose read scope is narrower than the namespace does not receive those hits
+through `loom_search`. `search.query` with a token minted `--read-scope own_user` and
+`--read-user-id` set returned `conversations.results` `[]`. The same token calling
+`conversation.search` is refused: `AUTH_INSUFFICIENT`, because the op cannot keep its
+answer inside that token's read scope. `search.query` with `--read-scope own_session`,
+or `own_user` without a pinned user id, returns `IDENTITY_INCOMPLETE`: `search.query`
+takes no `user_id` or `session_id`, so the scope cannot be filled in. Ranking, the
+excerpt and the fallback are in
+[reading and searching](../conversations-and-sessions.md#reading-and-searching).
+
 ## Related
 
 - [Codex plugin](codex.md): the same scripts with Codex wiring.
+- [Import chat history](../../guides/import-chat-history.md).
 - [MCP clients](mcp-clients.md): connecting without the plugin.
 - [Agent integration guide](../../guides/agent-integration.md).
 - [Operations reference](../../reference/operations.md): every op the hooks call.

@@ -41,8 +41,9 @@ draft by its skill and revision; an admin publishes it or sends it back on the s
 Changes tab. A kind is listed whole only if truncated is false; capped means the total is a
 floor. For a kind in not_listed, say "not shown to your role" or "could not be read" and give
 no number. A served count is the key's reads in the window; if served_recorded is false, say
-no read was recorded, not that nothing was read. Settle nothing. For an admin, end with:
-Reports that a fact is missing, incorrect or outdated are on the Review queue's Reports tab.
+no read was recorded, not that nothing was read. Report served, used, graded runs and harm apart,
+each with what it is a share of; for a null say not recorded. Settle nothing. For an admin, end
+with: Reports that a fact is missing, incorrect or outdated are on the Review queue's Reports tab.
 Facts reported as harmful or out of date are on the Review queue's Curator tab.
 
 Use memory and document evidence for the caller's systems, code tools for repository

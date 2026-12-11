@@ -1205,7 +1205,9 @@ read-only scope, lists any tenancy row the directory does not place.
   exception under Invariants); a write refuses during one; a read is not gated.
   `loom ch-setup`, which sets ClickHouse up on a client of its own, runs the same gate
   before it writes, a ClickHouse with no record yet passing; `loom migrate` and
-  `loom provider-lock clear` write through the schema runner's own client and are not gated.
+  `loom provider-lock clear` write through the schema runner's own client and are not gated,
+  except that `loom migrate --discard-failed-model-change` runs the write gate before it
+  takes the provider lock, since the discard writes settings and copies.
   A census test fails on a connect that declares neither, on an org-free one that does not
   say which kind it is, on a connect under `server/cli/` outside `_ch.py`, and on a
   `loom code` command that resolves its org without connecting for it. A holder of the

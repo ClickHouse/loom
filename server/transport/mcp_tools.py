@@ -226,26 +226,29 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                     "page": {
                         "type": "string",
                         "default": "",
-                        "description": (
-                            "`memory.next_page` of a previous response: the next slice of "
-                            "that ranked list. Empty for a new question."
-                        ),
+                        # The tool's description says what a page is.
+                        "description": "`memory.next_page` of a previous response.",
                     },
                     "explain": {
                         "type": "boolean",
                         "default": False,
                         "description": (
-                            "Append a `why:` note per memory hit: the ranking terms that "
-                            "placed it and its provenance note."
+                            "A `why:` note per memory hit: its ranking terms and provenance."
                         ),
                     },
                     "live": {
                         "type": "boolean",
                         "default": False,
                         "description": (
-                            "Search the asker's connected sources without storing results; "
-                            "disabled by default."
+                            "Search the asker's connected sources without storing results."
                         ),
+                    },
+                    # The listing's ceiling has room for these words alone
+                    # (`test_mcp_listing_budget.py`). The answer's text names what the field
+                    # did not search.
+                    "reviewed_only": {
+                        "type": "boolean",
+                        "description": "Only memory another person verified.",
                     },
                     "known_as_of": {
                         "type": "string",
@@ -260,7 +263,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "enum": ["full", "excerpt", "none", "unit"],
                         "default": "excerpt",
                         "description": (
-                            "Memory: excerpt (default, 200 chars), full (1,200 chars; a "
+                            "Memory: excerpt (200 chars), full (1,200 chars; a "
                             "summary its head), unit (whole values within "
                             f"{_UNIT_BUDGET_TOKENS:,} tokens), "
                             "or none (keys, scores). More via memory.get."
@@ -1036,27 +1039,68 @@ def _covered(payload: dict[str, Any]) -> list[str]:
     return [str(coverage["summary"])] if coverage else []
 
 
+# The sections a `reviewed_only` search answers as not run (`fanout.NOT_SEARCHED`).
+_SKIPPABLE = ("knowledge", "profile", "conversations")
+
+
+def _not_searched(payload: dict[str, Any], arguments: dict[str, Any]) -> str:
+    """The line of a `reviewed_only` answer that names what was not searched: the
+    sections the answer marks `skipped`, the tracker, and the live sources when the call
+    asked for them. "" for any other answer."""
+    skipped = [
+        name for name in _SKIPPABLE if (payload.get(name) or {}).get("skipped") == "reviewed_only"
+    ]
+    if not skipped:
+        return ""
+    names = [*skipped, "tracker", *(["live sources"] if arguments.get("live") else [])]
+    return f"Not searched (reviewed_only): {', '.join(names)}"
+
+
+def _count_lines(
+    payload: dict[str, Any],
+    arguments: dict[str, Any],
+    top_k: int,
+    counts: tuple[int, int, int, int],
+) -> list[str]:
+    """The lines the text starts with: the tracker verdict and the count of each
+    section's hits (`counts`: memory, profile, knowledge, conversations). A
+    `reviewed_only` answer counts its memory hits alone and names what it did not search."""
+    mem_n, prof_n, know_n, conv_n = counts
+    query = arguments.get("query", "")
+    if not_searched := _not_searched(payload, arguments):
+        # No count is printed for a section that did not run: a zero would read as
+        # "searched, nothing found".
+        return [
+            f"loom_search '{query}': {mem_n} memory hit{'' if mem_n == 1 else 's'} "
+            f"verified by another person.{withheld_note(payload)}",
+            not_searched,
+        ]
+    return tracker_text_lines(payload.get("tracker"), top_k) + [
+        f"loom_search '{query}': {mem_n} memory, {prof_n} profile, "
+        f"{know_n} knowledge, {conv_n} conversation hit"
+        f"{'' if (mem_n + prof_n + know_n + conv_n) == 1 else 's'}.{withheld_note(payload)}"
+    ]
+
+
 def search_answer(
     payload: dict[str, Any], arguments: dict[str, Any], namespace: str, mcp_session_id: str
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
     summary clients read first — the tracker verdict, the counts, then each
     section's hits — and the lean structured result. `payload` is the op's
-    output as the handler assembled it; `namespace` the one it addressed."""
+    output as the handler assembled it; `namespace` the one it addressed. A
+    `reviewed_only` answer counts its memory hits alone and names what it did not
+    search (`_count_lines`)."""
     top_k = int(arguments.get("top_k") or 5)
     explain = bool(arguments.get("explain") or False)
-    query = arguments.get("query", "")
     mem_hits = payload["memory"].get("results") or []
     know_hits = payload["knowledge"].get("results") or []
     prof_hits = payload["profile"].get("results") or []
     conv = payload["conversations"]
     conv_hits = conv.get("results") or conv.get("hits") or []
-    mem_n, know_n, prof_n, conv_n = len(mem_hits), len(know_hits), len(prof_hits), len(conv_hits)
-    lines = tracker_text_lines(payload.get("tracker"), top_k) + [
-        f"loom_search '{query}': {mem_n} memory, {prof_n} profile, "
-        f"{know_n} knowledge, {conv_n} conversation hit"
-        f"{'' if (mem_n + prof_n + know_n + conv_n) == 1 else 's'}.{withheld_note(payload)}"
-    ]
+    lines = _count_lines(
+        payload, arguments, top_k, (len(mem_hits), len(prof_hits), len(know_hits), len(conv_hits))
+    )
     if skipped := payload.get("namespaces_skipped"):
         named = ", ".join(skipped[:_SKIPPED_NAMED])
         more = len(skipped) - _SKIPPED_NAMED

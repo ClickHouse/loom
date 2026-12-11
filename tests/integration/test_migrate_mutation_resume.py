@@ -35,7 +35,8 @@ def _command(mig_dir: Path) -> list[str]:
         sys.executable,
         "-u",
         "-m",
-        "server.core.schema.migrate",
+        "server.cli",
+        "migrate",
         "--migrations-dir",
         str(mig_dir),
     ]

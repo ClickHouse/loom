@@ -324,6 +324,40 @@ describe("ReportProblemDialog", () => {
     expect(opsSent()).toEqual(["knowledge.reports.submit"]);
   });
 
+  // A host that shows a memory's text without its exact version names the hash alone.
+  // Fails when the report names a rounded version, or when the hash is not compared.
+  it("reads the exact version of a memory its host names by hash, and files it", async () => {
+    const row = {
+      found: true,
+      agent: "ops",
+      user_id: "-",
+      session_id: "-",
+      version_text: VERSION,
+      content_sha256: SHA,
+    };
+    serve({ "memory.get": () => Response.json(row), "knowledge.reports.submit": () => filed() });
+    const { user } = open({ ...MEMORY, read: { write: { kind: "memory", sha256: SHA } } });
+    await file(user);
+    expect(await screen.findByText("Problem report filed")).toBeVisible();
+    expect(opsSent()).toEqual(["memory.get", "knowledge.reports.submit"]);
+    expect(submits()[0].body).toMatchObject({ target_version: VERSION, target_sha256: SHA });
+  });
+
+  // Chaos: the row holds another text than its host shows. Fails when the dialog files the
+  // newer text, which its reader did not see.
+  it("files nothing when the row holds another text than its host shows", async () => {
+    const row = { found: true, agent: "ops", version_text: VERSION, content_sha256: "d".repeat(64) };
+    serve({ "memory.get": () => Response.json(row) });
+    const { user } = open({ ...MEMORY, read: { write: { kind: "memory", sha256: SHA } } });
+    expect(await screen.findByRole("alert")).toHaveTextContent(CHANGED);
+    await fill(user);
+    const button = await fileButton();
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAccessibleDescription(CHANGED);
+    await user.click(button);
+    expect(opsSent()).toEqual(["memory.get"]);
+  });
+
   // Chaos: the server cannot answer. Fails when the dialog closes or clears the form.
   it("keeps the text when the submit fails", async () => {
     serve({ "knowledge.reports.submit": () => refused(503, "BACKEND_UNAVAILABLE", "the store did not answer") });

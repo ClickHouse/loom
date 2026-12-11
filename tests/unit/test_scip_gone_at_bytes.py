@@ -1,12 +1,12 @@
-"""A mark lives under the key the store spells its path with, and a name that is not
-UTF-8 is spelled with `replace` (`src/caf\ufffd.cc`). `git cat-file` answers by bytes, so
-that spelling matches nothing and a gone check that trusts it alone retires the mark of a
-file the tree still holds.
+"""A marked path is gone when its commit holds no file at it. `git cat-file` answers by
+bytes, so a mark on `src/caf\ufffd.cc`, a valid name, retires once that file goes, though
+the tree still holds `src/caf<0xe9>.cc`, whose `replace` decoding spells the same text: no
+mark is keyed by a name that is not UTF-8 (the converter drops such a document).
 
-The gone check (`_gone_at`) reads the tree's names decoded the same way before it calls a
-marked path gone — and only the tree's blobs: a path that holds a gitlink is no more a
-source file than a path that holds nothing, and its mark retires the way a deletion's
-does, where keeping it would leave the rows stale with no document able to clear them.
+`cat-file` cannot take a name holding a line break, so the gone check (`_gone_at`) asks the
+tree for those, and only the tree's blobs: a path that holds a gitlink is no more a source
+file than a path that holds nothing, and its mark retires the way a deletion's does, where
+keeping it would leave the rows stale with no document able to clear them.
 
 A name that is not UTF-8 cannot be created on macOS (`open` fails with EIO — APFS refuses
 the bytes), so that entry is built in the index with `git update-index --cacheinfo` and
@@ -32,7 +32,7 @@ pytestmark = pytest.mark.skipif(
 
 ORG, NS = "o", "n"
 RAW = b"src/caf\xe9.cc"  # c3 a9 replaced by the single byte e9: not UTF-8
-KEY = "src/caf\ufffd.cc"  # what `replace` decoding makes of RAW, and the key the store holds
+TWIN = "src/caf\ufffd.cc"  # a valid name, and what `replace` decoding makes of RAW
 OTHER = "src/other.cc"
 LATE = "src/late.cc"
 NEWLINE = "src/we\nird.cc"
@@ -124,32 +124,26 @@ async def _marks(repo: CodeRepo) -> set[str]:
     return await repo.scip_stale_marks(ORG, NS, "clang")
 
 
-async def test_a_file_whose_name_is_not_utf8_is_not_gone_while_the_tree_holds_it(
+async def test_a_mark_retires_when_its_file_goes_though_another_name_decodes_to_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The skip marks `KEY` at the first commit. The next commit changes only `OTHER`, so
-    no apply names `KEY` again and the mark is asked about: `cat-file` cannot match
-    `src/caf\ufffd.cc`, the tree's own name decodes back to it, and the mark stays. A
-    commit that deletes the file retires it."""
-    assert KEY == RAW.decode("utf-8", "replace")
+    """`TWIN` is marked at the first commit, and the next one deletes it and keeps `RAW`.
+    No apply names `TWIN` again, so the mark is asked about: `cat-file` finds no file at
+    it, and the tree's `replace` decoding of `RAW` does not stand in for one."""
+    assert TWIN == RAW.decode("utf-8", "replace")
     work = _mirror(tmp_path)
     _stage(work, RAW, b"int x;\n")
-    first = _commit(work, "one", OTHER, LATE)
+    (work / TWIN).write_text("int t;\n")
+    first = _commit(work, "one", OTHER, LATE, TWIN)
     assert RAW in _tree(work, first)
     repo = _world(tmp_path, monkeypatch, work)
-    await apply_delta(repo, ORG, NS, ScipDelta(commit=first, skipped_files=[KEY]), tier="clang")
-    assert await _marks(repo) == {KEY}
+    await apply_delta(repo, ORG, NS, ScipDelta(commit=first, skipped_files=[TWIN]), tier="clang")
+    assert await _marks(repo) == {TWIN}
 
-    (work / OTHER).write_text("int y = 2;\n")
-    second = _commit(work, "touch other only", OTHER)
+    (work / TWIN).unlink()
+    second = _commit(work, "delete the valid file", TWIN)
     assert RAW in _tree(work, second)
     await apply_delta(repo, ORG, NS, ScipDelta(commit=second, files=[_file(second)]), tier="clang")
-    assert await _marks(repo) == {KEY}
-
-    _git_raw(work, b"update-index", b"--force-remove", b"--", RAW)
-    third = _commit(work, "delete the file", OTHER)
-    assert RAW not in _tree(work, third)
-    await apply_delta(repo, ORG, NS, ScipDelta(commit=third, files=[_file(third)]), tier="clang")
     assert await _marks(repo) == set()
 
 
@@ -198,23 +192,25 @@ async def test_a_marked_path_holding_a_newline_is_answered_by_the_tree_too(
     assert await _marks(repo) == set()
 
 
+@pytest.mark.parametrize("linked", [LINKED, "src/go\nne.cc"], ids=["plain", "line break"])
 async def test_a_gitlink_at_a_marked_path_is_gone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: str
 ) -> None:
-    """A source file replaced by a submodule entry is not a file at that path: `cat-file`
-    answers the marked key missing and `ls-tree -r` lists the path under the entry's type,
-    so a tree read that keeps every name keeps this mark too. The tree read answers blobs
-    only, and the mark retires as a deletion's does — no document can ever clear it."""
+    """A source file replaced by a submodule entry is not a file at that path, and its mark
+    retires as a deletion's does: no document can ever clear it. `cat-file` answers the
+    plain name with the entry's type, a commit. The name holding a line break is asked of
+    the tree, where `ls-tree -r` lists it under that type too, and the tree read answers
+    blobs only."""
     work = _mirror(tmp_path)
-    (work / LINKED).write_text("int g;\n")
+    (work / linked).write_text("int g;\n")
     first = _commit(work, "one")
     repo = _world(tmp_path, monkeypatch, work)
-    await apply_delta(repo, ORG, NS, ScipDelta(commit=first, skipped_files=[LINKED]), tier="clang")
-    assert await _marks(repo) == {LINKED}
+    await apply_delta(repo, ORG, NS, ScipDelta(commit=first, skipped_files=[linked]), tier="clang")
+    assert await _marks(repo) == {linked}
 
-    (work / LINKED).unlink()
-    _stage_link(work, LINKED, first)
-    second = _commit(work, "src/gone.cc is a gitlink", OTHER, LATE)
+    (work / linked).unlink()
+    _stage_link(work, linked, first)
+    second = _commit(work, "the file is a gitlink", OTHER, LATE)
     assert b"160000 commit" in _tree(work, second)
     await apply_delta(repo, ORG, NS, ScipDelta(commit=second, files=[_file(second)]), tier="clang")
     assert await _marks(repo) == set()

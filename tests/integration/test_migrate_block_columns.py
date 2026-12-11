@@ -47,7 +47,7 @@ SETTINGS index_granularity = 128, deduplicate_merge_projection_mode = 'rebuild'"
 
 
 def _migrate(mig_dir: Path) -> subprocess.CompletedProcess[str]:
-    command = [sys.executable, "-u", "-m", "server.core.schema.migrate"]
+    command = [sys.executable, "-u", "-m", "server.cli", "migrate"]
     return subprocess.run(
         [*command, "--migrations-dir", str(mig_dir)],
         cwd=ROOT,

@@ -441,7 +441,8 @@ _HANDLER_ROWS = rows_by_substring(
         "AS msg_count": [{"thread_id": "t1", "msg_count": 1, "first_seen": _DT, "last_seen": _DT}],
         "{tids:Array(String)}": [{"thread_id": "t1", "n": 1, "last_turn": ("a", "user", "x")}],
         # namespace.worklist: one waiting row no read served, so the usage totals of the
-        # listed ids and the served probe render after the ranking read.
+        # listed ids, the namespace's served sum and the runs behind the listed key render
+        # after the ranking read.
         "LIMIT {lim:UInt32} BY kind": [
             {
                 "kind": "conflict",
@@ -1746,12 +1747,16 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A namespace's open reports: the count by kind, then the targets they are about;
-    then what the reports on one of the namespace's own items state."""
+    then what the reports on one of the namespace's own items state; then the open
+    requests on a dispute's claims, for a maintainer and for one reporter."""
     from server.knowledge.store import reports as store
 
     await store.open_counts(ORG, NS, ch=ch)
     await store.open_on_targets(ORG, NS, 20, ch=ch)
     await store.item_report_refs(ORG, NS, "memory", "k1", limit=501, ch=ch)
+    claims = [("k1", "a" * 64), ("k2", "b" * 64)]
+    await store.open_on_memory_claims(ORG, NS, claims, reporter=None, per_claim=21, ch=ch)
+    await store.open_on_memory_claims(ORG, NS, claims, reporter="alice", per_claim=21, ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:

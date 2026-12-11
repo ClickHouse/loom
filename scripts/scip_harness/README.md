@@ -48,8 +48,10 @@ call (`std::make_shared<T>`) is skipped too: the skipped document may declare
 scan reads every document too, and the converter keeps only the bases of a symbol that
 no other of its bases reaches. After that scan skips a document, a converted file with
 an edge from a symbol left with several such bases is skipped: the skipped document may
-show that one of them reaches another. A path that
-is not UTF-8 is listed under its `replace` spelling, the key the store holds. A
+show that one of them reaches another. A document whose path is not UTF-8 is
+dropped instead, with the warning a window list gives such a name
+(`scip_to_delta: warning: skipping a path that is not UTF-8: …`): no tier holds a
+row under that name, so it is neither listed nor marked stale. A
 document whose records end before its own name can be read fails any run, and in
 a run over every document (no `--changed-files`) so does a failed document with
 no path field, since the server would read its file as gone. The server
@@ -173,7 +175,8 @@ python3 scripts/scip_harness/scip_to_delta.py \
 - text that is not UTF-8 in a document (documentation, a display name;
   scip-typescript can write it, and python-protobuf refuses it) is read with
   each such byte as `?`, and the converter names the document once on
-  stderr; a path or a symbol that is not UTF-8 still fails the run
+  stderr; a symbol that is not UTF-8 skips its document, and a path that is
+  not UTF-8 drops it (above)
 
 ## Getting scip-clang
 

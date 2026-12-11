@@ -213,6 +213,20 @@ The [headless bots guide](../../guides/headless-bots.md) covers scheduled and CI
 | hooks write nothing                            | viewer token, or the hooks read a different `url`      | writer token; check `~/.loom/config.json` and `LOOM_BASE_URL`                                            |
 | Conversations page empty                       | conversation logging is off for the namespace          | the **Record conversations** switch on the dashboard's Conversations page, or `conversation.set_logging` |
 
+## Search your past sessions
+
+Codex uses the same hook scripts as Claude Code. Chat turns go to `conversation.append`
+and are stored only when conversation logging is on. Ask the agent about an earlier
+decision and read the `conversations` section of `loom_search`, then the thread with
+`conversation.get` through `loom_op`. A session that was never recorded is imported
+first ([import chat history](../../guides/import-chat-history.md)).
+
+The logging switch, the `agent` `*` read, the excerpt, and what a token narrowed
+below the namespace receives are the same as
+[search your past sessions](claude-code.md#search-your-past-sessions) on the Claude
+Code plugin. Ranking lives in
+[reading and searching](../conversations-and-sessions.md#reading-and-searching).
+
 ## Related
 
 - [Claude Code plugin](claude-code.md): the hook reference and every knob.

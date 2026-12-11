@@ -23,6 +23,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
 )
 from server.knowledge.app import source_exclusions as app
+from server.knowledge.app import source_sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import sources as domain
@@ -634,6 +635,136 @@ def test_an_exclude_between_claim_and_put_leaves_no_copy(
     assert ops._put(claim, upload).status == "stored"
     assert len(_stored(exclusion_rows)) == 1 and library.copies(src.source_id) == [uri]
     after_the_next_claim(claim)
+
+
+def test_the_claim_answer_carries_the_upstream_ids(
+    world: ops._World, library: ops._Library, copies: None, exclusion_rows: ExclusionRows
+) -> None:
+    """Fails when a claimed turn does not name the upstream ids of the source's list,
+    when it names an address in their place, when it names the id of an entry whose
+    address is not the one the source uploads that id to (the engine would skip a
+    document an upload stores), when a source with no list answers anything but an
+    empty one, or when the claim reads the list twice."""
+    src, other = world.assign(), world.assign("maps")
+    first = library.seed(src.source_id, "page-1")
+    second = library.seed(src.source_id, "page/2 é")
+    theirs = library.seed(other.source_id, "page-9")
+    _exclude(add=[first, second])
+    # A row edited by hand names another source's copy, and an address with no id.
+    listed = (
+        *_stored(exclusion_rows),
+        Exclusion(theirs, "page-9", ""),
+        Exclusion(assigned_uri(src.source_id, "page-3"), assigned_uri(src.source_id, "page-3"), ""),
+    )
+    exclusion_rows.rows[(ORG, HOME, "notes")] = (src.source_id, exclusions.encode(listed))
+    reads = len(exclusion_rows.reads)
+    answers = {}
+    while (answer := ops._claim()).status == "claimed":
+        answers[answer.source.name] = answer.source
+    assert answers["notes"].excluded == ["page-1", "page/2 é"]
+    assert answers["maps"].excluded == []
+    # One read of the list a claimed source: the one that retires its held copies.
+    assert exclusion_rows.reads[reads:] == [(ORG, HOME, ("maps",)), (ORG, HOME, ("notes",))]
+    assert theirs in library.docs
+    wire = OPERATIONS_BY_NAME["knowledge.source.worker.claim"].output_model.model_json_schema()
+    assert wire["$defs"]["KnowledgeSourceWorkerTurn"]["properties"]["excluded"]["maxItems"] == (
+        exclusions.MAX_ENTRIES
+    )
+
+
+def test_a_list_changed_between_two_claims_is_read_fresh_each_turn(
+    world: ops._World, library: ops._Library, copies: None, exclusion_rows: ExclusionRows
+) -> None:
+    """Three turns of one source with the list changed between them: an entry added,
+    then the first one removed. Fails when a turn answers the list an earlier claim
+    read, in either direction."""
+    src = world.assign()
+    first = library.seed(src.source_id, "page-1")
+    second = library.seed(src.source_id, "page-2")
+
+    def turn() -> list[str]:
+        """The list a new turn of the source answers; the turn ends at once."""
+        world.tick(30)
+        answer = ops._claim()
+        assert answer.status == "claimed"
+        ops._done(answer.claim, listing="partial")  # the source is due again at once
+        return list(answer.source.excluded)
+
+    _exclude(add=[first])
+    assert turn() == ["page-1"]
+    _exclude(add=[second])
+    assert turn() == ["page-1", "page-2"]
+    _exclude(remove=[first])
+    assert turn() == ["page-2"]
+    _exclude(remove=[second])
+    assert turn() == []
+
+
+def test_a_native_source_does_not_write_an_excluded_page(
+    world: ops._World,
+    library: ops._Library,
+    copies: None,
+    exclusion_rows: ExclusionRows,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a turn of a source the sync worker reads itself stores a page on the
+    source's list, refuses a page the list does not name, reads a list that does not
+    decode as an empty one, can no longer retire a copy at a listed address, or reads a
+    list for a mirrored source, which has none."""
+    src = _shared(world)
+    page = _shared_copy(library, src, "https://pages.example.com/rota", "Rota")
+    other = "https://pages.example.com/tides"
+    as_admin = principal("admin", subject="ada", namespaces=(HOME,))
+    assert _exclude(as_admin, name="decks", add=[page]).retired == [page]
+    wrote: list[str] = []
+    deleted: list[str] = []
+
+    async def upsert(request: Any, **_: Any) -> None:
+        wrote.append(request.source_uri)
+
+    async def delete(request: Any) -> Any:
+        deleted.append(request.source_uri)
+        return SimpleNamespace(deleted=library.docs.pop(request.source_uri, None) is not None)
+
+    async def no_audit(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_upsert", upsert)
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", delete)
+    monkeypatch.setattr(source_sync.audit, "emit", no_audit)
+    monkeypatch.setattr(source_sync, "_repo_tag", lambda _src: "")
+
+    async def write(uri: str, source: KnowledgeSource = src) -> bool:
+        item = {"id": uri, "name": "A page", "modifiedTime": "2026-01-02T03:04:05Z"}
+        return await source_sync.write_document(
+            source, item, uri, "The text of a page.", ingested_format="markdown"
+        )
+
+    # A sentinel write lands first, so "nothing was written" is not an idle fake.
+    assert asyncio.run(write(other)) and wrote == [other]
+    # The check before the fetch and the one before the write both refuse the page.
+    assert not asyncio.run(source_sync._may_write(src, page))
+    assert not asyncio.run(write(page)) and wrote == [other]
+    assert asyncio.run(source_sync._may_write(src, other))
+    # A copy at a listed address, which a replica that does not read the list wrote, is
+    # still the source's to retire.
+    _shared_copy(library, src, page, "Rota")
+    assert asyncio.run(source_sync.retire(src, page)) and deleted == [page]
+    # A list that does not decode is never read as empty: the write is refused, as a
+    # failure the turn records, for a page the list may or may not name.
+    exclusion_rows.rows[(ORG, HOME, "decks")] = (src.source_id, "{not json")
+    with pytest.raises(exclusions.ExclusionsUnreadable):
+        asyncio.run(write(other))
+    assert wrote == [other]
+    # Off the list the page is written again.
+    assert _exclude(as_admin, name="decks", remove=[page]).excluded == 0
+    assert asyncio.run(write(page)) and wrote == [other, page]
+    # A mirrored source has no list, and its turn reads none.
+    mirrored = dataclasses.replace(
+        src, name="private", access=domain.MIRRORED_ACCESS, mirror="mirror-of-private"
+    )
+    reads = len(exclusion_rows.reads)
+    assert asyncio.run(write(page, mirrored)) and len(exclusion_rows.reads) == reads
 
 
 def _run_inside(call: Any) -> None:

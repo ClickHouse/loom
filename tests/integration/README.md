@@ -12,7 +12,7 @@ migrations, worker passes and concurrency.
 bash dev/ci_start_clickhouse.sh          # or any disposable ClickHouse
 export LOOM_CH_HOST=localhost LOOM_CH_PORT=8123 LOOM_CH_USER=loom \
   LOOM_CH_PASSWORD=loomdev LOOM_CH_DATABASE=loom
-python -m server.core.schema.migrate
+python -m server.cli migrate
 LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off \
 LOOM_EMBEDDING_MODEL=fake-ngram-1024 LOOM_LLM_PROVIDER=fake \
 LOOM_INSTANCE_LABEL=local:integration \

@@ -32,6 +32,7 @@ from server.memory.app import webhooks
 from server.memory.app import write as write_mod
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
+from server.memory.domain import review_policy
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.memory_types import is_searchable_type
 from server.memory.domain.webhook_events import memory_change
@@ -235,7 +236,8 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     try:
         # Without a redirect the source is deleted next: the move adds no head, so it
         # is admitted whatever the org holds.
-        with org_quota.retiring(0 if input.keep_redirect else 1):
+        # The destination is served or the move is refused: the source is retired for it.
+        with org_quota.retiring(0 if input.keep_redirect else 1), review_policy.replacing():
             set_out = await write_mod.handle_memory_set(set_input)
     except ChecksRequiredError as e:
         # The request named a row, not a value: the hash of a `high` row stays unserved.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -112,6 +113,29 @@ def test_a_test_file_the_walk_missed_runs_in_part_one(tmp_path: Path) -> None:
     ]
 
 
+def test_a_split_deals_by_the_weights_file_the_environment_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a part ignores LOOM_TEST_SHARD_WEIGHTS and deals by the committed
+    weights of another suite's run."""
+    names = ["test_a.py", "test_b.py", "test_c.py"]
+    for name in names:
+        (tmp_path / name).write_text("def test_one(): ...\n")
+    weights = tmp_path / "weights.json"
+    seconds = {"test_a.py": 1.0, "test_b.py": 1.0, "test_c.py": 10.0}
+    weights.write_text(json.dumps({(tmp_path / n).as_posix(): s for n, s in seconds.items()}))
+
+    def first_part() -> list[str]:
+        split = _shards.Split(1, 2, [tmp_path])
+        return [n for n in names if not split.ignores(tmp_path / n)]
+
+    # The committed weights do not list these files: one test each, a and c in part 1.
+    monkeypatch.delenv("LOOM_TEST_SHARD_WEIGHTS", raising=False)
+    assert first_part() == ["test_a.py", "test_c.py"]
+    monkeypatch.setenv("LOOM_TEST_SHARD_WEIGHTS", str(weights))
+    assert first_part() == ["test_c.py"]
+
+
 def test_a_module_that_is_not_a_test_file_is_never_ignored(tmp_path: Path) -> None:
     _tree(tmp_path)
     split = _shards.Split(2, 2, [tmp_path])
@@ -172,7 +196,9 @@ def test_the_merged_weights_are_in_name_order() -> None:
     assert list(_shards.merge({_OTHER: 1.0}, {_HERE: 2.0})) == [_OTHER, _HERE]
 
 
-def test_the_command_merges_its_reports_into_the_weights_file(tmp_path: Path) -> None:
+def test_the_command_merges_its_reports_into_the_weights_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when the command writes only what its reports name."""
     weights = tmp_path / "shard_weights.json"
     weights.write_text(json.dumps({_HERE: 9.0, _GONE: 30.0, _OTHER: 4.0}))
@@ -182,8 +208,33 @@ def test_the_command_merges_its_reports_into_the_weights_file(tmp_path: Path) ->
         '<testcase classname="tests.unit.test_test_shards" name="a" time="1.5"/>'
         "</testsuite></testsuites>"
     )
-    _shards.rewrite([report], weights)
+    monkeypatch.setattr(_shards, "WEIGHTS", weights)
+    monkeypatch.delenv("LOOM_TEST_SHARD_WEIGHTS", raising=False)
+    _shards.rewrite([report])
     assert weights.read_text() == json.dumps({_OTHER: 4.0, _HERE: 1.5}, indent=2) + "\n"
+
+
+def test_the_command_merges_into_the_weights_file_the_environment_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the merge of the Postgres storage parts' reports writes the committed
+    weights of the unit and integration parts instead of the file the variable names."""
+    weights = tmp_path / "shard_weights_postgres.json"
+    weights.write_text(json.dumps({_HERE: 9.0}))
+    report = tmp_path / "junit-postgres-18-storage-1.xml"
+    report.write_text(
+        '<testsuites><testsuite name="pytest">'
+        '<testcase classname="tests.unit.test_test_shards" name="a" time="2.5"/>'
+        "</testsuite></testsuites>"
+    )
+    # The default file, in place of the committed one, which a failing case would write.
+    default = tmp_path / "shard_weights.json"
+    default.write_text(json.dumps({_OTHER: 4.0}))
+    monkeypatch.setattr(_shards, "WEIGHTS", default)
+    monkeypatch.setenv("LOOM_TEST_SHARD_WEIGHTS", str(weights))
+    _shards.rewrite([report])
+    assert json.loads(weights.read_text()) == {_HERE: 2.5}
+    assert json.loads(default.read_text()) == {_OTHER: 4.0}
 
 
 def test_the_weights_job_runs_after_a_failed_part_and_not_in_a_cancelled_run() -> None:
@@ -191,7 +242,7 @@ def test_the_weights_job_runs_after_a_failed_part_and_not_in_a_cancelled_run() -
     condition), or starts in a run a newer push cancelled (`always()`)."""
     workflow = yaml.safe_load((_shards.ROOT / ".github/workflows/ci.yml").read_text())
     job = workflow["jobs"]["shard-weights"]
-    assert set(job["needs"]) == {"validate-ref", "unit", "integration"}
+    assert set(job["needs"]) == {"validate-ref", "unit", "integration", "integration-postgres"}
     assert job["if"] == "${{ !cancelled() && needs.validate-ref.result == 'success' }}"
 
 
@@ -249,8 +300,31 @@ def test_a_directory_argument_skips_the_other_parts_files_before_collecting_them
     assert sorted(parts[0] + parts[1]) == sorted(whole)
 
 
-def test_the_committed_weights_are_seconds_per_test_file() -> None:
-    weights = json.loads(_shards.WEIGHTS.read_text())
-    assert weights, "regenerate with python -m tests._shards <junit xml>..."
+def test_a_job_split_by_its_parts_runs_every_share() -> None:
+    """Fails when a job's LOOM_TEST_SHARD count and its numbered matrix parts disagree: a
+    part past the count is refused, and a share that no part runs is never tested."""
+    workflow = yaml.safe_load((_shards.ROOT / ".github/workflows/ci.yml").read_text())
+    split = 0
+    for job in workflow["jobs"].values():
+        for step in job.get("steps", []):
+            spec = str(step.get("env", {}).get("LOOM_TEST_SHARD", ""))
+            count = re.fullmatch(r"\$\{\{ matrix\.part \}\}/(\d+)", spec)
+            if not count:
+                continue
+            n = int(count.group(1))
+            parts = [int(p) for p in job["strategy"]["matrix"]["part"] if str(p).isdecimal()]
+            assert sorted(parts) == list(range(1, n + 1)), job["name"]
+            assert f"of {n}" in job["name"]
+            split += 1
+    assert split == 2, "the integration parts and the Postgres storage parts"
+
+
+@pytest.mark.parametrize("weights_name", ["shard_weights.json", "shard_weights_postgres.json"])
+def test_the_committed_weights_are_seconds_per_test_file(weights_name: str) -> None:
+    weights = json.loads((_shards.ROOT / "tests" / weights_name).read_text())
+    assert weights, (
+        f"regenerate with LOOM_TEST_SHARD_WEIGHTS=tests/{weights_name} "
+        "python -m tests._shards <junit xml>..."
+    )
     assert all(name.startswith("tests/") and name.endswith(".py") for name in weights)
     assert all(isinstance(s, int | float) and s >= 0 for s in weights.values())

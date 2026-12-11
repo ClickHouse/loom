@@ -67,7 +67,7 @@ describe("the regression suites client", () => {
   // without the revision the caller was shown.
   it("retires a suite by publishing its cases with nothing covered, on the revision shown", async () => {
     const fetchMock = stubFetch({ written: true, conflict: false, revision: 4 });
-    expect(await retireSuite(ID, "finance", 3, CASES)).toEqual({
+    expect(await retireSuite(ID, "finance", 3, { cases: CASES })).toEqual({
       written: true,
       conflict: false,
       revision: 4,
@@ -94,5 +94,44 @@ describe("the regression suites client", () => {
     expect(body).toMatchObject({ ...ID, suite: "finance", case_ids: ["draft-0a1b2c3d4e5f"] });
     // Beside the scope and the ids, only the client's own name.
     expect(Object.keys(body).sort()).toEqual(["case_ids", "consumer", "namespace", "org", "suite"]);
+  });
+
+  // Fails if a publish that states no document selection sends one (a server a release
+  // behind would name it as ignored, and the server would read an empty list as a stated
+  // one), or if a stated list, an empty one included, is left out.
+  it("sends a document list only when the document states it", async () => {
+    const fetchMock = stubFetch({ written: true, conflict: false, revision: 1 });
+    const document = { memory_keys: ["billing/refund-window"], memory_key_prefixes: [], cases: CASES };
+    await publishSuite(ID, "finance", 0, document);
+    expect(sent(fetchMock).body).not.toHaveProperty("source_uris");
+    expect(sent(fetchMock).body).not.toHaveProperty("source_uri_prefixes");
+
+    const stated = stubFetch({ written: true, conflict: false, revision: 2 });
+    await publishSuite(ID, "finance", 1, { ...document, source_uris: ["https://docs.example.com/policy"] });
+    expect(sent(stated).body).toMatchObject({ source_uris: ["https://docs.example.com/policy"] });
+    expect(sent(stated).body).not.toHaveProperty("source_uri_prefixes");
+
+    const emptied = stubFetch({ written: true, conflict: false, revision: 3 });
+    await publishSuite(ID, "finance", 2, { ...document, source_uris: [], source_uri_prefixes: [] });
+    expect(sent(emptied).body).toMatchObject({ source_uris: [], source_uri_prefixes: [] });
+  });
+
+  // Fails if retiring a suite that selects a document keeps the selection (the suite would
+  // still cover it), or if retiring a suite without one sends the two lists.
+  it("retires a suite's document selection only when it holds one", async () => {
+    const plain = stubFetch({ written: true, conflict: false, revision: 4 });
+    await retireSuite(ID, "finance", 3, { cases: CASES, source_uris: [], source_uri_prefixes: [] });
+    expect(sent(plain).body).not.toHaveProperty("source_uris");
+    expect(sent(plain).body).not.toHaveProperty("source_uri_prefixes");
+
+    const selecting = stubFetch({ written: true, conflict: false, revision: 4 });
+    await retireSuite(ID, "finance", 3, { cases: CASES, source_uri_prefixes: ["https://docs.example.com/"] });
+    expect(sent(selecting).body).toMatchObject({
+      memory_keys: [],
+      memory_key_prefixes: [],
+      source_uris: [],
+      source_uri_prefixes: [],
+      cases: CASES,
+    });
   });
 });

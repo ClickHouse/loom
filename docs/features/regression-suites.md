@@ -48,7 +48,9 @@ architecture section describes the design.
 | `suite`               | The name: lower-case letters, digits, `_`, `.` and `-`, at most 64 characters.                     |
 | `memory_keys`         | Exact memory keys the suite covers, at most 200.                                                   |
 | `memory_key_prefixes` | Prefixes of memory keys the suite covers, at most 50. A key that starts with a prefix is covered.  |
-| `cases`               | At most 200 cases. A suite that covers a key holds at least one.                                   |
+| `source_uris`         | Addresses of documents the suite covers, at most 200, each at most 1,024 characters.               |
+| `source_uri_prefixes` | Prefixes of document addresses the suite covers, at most 50, each at most 256 characters.          |
+| `cases`               | At most 200 cases. A suite that covers a key or a document holds at least one.                     |
 | `required`            | Whether new text under a covered key needs satisfied checks ([below](#require-passing-results)).   |
 | `revision`            | Counts from 1. Each publish that changes the suite writes the next revision; a revision is frozen. |
 
@@ -56,6 +58,15 @@ A memory key is covered by at most one suite of its namespace. A publish whose k
 prefixes overlap another suite's current revision is refused with 409, and the message
 names the key or prefix and the other suite. A namespace holds at most 200 suites,
 retired ones included.
+
+A suite also covers documents, by address. An address is a document's `source_uri`
+exactly as it is stored, and a prefix covers every address that starts with it. An
+address longer than 1,024 characters is selected by a prefix. A document address is
+covered by at most one suite of its namespace, and a publish that overlaps another
+suite's is refused with 409 in the same way. Keys and addresses are separate: a memory
+key equal to an address overlaps nothing. A suite may cover documents only, with both
+key lists empty. A selection may name an address no document has yet. Results are
+recorded for memory keys: a suite's documents take no result set and no draft case.
 
 A case:
 
@@ -124,13 +135,21 @@ status of `loom call`:
 The order of `memory_keys`, `memory_key_prefixes` and `cases` is not part of a revision:
 keys and prefixes are stored sorted and without duplicates, and cases sorted by id.
 
+`source_uris` and `source_uri_prefixes` are optional in a publish. A file that omits both
+keeps the suite's document selection. A file that holds either states the selection: a
+list, an empty one included, replaces its part, and the part left out is kept. Add them
+to the `jq` filter above to carry a suite's documents in its file; a file that carries
+the two lists as `get` served them writes nothing. A server a release behind does not
+take the two fields and names them in the answer's `ignored_args`: publish the selection
+again once that server is upgraded.
+
 A publish that is refused writes nothing:
 
-| Status | When                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 422    | Two cases share an id; a case lacks the field its kind needs, or has `withdrawn` on another kind; the first revision covers nothing; a suite that covers a key has no case; a new case id starts with `draft-` and is not a pending draft's; an `origin` entry is added to a case already stored or drafted, names neither a run nor a report, or names both; a `run_id` starts with `report:`; the namespace is a personal collection. |
-| 409    | The selection overlaps another suite's, or the namespace already holds 200 suites.                                                                                                                                                                                                                                                                                                                                                      |
-| 503    | Another publish to the namespace's suites is being saved, a rolling upgrade is not finished ([rules 86 and 102](../architecture/rolling-upgrades.md#the-rules)), or the record of a change to the requirement could not be written. Retry after `retry_after_s`.                                                                                                                                                                        |
+| Status | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 422    | Two cases share an id; a case lacks the field its kind needs, or has `withdrawn` on another kind; the first revision covers nothing; a suite that covers a key or a document has no case; a suite would be required and select a document, which is refused because no write of a document is held for a required suite (turn the requirement off or remove the document selection); a new case id starts with `draft-` and is not a pending draft's; an `origin` entry is added to a case already stored or drafted, names neither a run nor a report, or names both; a `run_id` starts with `report:`; the namespace is a personal collection. |
+| 409    | The selection overlaps another suite's, or the namespace already holds 200 suites.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 503    | Another publish to the namespace's suites is being saved, a rolling upgrade is not finished ([rules 86, 102 and 192](../architecture/rolling-upgrades.md#the-rules); a publish with an entry in `source_uris` or `source_uri_prefixes` waits until every replica stores a document selection), or the record of a change to the requirement could not be written. Retry after `retry_after_s`.                                                                                                                                                                                                                                                   |
 
 `knowledge.suites.get` with `revision` set reads a past revision, and
 `knowledge.suites.list` lists every suite of the namespace with what it covers and its
@@ -138,9 +157,12 @@ number of cases by kind, without case text or ids.
 
 ### Retire a suite
 
-A suite is not deleted. Publish it with both `memory_keys` and `memory_key_prefixes`
-empty and it covers nothing: its keys are free for another suite, and its cases may stay
-in the file or be removed. Its revisions stay readable.
+A suite is not deleted. Publish it with `memory_keys`, `memory_key_prefixes`,
+`source_uris` and `source_uri_prefixes` all empty and it covers nothing: its keys and
+addresses are free for another suite, and its cases may stay in the file or be removed.
+Its revisions stay readable. A suite that selects documents is retired only by sending
+the two document lists empty: left out, they are kept, and the suite still covers its
+documents and needs a case.
 
 ### Origin runs and reports
 
@@ -245,12 +267,19 @@ An administrator of the namespace finds its suites on the dashboard's
 drawer's Review group on a memory namespace). The page lists each suite with what it
 covers, its cases by kind and its revision, and marks a suite that covers nothing.
 
-**New suite** creates a suite from a name, at least one memory key or key prefix, and a
-first case. The name cannot be changed afterwards. A name the namespace already uses is
-refused in the dialog.
+**New suite** creates a suite from a name, at least one memory key, key prefix, document
+address or address prefix, and a first case. The name cannot be changed afterwards. A name the namespace already uses is
+refused in the dialog. When a server a release behind created the suite and ignored its
+document lists, the notice says that the suite was created without its documents.
 
-A suite's own page shows its keys, its prefixes and its cases, and edits them: add or
-remove a key or a prefix, add a case, open a case to change it, or remove one. A case
+A suite's own page shows its keys, its prefixes, its document addresses, its address
+prefixes and its cases, and edits them: add or remove a key, a prefix or an address,
+add a case, open a case to change it, or remove one. The page sends the two document
+lists only when one of them changed. A suite that is required cannot select documents:
+Publish is unavailable and says to turn the requirement off or remove the documents.
+When a server a release behind did not take a document selection, the page says so
+after the publish. A suite that such a server served comes without its document lists,
+and Publish is unavailable for a document change made on it. A case
 made in the page has no origin, and an edited case keeps the origin it was stored with.
 The case form lists the origin the server served the reader as text, under **Origin
 runs** and **Origin reports**. The id of a case that a published revision holds cannot
@@ -294,9 +323,10 @@ own prompt.
 **Retire…** in a suite's menu publishes the suite's current cases with nothing covered,
 as [Retire a suite](#retire-a-suite) describes, on the revision the list showed. Its
 confirmation says that the results recorded for that revision stop counting. A suite
-published after the list was read is not retired, and the page reads the list again. A
-retired suite is edited like any other: adding a key or a prefix and publishing makes it
-cover keys again.
+published after the list was read is not retired, and the page reads the list again. When
+a server a release behind ignored the empty document lists, the page says that the suite
+still covers its documents. A retired suite is edited like any other: adding a key, a
+prefix or a document address and publishing makes it cover again.
 
 ## Record results from a runner
 
@@ -625,8 +655,9 @@ memory write under a required regression suite).
 ## What others can see
 
 The audit log is read by every reader of the namespace. Each publish is recorded there
-with the suite's name, the revision, the number of keys, prefixes and cases by kind, and
-the length and a keyed hash of the cases, never a case's id or text. A suite's name must
+with the suite's name, the revision, the number of keys, prefixes and cases by kind, the
+number of document addresses and address prefixes the publish stated, and the length and
+a keyed hash of the cases, never a case's id or text and never an address. A suite's name must
 therefore not carry an expectation. Each submit of results is recorded with the suite's
 name, the revision, the memory key, the content hash, the number of cases by outcome and
 the names of the `config` pairs, never a case's id or a `config` value. Each draft is

@@ -76,6 +76,11 @@ class Claim:
     applies_to: tuple[tuple[str, str], ...]
     # The same keys with each value folded as a name is: what two scopes are compared on.
     scope: tuple[tuple[str, str], ...]
+    # The head's writer (`human:<subject>` or `process:<subject>`), how its content
+    # entered memory, and the resource it was lifted from ('' when none), as stored.
+    actor: str
+    source_class: str
+    source_resource_id: str
 
 
 @dataclass(frozen=True)
@@ -147,6 +152,9 @@ def claim_of(
     invalid_at: datetime | None,
     expires_at: datetime | None,
     valid_to: datetime | None,
+    actor: str,
+    source_class: str,
+    source_resource_id: str,
     now: datetime,
 ) -> Claim | None:
     """The claim a namespace-wide row's head makes, or None when it makes none: another
@@ -178,6 +186,9 @@ def claim_of(
         text=("body", fold_name(body)) if isinstance(body, str) else ("value", sha256),
         applies_to=tuple((key, written) for key, written, _ in declared),
         scope=tuple((key, folded) for key, _, folded in declared),
+        actor=actor,
+        source_class=source_class,
+        source_resource_id=source_resource_id,
     )
 
 

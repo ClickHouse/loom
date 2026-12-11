@@ -20,6 +20,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 ## Put Loom to work
 
+- [Import chat history](import-chat-history.md). Copy an account export or a local
+  session file onto the conversation plane, then search it.
 - [Pass decisions between coding and review agents](../use-cases/multi-agent.md).
   Give the next session the decision, source revision, and checks it needs.
 - [Build a knowledge factory](../use-cases/knowledge-factory.md). Turn source documents

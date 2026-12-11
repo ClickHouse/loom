@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
+from server.knowledge.domain.source_exclusions import MAX_ENTRIES
 from server.knowledge.domain.source_worker_observations import (
     MAX_PAYLOAD_CHARS,
     MAX_TAG_CHARS,
@@ -84,6 +85,9 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     checkpoint: str = ""
     # Documents the source may still keep.
     remaining_documents: int = 0
+    # The host's ids of the documents on the source's exclusion list, as this claim
+    # read it: the turn skips them, and an upload of one stores nothing.
+    excluded: list[str] = Field(default_factory=list, max_length=MAX_ENTRIES)
 
 
 class KnowledgeSourceWorkerAttention(BaseModel):

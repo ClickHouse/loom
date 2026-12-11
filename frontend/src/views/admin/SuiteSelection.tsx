@@ -1,14 +1,21 @@
-// One of a suite's two selections (memory keys, key prefixes) as a token list: each name
-// with its Remove, and a field that adds one.
+// One of a suite's four selections (memory keys, key prefixes, document addresses,
+// address prefixes) as a token list: each name with its Remove, and a field that adds one.
 import { useId, useState } from "react";
 import { IconButton } from "../../components/IconButton";
 import { fmtInt } from "../../lib/format";
 import { chars, LIMITS } from "../../lib/suiteChanges";
 
-/** A suite's two selections: what each is called, and the server's bound on one name. */
+/** A suite's four selections: what each is called, and the server's bound on one name. */
 export const SELECTION = {
   keys: { label: "Memory keys", addLabel: "Add a memory key", one: "memory key", max: LIMITS.key },
   prefixes: { label: "Key prefixes", addLabel: "Add a key prefix", one: "key prefix", max: LIMITS.prefix },
+  documents: { label: "Documents", addLabel: "Add a document address", one: "document address", max: LIMITS.key },
+  documentPrefixes: {
+    label: "Document prefixes",
+    addLabel: "Add a document address prefix",
+    one: "document address prefix",
+    max: LIMITS.prefix,
+  },
 } as const;
 
 export function SelectionField({

@@ -22,8 +22,9 @@ subject.
 The source's exclusion list (`source_exclusions`) is read by two of them. `put` answers
 `unchanged` for a listed document and stores nothing: a worker that does not know the
 list takes that answer as any other. `claim` retires the copies the source still holds
-of listed documents before it starts a turn. A list that cannot be read starts no turn
-and ends the one an upload belongs to.
+of listed documents before it starts a turn, and answers the turn the upstream ids of
+the list it read, which the worker drops from its listing. A list that cannot be read
+starts no turn and ends the one an upload belongs to.
 
 Every op requires the assignment: the caller is a service account calling as itself whose
 subject is the row's `worker_subject`. Anyone else is answered as for a source that does
@@ -357,7 +358,7 @@ async def handle_knowledge_source_worker_claim(
         # turn starts, and is the one the answer is built from.
         started = await _under_lease(found, claim, claimable, waiting)
         if started is not None:
-            return _claimed(started[0], claim, now, started[1])
+            return _claimed(started[0], claim, now, *started[1:])
         # No longer due, and nobody was told this claim: a request cancelled here still
         # gives the lease back.
         await shielded(
@@ -377,13 +378,14 @@ async def _under_lease(
     claim: str,
     claimable: Callable[[_Offer], bool],
     waiting: list[KnowledgeSourceWorkerAttention],
-) -> tuple[_Due, int] | None:
+) -> tuple[_Due, int, list[str]] | None:
     """What the turn `claim` just took the lease of starts from: `found` with the sync
-    state read under that lease, and how many copies the source holds once those of
-    excluded documents are retired; None when that state is not `claimable`, and for a
-    source whose exclusion list cannot be read, which joins `waiting`. Nobody was told
-    the claim yet, so a read that fails or is cancelled gives the lease back, to the
-    end, before it raises."""
+    state read under that lease, how many copies the source holds once those of
+    excluded documents are retired, and the upstream ids of the exclusion list read
+    here; None when that state is not `claimable`, and for a source whose exclusion
+    list cannot be read, which joins `waiting`. Nobody was told the claim yet, so a
+    read that fails or is cancelled gives the lease back, to the end, before it
+    raises."""
     src = found.src
     try:
         stored = await source_ops._read_state(src)
@@ -396,7 +398,8 @@ async def _under_lease(
             # Before the count: a copy of an excluded document, written through a
             # replica that does not read the list or by an upload that passed its check
             # before the document was listed, takes none of the turn's room.
-            await source_exclusions.retire_held(src)
+            listed = await source_exclusions.held(src)
+            await source_exclusions.retire_held(src, listed)
         except exclusions.ExclusionsUnreadable:
             waiting.append(
                 KnowledgeSourceWorkerAttention(
@@ -408,7 +411,8 @@ async def _under_lease(
             )
             return None
         with sequential_reads():  # a replica behind the last turn's uploads
-            return fresh, await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+            copies = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+        return fresh, copies, exclusions.upstream_ids(src.source_id, listed)
     except BaseException:
         await finish_cleanup(
             _release(domain.turn_lease_name(src.org, src.namespace, src.name), _holder(claim)),
@@ -437,7 +441,7 @@ async def _take(src: KnowledgeSource) -> str:
 
 
 def _claimed(
-    found: _Due, claim: str, now: datetime, copies: int
+    found: _Due, claim: str, now: datetime, copies: int, excluded: list[str]
 ) -> KnowledgeSourceWorkerClaimOutput:
     src, config, items, state = found
     # A cursor is the registration's it was stored for: another row version starts over.
@@ -465,6 +469,7 @@ def _claimed(
             ),
             checkpoint=state.checkpoint if same else "",
             remaining_documents=max(0, config.max_documents - copies),
+            excluded=excluded,
         ),
     )
 

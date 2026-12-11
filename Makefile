@@ -62,13 +62,13 @@ down-all: bootstrap
 # Reads LOOM_CH_* from the environment (same shape .env uses).
 # Records each applied filename in loom._migrations so re-runs skip cleanly.
 migrate:
-	@$(PYTHON) -m server.core.schema.migrate
+	@$(PYTHON) -m server.cli migrate
 
 migrate-status:
-	@$(PYTHON) -m server.core.schema.migrate --status
+	@$(PYTHON) -m server.cli migrate --status
 
 migrate-dry:
-	@$(PYTHON) -m server.core.schema.migrate --dry-run
+	@$(PYTHON) -m server.cli migrate --dry-run
 
 # Regenerate schemas/schema.sql from a fresh ClickHouse (the version CI pins)
 # with every migration applied. A failed dump leaves the file as it was.

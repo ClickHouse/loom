@@ -453,7 +453,7 @@ def _fresh_node(case, name, public_port):
         "org": unique_org("native-bots-" + name),
     }
     bootstrap_env = {**env, "LOOM_CELL": "", "LOOM_CELL_ROUTER_TOKEN": ""}
-    child(["server.core.schema.migrate"], bootstrap_env)
+    child(["server.cli", "migrate"], bootstrap_env)
     # The ordinary paired authority initializer, before either bot or target web boot.
     authority = child(["tests.integration._prepared_authority"], bootstrap_env)
     node["deployment_id"] = authority.stdout.strip().splitlines()[-1]

@@ -2,9 +2,10 @@
 
 An index document's path is a `string`, so no tier holds a row under a name that is
 not UTF-8. Every reader of a path list in the harness takes its names through here:
-`scip_to_delta.py` for the lists it is handed, and `lib.sh` `git_paths` (this file run
-as a filter, `-z` for a NUL-separated list) for every list a harness script builds from
-git, before a shell step or a Python step reads it as text.
+`scip_to_delta.py` for the lists it is handed and the index's document paths,
+`scip_ts_projects.py` for the window it selects members from, and `lib.sh` `git_paths`
+(this file run as a filter, `-z` for a NUL-separated list) for every list a harness
+script builds from git, before a shell step or a Python step reads it as text.
 """
 
 from __future__ import annotations

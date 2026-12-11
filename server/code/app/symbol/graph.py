@@ -31,11 +31,13 @@ from server.code.app.spans import (
 )
 from server.code.app.symbol.coverage import (
     _CTOR_NOTE,
+    EXPANDED_UNREAD,
     MARKS_UNREAD,
     _ctor_edges_absent,
     _declined_outgoing_safe,
     _declined_safe,
     _env_fields,
+    _expanded_stale,
     _has_ctor_seed,
     _marked_stale,
     _scip_coverage,
@@ -161,7 +163,7 @@ async def _graph_hop(input: CodeCallersInput, *, direction: str) -> CodeCallersO
             note=note,
         )
 
-    edges_out, truncated, hops, by_hop_counts = await _walk_edges(
+    edges_out, truncated, hops, by_hop_counts, expanded = await _walk_edges(
         repo,
         org,
         ns,
@@ -172,18 +174,21 @@ async def _graph_hop(input: CodeCallersInput, *, direction: str) -> CodeCallersO
         overlay=overlay,
         via_member=via_member,
     )
-    # the far end of each edge is the answer: callers -> from, callees -> to
-    node_ids = list(
-        dict.fromkeys(
-            e.from_symbol_id if direction == "callers" else e.to_symbol_id for e in edges_out
-        )
-    )
     # How low is the floor: declined call sites named like the seed, compiler coverage of
     # the seed files, an override seed without its base. Independent reads, gathered; all
     # fail open.
     seed_paths = list(dict.fromkeys(str(r.get("path") or "") for r in seeds))
     (unresolved_n, ambiguous_n), scip_paths, dispatch_missing, stale_paths = await _floor_reads(
-        repo, org, ns, seeds, seed_paths, edges_out, direction, dispatch_rows, dispatch_attempted
+        repo,
+        org,
+        ns,
+        seeds,
+        seed_paths,
+        edges_out,
+        expanded,
+        direction,
+        dispatch_rows,
+        dispatch_attempted,
     )
     # A constructor with no edge at all: until the tier that answers for it carries
     # constructor calls through factories, the empty answer is a lower bound with a named
@@ -205,7 +210,7 @@ async def _graph_hop(input: CodeCallersInput, *, direction: str) -> CodeCallersO
     )
     note = _joined_note(note, _stale_note(stale_paths))
     trace_run_id = _trace(
-        ids=node_ids,
+        ids=_far_ends(edges_out, direction),
         paths=list(dict.fromkeys(e.path for e in edges_out)),
         rows=edges_out,
         abstain=not edges_out,
@@ -381,6 +386,7 @@ async def _floor_reads(
     seeds: list[dict[str, Any]],
     seed_paths: list[str],
     edges_out: list[Any],
+    expanded: list[str],
     direction: str,
     dispatch_rows: Any,
     dispatch_attempted: Any,
@@ -389,11 +395,14 @@ async def _floor_reads(
     paths), gathered so a cancelled call takes every read down. The declined count is the
     walk's blind spot: sites named like the seed for callers, the seed's own declined call
     sites for callees. A callers answer also counts every file the namespace holds
-    marked stale: it may hold the seed's first caller, which no edge or seed path names."""
+    marked stale: it may hold the seed's first caller, which no edge or seed path names.
+    A callees answer counts the stale files of the symbols it `expanded` past the seeds
+    instead: one may hold a call of theirs, which no edge names."""
     coverage = _scip_coverage(repo, org, ns, seed_paths, seeds)
     stale = _scip_stale(repo, org, ns, edges_out, seed_paths)
     dispatch_missing = False
     marked: set[str] = set()
+    expanded_stale: set[str] = set()
     if direction == "callers":
         declined, scip_paths, dispatch_missing, stale_paths, marked = await asyncio.gather(
             _declined_safe(repo, org, ns, seeds),
@@ -403,13 +412,16 @@ async def _floor_reads(
             _marked_stale(repo, org, ns),
         )
     else:
-        declined, scip_paths, stale_paths = await asyncio.gather(
-            _declined_outgoing_safe(repo, org, ns, seeds), coverage, stale
+        declined, scip_paths, stale_paths, expanded_stale = await asyncio.gather(
+            _declined_outgoing_safe(repo, org, ns, seeds),
+            coverage,
+            stale,
+            _expanded_stale(repo, org, ns, expanded),
         )
     # a seed path the compiler tier does not cover is `treesitter_only_files` already
     served = {e.path for e in edges_out if e.tier == "scip"}
-    stale_paths = {p for p in stale_paths if p in served or p in scip_paths} | marked
-    return declined, scip_paths, dispatch_missing, stale_paths
+    stale_paths = {p for p in stale_paths if p in served or p in scip_paths}
+    return declined, scip_paths, dispatch_missing, stale_paths | marked | expanded_stale
 
 
 def _not_found(input: CodeCallersInput, overlay: Any) -> str:
@@ -477,6 +489,13 @@ async def _candidate_block(
     )
 
 
+def _far_ends(edges: list[CodeEdgeWire], direction: str) -> list[str]:
+    """The far end of each edge, which is the answer: callers -> from, callees -> to."""
+    return list(
+        dict.fromkeys(e.from_symbol_id if direction == "callers" else e.to_symbol_id for e in edges)
+    )
+
+
 def _joined_note(note: str, extra: str) -> str:
     return f"{note}; {extra}" if note and extra else (note or extra)
 
@@ -492,7 +511,7 @@ def _declined_note(unresolved_n: int, ambiguous_n: int) -> str:
 
 
 def _stale_note(stale_paths: set[str]) -> str:
-    files = stale_paths - {MARKS_UNREAD}
+    files = stale_paths - {MARKS_UNREAD, EXPANDED_UNREAD}
     parts = []
     if files:
         parts.append(
@@ -503,4 +522,6 @@ def _stale_note(stale_paths: set[str]) -> str:
         )
     if MARKS_UNREAD in stale_paths:
         parts.append("the stale marks could not be read")
+    if EXPANDED_UNREAD in stale_paths:
+        parts.append("the files of the symbols the walk expanded could not be read")
     return "; ".join(parts)

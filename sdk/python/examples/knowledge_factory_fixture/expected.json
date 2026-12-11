@@ -42,6 +42,7 @@
     "status": "passed",
     "qualified": false,
     "case": "correction",
+    "transport": "http",
     "stages_selected": [],
     "run": {
       "id": "<id>",
@@ -128,12 +129,29 @@
           "key": "definition/active-account",
           "version": "<version>",
           "sha256": "<sha256>",
-          "read": "memory.get after the candidate write"
+          "read": "memory.get before the correction was opened"
+        },
+        "correction": {
+          "correction_id": "<correction_id>",
+          "plan_sha256": "<plan_sha256>",
+          "plan_state": "awaiting_review"
         }
       },
       {
         "stage": "review",
-        "status": "passed"
+        "status": "passed",
+        "corrections": [
+          {
+            "correction_id": "<correction_id>",
+            "plan_sha256": "<plan_sha256>",
+            "plan_state": "rejected"
+          },
+          {
+            "correction_id": "<correction_id>",
+            "plan_sha256": "<plan_sha256>",
+            "plan_state": "awaiting_review"
+          }
+        ]
       },
       {
         "stage": "publication",
@@ -144,7 +162,12 @@
           "key": "definition/active-account",
           "version": "<version>",
           "sha256": "<sha256>",
-          "read": "memory.get after the promotion"
+          "read": "memory.get after the accept"
+        },
+        "correction": {
+          "correction_id": "<correction_id>",
+          "plan_sha256": "<plan_sha256>",
+          "plan_state": "applied"
         },
         "copy": {
           "kind": "memory",
@@ -254,6 +277,19 @@
         }
       }
     },
+    "reach": {
+      "role": "reporter",
+      "http": {
+        "stage": "run_2",
+        "operations": [
+          { "op": "run.begin", "answered": true },
+          { "op": "memory.get", "answered": true },
+          { "op": "memory.search", "answered": true },
+          { "op": "run.complete", "answered": true },
+          { "op": "run.reliance", "answered": true }
+        ]
+      }
+    },
     "links": [
       {
         "name": "problem",
@@ -283,7 +319,7 @@
           "revision": 1
         },
         "held_by": "loom",
-        "read": "memory.provenance: source_resource_id; knowledge.get: doc_id"
+        "read": "knowledge.corrections.get: the plan's citation; memory.provenance: source_resource_id"
       },
       {
         "name": "correction",
@@ -293,21 +329,24 @@
           "key": "definition/active-account",
           "version": "<version>",
           "sha256": "<sha256>",
+          "correction_id": "<correction_id>",
+          "plan_sha256": "<plan_sha256>",
           "author": "process:sa:kf-curator"
         },
         "held_by": "loom",
-        "read": "memory.get: content_sha256, version_text, actor"
+        "read": "knowledge.corrections.get: opened_by, plan; memory.provenance: source_trace"
       },
       {
         "name": "review",
         "ref": {
-          "kind": "promotion",
+          "kind": "correction",
+          "correction_id": "<correction_id>",
           "promotion_event": "<promotion_event>",
           "promoted_by": "human:kf-reviewer",
           "audit_request_id": "<audit_request_id>"
         },
         "held_by": "loom",
-        "read": "memory.lineage: promoted_by, promotion_event; audit.list: actor"
+        "read": "knowledge.corrections.get: plan_state, outcomes; memory.lineage: promoted_by, promotion_event; audit.list: actor"
       },
       {
         "name": "published_revision",
@@ -341,11 +380,7 @@
         "read": "run.get: grade"
       }
     ],
-    "observations": {
-      "approved_definition_served_during_review": false,
-      "candidate_readable_by_ordinary_read": true,
-      "window_hits": "<window_hits>"
-    },
+    "observations": {},
     "coverage": {
       "run_1": {
         "kind": "stage",
@@ -389,9 +424,8 @@
       },
       "curation_pass": {
         "kind": "criterion",
-        "exercised": false,
-        "gates_qualified": true,
-        "needs": "curation_pass"
+        "exercised": true,
+        "gates_qualified": true
       },
       "revision_receipts": {
         "kind": "criterion",
@@ -405,21 +439,20 @@
       },
       "interrupted_pass_retry": {
         "kind": "criterion",
-        "exercised": false,
-        "gates_qualified": true,
-        "needs": "curation_pass"
+        "exercised": true,
+        "gates_qualified": true
       },
       "stale_source_refusal": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "source_edit_before_accept"
       },
       "duplicate_publication_guard": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "second_accept"
       },
       "real_agent_run": {
         "kind": "criterion",
@@ -431,7 +464,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "mcp_client"
+        "needs": "--transport mcp"
       },
       "two_source_report": {
         "kind": "criterion",
@@ -687,84 +720,105 @@
         "request_id": ""
       },
       {
-        "name": "candidate_written",
+        "name": "correction_opened_on_the_revisions_read",
         "stage": "investigation",
         "passed": true,
         "detail": "",
         "request_id": ""
       },
       {
-        "name": "candidate_names_its_source_and_author",
+        "name": "checkpoint_names_what_was_inspected",
         "stage": "investigation",
         "passed": true,
         "detail": "",
         "request_id": ""
       },
       {
-        "name": "stale_write_refused_with_the_current_hash",
+        "name": "plan_awaits_review_with_a_found_citation",
+        "stage": "investigation",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reopened_pass_is_the_same_correction_and_plan",
+        "stage": "investigation",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "curator_lists_one_correction",
+        "stage": "investigation",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "second_close_refused_and_the_plan_unchanged",
         "stage": "investigation",
         "passed": true,
         "detail": "409 PRECONDITION_FAILED",
         "request_id": "<request_id>"
       },
       {
-        "name": "window_definition_lapsed_changed",
-        "stage": "review",
-        "passed": true,
-        "detail": "lapsed changed",
-        "request_id": ""
-      },
-      {
-        "name": "window_no_hit_governed",
+        "name": "reported_revision_served_while_the_plan_awaits_review",
         "stage": "review",
         "passed": true,
         "detail": "",
         "request_id": "<request_id>"
       },
       {
-        "name": "window_term_leg_complete",
+        "name": "definitions_list_unchanged_while_the_plan_awaits_review",
         "stage": "review",
         "passed": true,
         "detail": "",
         "request_id": ""
       },
       {
-        "name": "window_hits_are_the_definition_or_the_procedure",
-        "stage": "review",
-        "passed": true,
-        "detail": "",
-        "request_id": ""
-      },
-      {
-        "name": "window_reporter_blocked",
-        "stage": "review",
-        "passed": true,
-        "detail": "",
-        "request_id": ""
-      },
-      {
-        "name": "curator_promote_refused",
+        "name": "curator_accept_refused",
         "stage": "review",
         "passed": true,
         "detail": "403 AUTH_INSUFFICIENT",
         "request_id": "<request_id>"
       },
       {
-        "name": "reporter_promote_refused",
+        "name": "reporter_accept_refused",
         "stage": "review",
         "passed": true,
         "detail": "403 AUTH_INSUFFICIENT",
         "request_id": "<request_id>"
       },
       {
-        "name": "definitions_list_unchanged_by_refused_promotions",
+        "name": "correction_reads_as_missing_to_the_reporter",
+        "stage": "review",
+        "passed": true,
+        "detail": "200",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "first_plan_rejected_by_its_author",
+        "stage": "review",
+        "passed": true,
+        "detail": "rejected",
+        "request_id": ""
+      },
+      {
+        "name": "next_attempt_awaits_review_with_the_amended_text",
         "stage": "review",
         "passed": true,
         "detail": "",
         "request_id": ""
       },
       {
-        "name": "stale_approval_refused_with_the_current_hash",
+        "name": "accept_of_the_rejected_plan_refused",
+        "stage": "review",
+        "passed": true,
+        "detail": "409 PRECONDITION_FAILED",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "accept_with_the_first_hash_refused_with_the_current_hash",
         "stage": "review",
         "passed": true,
         "detail": "409 PRECONDITION_FAILED",
@@ -841,17 +895,17 @@
         "request_id": ""
       },
       {
-        "name": "reviewer_read_the_amended_text",
+        "name": "reviewer_read_the_amended_plan",
         "stage": "publication",
         "passed": true,
         "detail": "",
         "request_id": ""
       },
       {
-        "name": "resolve_of_unpromoted_correction_refused",
+        "name": "plan_applied_and_the_definition_promoted",
         "stage": "publication",
         "passed": true,
-        "detail": "422 VALIDATION_FAILED",
+        "detail": "",
         "request_id": "<request_id>"
       },
       {
@@ -862,7 +916,7 @@
         "request_id": ""
       },
       {
-        "name": "author_is_the_curator",
+        "name": "published_row_actor_is_the_reviewer",
         "stage": "publication",
         "passed": true,
         "detail": "",
@@ -873,6 +927,20 @@
         "stage": "publication",
         "passed": true,
         "detail": "governed",
+        "request_id": ""
+      },
+      {
+        "name": "published_row_is_derived_from_the_correction",
+        "stage": "publication",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "plan_author_is_the_curator",
+        "stage": "publication",
+        "passed": true,
+        "detail": "",
         "request_id": ""
       },
       {
@@ -890,14 +958,14 @@
         "request_id": ""
       },
       {
-        "name": "rationale_names_run_1",
+        "name": "rationale_names_the_correction",
         "stage": "publication",
         "passed": true,
         "detail": "",
         "request_id": ""
       },
       {
-        "name": "promotion_audited_to_the_reviewer",
+        "name": "accept_audited_to_the_reviewer",
         "stage": "publication",
         "passed": true,
         "detail": "",
@@ -1019,7 +1087,8 @@
     "ids": {
       "doc_id": "<doc_id>",
       "promotion_events": ["<promotion_events>", "<promotion_events>"],
-      "report_id": "<report_id>"
+      "report_id": "<report_id>",
+      "correction_ids": ["<correction_ids>", "<correction_ids>"]
     },
     "cleanup": "not_run"
   }

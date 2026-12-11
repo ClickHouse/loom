@@ -346,6 +346,23 @@ def _quick_intent_marks() -> Iterator[None]:
         yield
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _no_usage_meter_loop() -> Iterator[None]:
+    """No usage-meter flush loop starts in this process: one that an in-process request
+    or worker pass starts outlives its test and takes the versions `test_usage_meter.py`
+    asserts. Session-scoped, so module fixtures are covered too; the totals are dropped at
+    the end, so the exit hook flushes nothing."""
+    from server.observability import usage_meter
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(usage_meter, "_start_loop", lambda: None)
+    try:
+        yield
+    finally:
+        mp.undo()
+        usage_meter.reset()
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Any:
     report = yield

@@ -118,27 +118,11 @@ BY_KEY_SQL = """
 """
 
 
-async def any_served(org: str, namespace: str, since: date, *, ch: _CHClient | None = None) -> bool:
-    """Whether the namespace recorded a served read on a day after `since`. The table has
-    no user or session column, so the answer is the namespace's under any read scope."""
-    from server.core.repo_base import _default_client
-
-    rows = await (ch or _default_client()).query_all(
-        """
-        SELECT 1 AS served
-        FROM loom.memory_served_daily
-        WHERE org = {org:String} AND namespace = {ns:String} AND day > {since:Date}
-        LIMIT 1
-        """,
-        params={"org": org, "ns": namespace, "since": since},
-    )
-    return bool(rows)
-
-
 async def served_sum(org: str, namespace: str, since: date, *, ch: _CHClient | None = None) -> int:
     """The served rows the namespace recorded on the days after `since`: one for each
     memory an agent's read returned. A sum over the SummingMergeTree is the same before
-    and after a merge, so the read takes no FINAL."""
+    and after a merge, so the read takes no FINAL. The table has no user or session
+    column, so the answer is the namespace's under any read scope."""
     from server.core.repo_base import _default_client
 
     row = await (ch or _default_client()).query_one(

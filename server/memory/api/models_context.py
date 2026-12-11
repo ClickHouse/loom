@@ -133,6 +133,11 @@ class ContextPackInput(_Identity):
     # tagged <decisions> section carrying the structured record (scenario,
     # outcome, realized outcome). Same search, one more plane on the wire.
     include_decisions: bool = True
+    # Keep only memory rows that a person other than their writer attested at their current
+    # content. The `memories` and `decisions` sections are filtered, and so is
+    # `taken_up_memories`; every other section is left out and named in `section_meta` and
+    # in the last line of `rendered`.
+    reviewed_only: bool = False
     # How long the caller waits for the answer, in ms (0 = no deadline): a section still
     # running after three quarters of it is left out, and the answer says `partial`.
     deadline_ms: int = Field(default=0, ge=0, le=60000, json_schema_extra=MCP_HIDDEN)

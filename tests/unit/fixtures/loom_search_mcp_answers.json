@@ -89,7 +89,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   },
   {
@@ -181,7 +182,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -275,7 +277,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -371,7 +374,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": true,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -465,7 +469,8 @@
     "bodies": "none",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -559,7 +564,8 @@
     "bodies": "excerpt",
     "page": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -655,7 +661,8 @@
     "bodies": "excerpt",
     "page": "h",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -768,7 +775,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -811,7 +819,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -886,7 +895,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -980,7 +990,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -1087,7 +1098,8 @@
     "bodies": "full",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -1194,7 +1206,8 @@
     "bodies": "full",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ]

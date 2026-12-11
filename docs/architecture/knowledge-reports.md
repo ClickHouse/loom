@@ -145,6 +145,22 @@ target the caller cannot read now, the reporter included. While an `incorrect` o
 `outdated` report is open, `curator.status` lists the accepted fact at that identity to
 the namespace's admins ([the `flagged` section](curator.md#flagged)).
 
+`memory.definitions.disputes` is one more reader
+(`server.knowledge.app.reports.open_requests_on_claims`). For the claims of the disputes
+it serves it lists the reports that are neither `resolved` nor `dismissed`, about the
+claim's key in the row saved for the whole namespace, at the claim's current
+`content_sha256`. It reads them under the rule above: every one for an admin of the
+namespace, and for anyone else the ones they filed. The filter by reporter is in the
+statement and is checked again on its rows, so the per-claim limit of twenty and
+`reports_incomplete` count only what the caller may read. It serves a report's
+`report_id`, `kind`, `state` and `updated_at` and nothing else: no words, no reporter
+and no assignee, which `knowledge.reports.get` serves under its own checks. One
+statement reads the reports of every served claim, on the `(org, namespace)` prefix of
+the table's sort key, and a read that serves no dispute issues none. A failure of the
+read, of the role check or of resolving the caller's person is caught: the disputes are
+served with no report and `reports_unread: true`
+([disputes on reads](../features/memory/conflicts-and-refusal.md#disputes-on-reads)).
+
 A resolved report with no target carries its reference: `resolution_kind` (`memory`,
 `shared` or `document`), `resolution_key`, for kind `memory` `resolution_agent`, and in
 `resolution_revision` the revision the server read there when the report was resolved.
@@ -550,8 +566,8 @@ reference, and the reporter cannot add evidence to it there (rule 145).
 ## Dashboard
 
 The dashboard files a report from two controls: **Report a problem…**, on a memory, a
-document passage and a row of a run's read list, and a correction request in the
-stewardship review dialog.
+document passage, a row of a run's read list and a definition on the Review queue's
+Definitions tab, and a correction request in the stewardship review dialog.
 
 **Report a problem…** opens one dialog wherever it is pressed. It takes the kind
 (`incorrect` or `outdated`), what is wrong and, optionally, what the item should say, and
@@ -561,11 +577,12 @@ passage found in another place and an item a run read in another namespace are r
 there, and the control is unavailable, with the role it needs, to a person who is not a
 writer of that namespace. What names the revision depends on where the dialog opens:
 
-| Opened from                               | The report names                                                                                                                                                                                       |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| A memory's **More** menu                  | The row on screen under its identity tuple, with the `version_text` and `content_sha256` the drawer's `memory.get` served. The dialog reads nothing.                                                   |
-| A hit of the Library's **Find a passage** | The revision the hit cites, and the `doc_id` the dialog reads with `knowledge.get` in the hit's namespace, since a hit carries none.                                                                   |
-| A row of a run's **What this run read**   | The item as it reads now: the dialog reads it with `memory.get` (under every agent) or `knowledge.get` and sends that revision, with the run's id as `run_id` when the run's namespace holds the item. |
+| Opened from                               | The report names                                                                                                                                                                                                                    |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A memory's **More** menu                  | The row on screen under its identity tuple, with the `version_text` and `content_sha256` the drawer's `memory.get` served. The dialog reads nothing.                                                                                |
+| A hit of the Library's **Find a passage** | The revision the hit cites, and the `doc_id` the dialog reads with `knowledge.get` in the hit's namespace, since a hit carries none.                                                                                                |
+| A row of a run's **What this run read**   | The item as it reads now: the dialog reads it with `memory.get` (under every agent) or `knowledge.get` and sends that revision, with the run's id as `run_id` when the run's namespace holds the item.                              |
+| A definition on the **Definitions** tab   | The row saved for the whole namespace (agent, user and session `-`) at the text on screen: the dialog reads it with `memory.get`, files nothing when its `content_sha256` is not the claim's, and sends that read's `version_text`. |
 
 A memory's version is sent as the decimal text the read served and never passes through a
 number. A report names a run of its own namespace, and the server refuses another's as

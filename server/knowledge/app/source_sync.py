@@ -135,6 +135,8 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import access_list, convert, source_fields, transcripts
 from server.knowledge.domain.mcp_worker_source import worker_copied
+from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
+from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.sources import (
     CUT_DOCUMENTS,
     CUT_RATE_LIMITED,
@@ -1290,13 +1292,14 @@ async def sync_item(
     https address is unconverted; one whose stored copy has this revision and address
     is skipped; one given up on this revision is unconverted; a new one past the
     source's bound is held back (`stored_copies_with_room`), with no read; one at an
-    address another writer holds is skipped; `before_fetch` (a kind's own checks) may
-    settle it; then it costs one of the pass bound and `fetch_and_write` runs, answering
-    `written`, `unchanged` (fetched again and nothing to write), `skipped`, `waiting`,
-    `given_up` or `stop`; only a new item `written` takes room under the bound. A
-    written item that moved to a new address has its old one retired. With `refetch`,
-    a stored copy at this revision is fetched again all the same (a kind's own
-    conversion changed, a page read too soon after its edit)."""
+    address another writer holds, or the source's exclusion list names, is skipped (a
+    list that cannot be read fails the turn and stops the listing); `before_fetch` (a
+    kind's own checks) may settle it; then it costs one of the pass bound and
+    `fetch_and_write` runs, answering `written`, `unchanged` (fetched again and nothing
+    to write), `skipped`, `waiting`, `given_up` or `stop`; only a new item `written`
+    takes room under the bound. A written item that moved to a new address has its old
+    one retired. With `refetch`, a stored copy at this revision is fetched again all
+    the same (a kind's own conversion changed, a page read too soon after its edit)."""
     file_id = str(f["id"])
     revision = str(f.get("modifiedTime") or "")
     if not uri.startswith("https://"):
@@ -1321,8 +1324,16 @@ async def sync_item(
     if prior is None and await _org_full(src.org, turn):
         turn.quota_held += 1  # the org holds its limit: nothing fetched
         return True
-    # Before any fetch: an address another writer holds costs nothing.
-    if not await _may_write(src, uri):
+    # Before any fetch: an address another writer holds, or the source's exclusion
+    # list names, costs nothing.
+    try:
+        free = await _may_write(src, uri)
+    except ExclusionsUnreadable:
+        # Nothing is stored under a list that cannot be read, and the turn fails, so
+        # the stamp stays: the turn after the list is written again lists this file.
+        turn.fail("failed", EXCLUSIONS_UNREADABLE)
+        return False
+    if not free:
         turn.waits.pop(file_id, None)
         turn.skipped += 1
         return True
@@ -1604,7 +1615,8 @@ async def _fetch(token: Credential, f: dict[str, Any]) -> _Fetched:
 
 def counted(turn: TurnResult, written: bool) -> str:
     """The outcome of a write step: `written`, or `skipped` for an address another writer
-    took during the fetch (counted as the check before the fetch counts it)."""
+    took, or the exclusion list came to name, during the fetch (counted as the check
+    before the fetch counts it)."""
     if not written:
         turn.skipped += 1
         return "skipped"
@@ -1612,12 +1624,26 @@ def counted(turn: TurnResult, written: bool) -> str:
     return "written"
 
 
-async def _may_write(src: KnowledgeSource, uri: str) -> bool:
+async def _free(src: KnowledgeSource, uri: str) -> bool:
     """Whether the live document at `uri`, if any, is this source's: a document
     another writer or another source holds is never overwritten or retired."""
     namespace, _ = home(src)
     doc = await documents.get_one(src.org, namespace, uri, include_superseded=False)
     return doc is None or ours(src, doc)
+
+
+async def _may_write(src: KnowledgeSource, uri: str) -> bool:
+    """Whether the source may store a document at `uri`: the address is free (`_free`)
+    and the source's exclusion list does not name it. ExclusionsUnreadable for a list
+    that cannot be decoded: it is never read as empty, so the caller stores nothing
+    and its turn does not complete."""
+    if not await _free(src, uri):
+        return False
+    if not served(src):
+        return True  # only a source this build serves has a list (`source_exclusions`)
+    from server.knowledge.app import source_exclusions  # it imports this module
+
+    return not await source_exclusions.refuses(src, uri)
 
 
 def ours(src: KnowledgeSource, doc: documents.DocumentRow) -> bool:
@@ -1697,8 +1723,9 @@ async def write_document(
     (`webViewLink`) and its change time (`modifiedTime`) are the document's source link
     and source date when a write would store them (`source_fields`); an item whose link
     or revision is not one is written without. False, writing nothing, when another
-    writer took the address while the item was fetched: the check before the fetch is
-    seconds old by now."""
+    writer took the address, or the source's exclusion list came to name it, while the
+    item was fetched: the check before the fetch is seconds old by now.
+    ExclusionsUnreadable as `_may_write`."""
     namespace, tag = home(src)
     if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
@@ -1756,7 +1783,7 @@ async def retire(src: KnowledgeSource, uri: str) -> bool:
     erasure); False when it is no longer the source's."""
     namespace, _ = home(src)
     with sequential_reads():  # a replica behind a person's write would say still ours
-        still_ours = await _may_write(src, uri)
+        still_ours = await _free(src, uri)  # the list does not decide a retirement
     if not still_ours:
         return False
     pass_context.check_stop()

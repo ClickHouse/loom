@@ -851,24 +851,39 @@ async def key_holds_established_fact(
 ) -> bool:
     """Whether any identity of the namespace holds `memory_key`
     as a live, accepted fact (active, conflicted or duplicate) — the guard a
-    proposal write takes. Read with sequential consistency: it gates a write; under
-    Postgres, from the authority's heads."""
+    proposal write takes (`keys_holding_facts`)."""
+    return bool(await keys_holding_facts(org, namespace, [memory_key], ch=ch))
+
+
+async def keys_holding_facts(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """The keys of `keys` that any identity of the namespace holds as a live, accepted
+    fact (active, conflicted or duplicate). Read with sequential consistency: it gates a
+    write; under Postgres, from the authority's heads. No key issues no statement."""
+    wanted = sorted(set(keys))
+    if not wanted:
+        return set()
     if pg.enabled():
-        heads = await pg_memory.live_key_heads(org, namespace, [memory_key], scope=WHOLE_NAMESPACE)
-        return any(h.get("status") in ("active", "conflicted", "duplicate") for h in heads)
-    ch = ch or _default_client()
-    row = await ch.query_one(
+        heads = await pg_memory.live_key_heads(org, namespace, wanted, scope=WHOLE_NAMESPACE)
+        return {
+            str(h["memory_key"])
+            for h in heads
+            if h.get("status") in ("active", "conflicted", "duplicate")
+        }
+    rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT count() AS n
+        SELECT DISTINCT memory_key
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key = {{key:String}} AND tombstoned_at IS NULL
+          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
           AND status IN ('active', 'conflicted', 'duplicate')
+        LIMIT {{n:UInt32}}
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
-        params={"org": org, "ns": namespace, "key": memory_key},
+        params={"org": org, "ns": namespace, "keys": wanted, "n": len(wanted)},
     )
-    return int((row or {}).get("n") or 0) > 0
+    return {str(r["memory_key"]) for r in rows}
 
 
 async def rows_at_keys(

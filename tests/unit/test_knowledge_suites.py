@@ -1,7 +1,9 @@
 """A namespace's regression suites: a publish names the revision it was made from and
-writes one frozen revision, a key is covered by one suite, a case keeps the origin it
-was first published with, a read serves an origin only to a caller who can read its
-run or its report, and no case text or id leaves the suite's own table."""
+writes one frozen revision, a key is covered by one suite and so is a document address,
+a case keeps the origin it was first published with, a read serves an origin only to a
+caller who can read its run or its report, and no case text or id leaves the suite's
+own table. A suite's document selection is the one its newest stating revision holds,
+so a revision that states none drops no document."""
 
 from __future__ import annotations
 
@@ -40,7 +42,10 @@ from server.knowledge.store import suites as suites_store
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import acting_as, principal
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 ROOT = Path(__file__).resolve().parents[2]
 ADMIN = principal("admin", namespaces=("ns",), subject="lead@example.com", service_account=False)
@@ -58,8 +63,9 @@ class _Suites:
         self.rows: list[dict[str, Any]] = []
 
     def _at(self, suite: str, revision: int = 0) -> dict[str, Any] | None:
-        """The suite's row at `revision`, its newest by default, with the requirement in
-        force there: the newest one a revision at or below it states."""
+        """The suite's row at `revision`, its newest by default, with the requirement
+        and the document selection in force there: the newest of each a revision at or
+        below it states."""
         rows = sorted(
             (
                 r
@@ -71,11 +77,18 @@ class _Suites:
         if not rows or (revision and rows[-1]["revision"] != revision):
             return None
         stated = [r["required"] for r in rows if r.get("required", -1) >= 0]
-        return {**rows[-1], "required": stated[-1] if stated else 0}
+        selected = [r for r in rows if r.get("documents_stated", -1) >= 0]
+        return {
+            **rows[-1],
+            "required": stated[-1] if stated else 0,
+            "source_uris": selected[-1]["source_uris"] if selected else [],
+            "source_uri_prefixes": selected[-1]["source_uri_prefixes"] if selected else [],
+        }
 
     async def heads(self, org: str, namespace: str) -> list[dict[str, Any]]:
         newest = [self._at(s) for s in sorted({r["suite"] for r in self.rows})]
-        return [{k: r[k] for k in ("suite", "revision", "required", *_HEAD)} for r in newest if r]
+        served = ("suite", "revision", "required", "source_uris", "source_uri_prefixes", *_HEAD)
+        return [{k: r[k] for k in served} for r in newest if r]
 
     async def head(
         self, org: str, namespace: str, suite: str, revision: int = 0
@@ -91,6 +104,13 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> _Suites:
     store = _Suites()
     for name in ("heads", "head", "insert_row"):
         monkeypatch.setattr(suites_app.repo, name, getattr(store, name))
+    _seams(monkeypatch)
+    return store
+
+
+def _seams(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What a publish and a read reach beside the suites' table: the claim is free, the
+    fleet runs every migration, every run exists and no draft is pending."""
 
     @asynccontextmanager
     async def _held(*a: Any, **k: Any) -> AsyncIterator[bool]:
@@ -116,7 +136,6 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> _Suites:
     monkeypatch.setattr(suites_app.machines, "fleet_at", _fleet)
     monkeypatch.setattr(suites_app, "get_client", lambda: object())
     monkeypatch.setattr(suites_app, "existing_run_ids", _every_run)
-    return store
 
 
 def _case(case_id: str = "refund-window", kind: str = "expect", **fields: Any) -> dict[str, Any]:
@@ -136,6 +155,9 @@ def _publish(
     keys: tuple[str, ...] = ("billing/refunds",),
     prefixes: tuple[str, ...] = (),
     namespace: str = "ns",
+    addresses: tuple[str, ...] | None = None,
+    address_prefixes: tuple[str, ...] | None = None,
+    required: bool | None = None,
 ) -> Any:
     body = KnowledgeSuitesPublishInput(
         org="o",
@@ -145,6 +167,9 @@ def _publish(
         memory_keys=list(keys),
         memory_key_prefixes=list(prefixes),
         cases=[_case()] if cases is None else cases,
+        source_uris=None if addresses is None else list(addresses),
+        source_uri_prefixes=None if address_prefixes is None else list(address_prefixes),
+        required=required,
     )
     with acting_as(ADMIN):
         return asyncio.run(suites_app.handle_knowledge_suites_publish(body))
@@ -246,7 +271,7 @@ def test_a_suite_that_covers_a_key_holds_a_case(stored: _Suites) -> None:
 
 
 def test_an_empty_selection_retires_a_suite_but_not_revision_one(stored: _Suites) -> None:
-    with pytest.raises(ValidationError, match="`memory_keys` and `memory_key_prefixes`"):
+    with pytest.raises(ValidationError, match="every selection is empty"):
         _publish(0, keys=())
     assert stored.rows == []
     _publish(0)
@@ -986,3 +1011,472 @@ def test_existing_run_ids_reads_the_named_pairs_in_one_statement() -> None:
     assert statement.params == {"org": "o", "pairs": pairs}
     # no pair, no read
     assert asyncio.run(runs_store.existing_run_ids(RecordingCH(), "o", [])) == set()
+
+
+# --- the document selection -----------------------------------------------------------
+
+POLICY, RUNBOOK = "https://docs.example.com/policy/refunds", "https://docs.example.com/runbook"
+PAGES = "https://docs.example.com/pages/"
+
+
+def _documents(out: Any) -> tuple[list[str], list[str]]:
+    return list(out.source_uris), list(out.source_uri_prefixes)
+
+
+@pytest.fixture
+def requirement_rows(stored: _Suites, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The requirement rows a publish wrote."""
+    rows: list[dict[str, Any]] = []
+
+    async def _emit(event: str, *, subject: dict[str, Any], **who: Any) -> str:
+        rows.append(subject)
+        return "hash"
+
+    monkeypatch.setattr(suites_app.audit, "emit_strict", _emit)
+    return rows
+
+
+def test_a_document_selection_is_stored_and_served(stored: _Suites) -> None:
+    """Fails when a stated selection is not stored sorted, each entry once, with
+    `documents_stated` 1, or when `get` or `list` leaves it out."""
+    out = _publish(0, addresses=(RUNBOOK, POLICY, RUNBOOK), address_prefixes=(PAGES, PAGES))
+    assert (out.written, out.revision) == (True, 1)
+    [row] = stored.rows
+    assert (row["source_uris"], row["source_uri_prefixes"]) == ([POLICY, RUNBOOK], [PAGES])
+    assert row["documents_stated"] == 1
+    assert _documents(_get()) == ([POLICY, RUNBOOK], [PAGES])
+    [head] = _list().suites
+    assert _documents(head) == ([POLICY, RUNBOOK], [PAGES])
+    assert head.memory_keys == ["billing/refunds"]
+
+
+@pytest.mark.parametrize(
+    ("selection", "names"),
+    [
+        ({"addresses": (POLICY,)}, f"'{POLICY}' overlaps suite 'billing'"),
+        # a prefix that covers the other suite's address
+        (
+            {"address_prefixes": ("https://docs.example.com/policy/",)},
+            "'https://docs.example.com/policy/' overlaps suite 'billing'",
+        ),
+        # a prefix inside the other suite's prefix
+        (
+            {"address_prefixes": (PAGES + "billing/",)},
+            f"'{PAGES}billing/' overlaps suite 'billing'",
+        ),
+        # an address under the other suite's prefix
+        ({"addresses": (PAGES + "fees",)}, f"'{PAGES}fees' overlaps suite 'billing'"),
+    ],
+)
+def test_two_suites_cannot_cover_one_address(
+    stored: _Suites, selection: dict[str, Any], names: str
+) -> None:
+    """Fails when a second suite takes an address, or an address prefix, that another
+    suite's selection in force covers or is covered by."""
+    _publish(0, addresses=(POLICY,), address_prefixes=(PAGES,))
+    with pytest.raises(PreconditionFailedError, match=re.escape(names)) as refused:
+        _publish(0, suite="other", keys=(), **selection)
+    assert "a document address is covered by one suite" in str(refused.value)
+    assert len(stored.rows) == 1
+    # an address beside them, and the suite's own next revision, are not an overlap
+    assert _publish(0, suite="other", keys=(), addresses=(RUNBOOK,)).written
+    assert _publish(1, addresses=(POLICY, PAGES + "fees"), address_prefixes=(PAGES,)).written
+
+
+def test_a_memory_key_equal_to_an_address_overlaps_nothing(stored: _Suites) -> None:
+    """Fails when keys and addresses are matched in one space."""
+    _publish(0, keys=("shared/name",), prefixes=("billing/",), addresses=(POLICY,))
+    out = _publish(
+        0,
+        suite="other",
+        keys=(POLICY,),
+        prefixes=("https://",),
+        addresses=("shared/name", "billing/refunds"),
+        address_prefixes=("shared/",),
+    )
+    assert out.written is True and len(stored.rows) == 2
+
+
+def test_an_omitted_selection_keeps_the_stored_one(stored: _Suites) -> None:
+    """Fails when a publish that omits both fields drops the selection, or stores a
+    row other than the one a build without the columns writes."""
+    _publish(0, addresses=(POLICY,), address_prefixes=(PAGES,))
+    out = _publish(1, [_case(), _case("no-legal-advice", "decline")])
+    assert (out.written, out.revision) == (True, 2)
+    row = stored.rows[-1]
+    assert (row["source_uris"], row["source_uri_prefixes"], row["documents_stated"]) == ([], [], -1)
+    assert _documents(_get()) == ([POLICY], [PAGES])
+    assert _documents(_list().suites[0]) == ([POLICY], [PAGES])
+
+
+def test_an_explicit_empty_list_states_an_empty_selection(stored: _Suites) -> None:
+    """Fails when an empty list is read as an omitted field."""
+    _publish(0, addresses=(POLICY,), address_prefixes=(PAGES,))
+    out = _publish(1, addresses=(), address_prefixes=())
+    assert (out.written, out.revision) == (True, 2)
+    row = stored.rows[-1]
+    assert (row["source_uris"], row["source_uri_prefixes"], row["documents_stated"]) == ([], [], 1)
+    assert _documents(_get()) == ([], [])
+    # the address is free for another suite
+    assert _publish(0, suite="other", keys=(), addresses=(POLICY,)).written
+
+
+def test_one_stated_list_keeps_the_other_part(stored: _Suites) -> None:
+    """Fails when a publish that sends one of the two fields empties the other, or
+    stores a stating row that holds only the part it sent."""
+    _publish(0, addresses=(POLICY,), address_prefixes=(PAGES,))
+    assert _publish(1, addresses=(RUNBOOK,)).written
+    row = stored.rows[-1]
+    assert (row["source_uris"], row["source_uri_prefixes"]) == ([RUNBOOK], [PAGES])
+    assert row["documents_stated"] == 1
+    assert _publish(2, address_prefixes=()).written
+    assert _documents(_get()) == ([RUNBOOK], [])
+    assert _documents(_get(revision=2)) == ([RUNBOOK], [PAGES])
+
+
+_OLD_COLUMNS = (
+    "org, namespace, suite, revision, memory_keys, memory_key_prefixes, case_ids, case_kinds, "
+    "cases, written_by, written_at"
+)
+
+
+def _old_revision(suite: str, revision: int, keys: tuple[str, ...] = ()) -> str:
+    """A revision as a build without the document columns writes it: it names none of
+    them, so the row holds their defaults."""
+    case = domain.canonical([{**_case(), "withdrawn": "", "origin": []}])
+    return (
+        f"INSERT INTO loom.knowledge_suites ({_OLD_COLUMNS}) VALUES "
+        f"('o', 'ns', '{suite}', {revision}, {list(keys)!r}, [], ['refund-window'], ['expect'], "
+        f"'{case}', 'human:lead', '2026-10-21 10:00:00.000')"
+    )
+
+
+def _stating(suite: str, revision: int, addresses: list[str], prefixes: list[str]) -> str:
+    case = domain.canonical([{**_case(), "withdrawn": "", "origin": []}])
+    return (
+        f"INSERT INTO loom.knowledge_suites ({_OLD_COLUMNS}, source_uris, source_uri_prefixes, "
+        f"documents_stated) VALUES ('o', 'ns', '{suite}', {revision}, [], [], ['refund-window'], "
+        f"['expect'], '{case}', 'human:lead', '2026-10-21 10:00:00.000', {addresses!r}, "
+        f"{prefixes!r}, 1)"
+    )
+
+
+@pytest.fixture
+def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
+    """loom.knowledge_suites on clickhouse-local behind the store's own statements."""
+    kept = KeptCH(tmp_path, ddl("knowledge_suites"))
+    monkeypatch.setattr(suites_store, "_default_client", lambda: kept)
+    _seams(monkeypatch)
+    return kept
+
+
+def _read_all(ch: KeptCH) -> dict[str, dict[str, tuple[int, list[str], list[str]]]]:
+    """What each of the four head reads answers for every suite: the revision and the
+    document selection."""
+    out: dict[str, dict[str, tuple[int, list[str], list[str]]]] = {}
+    for read in (suites_store.heads, suites_store.selections, suites_store.heads_with_ids):
+        rows = asyncio.run(read("o", "ns", ch=ch))  # type: ignore[arg-type]
+        out[read.__name__] = {
+            r["suite"]: (r["revision"], r["source_uris"], r["source_uri_prefixes"]) for r in rows
+        }
+    out["head"] = {}
+    for suite in out["heads"]:
+        row = asyncio.run(suites_store.head("o", "ns", suite, ch=ch))  # type: ignore[arg-type]
+        out["head"][suite] = (row["revision"], row["source_uris"], row["source_uri_prefixes"])
+    return out
+
+
+@needs_clickhouse
+def test_a_revision_that_states_no_documents_keeps_the_last_stated_selection(
+    local: KeptCH,
+) -> None:
+    """Fails when a row written with the defaults, as a build without the columns
+    writes it, empties the selection a read serves, when a suite no revision states a
+    selection for reads as selecting a document, or when an empty stated selection
+    after it is not served."""
+    for statement in (
+        _stating("kept", 1, [POLICY], [PAGES]),
+        _old_revision("kept", 2),
+        _old_revision("never", 1, ("k/never",)),
+        _old_revision("never", 2, ("k/never",)),
+        _stating("emptied", 1, [RUNBOOK], []),
+        _old_revision("emptied", 2),
+        _stating("emptied", 3, [], []),
+    ):
+        asyncio.run(local.execute(statement))
+    want = {"emptied": (3, [], []), "kept": (2, [POLICY], [PAGES]), "never": (2, [], [])}
+    assert _read_all(local) == dict.fromkeys(
+        ("heads", "selections", "heads_with_ids", "head"), want
+    )
+
+
+@needs_clickhouse
+def test_a_past_revision_answers_the_selection_in_force_at_it(local: KeptCH) -> None:
+    """Fails when a read of a named revision serves a selection stated after it, or
+    the named revision's own empty arrays in place of the one stated before it."""
+    for statement in (
+        _old_revision("billing", 1, ("billing/refunds",)),
+        _stating("billing", 2, [POLICY], []),
+        _old_revision("billing", 3, ("billing/refunds",)),
+        _stating("billing", 4, [POLICY, RUNBOOK], [PAGES]),
+        _old_revision("billing", 5, ("billing/refunds",)),
+    ):
+        asyncio.run(local.execute(statement))
+    served = [_documents(_get(revision=n)) for n in range(1, 6)]
+    assert served == [
+        ([], []),
+        ([POLICY], []),
+        ([POLICY], []),
+        ([POLICY, RUNBOOK], [PAGES]),
+        ([POLICY, RUNBOOK], [PAGES]),
+    ]
+    assert _get(revision=6).found is False
+    assert _documents(_get()) == ([POLICY, RUNBOOK], [PAGES])
+
+
+@needs_clickhouse
+def test_an_older_builds_publish_between_two_revisions_drops_no_document(local: KeptCH) -> None:
+    """A revision that states a selection, then a row with the defaults (a publish
+    through a build without the columns), then a publish that omits the fields. Fails
+    when any read stops serving the selection on the way, or when another suite takes
+    the address after the older build's revision."""
+    want = dict.fromkeys(("heads", "selections", "heads_with_ids", "head"))
+
+    def served(revision: int) -> bool:
+        return _read_all(local) == {
+            name: {"billing": (revision, [POLICY], [PAGES])} for name in want
+        }
+
+    assert _publish(0, addresses=(POLICY,), address_prefixes=(PAGES,)).written
+    assert served(1)
+    asyncio.run(local.execute(_old_revision("billing", 2, ("billing/refunds",))))
+    assert served(2)
+    for claim in ({"addresses": (POLICY,)}, {"address_prefixes": (PAGES + "billing/",)}):
+        with pytest.raises(PreconditionFailedError, match="overlaps suite 'billing'"):
+            _publish(0, suite="other", keys=(), **claim)
+    out = _publish(2, [_case(), _case("no-legal-advice", "decline")])
+    assert (out.written, out.revision) == (True, 3)
+    assert served(3)
+    with pytest.raises(PreconditionFailedError, match="overlaps suite 'billing'"):
+        _publish(0, suite="other", keys=(), addresses=(POLICY,))
+    rows = asyncio.run(
+        local.query_all(
+            "SELECT revision, source_uris, documents_stated FROM loom.knowledge_suites "
+            "ORDER BY revision"
+        )
+    )
+    assert [(r["revision"], r["source_uris"], r["documents_stated"]) for r in rows] == [
+        (1, [POLICY], 1),
+        (2, [], -1),
+        (3, [], -1),
+    ]
+
+
+def test_a_suite_of_documents_only_is_published(stored: _Suites) -> None:
+    """Fails when a suite needs a memory key, or when a suite that covers only a
+    document may hold no case."""
+    with pytest.raises(ValidationError, match="holds a case: `cases` is empty"):
+        _publish(0, [], keys=(), addresses=(POLICY,))
+    with pytest.raises(ValidationError, match="every selection is empty"):
+        _publish(0, keys=(), addresses=(), address_prefixes=())
+    assert stored.rows == []
+    for selection in ({"addresses": (POLICY,)}, {"address_prefixes": (PAGES,)}):
+        name = "by-" + next(iter(selection)).replace("_", "-")
+        assert _publish(0, suite=name, keys=(), **selection).written
+        out = _get(name)
+        assert (out.memory_keys, out.memory_key_prefixes) == ([], [])
+        assert any(_documents(out))
+
+
+def test_retirement_needs_all_four_selections_empty(stored: _Suites) -> None:
+    """Fails when a suite whose key lists are empty is retired while it selects a
+    document: it must still hold a case and keep its address."""
+    _publish(0, addresses=(POLICY,))
+    # the keys go, the omitted selection stays: the suite still covers the document
+    with pytest.raises(ValidationError, match="holds a case: `cases` is empty"):
+        _publish(1, [], keys=())
+    assert _publish(1, keys=()).written
+    with pytest.raises(PreconditionFailedError, match="a document address is covered by one"):
+        _publish(0, suite="other", keys=(), addresses=(POLICY,))
+    # all four empty: retired, with no case, and the address is free
+    retired = _publish(2, [], keys=(), addresses=(), address_prefixes=())
+    assert (retired.written, retired.revision) == (True, 3)
+    [head] = _list().suites
+    assert (head.memory_keys, head.memory_key_prefixes, *_documents(head)) == ([], [], [], [])
+    assert _publish(0, suite="other", keys=(), addresses=(POLICY,)).written
+
+
+def test_publishing_what_get_served_writes_nothing_with_a_document_selection(
+    stored: _Suites,
+) -> None:
+    """Fails when the comparison with the head reads a revision's own arrays: the head
+    below states no selection, so a file `get` served would write a revision."""
+    _publish(0, addresses=(POLICY,), address_prefixes=(PAGES,))
+    _publish(1, [_case(), _case("no-legal-advice", "decline")])  # states none
+    out = _get()
+    cases = [c.model_dump() for c in out.cases]
+    for sent in (
+        {"addresses": tuple(out.source_uris), "address_prefixes": tuple(out.source_uri_prefixes)},
+        {"addresses": tuple(out.source_uris)},
+        {},
+    ):
+        again = _publish(2, cases, keys=tuple(out.memory_keys), **sent)
+        assert (again.written, again.conflict, again.revision) == (False, False, 2)
+    assert len(stored.rows) == 2
+    # a stale file with another selection is a conflict, not a write
+    stale = _publish(1, cases, addresses=(RUNBOOK,))
+    assert (stale.written, stale.conflict, stale.revision) == (False, True, 2)
+    assert len(stored.rows) == 2
+
+
+def test_required_with_documents_is_refused(
+    stored: _Suites, requirement_rows: list[dict[str, Any]]
+) -> None:
+    """Fails when a revision is stored that requires a suite with a document selection,
+    whether the suite is new or turns the requirement on over a selection in force."""
+    with pytest.raises(ValidationError, match="a required suite cannot select documents"):
+        _publish(0, addresses=(POLICY,), required=True)
+    assert stored.rows == [] and requirement_rows == []
+    _publish(0, address_prefixes=(PAGES,))
+    for sent in ({}, {"address_prefixes": (PAGES,)}, {"addresses": (POLICY,)}):
+        with pytest.raises(ValidationError, match="turn the requirement off or remove"):
+            _publish(1, required=True, **sent)
+    assert len(stored.rows) == 1 and requirement_rows == []
+    # with the selection removed in the same publish the requirement is taken
+    out = _publish(1, required=True, address_prefixes=())
+    assert (out.written, out.required) == (True, True)
+
+
+def test_a_required_suite_that_gains_a_document_selection_is_refused(
+    stored: _Suites, requirement_rows: list[dict[str, Any]]
+) -> None:
+    """Fails when a required suite takes an address while its publish omits `required`,
+    which keeps the requirement."""
+    assert _publish(0, required=True).required is True
+    for sent in ({"addresses": (POLICY,)}, {"address_prefixes": (PAGES,)}):
+        with pytest.raises(ValidationError, match="a required suite cannot select documents"):
+            _publish(1, **sent)
+    assert len(stored.rows) == 1
+    # an empty stated selection is none, and turning the requirement off takes one
+    assert _publish(1, [_case(), _case("no-legal-advice", "decline")], addresses=()).written
+    out = _publish(2, required=False, addresses=(POLICY,))
+    assert (out.written, out.required) == (True, False)
+
+
+@pytest.mark.parametrize("fleet", ["unread", "empty", "one below"])
+def test_a_stated_selection_waits_for_the_fleet_and_an_empty_one_does_not(
+    stored: _Suites,
+    requirement_rows: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    fleet: str,
+) -> None:
+    """Fails when a selection that is not empty is taken while a live replica is below
+    the migration, which would publish over it without the columns, or when a publish
+    that omits the fields or states both empty waits for that migration."""
+
+    async def _read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
+        assert all_deployments is True
+        if fleet == "unread":
+            raise RuntimeError("ClickHouse did not answer")
+        if fleet == "empty":
+            return []
+        at = suites_app.DOCUMENTS_MIGRATION
+        return [{"schema_version": at}, {"schema_version": at - 1}]
+
+    monkeypatch.setattr(suites_app.machines, "fleet_at", _FLEET_AT)
+    monkeypatch.setattr(instances, "read_live", _read_live)
+    for sent in (
+        {"addresses": (POLICY,)},
+        {"address_prefixes": (PAGES,)},
+        {"addresses": (), "address_prefixes": (PAGES,)},
+    ):
+        with pytest.raises(OverloadedError) as refused:
+            _publish(0, **sent)
+        assert refused.value.extra["retry_after_s"] == 30
+        assert "stores a suite's document selection" in str(refused.value)
+    assert stored.rows == []
+    if fleet == "one below":
+        # The replica below serves suites and the requirement: these publishes land.
+        assert _publish(0).written
+        assert _publish(1, [_case(), _case("b", "decline")], addresses=()).written
+        assert _publish(2, required=True, addresses=(), address_prefixes=()).written
+        assert stored.rows[1]["documents_stated"] == 1
+
+
+def test_the_gate_constant_names_the_migration_file() -> None:
+    """A renumbered migration fails here, not silently in the rollout gate."""
+    from server.core.paths import MIGRATIONS_DIR
+
+    name = f"{suites_app.DOCUMENTS_MIGRATION:03d}_knowledge_suite_documents.sql"
+    assert (MIGRATIONS_DIR / name).exists()
+    # a build that holds the requirement and no document selection is below it
+    assert suites_app.DOCUMENTS_MIGRATION > suites_app.REQUIRED_MIGRATION
+
+
+def test_every_head_read_answers_the_selection_in_force() -> None:
+    """Fails when a head read serves a revision's own arrays, which are empty on a
+    revision that states no selection."""
+    ch = RecordingCH().on("FROM loom.knowledge_suites", [])
+    for read in (suites_store.heads, suites_store.selections, suites_store.heads_with_ids):
+        asyncio.run(read("o", "ns", ch=ch))
+    asyncio.run(suites_store.head("o", "ns", "billing", ch=ch))
+    asyncio.run(suites_store.head("o", "ns", "billing", 3, ch=ch))
+    statements = [" ".join(s.sql.split()) for s in ch.statements("loom.knowledge_suites")]
+    assert len(statements) == 5
+    for sql in statements:
+        assert (
+            "argMaxIf((source_uris, source_uri_prefixes), revision, documents_stated >= 0) "
+            "AS documents"
+        ) in sql
+        assert "documents.1 AS source_uris, documents.2 AS source_uri_prefixes" in sql
+        # the arrays are read through the aggregate only, never from the head row
+        assert sql.count("source_uris") == 2 and sql.count("source_uri_prefixes") == 2
+
+
+def test_the_audit_subject_counts_addresses_and_holds_none(stored: _Suites) -> None:
+    """Fails when a publish's audit row holds an address, counts one twice, or names a
+    document list the request left out."""
+
+    def subject(**documents: Any) -> dict[str, Any]:
+        body = KnowledgeSuitesPublishInput(
+            org="o",
+            namespace="ns",
+            suite="billing",
+            expected_revision=0,
+            memory_keys=[],
+            memory_key_prefixes=[],
+            cases=[_case()],
+            **documents,
+        )
+        answer = {"written": True, "conflict": False, "revision": 1}
+        return suites_app.publish_audit_subject(body, answer)
+
+    both = subject(source_uris=[POLICY, RUNBOOK, POLICY], source_uri_prefixes=[PAGES])
+    assert (both["source_uris"], both["source_uri_prefixes"]) == (2, 1)
+    recorded = json.dumps(both)
+    assert "docs.example.com" not in recorded
+    one = subject(source_uris=[])
+    assert one["source_uris"] == 0 and "source_uri_prefixes" not in one
+    none = subject()
+    assert "source_uris" not in none and "source_uri_prefixes" not in none
+
+
+def test_the_rolling_upgrade_rule_names_the_migration_and_the_page_cites_its_number() -> None:
+    """Fails when the rule leaves the page, names another migration file or constant
+    than the gate reads, or the architecture page cites another number."""
+    page = (ROOT / "docs/architecture/rolling-upgrades.md").read_text()
+    rule = re.search(
+        r"^(\d+)\. \*\*A suite's document selection\*\*(.*?)(?=^\d+\. \*\*|^## )",
+        page,
+        re.S | re.M,
+    )
+    assert rule is not None
+    number, text = rule.group(1), " ".join(rule.group(2).split())
+    assert f"`{suites_app.DOCUMENTS_MIGRATION:03d}_knowledge_suite_documents.sql`" in text
+    assert "`DOCUMENTS_MIGRATION`" in text
+    assert "`documents_stated`" in text and "`target_kind`" in text
+    assert "keeps the selection of the newest revision that states one" in text
+    assert "reads a suite of documents only as covering nothing" in text
+    assert len(re.findall(rf"^{number}\. \*\*", page, re.M)) == 1
+    architecture = " ".join((ROOT / "docs/architecture/regression-suites.md").read_text().split())
+    assert f"[rule {number}](rolling-upgrades.md#the-rules)" in architecture

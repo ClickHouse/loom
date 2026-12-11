@@ -1,11 +1,13 @@
-"""`memory.search` with `reviewed_only` against a real server: rows a person other than
-their writer attested are served, on the first page and on later ones, and a row whose
-review is revoked is not served by any search that starts after the revoke returned."""
+"""`reviewed_only` against a real server. `memory.search` serves the rows a person other
+than their writer attested, on the first page and on later ones, and a row whose review is
+revoked is not served by any search that starts after the revoke returned. `search.query`
+and `context.pack` serve those rows alone and name every section they did not run."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 from typing import Any
 
@@ -280,3 +282,186 @@ async def test_one_reviewed_row_in_a_hundred_fills_the_page(space: _Space, ch_cl
             assert head_rows and PAGE < head_rows[0] <= pools[tag], (tag, head_rows, pools[tag])
             assert all(rows <= PAGE for rows in head_rows[1:]), (tag, head_rows)
     assert 0 < leg_bytes["filtered"] <= leg_bytes["plain"], leg_bytes
+
+
+# not settings: the packs and the `search.query` calls of the test below, the calls of one
+# round, and the rows of each kind
+CALLS_EACH = 50
+ROUND = 5
+STEADY = [f"steady-{i}" for i in range(3)]
+FLIPPED = [f"flipped-{i}" for i in range(3)]
+# Never reviewed by another person: two rows nobody attested, one its own writer attested.
+UNREVIEWED = ["unattested-0", "unattested-1", "by-a-pipeline"]
+# Text of the planes that record no review: a working-memory block, a profile section and
+# a document. A `reviewed_only` answer must hold none of it.
+OTHER_PLANES = {
+    "working_memory": "scratchnote-zq17 the export is paused for the audit",
+    "profile": "personanote-zq18 the reader prefers the nightly export summary",
+    "knowledge": "runbooknote-zq19 the billing export runs nightly per region",
+}
+# The sections a pack names as left out when the request asks for every section.
+PACK_LEFT_OUT = {
+    "skills",
+    "other_namespaces",
+    "working_memory",
+    "profile",
+    "namespace_health",
+    "namespace_guide",
+    "mentor",
+    "memory_stack",
+    "procedures",
+    "knowledge",
+    "conversations",
+    "runs",
+}
+PACK_FILTERED = {"memories", "decisions", "taken_up_memories"}
+NOT_RUN = {"results": [], "skipped": "reviewed_only"}
+
+
+def _marker(key: str) -> str:
+    """The words only `key`'s row holds."""
+    return f"marker-{key}-{hashlib.sha256(key.encode()).hexdigest()[:10]}"
+
+
+class _Reviews:
+    """When each flipped row's review could be seen: from the start of the call that
+    attested it to the return of the call that revoked it."""
+
+    def __init__(self) -> None:
+        self.spans: dict[str, list[list[float]]] = {key: [] for key in FLIPPED}
+
+    def attesting(self, key: str, at: float) -> None:
+        self.spans[key].append([at, float("inf")])
+
+    def revoked(self, key: str, at: float) -> None:
+        self.spans[key][-1][1] = at
+
+    def possible(self, key: str, began: float, ended: float) -> bool:
+        """Whether a call that ran from `began` to `ended` could have read a review."""
+        return any(start <= ended and began <= end for start, end in self.spans[key])
+
+
+def _check_pack(out: dict[str, Any]) -> None:
+    assert "reviewed_only" not in (out.get("ignored_args") or [])
+    assert set(out["sections"]) <= PACK_FILTERED, sorted(out["sections"])
+    assert {b["section"] for b in out["blocks"]} <= PACK_FILTERED
+    named = {n for n, meta in out["section_meta"].items() if meta == {"skipped": "reviewed_only"}}
+    assert named == PACK_LEFT_OUT, sorted(named ^ PACK_LEFT_OUT)
+    last = out["rendered"].rsplit("\n", 1)[-1]
+    assert last.startswith("Left out (reviewed_only): ")
+    assert set(last.split(": ", 1)[1].split(", ")) == PACK_LEFT_OUT
+    # No tag of a section the answer names as left out.
+    for name in PACK_LEFT_OUT:
+        assert f"<{name}>" not in out["rendered"], name
+
+
+def _check_query(out: dict[str, Any]) -> None:
+    assert "reviewed_only" not in (out.get("ignored_args") or [])
+    for name in ("knowledge", "profile", "conversations"):
+        assert out[name] == NOT_RUN, (name, out[name])
+    assert "tracker" not in out and "live" not in out
+
+
+async def test_fifty_packs_with_the_filter_never_hold_an_unreviewed_row(space: _Space) -> None:
+    """Fifty packs and fifty `search.query` calls with the field, in rounds, while the
+    reviews of three rows are revoked and given again. Fails when an answer holds the
+    text of a row no other person had reviewed at any time the call ran, of a row never
+    reviewed, or of a working-memory block, a profile section or a document; when a
+    section that did not run is not named; or when no answer served a reviewed row."""
+    ids = {
+        key: await space.write(key, f"{TOPIC} ({_marker(key)}).")
+        for key in (*STEADY, *FLIPPED, *UNREVIEWED)
+    }
+    who = {"namespace": NS, "agent": "exporter"}
+    await space.call(
+        "working_memory.set", space.writer, **who, content=OTHER_PLANES["working_memory"]
+    )
+    await space.call(
+        "profile.set", space.writer, **who, label="persona", value=OTHER_PLANES["profile"]
+    )
+    await space.call(
+        "knowledge.add",
+        space.writer,
+        namespace=NS,
+        source_uri="docs/export.md",
+        content=f"{TOPIC}. {OTHER_PLANES['knowledge']}",
+    )
+    loop = asyncio.get_running_loop()
+    reviews = _Reviews()
+    for key in STEADY:
+        await space.review(ids[key])
+    for key in FLIPPED:
+        reviews.attesting(key, loop.time())
+        await space.review(ids[key])
+    await space.review(ids["by-a-pipeline"], by=space.writer)
+    await space.served({*STEADY, *FLIPPED}, top_k=10)
+
+    calls: list[tuple[str, float, float, str]] = []  # the op, when it ran, its answer's text
+
+    async def pack() -> None:
+        began = loop.time()
+        out = await space.call(
+            "context.pack",
+            space.writer,
+            **who,
+            query=TOPIC,
+            top_k=10,
+            reviewed_only=True,
+            include_knowledge=True,
+            include_conversations=True,
+            include_runs=True,
+        )
+        _check_pack(out)
+        calls.append(("context.pack", began, loop.time(), json.dumps(out)))
+
+    async def query() -> None:
+        began = loop.time()
+        out = await space.call(
+            "search.query",
+            space.writer,
+            **who,
+            query=TOPIC,
+            top_k=10,
+            namespace_scope="this",
+            reviewed_only=True,
+        )
+        _check_query(out)
+        calls.append(("search.query", began, loop.time(), json.dumps(out)))
+
+    rounds = CALLS_EACH // ROUND
+    given = set(FLIPPED)  # the flipped rows that hold a review now
+    for n in range(rounds):
+        running = [asyncio.create_task(op()) for op in (pack, query) for _ in range(ROUND)]
+        # While the round's calls run, one review is revoked and the one revoked a round
+        # ago is given again; the last round revokes every one left and gives none back.
+        last = n == rounds - 1
+        for key in sorted(given) if last else [FLIPPED[n % len(FLIPPED)]]:
+            await space.review(ids[key], revoke=True)
+            reviews.revoked(key, loop.time())
+            given.discard(key)
+        if n and not last:
+            again = FLIPPED[(n - 1) % len(FLIPPED)]
+            reviews.attesting(again, loop.time())
+            await space.review(ids[again])
+            given.add(again)
+        await asyncio.gather(*running)
+    # Calls that began after every flipped review was revoked.
+    settled = loop.time()
+    await asyncio.gather(*(op() for op in (pack, query) for _ in range(2)))
+
+    assert len([c for c in calls if c[0] == "context.pack"]) >= CALLS_EACH
+    assert len([c for c in calls if c[0] == "search.query"]) >= CALLS_EACH
+    for op, began, ended, text in calls:
+        for key in UNREVIEWED:
+            assert _marker(key) not in text, (op, key)
+        for plane, words in OTHER_PLANES.items():
+            assert words.split()[0] not in text, (op, plane)
+        for key in FLIPPED:
+            if _marker(key) in text:
+                assert reviews.possible(key, began, ended), (op, key, began, ended)
+    late = [text for _, began, _, text in calls if began > settled]
+    assert len(late) == 4
+    for text in late:
+        assert not any(_marker(key) in text for key in FLIPPED)
+        # The filter is not an empty answer: the rows still reviewed are served.
+        assert all(_marker(key) in text for key in STEADY)
