@@ -31,8 +31,8 @@ RESULT: dict[str, Any] = {
         {"name": "refused", "detail": "403", "request_id": "r-1"},
         {"name": "read", "detail": "", "request_id": ""},
     ],
-    "observations": {"window_hits": [{"key": "a", "governed": False}]},
-    "ids": {"doc_id": None, "promotion_events": ["e-1", "e-2"]},
+    "links": [{"name": "review", "ref": {"kind": "correction", "correction_id": "cor-1"}}],
+    "ids": {"doc_id": None, "promotion_events": ["e-1", "e-2"], "correction_ids": ["cor-1"]},
 }
 
 
@@ -55,9 +55,16 @@ def test_comparable_names_each_volatile_value_and_keeps_the_rest() -> None:
             # An empty value stays empty: this check names no request.
             {"name": "read", "detail": "", "request_id": ""},
         ],
-        "observations": {"window_hits": "<window_hits>"},
-        # A value that is absent stays absent, and the promotions are counted.
-        "ids": {"doc_id": None, "promotion_events": ["<promotion_events>"] * 2},
+        "links": [
+            {"name": "review", "ref": {"kind": "correction", "correction_id": "<correction_id>"}}
+        ],
+        # A value that is absent stays absent, and the promotions and the corrections
+        # are counted.
+        "ids": {
+            "doc_id": None,
+            "promotion_events": ["<promotion_events>"] * 2,
+            "correction_ids": ["<correction_ids>"],
+        },
     }
     assert before == RESULT
 

@@ -119,6 +119,8 @@ async def test_mirror_source_inspection_checks_own_titles_after_public_registry_
             "title": "Notes",
             "source_revision": "r1",
             "ingested_at": NOW.isoformat(),
+            # A mirrored document names no upstream id: its source has no exclusion list.
+            "document_id": "",
         }
     ]
     app.store.source_documents.assert_not_awaited()

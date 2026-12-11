@@ -41,6 +41,9 @@ number is never filled from a read, so a save never replaces a revision its writ
 not seen. Exit 0 when the save would be accepted or was stored, 1 on a refusal or a
 conflict, 2 when the folder cannot be read.
 
+`save --from-memory` saves a draft the server builds from the memories named, which it
+cites as its evidence, in place of a folder (`loom.cli_skill_from_memory`).
+
 `delete` names a skill `<namespace>/<name>` and, without `--apply`, only reads it: which
 revisions would go and whether the published one is among them. With `--apply` it calls
 `skill.delete` for `--revision N`, or for the whole skill when the flag is absent, and
@@ -115,6 +118,8 @@ revisions were fetched, and fork another namespace's skill.
   loom skill show loom --builtin
   loom skill check skills/deploy-notes
   loom skill save skills/deploy-notes --namespace team
+  loom skill save --from-memory team/deploy/rollback --namespace team --name deploy-rules \
+    --description "Rules to read before a deploy"
   loom skill diff team/deploy-notes
   loom skill publish team/deploy-notes --revision 2 --sha256 <content_sha256>
   loom skill delete team/deploy-notes --revision 2
@@ -217,12 +222,23 @@ read, and publishes the revision only while each row still exists. To drop an en
 save the same folder again without its flag. A save keeps no entry of the revision it
 replaces: when the two cite other entries, the plan says how many each cites.
 
+--from-memory NAMESPACE/KEY builds the draft from a memory instead of a folder; repeat
+it, 50 times at most with the --evidence flags counted. The value is split at its first
+slash. The server writes SKILL.md from a fixed template, with no model: --name and
+--description are its frontmatter, and each memory is one section under its key. The
+draft cites each memory as evidence. A memory this token does not read, one labelled
+high and one filed under a user are refused, and nothing is saved.
+
+  loom skill save --from-memory team/deploy/rollback --from-memory team/deploy/freeze \
+    --namespace team --name deploy-rules --description "Rules to read before a deploy"
+
 A saved revision is a draft: the namespace's writers read it, and no session is served
 it until an administrator other than its author, signed in as a person, publishes it.
 
-Exit 0 when the save would be accepted or was stored, 1 on a refusal or a conflict or
-when the server did not record the evidence, 2 when the folder cannot be read, an
---evidence value is malformed or the server does not serve skill.save.
+Exit 0 when the save would be accepted or was stored, 1 on a refusal or a conflict,
+when a memory is refused or when the server did not record the evidence, 2 when the
+folder cannot be read, the flags do not go together, an --evidence or --from-memory
+value is malformed, or the server does not serve skill.save or does not build drafts.
 """
 
 _DIFF_HELP = """Compare two revisions of a namespace's skill, or a revision and a folder.
@@ -386,8 +402,17 @@ def add_parser(sub: Any) -> None:
     check.add_argument("--namespace", help="namespace to check under (default: the token's first)")
     _caller_flags(check)
     save = _action(actions, "save", "save a folder as a namespace's next draft", _SAVE_HELP)
-    save.add_argument("dir", help="the skill folder: it holds SKILL.md")
+    save.add_argument("dir", nargs="?", help="the skill folder: it holds SKILL.md")
     save.add_argument("--namespace", required=True, help="the namespace that holds the skill")
+    save.add_argument(
+        "--from-memory",
+        action="append",
+        default=[],
+        metavar="NAMESPACE/KEY",
+        help="build the draft from this memory instead of a folder (repeatable)",
+    )
+    save.add_argument("--name", help="with --from-memory: the draft's name")
+    save.add_argument("--description", help="with --from-memory: the draft's description")
     save.add_argument(
         "--expected-revision",
         type=int,
@@ -1059,6 +1084,23 @@ def evidence_drop_line(got: dict[str, Any], evidence: list[dict[str, str]]) -> s
     return f"Revision {got.get('revision')} cites {cited}; this save cites {len(mine) or 'none'}."
 
 
+def replaced_plan(
+    args: argparse.Namespace, server: str | None, name: str, evidence: list[dict[str, str]]
+) -> tuple[dict[str, Any], str] | None:
+    """What a save of `name` would replace, with the count of the evidence that revision
+    cites, and the line of `evidence_drop_line`; None when the server does not serve a
+    read."""
+    read = _latest_read(args, server, name, evidence=True)
+    if read is None:
+        return None
+    latest, got = read
+    replaced = replaced_of(latest, got)
+    count = replaced_evidence_count(got)
+    if replaced and count is not None:
+        replaced["evidence_count"] = count
+    return replaced, evidence_drop_line(got, evidence)
+
+
 def replaces_lines(replaced: dict[str, Any]) -> list[str]:
     """The revision a new draft would be and the one it would replace, from the mapping
     of `_replaced`."""
@@ -1132,6 +1174,14 @@ def render_saved(answer: dict[str, Any], expected: int, *, findings: bool = True
 
 
 def _save(args: argparse.Namespace, server: str | None) -> int:
+    # Imported here: the module takes its helpers from this one.
+    from loom import cli_skill_from_memory
+
+    if fault := cli_skill_from_memory.fault(args):
+        print(f"loom skill save: {fault}; nothing was sent", file=sys.stderr)
+        return 2
+    if args.from_memory:
+        return cli_skill_from_memory.save(args, server)
     folder = Path(args.dir)
     try:
         files = read_folder(folder)
@@ -1155,6 +1205,15 @@ def _save(args: argparse.Namespace, server: str | None) -> int:
         fields["source"] = {key: value for key, value in source.items() if value}
     if evidence:
         fields["evidence"] = evidence
+    return send_save(args, server, fields, expected)
+
+
+def send_save(
+    args: argparse.Namespace, server: str | None, fields: dict[str, Any], expected: int
+) -> int:
+    """Send one `skill.save` of `fields` and print its answer: the exit code of a save,
+    0 when stored or unchanged, 1 on a refusal, a conflict or evidence the server did
+    not record, 2 when the server does not serve the op."""
     answer, _ = _ask(args, server, SAVE_OP, fields, args.namespace)
     if answer is None:
         return 2
@@ -1186,15 +1245,10 @@ def _plan(
     replaced: dict[str, Any] = {}
     dropped = ""
     if answer.get("ok"):
-        read = _latest_read(args, server, str(answer.get("name") or ""), evidence=True)
-        if read is None:
+        held = replaced_plan(args, server, str(answer.get("name") or ""), evidence)
+        if held is None:
             return 2
-        latest, got = read
-        replaced = replaced_of(latest, got)
-        count = replaced_evidence_count(got)
-        if replaced and count is not None:
-            replaced["evidence_count"] = count
-        dropped = evidence_drop_line(got, evidence)
+        replaced, dropped = held
     if args.json:
         report = {**answer, "findings": [*answer.get("findings", []), *local]}
         plan = {"check": report, "replaces": replaced or None}

@@ -20,12 +20,14 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 ## Put Loom to work
 
+- [Import chat history](import-chat-history.md). Copy an account export or a local
+  session file onto the conversation plane, then search it.
 - [Pass decisions between coding and review agents](../use-cases/multi-agent.md).
   Give the next session the decision, source revision, and checks it needs.
 - [Build a knowledge factory](../use-cases/knowledge-factory.md). Turn source documents
   and agent lessons into knowledge a later session can verify.
 - [Run the other cases of the knowledge factory example](knowledge-factory-cases.md).
-  Build a report's two sources as collections, with a third outside the reply's audience.
+  Cite a report from two collections, with a third outside the reply's audience.
 - [Answer repository questions without a checkout](repository-questions.md).
   Retrieve code and cite its file, lines, and revision.
 - [Give a coding agent code pointers before it starts](issue-code-pointers.md).

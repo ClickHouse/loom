@@ -2282,6 +2282,25 @@ impl crate::Client {
         self.call("knowledge.source.sync_now", &request, options)
             .await
     }
+    /// Call `knowledge.source.exclude`.
+    pub async fn knowledge_source_exclude(
+        &self,
+        request: crate::KnowledgeSourceExcludeInput,
+    ) -> Result<crate::KnowledgeSourceExcludeOutput, crate::Error> {
+        self.knowledge_source_exclude_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.exclude` with per-request options and metadata.
+    pub async fn knowledge_source_exclude_with_options(
+        &self,
+        request: crate::KnowledgeSourceExcludeInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceExcludeOutput>, crate::CallFailure> {
+        self.call("knowledge.source.exclude", &request, options)
+            .await
+    }
     /// Call `knowledge.source.worker_assign`.
     pub async fn knowledge_source_worker_assign(
         &self,
@@ -2451,6 +2470,25 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::WorkerDisconnectOutput>, crate::CallFailure> {
         self.call("knowledge.source.worker_disconnect", &request, options)
+            .await
+    }
+    /// Call `knowledge.source.worker_resources`.
+    pub async fn knowledge_source_worker_resources(
+        &self,
+        request: crate::WorkerResourcesInput,
+    ) -> Result<crate::WorkerResourcesOutput, crate::Error> {
+        self.knowledge_source_worker_resources_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_resources` with per-request options and metadata.
+    pub async fn knowledge_source_worker_resources_with_options(
+        &self,
+        request: crate::WorkerResourcesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerResourcesOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_resources", &request, options)
             .await
     }
     /// Call `knowledge.source.worker_preview`.
@@ -7022,6 +7060,25 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CodeRepoSetSourceOutput>, crate::CallFailure> {
         self.call("code.repo.set_source", &request, options).await
+    }
+    /// Call `code.repo.set_documents`.
+    pub async fn code_repo_set_documents(
+        &self,
+        request: crate::CodeRepoSetDocumentsInput,
+    ) -> Result<crate::CodeRepoSetDocumentsOutput, crate::Error> {
+        self.code_repo_set_documents_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo.set_documents` with per-request options and metadata.
+    pub async fn code_repo_set_documents_with_options(
+        &self,
+        request: crate::CodeRepoSetDocumentsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoSetDocumentsOutput>, crate::CallFailure> {
+        self.call("code.repo.set_documents", &request, options)
+            .await
     }
     /// Call `code.index_errors`.
     pub async fn code_index_errors(

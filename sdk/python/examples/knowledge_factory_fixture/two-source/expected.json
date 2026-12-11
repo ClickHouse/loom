@@ -32,25 +32,133 @@
           {
             "name": "metrics-glossary",
             "namespace": "<namespace>",
+            "delivered": true,
             "doc_id": "<doc_id>",
-            "revision": 1
+            "revision": "<revision>"
           },
           {
             "name": "reporting-procedures",
             "namespace": "<namespace>",
+            "delivered": true,
             "doc_id": "<doc_id>",
-            "revision": 1
+            "revision": "<revision>"
           },
           {
             "name": "hr-private",
             "namespace": "<namespace>",
+            "delivered": true,
             "doc_id": "<doc_id>",
-            "revision": 1
+            "revision": "<revision>"
           }
-        ]
+        ],
+        "source_unavailable": null
+      },
+      {
+        "stage": "report_run",
+        "status": "passed",
+        "run_id": "<run_id>",
+        "question": "weekly-report",
+        "searched": ["metrics-glossary", "reporting-procedures"],
+        "parts": [
+          {
+            "part": "definition",
+            "state": "cited",
+            "collection": "metrics-glossary",
+            "document": "active-account-definition",
+            "revision": "<revision>"
+          },
+          {
+            "part": "threshold",
+            "state": "cited",
+            "collection": "reporting-procedures",
+            "document": "weekly-report-rule",
+            "revision": "<revision>"
+          }
+        ],
+        "receipts": [
+          {
+            "collection": "metrics-glossary",
+            "document": "active-account-definition",
+            "revision": "<revision>",
+            "read": "run.reliance"
+          },
+          {
+            "collection": "reporting-procedures",
+            "document": "weekly-report-rule",
+            "revision": "<revision>",
+            "read": "run.reliance"
+          }
+        ],
+        "outside_audience": {
+          "collection": "hr-private",
+          "hits": 0,
+          "receipts": 0
+        }
+      },
+      {
+        "stage": "wider_reply",
+        "status": "passed",
+        "run_id": "<run_id>",
+        "question": "weekly-report-wider",
+        "searched": ["metrics-glossary", "reporting-procedures", "hr-private"],
+        "parts": [
+          {
+            "part": "definition",
+            "state": "cited",
+            "collection": "metrics-glossary",
+            "document": "active-account-definition",
+            "revision": "<revision>"
+          },
+          {
+            "part": "threshold",
+            "state": "cited",
+            "collection": "reporting-procedures",
+            "document": "weekly-report-rule",
+            "revision": "<revision>"
+          },
+          {
+            "part": "staffing",
+            "state": "cited",
+            "collection": "hr-private",
+            "document": "staffing-note",
+            "revision": "<revision>"
+          }
+        ],
+        "receipts": [
+          {
+            "collection": "metrics-glossary",
+            "document": "active-account-definition",
+            "revision": "<revision>",
+            "read": "run.reliance"
+          },
+          {
+            "collection": "reporting-procedures",
+            "document": "weekly-report-rule",
+            "revision": "<revision>",
+            "read": "run.reliance"
+          },
+          {
+            "collection": "hr-private",
+            "document": "staffing-note",
+            "revision": "<revision>",
+            "read": "run.reliance"
+          }
+        ],
+        "third_collection": {
+          "citations": 1,
+          "receipts": 1
+        },
+        "first_reply_unchanged": true
       }
     ],
-    "runs": {},
+    "runs": {
+      "report_run": {
+        "run_id": "<run_id>"
+      },
+      "wider_reply": {
+        "run_id": "<run_id>"
+      }
+    },
     "links": [],
     "observations": {},
     "coverage": {
@@ -106,7 +214,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "--case correction"
       },
       "revision_receipts": {
         "kind": "criterion",
@@ -124,19 +232,19 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "--case correction"
       },
       "stale_source_refusal": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "source_edit_before_accept"
       },
       "duplicate_publication_guard": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "second_accept"
       },
       "real_agent_run": {
         "kind": "criterion",
@@ -149,6 +257,11 @@
         "exercised": false,
         "gates_qualified": false,
         "needs": "mcp_client"
+      },
+      "two_source_report": {
+        "kind": "criterion",
+        "exercised": true,
+        "gates_qualified": false
       },
       "skills": {
         "kind": "extension",
@@ -176,9 +289,8 @@
       },
       "audience": {
         "kind": "extension",
-        "exercised": false,
-        "gates_qualified": false,
-        "needs": "two_source_case"
+        "exercised": true,
+        "gates_qualified": false
       },
       "disputes": {
         "kind": "extension",
@@ -316,6 +428,146 @@
       {
         "name": "reader_reads_each_document",
         "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_opened_in_the_team_namespace",
+        "stage": "report_run",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "audience_collections_listed",
+        "stage": "report_run",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "no_hit_outside_the_audience",
+        "stage": "report_run",
+        "passed": true,
+        "detail": "0 hit(s)",
+        "request_id": ""
+      },
+      {
+        "name": "part_definition_cited",
+        "stage": "report_run",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "part_threshold_cited",
+        "stage": "report_run",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "report_names_nothing_of_the_third_collection",
+        "stage": "report_run",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_completed_with_the_report",
+        "stage": "report_run",
+        "passed": true,
+        "detail": "",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "each_cited_revision_is_listed_under_its_collection",
+        "stage": "report_run",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "no_receipt_outside_the_audience",
+        "stage": "report_run",
+        "passed": true,
+        "detail": "0 receipts",
+        "request_id": ""
+      },
+      {
+        "name": "wider_run_opened_in_the_team_namespace",
+        "stage": "wider_reply",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "wider_audience_collections_listed",
+        "stage": "wider_reply",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "wider_no_hit_outside_the_audience",
+        "stage": "wider_reply",
+        "passed": true,
+        "detail": "0 hit(s)",
+        "request_id": ""
+      },
+      {
+        "name": "wider_part_definition_cited",
+        "stage": "wider_reply",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "wider_part_threshold_cited",
+        "stage": "wider_reply",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "wider_part_staffing_cited",
+        "stage": "wider_reply",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "wider_run_completed_with_the_report",
+        "stage": "wider_reply",
+        "passed": true,
+        "detail": "",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "wider_each_cited_revision_is_listed_under_its_collection",
+        "stage": "wider_reply",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "wider_reply_cites_the_third_collection_once",
+        "stage": "wider_reply",
+        "passed": true,
+        "detail": "1 citation, 1 receipt",
+        "request_id": ""
+      },
+      {
+        "name": "first_reply_unchanged_by_the_wider_one",
+        "stage": "wider_reply",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "first_run_receipts_unchanged_by_the_wider_one",
+        "stage": "wider_reply",
         "passed": true,
         "detail": "",
         "request_id": ""

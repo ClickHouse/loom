@@ -65,6 +65,7 @@ READS: dict[str, frozenset[str]] = {
             "committed_lists",
             "copies_owed",
             "copies_owed_at",
+            "copies_under",
             "count_off",
             "current_document_counts",
             "current_document_tally",
@@ -258,6 +259,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "cli.ops.rechunk_namespace": "offline",
     "health._backlog": "count",
     "health._postgres_block": "count",
+    "knowledge.app.address_copies.held": "retirement and sync",
+    "knowledge.app.address_copies.owed": "retirement and sync",
+    "knowledge.app.address_copies.page": "retirement and sync",
     "knowledge.app.datasets._switch": "writer",
     "knowledge.app.document_reads.document_counts": "count",
     "knowledge.app.document_reads.document_tally": "count",
@@ -293,7 +297,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
     "knowledge.app.source_retirements._settled": "retirement and sync",
-    "knowledge.app.source_sync._may_write": "retirement and sync",
+    "knowledge.app.source_sync._free": "retirement and sync",
     "knowledge.app.source_sync_connected.turn": "retirement and sync",
     "knowledge.app.source_sync_crawl._publish": "retirement and sync",
     "knowledge.app.source_sync_linear._refresh_permissions": "retirement and sync",
@@ -369,7 +373,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;
-    # `retained_from` is a figure over the namespace.
+    # `retained_from` is a figure over the namespace and `holds_imported` a flag over it.
     "server/knowledge/store/past_time.py": "through: knowledge.app.past_time._get_at, "
     "through: knowledge.app.past_time._get_revision, through: knowledge.app.past_time._kept, "
     "through: knowledge.app.past_time.passages_as_served, "
@@ -378,6 +382,7 @@ TABLE_MODULES: dict[str, str] = {
     "count",
     "server/knowledge/store/pg_documents.py": "store",
     "server/knowledge/store/restore.py": "writer",
+    "server/knowledge/store/retired_purge.py": "retirement and sync",
     "server/knowledge/store/source_access.py": "mirror",
     "server/knowledge/store/source_candidates.py": "through: knowledge.app.search._where, mirror",
     "server/knowledge/store/source_documents.py": "mirror",
@@ -385,6 +390,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/tune.py": "store",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",
+    "server/knowledge/workers/retired_purge.py": "text",
     "server/memory/store/curator.py": "count",
     "server/memory/store/learnings.py": "count",
     "server/memory/store/term_freq.py": "count",

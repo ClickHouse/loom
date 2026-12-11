@@ -185,8 +185,10 @@ Stop every server and worker before restoring a deployment. Under the Postgres a
 documents, for either restored store; a cleanup failure leaves publication held. Its
 live override does not skip the connected-account offline check.
 
-For a ClickHouse-only deployment, restore the configured stores and run the following
-(Loom Lite runs it as `loom lite --restore-cleanup`, [below](#loom-lite)):
+For a ClickHouse-only deployment, record the removals to issue again while the current
+store still serves, before the stop above, as [step 1 of restoring Lite](#restoring-lite)
+does. Then restore the configured stores and run the following (Loom Lite runs it as
+`loom lite --restore-cleanup`, [below](#loom-lite)):
 
 ```bash
 loom restore-cleanup
@@ -212,6 +214,17 @@ ClickHouse answers.
 This step does not certify erasure of every mirror document, chunk, head or original.
 The [mirror restore procedure](../architecture/document-sources.md#rolling-upgrades)
 remains required before serving mirrored content.
+
+`loom restore-cleanup` ends restored connections and crawl sources. A `memory.delete`
+or `memory.clear` made after the backup is not in the copy: the value is served again
+and its refusal is absent. A `blacklist.add`, an erasure or a `grants.revoke` made
+after the backup is absent from the copy too. After the cleanup, start the server with its
+workers off (`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for,
+and issue each recorded removal again as [step 4 of restoring Lite](#restoring-lite)
+does: the same delete, an `erasure.request` with the same scope, a `blacklist.add` with
+the same pattern, a `grants.revoke`. With the workers off, none acts on a restored row
+before that removal is issued. Stop the process and start the deployment as usual once
+they are issued.
 
 ## Verifying the audit log after a restore
 
@@ -305,7 +318,12 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
    `loom cell restore --cell <cell>` with its configuration and the router operator
    credential, keeping every process stopped. It repairs cell metadata and pending cell
    Postgres schema before reconciliation
-   ([cell restore](../architecture/cells.md#restoring-a-cell)).
+   ([cell restore](../architecture/cells.md#restoring-a-cell)). A backup taken while a
+   model change was pending restores that change, and `loom migrate` on a later build
+   then refuses: restore with the build the backup was taken on, settle the change in
+   Admin › Models once the restore is done, then upgrade. A failed one that stopped
+   before publication can instead be discarded by
+   `loom migrate --discard-failed-model-change`.
 4. Run `loom reconcile --restored clickhouse --point <time>` (or `--restored postgres`),
    which prints what it would run again; then the same with `--apply`.
 5. Start the deployment. For a cell step 3 closed, reopen it with
@@ -478,21 +496,48 @@ completes.
 
 ## What is and is not recoverable
 
-| Situation                                                  | Recoverable?   | How                                                                                                                        |
-| ---------------------------------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| A memory tombstoned by `memory.delete` or `memory.clear`   | no             | refusal blocks restoration and reimport                                                                                    |
-| A memory overwritten by a later version                    | yes            | `memory.history` shows the versions; `namespace.rollback` reinstates one                                                   |
-| An erasure with `purge: true`, or a purged bench namespace | no             | purge removes stored content; permanent refusal also blocks logical restoration                                            |
-| An erasure that tombstoned (no `purge`)                    | treat as final | the saga's census verified the scope is gone from every read path; permanent refusal remains in force during restoration   |
-| A newer build's schema, after rolling back the image       | not needed     | migrations are additive; the previous build reads the newer schema ([upgrades](./upgrades.md#rollback))                    |
-| An earlier schema                                          | from a backup  | there are no down-migrations; restore a backup taken before the upgrade                                                    |
-| A single-node ClickHouse OSS server's disk                 | from a backup  | no replication and no point-in-time recovery: the node is durable only to its own disk                                     |
-| Code index tables                                          | rebuildable    | `loom code backfill` re-derives them from the git mirror ([code index operations](./code-index-operations.md#first-index)) |
-| Rows removed by an opt-in retention TTL                    | no             | TTL deletes are final; only a backup taken before them                                                                     |
+| Situation                                                  | Recoverable?                       | How                                                                                                                                                                                                |
+| ---------------------------------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A memory tombstoned by `memory.delete` or `memory.clear`   | no, while the refusal remains      | `memory.restore`, `namespace.restore` and a reimport of the value stay refused. A backup from before the delete restores the value ([below](#a-backup-from-before-a-delete))                       |
+| A memory overwritten by a later version                    | yes                                | `memory.history` shows the versions; `namespace.rollback` reinstates one                                                                                                                           |
+| An erasure with `purge: true`, or a purged bench namespace | no, while the ledger row remains   | purge removes stored content; the refusal blocks `memory.restore` and `namespace.restore`. A backup from before it is [below](#a-backup-from-before-a-delete)                                      |
+| An erasure that tombstoned (no `purge`)                    | final while the ledger row remains | the saga's census verified the scope is gone from every read path; the refusal blocks `memory.restore` and `namespace.restore`. A backup from before it is [below](#a-backup-from-before-a-delete) |
+| A newer build's schema, after rolling back the image       | not needed                         | migrations are additive; the previous build reads the newer schema ([upgrades](./upgrades.md#rollback))                                                                                            |
+| An earlier schema                                          | from a backup                      | there are no down-migrations; restore a backup taken before the upgrade                                                                                                                            |
+| A single-node ClickHouse OSS server's disk                 | from a backup                      | no replication and no point-in-time recovery: the node is durable only to its own disk                                                                                                             |
+| Code index tables                                          | rebuildable                        | `loom code backfill` re-derives them from the git mirror ([code index operations](./code-index-operations.md#first-index))                                                                         |
+| Rows removed by an opt-in retention TTL                    | no                                 | TTL deletes are final; only a backup taken before them                                                                                                                                             |
 
 On a single self-managed OSS node, schedule `BACKUP DATABASE` (or `clickhouse-backup`)
 to storage off the host. ClickHouse Cloud replicates and backs up the service itself, so
 the portable dump there is for moving data, not for durability.
+
+## A backup from before a delete
+
+`memory.delete` and `memory.clear` write the refusal into the same store as the
+tombstone. While that refusal is present, `memory.restore`, `namespace.restore`,
+`memory.set`, `memory.bulk_set` and `memory.import` refuse the value. A backup taken
+before the delete holds the value and holds no refusal for it, so restoring that store
+brings the value back as of the backup.
+
+Under the Postgres authority the refusal and the tombstone revision are in Postgres. A
+ClickHouse restore leaves both in Postgres. `loom reconcile`
+([restoring one store](#restoring-one-store)) publishes that tombstone into the restored
+ClickHouse again. A Postgres restore to before the delete holds neither that revision
+nor its refusal. `loom reconcile` runs again the erasures and redactions the other
+store records, and a point deletion is not among them: issue the delete again.
+
+On Loom Lite, issue the removal again in [step 4 of restoring Lite](#restoring-lite).
+
+On a ClickHouse-only server, issue deletes, refusals and erasures again by hand, the
+same way as that step
+([connected-account authority after a restore](#connected-account-authority-after-a-restore)).
+
+An erasure's ledger row and its refusal sit in the stores the erasure wrote. Under the
+Postgres authority `loom reconcile` runs again an erasure the other store records as
+completed after the point. On a ClickHouse-only server and on Lite, a backup from
+before the erasure brings the scope back until `erasure.request` is sent again with the
+same scope.
 
 ## The Postgres journal and a ClickHouse restore
 
@@ -759,7 +804,9 @@ removed since. The restore ends both before any client reaches it:
    `LOOM_JWT_SECRET` is set. Just after a stop it refuses while a worker's last pass is
    within two lease terms (a minute by default): run it again. A directory with source
    worker history is refused and no rerun clears it, as on a server, so this procedure
-   cannot restore it. A Lite that turned mirrored sources on follows the [mirror restore
+   cannot restore it. A copy taken while a model change was pending refuses the migration
+   on a later release: restore it with the release it was taken on, settle the change in
+   Admin › Models, then upgrade. A Lite that turned mirrored sources on follows the [mirror restore
    procedure](../architecture/document-sources.md#rolling-upgrades) before serving.
 
    Then, with sign-in on, issue again under the same settings each revocation step 2

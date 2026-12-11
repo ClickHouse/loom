@@ -242,8 +242,8 @@ settings:
   # boot_migrate_lease_ttl_s: 300
 
   # Seconds a contender waits for the holder before boot fails (exit 1, the container
-  # restarts); also how long a booting process waits for the provider configuration lock
-  # (a sibling's rebuild step may hold it). [restart]
+  # restarts); also how long a booting process or `loom migrate` waits for the provider
+  # configuration lock (a rebuild step may hold it). [restart]
   # boot_migrate_lease_wait_s: 900.0
 
   # Seconds a migration file waits for the mutations it started (MATERIALIZE, UPDATE, a
@@ -1722,7 +1722,8 @@ settings:
   # code_scip_delta_round_max_nodes: 3000000
 
   # True fails the compiler-tier pass on a document that fails to parse or convert;
-  # false skips and logs it, and its file's compiler rows stay, marked stale. [restart]
+  # false skips and logs it, and its file's compiler rows stay, marked stale. Either way
+  # a document whose path is not UTF-8 is dropped with a warning. [restart]
   # code_scip_stop_on_failed_document: false
 
   # C++ full re-index: seeds an entry the delta has no watermark for, and re-indexes
@@ -3122,6 +3123,17 @@ settings:
   # Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`:
   # below it brute force is as fast. [live]
   # knowledge_vector_index_min_chunks: 200000
+
+  # Seconds a replaced chunk version of a document of class `imported` is kept before
+  # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
+  # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every
+  # version. [live]
+  # knowledge_retired_version_purge_seconds: 604800
+
+  # Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that
+  # stopped at its 16 delete statements a table or at its time budget (1 to 3600).
+  # [restart]
+  # knowledge_retired_purge_behind_interval_seconds: 300
 
   # Namespaces of one org whose memory search vectors get an HNSW index in
   # loom.memory_vectors, the largest first. 0 turns the memory index off: no write

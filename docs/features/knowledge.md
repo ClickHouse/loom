@@ -14,6 +14,14 @@ runbooks and specifications. The source-sync worker must be enabled, and the cal
 be allowed to read that namespace. See [document sources](#document-sources) and
 [repository scope in unified search](./unified-search.md#loom_search).
 
+A repository's own Markdown files need no source. With
+`code.repo.set_documents` the code ingest pass keeps one document for each selected file
+in the same namespace, at `repo-doc:<repo id>:<path>`, tagged `source-kind:repo_file` and
+`repo:<id>`, with a link to the code host and the date of the commit that last changed
+the file. `knowledge.search` reads them when `namespaces` names that namespace, beside
+any collection the call names. See
+[Markdown files as documents](code-index/repositories.md#markdown-files-as-documents).
+
 This groups the repository's documents for retrieval. The
 [memory-to-symbol links](../concepts/memory.md#memories-linked-to-code) track memories
 against changing definitions; they do not turn every document into a symbol-linked memory.
@@ -326,6 +334,7 @@ selected resources are read.
 | [`knowledge.source.rotate`](../reference/operations/knowledge.md#knowledgesourcerotate)           | admin  | Probe a new credential, then replace the stored one.                                                                                                          |
 | [`knowledge.source.remove`](../reference/operations/knowledge.md#knowledgesourceremove)           | writer | Retire a source (`confirm` equals the name); `delete_documents` records a request to retire its documents.                                                    |
 | [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync of this source (`full`: list every document); answers `starts_after`.                                                             |
+| [`knowledge.source.exclude`](../reference/operations/knowledge.md#knowledgesourceexclude)         | writer | Put documents on the source's exclusion list, or take them off it; a listed document's copy is retired ([below](#excluding-a-document-of-a-source)).          |
 
 A source reads its items, of mixed types, each an object with a `type`: at most 300
 (`MAX_ITEMS`) for `gdrive`, and 20 for `linear` and `notion`, whose turns read every
@@ -594,11 +603,43 @@ creates a new connection
 | `OVERLOADED`             | Another write of the namespace's sources held the lease past a short wait; or `add` or `update` would store a source a build without items cannot read while such a build may still serve ([rolling upgrades](../architecture/rolling-upgrades.md), rule 49); or an `update` or `rotate` found the source's items, config or credential changed by another write during its probe (503, `retry_after_s`).                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `SOURCE_ADDRESS_TAKEN`   | `knowledge.source.worker.put` names a document whose address holds a live document the source does not own (409); nothing is written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `SOURCE_TAGS_LOCKED`     | A write that keeps the sync worker as a document's author changes its `source:*` tags.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `SOURCE_METADATA_LOCKED` | A re-save that keeps the sync worker as a document's author adds, drops or changes a `source_*` key of its metadata.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `SOURCE_METADATA_LOCKED` | A re-save that keeps the sync worker, or the code pass that writes a repository's Markdown files, as a document's author adds, drops or changes a `source_*` key of its metadata.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `SOURCE_NOT_FOUND`       | No active source of that name in the namespace (404); for `remove` with `delete_documents=true`, no source of that name was ever registered there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `CONFIRM_REQUIRED`       | `remove`'s `confirm` is not the source's name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 A probe's error names the HTTP status (`http_403`), never the store's response text.
+
+### Listing a worker account's resources
+
+Before a worker source is registered, its owner can see what their own account on an
+approved profile holds, or search it, and pick the ids the source will read. The listing
+imports nothing: Loom asks the source worker for one page of ids and titles and keeps
+none of it.
+
+```bash
+loom knowledge source worker-resources --namespace handbook \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account>
+loom knowledge source worker-resources --namespace handbook \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --query "tide tables"
+```
+
+Each line is a resource: its id, a tab and its title.
+
+```text
+doc:4f2a	Tide tables
+doc:91c0	Lamp room rota
+```
+
+Standard error says `more: --cursor <cursor>` when another page follows; give that
+cursor with the same `--query` to read it. "This list may not be everything." means the
+server offers no further page and may have left rows out. An id is what
+`worker-preview --resource <id>` takes. The worker, profile and account ids come from
+`loom knowledge source worker-accounts`. A server that does not list its resources
+answers `unsupported` without a query, and a profile with no search tool answers it with
+one. A caller in a declared session sends the same fields to
+`knowledge.source.worker_resources`; who may call it and what it keeps are in
+[listing and search](../architecture/mcp-source-worker-boundary.md#listing-and-search).
 
 ### Changing a source worker's selection
 
@@ -801,6 +842,7 @@ An assigned source's `sync.status` says who acts next:
 | `blocked`         | `server_off`                                                              | The connection was turned off for this agent: turn it on, then run `sync_now`.                                                                                                                                                                                         |
 | `blocked`         | `mapping_changed`                                                         | The connection's tools changed or are no longer allowed: check the connection's tool policy, approve the mapping again, then run `sync_now`.                                                                                                                           |
 | `blocked`         | `tool_not_allowed`                                                        | The connection is not allowed for this agent: allow it, then run `sync_now`.                                                                                                                                                                                           |
+| `blocked`         | `exclusions_unreadable`                                                   | The source's exclusion list cannot be decoded, so no turn starts: write it again with [`knowledge.source.exclude`](#excluding-a-document-of-a-source).                                                                                                                 |
 | `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Retried by itself, each wait twice the last up to six hours (`sync.next_due_at`); `sync_now` retries at once.                                                                                                                                                          |
 | `revoked`         |                                                                           | Access was withdrawn at the provider. `sync_now` starts no turn: assign the source again.                                                                                                                                                                              |
 
@@ -995,6 +1037,72 @@ live. What is removed, and when:
 Each page of retired copies writes one `knowledge.delete` audit row with the source's
 id, the count and the reason. When the namespace's sources are retired with the
 namespace, an assigned source's copies are queued the same way.
+
+### Excluding a document of a source
+
+A source brings in whole folders, spaces or tables, so deleting one copy does not keep
+the document out: the next turn uploads it again. `knowledge.source.exclude`
+(experimental, `loom knowledge source exclude`) puts the document on the source's
+exclusion list instead. Its copy is retired before the call answers, and no turn of
+the source stores it again.
+
+```bash
+loom knowledge source exclude --namespace fleet-scout --name notes \
+  --id source-doc:11111111-2222-4333-8444-555555555555:0eb236e50de35c59c03b63629624351af778cc33fbc55a92254e3c29e58e6255
+```
+
+```json
+{
+  "name": "notes",
+  "excluded": 1,
+  "retired": [
+    "source-doc:11111111-2222-4333-8444-555555555555:0eb236e50de35c59c03b63629624351af778cc33fbc55a92254e3c29e58e6255"
+  ]
+}
+```
+
+A document is named by the address of the source's copy, its `source_uri` as a search
+hit and `knowledge.get` show it, so nobody types an upstream id. `--id` repeats; the op
+takes the addresses in `add`, and `remove` for the ones to let back in, 1 to 100 over
+both. `excluded` is the size of the list after the call and `retired` the addresses of
+the copies this call retired. An address in `add` that is neither a live copy of this
+source nor on its list already is refused with 422, which names it, and nothing is
+written.
+
+- **Which sources.** A source whose copies live in the namespace itself: one assigned to
+  a worker subject, and one added with a shared credential. A mirrored source has no
+  list (422), and a source worker's registration answers `SOURCE_WORKER_OWNED`.
+- **Who.** Whoever may remove the source: for an assigned source the subject that
+  assigned it or a token that wields `platform_admin`, anyone else being answered
+  `SOURCE_MANAGED_BY_REGISTRANT` (403); for a source added with a shared credential a
+  namespace administrator. A caller without the writer role on the namespace is
+  refused by the namespace gate (403), whether or not the source exists.
+- **What the list holds.** For each document its address, the upstream's id and its
+  title, at most 1,000 documents and 256 KiB. A call that would pass either bound is
+  refused with 422 and changes nothing: remove entries first. `knowledge.source.list`
+  shows the size as `excluded`, and `knowledge.source.inspect` the entries as
+  `exclusions`; each of its document rows carries `document_id`, the upstream's id.
+- **An assigned source's turns.** `knowledge.source.worker.put` for a listed document
+  stores nothing and answers `unchanged`, so the worker needs no change.
+  `knowledge.source.worker.claim` retires any copy of a listed document before it
+  answers a turn, which removes one an upload in flight wrote while the document was
+  being listed. The claim names the listed documents to the worker, which reads none
+  of them: a listed document costs no fetch and takes none of the turn's uploads.
+- **A source added with a shared credential.** The copy is retired, and the sync
+  worker's turns store no document at a listed address: one is counted among the
+  turn's skipped documents and is not fetched.
+- **Letting a document back in.** `--remove` (the op's `remove`) takes the document off
+  the list and requests a full turn, which stores it again.
+- **Audit.** The call writes one `knowledge.source.exclude` audit row with the source
+  and the counts, and each page of retired copies one `knowledge.delete` row with the
+  reason `excluded`. Neither holds an address, an upstream id or a title.
+
+A list Loom cannot decode is never read as empty. An assigned source with such a list is
+claimed by no turn, an upload in a running turn answers `CLAIM_LOST`, and `sync.status`
+reads `blocked` with the reason `exclusions_unreadable`. Any call of
+`knowledge.source.exclude` writes the list again from what the call names, which clears
+the state. Removing the source removes its list, and so does deleting its namespace
+or removing the namespace's repository, which retire the source.
 
 ### Live reads
 
@@ -1912,6 +2020,26 @@ documents listed, mirrored copies included.
 loom call knowledge.search query="deploy window" tags:='["runbook","prod"]' \
   tags_every:=true since=2024-03-01T00:00:00Z
 loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
+```
+
+The dashboard's Library offers the same filters: a date range on the documents list, and
+on **Find a passage** one row with the date range, every tag, the order by date, every
+word and an exact text ([the Library's filters](dashboard.md#the-pages)).
+
+### Leaving tagged documents out of a list
+
+`tags_none` on `knowledge.list` leaves out every document carrying any one of the tags
+it names, at most 8, each compared as written (`tags` matches in any case). It is a term
+of the list's statement and of the pass over a
+[mirrored source's](#who-reads-a-sources-copies) copies, so a page fills from the
+documents outside it and a cursor continues past the ones left out; sent with `tags`, a
+document must pass both. A repository's list of attached documents sends
+`["source-kind:repo_file"]` to leave out the documents made from the repository's
+[Markdown files](code-index/repositories.md#markdown-files-as-documents). The MCP tool
+does not list the field.
+
+```bash
+loom call knowledge.list namespace=code-widgets tags_none:='["source-kind:repo_file"]'
 ```
 
 ### Listing by date
@@ -2849,6 +2977,49 @@ the min age well above the floor there (the 3600 default leaves about 45 minutes
 every Loom process to one replica. `loom doctor` warns about this topology
 (`replica_consistency`).
 
+### How long a replaced version is kept
+
+A replaced version's chunks stay in `loom.chunks`, listed as retired in
+`loom.chunk_supersessions`. For a document whose row has the class `imported` (a synced
+source's copy, a document `loom instance import` brought in, or a write that declared
+`source_class: imported`), the `knowledge_retired_purge` worker deletes them. For a
+document of any other class they stay until an erasure or an opt-in retention TTL
+removes them. The class is the one of the document's latest write.
+
+| The imported document | Its retired versions are deleted                                       |
+| --------------------- | ---------------------------------------------------------------------- |
+| is live               | `LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS` after each was replaced |
+| was deleted           | 90 days after the delete, and no sooner than that setting              |
+
+The setting is 604,800 seconds (seven days) by default. 0 keeps every version, and a
+value from 1 to 3,599 is refused. It takes effect without a restart:
+`loom settings set knowledge_retired_version_purge_seconds <seconds>`. In a namespace
+whose vector search method is `hnsw`, a value under seven days leaves the index rows of
+purged versions unflagged until the index is built again, at most seven days later;
+searches near rewritten documents then fall back to the scan.
+
+- The live version of a document is never deleted, and neither is any version of a
+  document whose row has another class, or of an address that holds no document row.
+- `knowledge.restore` brings a deleted document back for 89 days with the version its
+  delete retired, so a deleted document keeps every version for 90. A pass leaves the
+  versions of a document written in the ten minutes before it began, so a restore that
+  lands during a pass keeps the version it made live. A document rewritten more often
+  than that keeps its replaced versions until a pass begins ten minutes after a write.
+- A purged version is gone from `knowledge.get` with `revision`, from the `revisions`
+  of `knowledge.inspect`, and from a read with `known_as_of`: in a namespace that
+  holds a document of class `imported`, a time older than the setting lists the
+  `retention_window` gap
+  ([reading a document at a past time](#reading-a-document-at-a-past-time)). A
+  namespace whose imported documents were all written again under another class lists
+  no gap once ClickHouse has merged their rows.
+- The worker runs hourly and in bounded passes
+  ([Deletes and mutations](../architecture/clickhouse.md#deletes-and-mutations)): a
+  pass sends at most 16 delete statements to each table, each for one namespace. After
+  a pass that stopped at that bound or at its time budget, the next one starts
+  `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS` (300) later, so a backlog
+  leaves at up to 192 statements an hour. Its pass record on
+  `/v1/admin/workers.status` counts the versions it read, purged and kept.
+
 ### Reloading a corpus
 
 A script that loads a corpus from another system runs again when a load was cut off or
@@ -2950,8 +3121,9 @@ at a record time between `deleted_at` and the restore answers the document as de
 
 `loom.chunks` keeps the chunks of every ingestion and `loom.chunk_supersessions` when
 each was retired, so the passages a namespace served at a record time can be read
-again. Documents have one clock, the record time: `knowledge.get` and
-`knowledge.search` take `known_as_of` and no `as_of`.
+again. The retired versions of an imported document are kept for a window
+([how long](#how-long-a-replaced-version-is-kept)). Documents have one clock, the
+record time: `knowledge.get` and `knowledge.search` take `known_as_of` and no `as_of`.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN" \
@@ -3605,6 +3777,7 @@ reports, facts or documents records the investigation as a
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`, `…_INTERVAL_SECONDS`, `…_IDLE_INTERVAL_SECONDS`, `…_MAX_PASS_SECONDS`, `…_DOCUMENTS_PER_PASS`, `…_FULL_INTERVAL_SECONDS`, `…_MAX_FILE_BYTES` | Whether and how often the sync worker pulls sources, how long it sleeps when there are none, how long one pass may run, how many documents a pass handles, how often a source is listed whole and the largest file it ingests ([Knowledge](../reference/configuration.md#knowledge)). |
 | `LOOM_KNOWLEDGE_GAPS_*`                                                                                                                                                            | Knowledge gaps: whether misses are recorded, the asker threshold and the daily grouping ([Knowledge](../reference/configuration.md#knowledge)).                                                                                                                                       |
 | `LOOM_RETENTION_CHUNKS_DAYS`, `LOOM_RETENTION_DOCUMENTS_DAYS`                                                                                                                      | Opt-in table TTLs; 0 keeps rows forever ([Retention](../reference/configuration.md#retention)).                                                                                                                                                                                       |
+| `LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS`                                                                             | How long a replaced version of a document of class `imported` is kept, and how soon the next purge pass follows one that stopped at a bound ([above](#how-long-a-replaced-version-is-kept)).                                                                                          |
 
 ## Limits
 

@@ -151,6 +151,26 @@ export interface CuratorWithheldOpinion {
   title: string;
 }
 
+/** The namespace's newest request for the model's opinion on chosen proposals. */
+export interface CuratorRequest {
+  request_id: string;
+  /** `queued` until the curator's worker takes it, then `running`; `done`, `expired`,
+   *  `abandoned` or `mode_changed` once it ended. */
+  state: string;
+  /** When the request was filed. */
+  filed_at: string;
+  /** The proposals the request names, and the opinions it stored. */
+  asked: number;
+  answered: number;
+  calls: number;
+  /** What the calls cost; null when a call's model has no listed price. */
+  usd: number | null;
+  /** Why the model work stopped before the last proposal, and the server's words for it;
+   *  "" when it did not. */
+  model: string;
+  model_title: string;
+}
+
 /** What the report says about one proposal's opinion: the verdict served, or why none is. */
 export type OpinionOnProposal = { served: CuratorOpinion } | { withheld: CuratorWithheldOpinion };
 
@@ -255,7 +275,13 @@ export interface CuratorStatus {
   primer?: CuratorPrimer | null;
   pin?: CuratorFindings | null;
   unpin?: CuratorFindings | null;
-  opinions?: { items: CuratorOpinion[]; withheld?: CuratorWithheldOpinion[]; unavailable?: string } | null;
+  opinions?: {
+    items: CuratorOpinion[];
+    withheld?: CuratorWithheldOpinion[];
+    unavailable?: string;
+    /** Null for a namespace with no request; a server one release behind sends none. */
+    request?: CuratorRequest | null;
+  } | null;
   budget?: CuratorBudget | null;
   stewardship?: CuratorStewardship | null;
   drafts?: CuratorDrafts | null;

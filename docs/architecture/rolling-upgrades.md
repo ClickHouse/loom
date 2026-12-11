@@ -240,6 +240,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `knowledge.source.worker.put`'s `tags` are not stored by an N-1 replica: a copy a
     turn uploads through it carries its source's three tags alone until the document's
     next revision is uploaded, so the server is upgraded before the worker.
+    `knowledge.list`'s `tags_none` does not hold on an N-1 replica, which lists the
+    documents carrying those tags too and names the field in `ignored_args`: a
+    repository's list of attached documents answered there also shows the documents
+    made from the repository's Markdown files. Nothing is stored, so a rollback leaves
+    nothing behind.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do
@@ -2816,11 +2821,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      raised. A mark kept too long reads stale; one ended on a partial apply would hide the
      failure the mark exists for. A marked file that N-1 deletes is never applied by N
      again, so N's next apply of the tier empties its mark when the entry's mirror holds the
-     delta's commit and the commit holds no file at that path, its names read as the keys
-     the store writes them by — so a name that is not UTF-8 matches its `replace` spelling
-     and an existing file is never read as gone; a mirror that cannot be read, or lacks the
-     commit, keeps the mark. `tests/integration/test_code_scip_stale_mark.py` applies these
-     orders.
+     delta's commit and the commit holds no file at that path. A path holding a line break,
+     which `cat-file` cannot take, is read from the tree, whose names decode with `replace`,
+     so a name there that is not UTF-8 and decodes to that path keeps its mark. A mirror
+     that cannot be read, or lacks the commit, keeps the mark.
+     `tests/integration/test_code_scip_stale_mark.py` applies these orders.
 
      A kept delta file (`scip-full --apply-delta`) is read by the CLI that applies it: N-1's
      CLI applies a retained version-2 file as version 1, so a skipped file's partial entry
@@ -3439,10 +3444,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      that transition reopens through its own matching-commit check at its next refresh,
      with no restart, and its coordinator never runs a failed row. The route
      (`POST /v1/admin/models/discard`) is not found on an N-1 replica: discard from an N
-     replica. A failed transition still holds N's boot fence. One that failed before
-     publication is passed by applying N's migrations with `loom migrate` and then
-     discarding it, never retrying it, since its frozen view recipe predates them; one
-     that failed at publication or later is retried to the end on N-1 before the upgrade.
+     replica. A failed transition still holds N's boot fence and `loom migrate`: discard
+     it on a build that has Discard, or retry it to the end on N-1, before the upgrade.
+     One that failed before publication may instead be passed by N's
+     `loom migrate --discard-failed-model-change`, which applies N's files and then
+     discards it under one provider configuration lock, so N's code writes the row on
+     N's schema and no retry runs between the two.
      `tests/unit/test_provider_runtime.py` and `tests/unit/test_provider_discard.py`
      check N's side, and the mixed-version gate does not check this rule.
 
@@ -3527,6 +3534,71 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_conflict_resolver.py` and
      `tests/integration/test_conflict_resolver_ch.py` check N's side, and the
      mixed-version gate does not check this rule.
+
+188. **A skill draft built from memories** (`from_memories`, `name` and `description`
+     on `skill.check`, and `draft` and `evidence` on its answer; no migration, nothing
+     stored): N-1 reads none of the three fields. `skill.check` changes no state, so
+     N-1 serves the call as a check of the files sent, which are none, names the three
+     fields in `ignored_args` and answers no `draft`. `loom skill save --from-memory`
+     reads `ignored_args` before anything else of the answer: it prints "this server
+     does not render drafts yet", exits 2 and sends no save, so the check of an empty
+     folder is never saved as a draft. A caller of the op does the same check. A draft
+     N built is saved by `skill.save` as any folder is, and rule 157 covers its
+     evidence. A rollback needs no step.
+     `tests/unit/test_sdk_skill_from_memory.py` checks the command against an answer
+     that names the field, and the mixed-version gate does not check this rule.
+
+189. **The name-in-use lookup reads one tenant's rows** (migration
+     `187_name_lookup_projections.sql`: the projections `by_namespace` on
+     `loom.sso_links` and `loom.sql_access` and `by_scope` on `loom.erasure_requests`).
+     Each table gets the two settings a projection needs,
+     `deduplicate_merge_projection_mode` and `lightweight_mutation_projection_mode`,
+     both `rebuild`, and a copy of its parts' key columns sorted by the name. It adds no
+     column and no statement to a write: ClickHouse writes the projection with every
+     part, whichever build inserts. N's lookup lists the name's keys from the
+     projection, then reads those keys through the table's own key; N-1's reads the
+     whole table. Both answer alike. `MATERIALIZE PROJECTION` is a mutation that writes
+     the sorted copy into each stored part in the background, and the migration waits
+     for it as rule 124 says. A part that does not hold the projection yet is read in
+     the table's order, so it changes the rows a lookup reads and never its answer.
+     After a rollback the projections and the settings stay and N-1 keeps writing
+     through them. No gate holds the rollout. `tests/unit/test_signup_name_in_use.py`
+     and `tests/integration/test_name_in_use_scale.py` check N's side.
+
+190. **A document source's exclusion list** (no migration; a row of
+     `loom.code_index_state` keyed `knowledge_source_exclusions:<source name>`): N-1
+     does not read the row. An excluded document a worker uploads through an N-1
+     replica is stored, and the next `knowledge.source.worker.claim` an N replica
+     answers retires that copy before the turn starts. A claim an N-1 replica answers
+     carries no `excluded`, so the worker skips nothing in that turn and each upload is
+     answered by the replica it reaches; a worker one release behind ignores the field
+     and uploads. An N-1 sync worker stores a listed document of a source it reads
+     itself, and N's turns leave that copy: `knowledge.source.exclude` with the address
+     in `add` retires it. An N-1 replica that removes a
+     source leaves its row, which names the removed source's id and is read by no later
+     source of the name. `knowledge.source.exclude` is not found on an N-1 replica: call
+     it on an N replica. A `remove` made while a turn that a request started runs is
+     kept in the source's sync state as `full_again`, which the turn's last commit on an
+     N replica writes as a full sync request. An N-1 replica that answers that commit
+     leaves the key and writes no request, so the document returns with the source's
+     next full turn, and the key becomes a full request at the end of the next turn a
+     request starts. `tests/unit/test_source_exclusions.py` checks N's side, and the
+     mixed-version gate does not check this rule
+     ([a source's exclusion list](document-sources.md#a-sources-exclusion-list)).
+
+191. **A namespace's review rule** (migration `188_namespace_review_policy.sql`, the
+     column `loom.namespaces.review_policy`). N refuses new shared memory from a writer
+     who is not a person in a namespace whose rule is on. N-1 ignores the column and
+     stores such a write, so `namespace.register` turns the rule on only once every live
+     replica runs the migration (`machines.fleet_at`, 503 `OVERLOADED` with
+     `retry_after_s: 30` until then, and when the fleet cannot be read). N-1's
+     `namespace.register` rewrites the row without the column, which then reads as off.
+     Before starting a replica of the previous build, list the namespaces with the rule
+     on and either turn the rule off or keep that replica out of service; after a
+     rollback, set the rule again. The statement that lists them:
+     `SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String} AND review_policy != ''`.
+     The fleet gate protects the roll forward only. `tests/integration/test_review_policy.py` writes a row without the
+     column and reads it as off, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

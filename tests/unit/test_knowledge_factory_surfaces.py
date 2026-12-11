@@ -81,7 +81,9 @@ def test_every_surface_table_row_agrees_with_the_registries() -> None:
             assert generic or not words.startswith("loom call "), op
         if re.search(r"`/[a-z_/]*`", row["Dashboard"]):
             assert "dashboard" in op_reach(op), op
-        assert f".{op.rpartition('.')[2]}(" in row["SDK"] or row["SDK"].startswith("none"), op
+        # The generated method: the op's words after its group, joined by `_`.
+        method = op.partition(".")[2].replace(".", "_")
+        assert f".{method}(" in row["SDK"] or row["SDK"].startswith("none"), op
 
 
 def test_the_cases_page_lists_every_op_of_a_module_with_the_fields_it_sends() -> None:

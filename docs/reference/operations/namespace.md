@@ -159,6 +159,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `proposal_policy` | `ProposalPolicy \| None` | The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never), and no policy accepts one; the manual default when unset. |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | How reads treat the namespace's code-linked memories when their code changes: `retire_removed` (the default), `flag` or `revise`. |
 | `curator_mode` | `str \| None` | Whether the curator's scheduled pass reads the namespace: `off` for a row that never set a mode, else the stored word (`findings`, `assist`, or a mode a newer build stored, served as it is). |
+| `review_policy` | `str \| None` | Whether new shared memory from a writer who is not a person is refused: `off` for a row that never set the rule, else the stored word (`independent`). |
 | `tag_registry` | `list[dict[str, Any]] \| None` | Per-tag configuration rows (retention, dedup threshold, hot quota, conflict policy); empty when none are registered. |
 | `classification` | `Literal['standard', 'restricted'] \| None` | `standard` or `restricted` (loom.namespaces.classification). |
 | `guide_revision` | `int \| None` | The current revision of the namespace's guide, the `expected_revision` of its next `namespace.guide_set`; 0 when it never had one. |
@@ -443,6 +444,7 @@ Create a shared memory workspace within an org; caller (a delegated token: its c
 | `proposal_policy` | `ProposalPolicy \| None` | `None` | The owner's rule for proposals (facts written with memory.set proposed=true): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never), and no policy accepts one. |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | `None` | How reads treat this namespace's code-linked memories when their code changes: `retire_removed` (the default: search leaves out a memory whose code is all gone, and serves it again when the code returns), `flag` (only the links are marked)… |
 | `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not… |
+| `review_policy` | `Literal['off', 'independent'] \| None` | `None` | Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_required`: `off` (the default) or `independent`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -451,6 +453,7 @@ Create a shared memory workspace within an org; caller (a delegated token: its c
 | `updated_at` | `datetime` | When the registry row was written (UTC, whole seconds). |
 | `visibility` | `Literal['private', 'public']` | The visibility stored by this write (`private` for a restricted namespace). |
 | `retention_applies_by` | `datetime \| None` | When a change of `retention_days` reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
+| `review_policy` | `str` | The review rule stored by this write: `off`, or the stored word. |
 
 ## `namespace.register_category`
 
@@ -755,5 +758,10 @@ List what waits for a person's decision in one namespace, by kind.
 | `unknown_kinds` | `list[str]` | The names the call gave in `kinds` that the server does not know. |
 | `served_recorded` | `bool` | False when the namespace recorded no served read in the window: every count is 0 and the order is by last write. |
 | `served_covers` | `str` | What the served count holds and what it leaves out. |
+| `served_total` | `int \| None` | Every served read the namespace recorded in the window, of any key: what an item's `served_count` is a share of. |
+| `runs_evidence` | `Literal['recorded', 'not_recorded', 'unavailable'] \| None` | Whether the items' run numbers could be read. |
+| `graded_covers` | `str` | What a grade on an item says and which runs were graded. |
+| `fallback_steward` | `str \| None` | The namespace's fallback steward, who acts for a steward that cannot. '' when none is named; None when the stewards could not be read. |
+| `fallback_problem` | `str \| None` | What keeps the fallback steward from acting, in the words of an item's `steward_problem`. '' when nothing does; None when the stewards could not be read. |
 
 <!-- prettier-ignore-end -->

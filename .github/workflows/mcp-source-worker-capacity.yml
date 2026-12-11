@@ -194,7 +194,7 @@ jobs:
       - name: Start Postgres with a synchronous standby
         run: bash dev/ci_start_postgres.sh
       - name: Apply migrations
-        run: .venv/bin/python -m server.core.schema.migrate
+        run: .venv/bin/python -m server.cli migrate
       - name: Prepare the worker, its upstreams and the routes file
         run: |
           "$RUNNER_TEMP/source-worker/bin/python" -I bench/source_worker_copies_fixture.py prepare \

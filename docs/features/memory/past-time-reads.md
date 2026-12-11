@@ -609,8 +609,11 @@ ingestion by its number and is not combined with a time
   with the model, the statistics and the reranker in use now.
 - **Gaps.** `todays` counts the answers whose text is an earlier ingestion's.
   `before_retained_history`: the time is before the namespace's oldest stored
-  ingestion. `retention_window`: the time is older than the chunk retention window or
-  the audit log's, so a chunk or a restore's record of then may be gone.
+  ingestion. `retention_window`: the time is older than the chunk retention window,
+  the audit log's, or, in a namespace that holds a document of class `imported`,
+  the time a replaced version of such a document is kept
+  (`LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, seven days by default), so a chunk
+  or a restore's record of then may be gone.
   `below_precision`: a retirement is stamped in the second asked, the precision a
   retirement is recorded to; a delete a restore undid since counts by the restore's
   record. `knowledge.get` lists it only when a retirement decides the answer: a

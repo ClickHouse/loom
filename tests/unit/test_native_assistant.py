@@ -154,7 +154,7 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
         WorklistKind,
         WorklistNotListed,
     )
-    from server.memory.domain.worklist import KINDS, SERVED_COVERS
+    from server.memory.domain.worklist import GRADED_COVERS, KINDS, RUNS_EXAMINED, SERVED_COVERS
 
     served = "2026-01-01T00:00:00"
     listed = next(k for k in KINDS if k.kind == named)
@@ -176,6 +176,14 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
         harm_count=10**6,
         verified_by="process:" + "v" * 64,
         verified_at=served,
+        steward="group:" + "g" * 64,
+        responsible="r" * 64,
+        steward_problem="steward_no_grant",
+        runs=10**6,
+        runs_examined=RUNS_EXAMINED,
+        runs_readable=RUNS_EXAMINED,
+        grades={"pass": RUNS_EXAMINED, "fail": RUNS_EXAMINED, "ungraded": RUNS_EXAMINED},
+        runs_sampled=False,
     )
     entry = WorklistEntry(
         kind=named,
@@ -187,6 +195,9 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
         state="s" * 64,
         label="l" * 200,
         waiting_since=served,
+        steward="group:" + "g" * 64,
+        responsible="r" * 64,
+        steward_problem="steward_no_grant",
     )
     output = NamespaceWorklistOutput(
         org="o" * 64,
@@ -217,6 +228,11 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
         unknown_kinds=["x" * 64],
         served_recorded=True,
         served_covers=SERVED_COVERS,
+        served_total=10**9,
+        runs_evidence="not_recorded",
+        graded_covers=GRADED_COVERS,
+        fallback_steward="f" * 64,
+        fallback_problem="steward_no_grant",
     )
     return output.model_dump(mode="json")
 
@@ -1637,7 +1653,7 @@ def test_a_worklist_row_is_not_a_memory_citation():
 
 # The most lines the worklist paragraph of the instructions holds: every answer pays for
 # each of them.
-_WORKLIST_PARAGRAPH_LINES = 13
+_WORKLIST_PARAGRAPH_LINES = 14
 
 
 def _worklist_paragraph() -> str:
@@ -1658,6 +1674,11 @@ def test_the_instructions_give_a_worklist_row_no_citation_form():
     assert "call again with kinds set to that one kind" in said
     # A kind that was not read is reported without a number.
     assert 'say "not shown to your role" or "could not be read" and give no number' in said
+    # Each number keeps its own denominator, and a number that was not read is no zero.
+    assert (
+        "Report served, used, graded runs and harm apart, each with what it is a share of; "
+        "for a null say not recorded."
+    ) in said
 
 
 def test_the_worklist_paragraph_names_the_curator_tab():

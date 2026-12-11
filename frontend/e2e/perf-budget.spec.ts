@@ -16,10 +16,10 @@ const ROWS = 100;
 // The count is of the elements under `<body>`: `<head>` holds one `<link>` for each chunk
 // the page preloads, which no row costs. The Memories count varies by a node between runs
 // and the Library count by none, so each budget sits close to what this spec measures (its
-// `dom_nodes` annotation: 3,180 or 3,181 for Memories, 3,523 for Library): about one and a
+// `dom_nodes` annotation: 3,180 or 3,181 for Memories, 3,533 for Library): about one and a
 // half more nodes per row trip the Memories budget, and one more node trips the Library
 // budget. A Library row's More button is always drawn, since its menu shows without a hover.
-const NODE_BUDGET = { memories: 3334, library: 3523 };
+const NODE_BUDGET = { memories: 3334, library: 3533 };
 // Long tasks vary with the runner, so their budget is about four times what the pages cost
 // at 4x CPU.
 const LONG_TASK_BUDGET_MS = 2500;

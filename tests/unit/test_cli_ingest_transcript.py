@@ -103,29 +103,39 @@ def test_reingesting_an_edited_file_adds_only_the_new_turns(
     assert {b["content"] for b in server.rows.values()} == {"hi", "wait", "ok", "bye"}
 
 
+def _write_as(src: Path, turns: list[tuple[str, str]]) -> None:
+    """The turns as a markdown file or a JSON array, by the file's suffix."""
+    if src.suffix == ".md":
+        src.write_text("\n".join(f"# {r}\n{c}\n" for r, c in turns))
+    else:
+        _write(src, turns)
+
+
+@pytest.mark.parametrize("name", ["chat.json", "chat.md"])
 def test_an_edited_file_reports_its_new_turns_apart_from_the_stored_ones(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
 ) -> None:
     server = _Server()
     monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
-    src = tmp_path / "chat.json"
-    _write(src, [("user", "hi"), ("assistant", "ok")])
+    src = tmp_path / name
+    _write_as(src, [("user", "hi"), ("assistant", "ok")])
     assert shell._cmd_ingest_transcript(_args(src)) == 0
     capsys.readouterr()
-    _write(src, [("user", "hi"), ("assistant", "ok"), ("user", "more")])
+    _write_as(src, [("user", "hi"), ("assistant", "ok"), ("user", "more")])
     assert shell._cmd_ingest_transcript(_args(src)) == 0
     assert "ingested 1 turns" in capsys.readouterr().out
     assert len(server.rows) == 3
 
 
+@pytest.mark.parametrize("name", ["chat.json", "chat.md"])
 def test_a_namespace_that_records_nothing_stops_the_file_import(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
 ) -> None:
     server = _Server()
     server.recording = False
     monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
-    src = tmp_path / "chat.json"
-    _write(src, [("user", "hi"), ("assistant", "ok")])
+    src = tmp_path / name
+    _write_as(src, [("user", "hi"), ("assistant", "ok")])
     assert shell._cmd_ingest_transcript(_args(src)) == 0
     out = capsys.readouterr().out
     assert "recording is disabled on n; stopped after 0 turn(s)" in out

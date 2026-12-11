@@ -72,6 +72,9 @@ class TurnState:
     requested_at: str = ""
     # Whether the waiting request asked for a full listing.
     request_full: bool = False
+    # Whether a full request was made while a turn that started with the waiting one
+    # ran: that turn's end makes it the waiting request.
+    full_again: bool = False
     # The worker's own cursor, at most MAX_CHECKPOINT_BYTES; returned by claim only.
     checkpoint: str = ""
     # The turn whose commit wrote last (the row version it ran on and the digest of its
@@ -109,6 +112,7 @@ def turn_state(detail: dict[str, Any]) -> TurnState:
     return TurnState(
         requested_at=_text(detail.get("requested_at")),
         request_full=detail.get("full") is True,
+        full_again=detail.get("full_again") is True,
         checkpoint=_text(detail.get("checkpoint")),
         turn=_text(detail.get("turn")),
         turn_seq=_number(detail.get("turn_seq")),
@@ -342,6 +346,12 @@ def ended(
     if own and (complete or error):
         after.pop("requested_at", None)
         after.pop("full", None)
+        # A full request made while the turn ran waits from here on, stamped after the
+        # claim as any request made during a turn is: the next turn starts with it, and
+        # after an error it starts that turn as a request made then would.
+        after.pop("full_again", None)
+        if state.full_again:
+            after.update(requested_at=now.isoformat(timespec="microseconds"), full=True)
     return after
 
 
