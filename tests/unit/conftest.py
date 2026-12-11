@@ -728,6 +728,19 @@ def _code_registry_read() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _seed_rows_loaded() -> Iterator[None]:
+    """The ingest pass holds an entry back while no read of the seed rows has ever
+    succeeded in the process (`id_seed.unknown`). A test's pass reads them from a store
+    that is not connected: it starts with them loaded, and a test that pins the cold
+    process calls `id_seed.reset()`."""
+    from server.code.app.index import id_seed
+
+    id_seed.reset(loaded=True)
+    yield
+    id_seed.reset()
+
+
+@pytest.fixture(autouse=True)
 def _tier_health_unheld() -> Iterator[None]:
     """A process remembers the tier records it holds and the fleet counts it read; each
     test starts as a fresh process, so a record one test wrote is not skipped in the
