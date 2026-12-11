@@ -241,8 +241,9 @@ def test_a_target_sent_an_empty_user_or_session_names_the_namespace_wide_row(
     assert rules.readers(added["target"]) == "namespace"
     assert (write.agent, write.user_id, write.session_id) == ("-", "-", "-")
     assert [added["target"][part] for part in ("agent", "user_id", "session_id")] == ["-"] * 3
-    kept = {**added, "target": {**added["target"], **empty}}
-    assert rules.stale_reason(kept, None, []) == "target_changed"
+    for part in ("user_id", "session_id"):
+        kept = {**added, "target": {**added["target"], part: ""}}
+        assert rules.stale_reason(kept, None, []) == "target_changed"
 
     with pytest.raises(ValidationError) as refused:
         _asked(_add("a", "pricing/new", **empty), _add("b", "pricing/new"))
