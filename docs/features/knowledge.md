@@ -1326,10 +1326,11 @@ other source commands print theirs, and exits 1. Sync now in the dashboard says 
 after a request: that the sync starts within a minute, the time it starts at, that it
 starts at the next scheduled pass (for an assigned source, that its worker starts it at
 its next check; for a source worker's registration, that it is read again at its next
-turn), or that sync is off on the deployment. For a worker source it adds the sentence
-for the answer's `copies`, and its dialog offers a registration no full listing, which
-the server ignores for one. A refresh of a source that was paused after the list was read
-is refused with `SOURCE_PAUSED` and reads "Paused: resume it first."
+turn), or that sync is off on the deployment (for a registration, that nothing runs until
+sync and stored worker copies are on). For a worker source it adds the sentence for the
+answer's `copies`, and its dialog offers a registration no full listing, which the server
+ignores for one. A refresh of a source that was paused after the list was read is refused
+with `SOURCE_PAUSED` and reads "Paused: resume it first."
 
 A turn lists the source's files. Its first turn, a turn `sync_now(full=true)` or an
 `update` asked for (a later `sync_now` without `full` leaves that request as it is) and
