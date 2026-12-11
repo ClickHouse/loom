@@ -1212,7 +1212,7 @@ def _record_bulk_out(state: WorkflowState, bulk_out: Any) -> None:
     neither evidence nor chunks may attach to the stored one through it."""
     state.written = [r.model_dump() for r in bulk_out.written if r.conflict_verdict not in REFUSED]
     state.refused = [f.model_dump() for f in refused_facts(bulk_out.written)]
-    state.proposed = list(bulk_out.proposed)
+    state.proposed = list(getattr(bulk_out, "proposed", None) or [])
     for phase, ms in (getattr(bulk_out, "stage_ms", None) or {}).items():
         state.stage_ms[f"bulk.{phase}"] = float(ms)
 

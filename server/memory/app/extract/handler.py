@@ -369,7 +369,7 @@ async def _set_record_from_messages(
     return MemorySetFromMessagesOutput(
         written=[r.model_copy() for r in written],
         refused=[*forgotten, *refused_facts(results)],
-        proposed=list(bulk_out.proposed) if bulk_out is not None else [],
+        proposed=list(getattr(bulk_out, "proposed", None) or []),
         tokens_in=llm.tokens_in,
         tokens_out=llm.tokens_out,
         llm_provider=llm.provider,

@@ -153,10 +153,13 @@ def _kept_embeddings(
     return kept
 
 
-def stamp_proposals(plan: BulkVerdictPlan) -> None:
+def stamp_proposals(plan: BulkVerdictPlan) -> dict[str, list[Any]]:
     """The rows of a batch the namespace's review rule decides land as proposals, on the
     memory row and on its embedding row, as memory.set stamps a proposed write: a
-    duplicate verdict (the canonical already holds the fact) wins."""
+    duplicate verdict (the canonical already holds the fact) wins. A proposal retires
+    no row, so each substitution becomes a conflict mark, which records the peers on
+    the proposal alone: acceptance runs no check again. Returns key -> those peers,
+    left live, for the entry's answer."""
     for row in plan.memory_rows:
         if row.get("status") != "duplicate":
             row["status"] = "proposed"
@@ -164,6 +167,12 @@ def stamp_proposals(plan: BulkVerdictPlan) -> None:
     for row in plan.embedding_rows:
         if row.get("status") != "duplicate":
             row["status"] = "proposed"
+    held = {key: refined for _new_id, key, refined in plan.refines}
+    plan.conflict_marks += [
+        (new_id, [str(p.memory_id) for p in refined]) for new_id, _key, refined in plan.refines
+    ]
+    plan.refines = []
+    return held
 
 
 def verdict_target(v: Any) -> str:

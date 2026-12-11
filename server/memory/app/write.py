@@ -774,14 +774,17 @@ async def _review_outcome(w: _SetWrite, ch: Any) -> tuple[bool, review_policy.Ru
     continues as a proposal, and the rule read for it ({} for a write the rule does not
     cover). Under the rule a covered write is stored as a proposal, as a write that sent
     `proposed` is; a restatement of the served row is stored as it is. A failed read
-    refuses the write with 503."""
+    refuses the write with 503. A write that sent `proposed` itself reads no rule: its
+    row is never one the commit check judges."""
     input = w.input
     writer = review_gate.writer()
-    if not review_policy.decides(writer, input.user_id, input.session_id, dry_run=input.dry_run):
+    if input.proposed or not review_policy.decides(
+        writer, input.user_id, input.session_id, dry_run=input.dry_run
+    ):
         return False, {}
     rules = await review_gate.rule_of(ch, input.org, input.namespace)
     rule = rules[(input.org, input.namespace)]
-    if input.proposed or not review_policy.proposes(rule, w.existing, w.restated):
+    if not review_policy.proposes(rule, w.existing, w.restated):
         return False, rules
     w.input = input.model_copy(update={"proposed": True})
     return True, rules

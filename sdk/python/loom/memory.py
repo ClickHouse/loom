@@ -276,6 +276,7 @@ class _SetCoalescer:
         held_by_key: dict[str, list[dict[str, Any]]] = {}
         for listed in res.get("skipped_checks_required") or []:
             held_by_key.setdefault(str(listed.get("memory_key")), []).append(listed)
+        proposed = {str(key) for key in res.get("proposed") or []}
         unchecked: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]] = []
         checked = 0
         for entry, fut in batch:
@@ -312,6 +313,12 @@ class _SetCoalescer:
                     detail["held"], detail["held_total"] = held, len(held)
                 fut.set_exception(from_response({"detail": detail}, status))
                 continue
+            # The list names a key, so the row decides: one that wrote nothing, and a
+            # duplicate, wait for nobody.
+            waits = row["version"] and row["conflict_verdict"] != "duplicate"
+            if waits and str(row["memory_key"]) in proposed:
+                row["status"] = "proposed"
+                row["advisories"] = [_REVIEW_ADVISORY, *(row.get("advisories") or [])]
             fut.set_result(row)
         return unchecked, checked
 
@@ -399,6 +406,13 @@ _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
         "prepare a correction (knowledge.corrections.open) for an admin to accept",
     ),
 }
+
+# The line memory.set alone puts first in `advisories` for a write the namespace's review
+# rule stored as a proposal; a coalesced result of such a write carries it too.
+_REVIEW_ADVISORY = (
+    "review_required: This namespace requires independent review: the write is stored as a "
+    "proposal and is served after an admin accepts it."
+)
 
 
 def _refusal_detail(
@@ -1025,9 +1039,9 @@ class MemoryClient:
         with code `LOCKED` (423); coalesced or not. Where the namespace
         requires independent review, a service account's set of a new key is
         stored as a proposal (`status: "proposed"` and a `review_required:`
-        line in `advisories`; a coalesced result carries neither), and its
-        set over a key that holds a fact raises a `LoomError` with code
-        `KEY_HOLDS_FACT` (409), coalesced or not.
+        line in `advisories`), and its set over a key that holds a fact
+        raises a `LoomError` with code `KEY_HOLDS_FACT` (409), coalesced or
+        not.
 
         The response also carries the write-time conflict verdict
         (`conflict_verdict`: clear | merge | duplicate | conflict | refines),

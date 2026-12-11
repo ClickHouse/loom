@@ -190,7 +190,8 @@ async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWrit
     hash is the one the commit computes. A read that fails ends the call with 503.
     memory.append_batch is all or nothing and makes no such read: its commit refuses
     the whole call."""
-    if state.strict_append:
+    # A covered batch stores proposals, which the commit's suite check does not hold.
+    if state.strict_append or state.review:
         return
     scope = {
         "org": input.org,
@@ -493,7 +494,8 @@ def _apply_verdicts(
     )
     write_step_results(state, plan)
     if state.review:
-        stamp_proposals(plan)
+        # A substitution a proposal cannot make answers `conflict`, before the insert.
+        _answer_conflict(state, plan, stamp_proposals(plan))
     state.memory_rows = plan.memory_rows
     state.embedding_rows = plan.embedding_rows
     return plan
@@ -624,7 +626,7 @@ def _answer_conflict(
 ) -> None:
     """The entries of `held` (key -> the peers left live) answer `conflict` with those
     peers, not `refines`: each was left live and flagged beside the entry's row, as
-    `memory.set` answers."""
+    `memory.set` answers, or, under the review rule, recorded on the proposal alone."""
     if not held:
         return
     plan.refined = [k for k in plan.refined if k not in held]

@@ -194,8 +194,13 @@ and with it off no write is changed or refused by it.
     `skipped_review_required` lists the key.
   - Every other entry is stored as a proposal and its key is listed in `proposed`. The
     conflict check runs for it: a `merge` stores nothing, a `duplicate` is stored as a
-    duplicate and is not in `proposed`, and a `conflict` or `refines` verdict is
-    recorded on the proposal alone, for the admin who accepts it.
+    duplicate and is not in `proposed`, and a contradiction is recorded on the proposal
+    alone, for the admin who accepts it. The entry answers `conflict` and its key is
+    also in `conflicted`, in a `newest_wins` namespace too: a proposal replaces no
+    fact.
+  - A [required regression suite](../regression-suites.md#require-passing-results)
+    holds no entry of the batch: a proposal is not served, and the suite is met when an
+    admin accepts it ([proposals](#proposals)).
   - The batch changes no row but its own: it retires, supersedes and flags no other
     row, links no value update (`value_updates_linked` is 0), and its proposals are
     not announced to webhooks.

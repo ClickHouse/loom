@@ -335,7 +335,30 @@ async def test_a_coalesced_set_to_a_pinned_or_locked_key_raises_as_alone(
     assert refused.status == status
 
 
-async def test_a_coalesced_set_a_required_suite_holds_raises_as_alone(agent: Agent) -> None:
+async def test_a_coalesced_set_stored_as_a_proposal_says_so(agent: Agent) -> None:
+    """Fails when a coalesced set the namespace's review rule stored as a proposal
+    comes back without `status: "proposed"` and the advisory line memory.set alone
+    answers: the caller's next recall does not return what it wrote. A duplicate, and
+    a set that wrote nothing, wait for nobody and carry neither."""
+    from server.memory.domain.review_policy import SET_ADVISORY
+
+    t: Any = agent.transport
+    t.row_verdicts = {"d": "duplicate"}
+    t.unchanged_values = {"e"}
+    # The server lists a key once, whichever of its entries waits as a proposal.
+    t.bulk_extra = {"proposed": ["a", "c", "d", "e"]}
+    t.row_extra = {"c": {"advisories": ["the value looks base64"]}}
+    by_key = {
+        r["memory_key"]: r for r in await asyncio.gather(*[agent.memory.set(k, k) for k in "abcde"])
+    }
+    assert t.paths().count("/v1/memory.bulk_set") == 1
+    # The first two sets went alone, and the server answered them itself.
+    waiting = {k: (r.get("status"), r.get("advisories")) for k, r in by_key.items() if k in "cde"}
+    assert waiting == {
+        "c": ("proposed", [SET_ADVISORY, "the value looks base64"]),
+        "d": (None, None),
+        "e": (None, None),
+    }
     """Fails when a coalesced set whose text a required regression suite holds comes
     back as a result: alone, memory.set answers 409 CHECKS_REQUIRED, and a caller that
     read a result would take the value for written."""

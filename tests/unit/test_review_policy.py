@@ -650,15 +650,21 @@ async def test_a_turn_on_whose_audit_row_is_not_written_still_moves_the_policy_g
 
 
 def test_the_write_tool_description_names_the_rule() -> None:
-    """Fails when the write tool of the atomic listing stops saying that a service
-    account's write waits as a proposal where a namespace requires review. The core
-    and coding texts sit at their listing ceiling and hold no such sentence: the
-    answer's advisory says it when it happens."""
-    from server.transport.mcp_descriptions import ATOMIC_TOOL_DESCRIPTIONS
+    """Fails when the write tool of the core, coding or atomic listing stops saying
+    that, where a namespace requires review, a service account's write waits as a
+    proposal and is not recalled: the agent's next recall does not return it."""
+    from server.transport.mcp_descriptions import (
+        ATOMIC_TOOL_DESCRIPTIONS,
+        CODING_TOOL_DESCRIPTIONS,
+        TOOL_DESCRIPTIONS,
+    )
 
-    text = ATOMIC_TOOL_DESCRIPTIONS["memory.set"]
-    assert "requires review, a service account's write is a proposal" in text
-    assert "until an admin accepts it" in text
+    sentence = (
+        " Where a namespace requires independent review, a service account's write is "
+        "stored as a proposal and is not recalled until an admin accepts it."
+    )
+    for texts in (TOOL_DESCRIPTIONS, CODING_TOOL_DESCRIPTIONS, ATOMIC_TOOL_DESCRIPTIONS):
+        assert texts["memory.set"].count(sentence) == 1
 
 
 def test_the_refusal_over_a_fact_names_a_registered_op() -> None:
@@ -763,6 +769,38 @@ def test_a_restatement_of_a_retired_row_is_a_proposal() -> None:
     assert rp.proposes(rp.INDEPENDENT, _row(tombstoned_at=NOW), True) is True
 
 
+@pytest.mark.asyncio
+async def test_a_covered_writers_own_proposal_reads_no_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a set that sends `proposed` itself reads the rule: its row is never a
+    candidate of the commit check, so the read would decide nothing. A covered set
+    that does not send it reads the rule once and continues as a proposal."""
+    from types import SimpleNamespace
+
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import write
+
+    read: list[tuple[str, ...]] = []
+
+    async def _rule(_ch: Any, org: str, namespaces: Any) -> dict[str, str]:
+        read.append((org, *namespaces))
+        return dict.fromkeys(namespaces, rp.INDEPENDENT)
+
+    monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
+    monkeypatch.setattr(review_gate, "read", _rule)
+    sent = MemorySetInput(org="o", namespace="ns", agent="a", memory_key="k", value="v")
+    w: Any = SimpleNamespace(
+        input=sent.model_copy(update={"proposed": True}), existing=None, restated=False
+    )
+    assert await write._review_outcome(w, None) == (False, {})
+    assert read == []
+    w.input = sent
+    assert await write._review_outcome(w, None) == (True, ON)
+    assert w.input.proposed is True
+    assert read == [("o", "ns")]
+
+
 # --------------------------------------------- what a covered batch does per entry
 
 
@@ -838,6 +876,37 @@ async def test_a_held_key_entry_builds_no_row(monkeypatch: pytest.MonkeyPatch) -
     assert (state.n_created, state.n_updated) == (1, 0)
 
 
+@pytest.mark.suite_gate
+@pytest.mark.asyncio
+@pytest.mark.parametrize("review", [True, False])
+async def test_a_covered_batch_asks_no_required_suite(review: bool) -> None:
+    """Fails when a batch the rule stores as proposals reads which entries a required
+    suite holds: a proposal is not served, and a held entry would be dropped where
+    memory.set stores it for an admin. A batch the rule does not decide still asks."""
+    from server.memory.api.models_bulk import MemoryBulkSetInput
+    from server.memory.app import bulk_set
+    from server.memory.app.bulk_rows import _BulkWriteState
+    from server.memory.store import suite_gate as suite_reads
+
+    asked: list[tuple[str, str]] = []
+
+    async def _suites(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
+        asked.extend((namespace, key) for key, _sha in pairs)
+        return SuiteAnswer(answered=frozenset((org, namespace, k, sha) for k, sha in pairs))
+
+    entries = [{"memory_key": "facts/new", "value": "v"}]
+    inp = MemoryBulkSetInput(org="o", namespace="ns", agent="a", entries=entries)
+    state = _BulkWriteState(now_utc=NOW, review=review)
+    before = suite_reads._reader
+    suite_reads.use_reader(_suites)
+    try:
+        await bulk_set._bulk_suite_holds(None, inp, state)
+    finally:
+        suite_reads.use_reader(before)
+    assert asked == ([] if review else [("ns", "facts/new")])
+    assert state.checks_held == {}
+
+
 def test_a_covered_batch_lands_as_proposals_but_for_a_duplicate() -> None:
     """Fails when a row of a covered batch, or its embedding row, lands served, or when
     a duplicate verdict is stored as a proposal."""
@@ -855,6 +924,24 @@ def test_a_covered_batch_lands_as_proposals_but_for_a_duplicate() -> None:
         ("duplicate", 0),
     ]
     assert [r["status"] for r in plan.embedding_rows] == ["proposed", "duplicate"]
+
+
+def test_a_covered_batch_holds_a_substitution_as_a_conflict_mark() -> None:
+    """Fails when a proposal keeps a substitution that would retire the fact it
+    replaces, or does not record that fact as the row it contradicts."""
+    from types import SimpleNamespace
+
+    from server.memory.app.bulk_verdicts import BulkVerdictPlan, stamp_proposals
+
+    plan = BulkVerdictPlan()
+    fact = SimpleNamespace(memory_id="fact-1")
+    row = {"memory_id": "new-1", "memory_key": "a", "status": "active", "requires_review": 0}
+    plan.memory_rows = [row]
+    plan.add_refine(row, "a", [fact])
+    plan.conflict_marks = [("new-0", ["fact-0"])]
+    assert stamp_proposals(plan) == {"a": [fact]}
+    assert plan.refines == []
+    assert plan.conflict_marks == [("new-0", ["fact-0"]), ("new-1", ["fact-1"])]
 
 
 class _NoRead:

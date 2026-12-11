@@ -1212,9 +1212,10 @@ async def _versions(ch: Any, org: str) -> dict[tuple[str, str], tuple[int, str]]
 def test_a_covered_batch_rewrites_no_other_row(space: _Space, ch_client: Any) -> None:
     """In a `newest_wins` namespace: a batch with two statements of one attribute and
     an update of a stored value. Fails when any row other than the batch's own has a
-    new version, or when a statement of the batch lands superseded."""
+    new version, when a statement of the batch lands superseded, or when the update,
+    which retires nothing as a proposal, does not record the fact it contradicts."""
     assert space.register(default_conflict_policy="newest_wins").status_code == 200
-    stored = "The capital of the northern province is Aldmere."
+    stored = "The capital of the northern province of the old kingdom is Aldmere."
     assert space.set("facts/capital", stored, "alice").status_code == 200
     fact = space.serves("facts/capital", stored)
     turned = space.register(default_conflict_policy="newest_wins", review_policy="independent")
@@ -1238,13 +1239,26 @@ def test_a_covered_batch_rewrites_no_other_row(space: _Space, ch_client: Any) ->
         _entries(
             ("batch/office-a", "The head office of the firm is in Brindle."),
             ("batch/office-b", "The head office of the firm is in Kestrel."),
-            ("batch/capital", "The capital of the northern province is Varnholt."),
+            (
+                "batch/capital",
+                "The capital of the northern province of the old kingdom is Varnholt.",
+            ),
         ),
         "bot",
         detect_updates=True,
     )
     assert sorted(out["proposed"]) == ["batch/capital", "batch/office-a", "batch/office-b"], out
     assert out["value_updates_linked"] == 0, out
+    # The substitution `newest_wins` would retire the fact for is held as a conflict.
+    assert out["conflicted"] == ["batch/capital"], out
+    update = next(r for r in out["written"] if r["memory_key"] == "batch/capital")
+    assert update["conflict_verdict"] == "conflict", update
+    assert [p["memory_id"] for p in update["peers"]] == [fact["memory_id"]], update
+    pending = wait_until(
+        lambda: (p := _pending(space, "batch/capital"))["conflict_with"] and p,
+        description="the contradiction on the proposal",
+    )
+    assert pending["conflict_with"] == [fact["memory_id"]]
     space.landed()
     after = _others()
     assert {k: v for k, v in after.items() if k != "notes/private"} == {
