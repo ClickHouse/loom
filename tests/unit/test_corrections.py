@@ -627,9 +627,8 @@ def test_cancel_is_offered_to_the_opener_and_an_admin_while_open(
 def test_a_cancel_writes_the_next_version_inside_the_fence(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The row keeps its time to the millisecond: the cancel comes a second after the
-    # open, so its version shows a later time however fast the two calls run, and the
-    # clock's sub-millisecond part shows the cut.
+    # A second between the open and the cancel gives the cancel a later stored time, and
+    # the clock's sub-millisecond start shows that the stored time is cut to the millisecond.
     clock = [datetime(2030, 1, 1, 12, 0, 0, microsecond=123456)]
     monkeypatch.setattr(corrections_app, "naive_utc_now", lambda: clock[0])
     _as(monkeypatch, "alice")
@@ -658,7 +657,7 @@ def test_a_cancel_writes_the_next_version_inside_the_fence(
         "human:erin",
         "asserted",
     )
-    assert second["updated_at"].microsecond % 1000 == 0
+    assert second["updated_at"] == datetime(2030, 1, 1, 12, 0, 1, microsecond=123000)
     assert (out.version, out.state, out.reason, out.decided_by) == (
         2,
         "cancelled",
@@ -902,7 +901,7 @@ def test_a_stage_is_the_next_version_with_the_server_s_cost_source(
         "cost_usd",
         "updated_at",
     }
-    assert second["updated_at"].microsecond % 1000 == 0
+    assert second["updated_at"] == datetime(2030, 1, 1, 12, 0, 1, microsecond=123000)
     (kept,) = json.loads(second["stages"])
     assert kept == {
         "stage": "read:1",
