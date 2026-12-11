@@ -705,6 +705,18 @@ main() {
     [ "$major" -ge 18 ]
   }
 
+  # Whether `claude plugin list` (saved in claude.plugins) shows plugin $1 and
+  # does not say it is disabled: the Status line under its name, read before
+  # the next plugin's name.
+  claude_plugin_on() {
+    awk -v id="$1" '
+      !seen && $NF == id { seen = 1; next }
+      seen && /Status:/ { exit($0 ~ /disabled/) }
+      seen && /@/ && !/:/ { exit 0 }
+      END { if (!seen) exit 1 }
+    ' "$tmp_dir/claude.plugins"
+  }
+
   # Agents on this machine, connected the way the README does it, with no token:
   # only a server without sign-in takes that. LOOM_CONNECT=none looks for none.
   agents=
@@ -730,8 +742,9 @@ main() {
       # Claude Code's config starts nothing.
       if ! bounded 60 claude plugin list >"$tmp_dir/claude.plugins"; then
         printf 'Claude Code: could not list its plugins (above), so it is left as it is\n'
-      elif grep -Eq '(^|[[:space:]])loom@loom$' "$tmp_dir/claude.plugins"; then
-        # Checked first: beside clickhouse-loom@loom, this one loads too.
+      elif claude_plugin_on loom@loom; then
+        # Checked first: beside clickhouse-loom@loom, this one loads too. A
+        # disabled one loads nothing and is left to the branches below.
         printf 'Claude Code: loom@loom is installed already and is left as it is; beside clickhouse-loom@loom, both load. To use this server (its options do not carry over): claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_endpoint"
         kept=1
       elif grep -Eq '(^|[[:space:]])clickhouse-loom@loom$' "$tmp_dir/claude.plugins"; then
@@ -754,7 +767,7 @@ main() {
           printf 'Claude Code: connected to %s (the plugin'"'"'s other settings are optional)\n' "$server_url"
           agents="$agents, Claude Code"
         else
-          printf 'Claude Code: could not install the plugin (above); to try again: claude plugin marketplace add ClickHouse/loom; claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_endpoint"
+          printf 'Claude Code: could not install the plugin (above); to try again: claude plugin marketplace add ClickHouse/loom; claude plugin marketplace update loom; claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_endpoint"
         fi
       fi
     fi
