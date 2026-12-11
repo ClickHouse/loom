@@ -277,6 +277,7 @@ In short:
 
 ```bash
 claude plugin marketplace add ClickHouse/loom        # or a path to a local clone
+claude plugin marketplace update loom                    # one added before may not list clickhouse-loom
 claude plugin install clickhouse-loom@loom \
   --config "server_url=https://loom.example.com/mcp?toolset=coding&schema_profile=plugin" \
   --config token=<writer JWT>

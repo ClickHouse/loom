@@ -1365,6 +1365,29 @@ def test_a_disabled_loom_at_loom_is_not_kept(install, installer_env: dict[str, s
     )
 
 
+@pytest.mark.parametrize(
+    ("listing", "kept"),
+    [
+        # loom@loom has no Status line: the next plugin's does not count for it
+        ("  ❯ loom@loom\\n  ❯ other@x\\n    Status: ✘ disabled", True),
+        (
+            "  ❯ loom@loom\\n    Status: ✘ disabled\\n  ❯ clickhouse-loom@loom\\n    Status: ✔ enabled",
+            False,
+        ),
+    ],
+    ids=["no-status-line", "disabled-before-enabled"],
+)
+def test_the_status_read_is_loom_at_loom_own(
+    install, installer_env: dict[str, str], listing: str, kept: bool
+) -> None:
+    run, _ = install
+    _start_stubs(installer_env)
+    _agent_cli(installer_env, "claude", listing)
+    result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code", LOOM_PORT="7777")
+    assert result.returncode == 0, result.stderr
+    assert ("loom@loom is installed already" in result.stdout) is kept
+
+
 def test_both_claude_plugins_listed_name_the_old_one(
     install, installer_env: dict[str, str]
 ) -> None:
