@@ -866,7 +866,7 @@ differ only where the selection was already served. The requirement over documen
 whole once every replica runs the admission. A source worker built without it ends its
 turn with `internal` at the first held document, so the workers are upgraded before a
 suite is required over a source's documents
-([rule 199](rolling-upgrades.md#the-rules)).
+([rule 200](rolling-upgrades.md#the-rules)).
 
 ## Limits
 

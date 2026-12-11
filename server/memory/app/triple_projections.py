@@ -206,7 +206,7 @@ def _link_row(input: Any, link: tfr.RowLink) -> dict[str, Any]:
         link.memory_id,
         link.content_sha256,
         link.triple,
-        user_id=link.user_id,
+        key=link.key,
         inferred=link.inferred,
     )
 
@@ -687,7 +687,7 @@ async def _insert_successors(
             ins.memory_id,
             ins.content_sha256,
             ins.triple,
-            user_id=ins.user_id,
+            key=ins.row,
             inferred=True,
         )
         for ins in successors
