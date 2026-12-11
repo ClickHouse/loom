@@ -3611,7 +3611,88 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      row N-1 wrote, and the mixed-version gate does not check this rule
      ([regression suites](regression-suites.md#rolling-upgrades)).
 
-193. **Entity types** (`loom.entity_type_rows`, migration `190_entity_type_rows.sql`): N
+193. **A held retirement of an assigned source** (setting
+     `knowledge_source_absent_share_max`, no migration; keys of the source's sync
+     state): the server is upgraded before the worker. N applies none of a turn's
+     `absent` observations once the turn's absent total is over the share of the
+     source's copies, answers the total as `absent_held` and keeps it in the sync state.
+     A commit an N-1 replica answers retires every copy it names: it ignores
+     `counts.absent` and answers no `absent_held`, which a worker reads as nothing held,
+     so the share holds only once every replica runs N. N-1 ignores `accept_absent` on
+     `knowledge.source.sync_now`, names it in `ignored_args` and takes the request as
+     one without the field: a full one only when `full` is sent with it, and none when
+     a request already waits. `loom knowledge source sync-now --accept-absent` sends
+     `full` too and prints that the field was not read. The acceptance is read only as
+     the stamp of the request that wrote
+     it, so one an N-1 replica leaves in the state row when it ends that request
+     accepts nothing later. The observations a turn carried are counted under the
+     turn's id, so a commit of a later turn that N-1 records leaves no count N reads
+     for that turn. A worker of N-1 declares no `counts.absent` and reads no
+     `absent_held`: N applies its `absent` observations until they pass the share and
+     none after. N-1 keeps the added state keys and never reads them, so a rollback
+     needs no data change and retires every absent copy again. No gate holds the
+     rollout. `tests/unit/test_absent_share_guard.py` and
+     `source_worker/tests/test_sync_engine.py` check N's side, and the mixed-version
+     gate does not check this rule
+     ([document sources](document-sources.md#rolling-upgrades)).
+
+194. **A name taken back registers again** (no migration): N's `code.repo.add`,
+     `code.repo.add_branch` and `tracker.source.add` write a soft-deleted namespace of
+     their own kind they take back as a first directory row, before the entry or source,
+     and write the soft-deleted row back when the add fails after it. The first row is
+     live, built from the add, with the retention, review rule, cost caps and capture
+     choice it had, and never versioned behind the soft-deleted row. A restricted name
+     stays restricted with a `closed` rule it had: N writes the repository's entry
+     restricted and refuses a tracker source a standard namespace there, where N-1 writes
+     both as asked. N refuses a soft-deleted namespace of another kind as in use
+     (`REPO_EXISTS`, `NAMESPACE_TAKEN`), which N-1 takes back, so during the rollout such
+     an add succeeds on an N-1 replica and is refused on an N one. N-1 leaves the row
+     soft-deleted, so a name taken back on an N-1 replica stays out of `namespace.browse`
+     and `namespace.list`, and a restricted one out of every sign-in's claim, and no pass
+     of either build brings it back later. After the rollout or a rollback its admin
+     registers it with `namespace.register` and `active: true`. A restricted name an N-1
+     replica took back as standard then keeps a standard entry or source under its
+     restricted row: the gate still treats it as restricted, and the tracker source
+     reads public rows only. `tests/unit/test_take_back_registers_again.py` checks N's
+     side, and the mixed-version gate does not check this rule.
+
+195. **A walk over pairs reads row links** (`loom.entity_edge_rows`,
+     `loom.entity_edge_memories`, `loom.memory_versions`, `loom.memory`; no migration):
+     N's `facts.traverse` without `labeled` or `relations`, and its `facts.path` over
+     pairs, follow a pair only while a live row links it at the value the row holds now,
+     in a namespace the `graph_relink` worker's first sweep has gone past (rule 126).
+     N-1 follows every open pair, so the two builds can answer one walk differently
+     until N-1 stops serving. A pair an N-1 revision leaves linked at the replaced value
+     (rule 126) is not followed by N until the worker's next sweep links it at the
+     current value. N finds the rows of the links through the key links, which N-1
+     writes with every pair as N does, and the `by_key` projection of rule 180; a part
+     of `loom.memory_versions` that does not hold the projection yet is read through the
+     key's skip index, with the same answer. The change adds no column and no stored
+     shape; the graph write marks N records for memory writes are rows N-1 already
+     reads. N-1 records no mark for a memory write, so a walk N remembered can serve the
+     pairs of a row N-1 retired with no graph insert, or leave out the pairs of an
+     expired row N-1 made live again, until the walk's lifetime ends
+     (`LOOM_MEMORY_FACTS_TRAVERSE_TTL_S`). After a rollback N-1 follows every open pair
+     again. `tests/integration/test_graph_walk_support.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+196. **The revision a document review read** (migration
+     `190_stewardship_target_revision.sql`, the column `target_revision` of
+     `loom.stewardship_events`, default -1). N writes the document's revision on a
+     document's `review` row, reads the column in both statements of the table and
+     serves `rewritten_since_review` on an item and `target_revision` on a review. N-1
+     names the column in no insert and no read: a review it records holds -1, which N
+     reads as no stored revision, so that review never carries the flag and the item
+     reads as it does on N-1. N-1 serves an item without the two fields, which a client
+     reads as false and null. No write is held while the fleet is mixed, and a rollback
+     needs no step: the reviews N recorded keep their revision and carry the flag again
+     once N serves. The dashboard's Stewardship tab sends no `fields` on its list, so it
+     names no field an older replica refuses. `tests/unit/test_stewardship_state.py`
+     checks that a review without a stored revision is never flagged, and the
+     mixed-version gate checks the read of a review stored without the column
+     ([stewardship](stewardship.md#rolling-upgrades)).
+
+197. **Entity types** (`loom.entity_type_rows`, migration `191_entity_type_rows.sql`): N
      types an entity only in a namespace whose ontology accepts entity types, and N-1
      neither writes nor reads these rows. N's reads count a type row only while its
      memory row holds the value that gave it (live, not deleted, not expired, not
@@ -3671,6 +3752,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   that does not know the reference kind serves the report without the reference and
   refuses more evidence on it with a 422, and a base build that knows the kind serves
   the reference (rule 145; skipped where the base build has no report table);
+- a review of a document stored without `target_revision`, as a build without the
+  column writes it, reads on this build, once the text is stored again under the same
+  hash, with `last_review.target_revision` null and `rewritten_since_review` false; a
+  base build without the column serves the item with neither field, and one with it
+  answers as this build does (`review_without_revision_across`, rule 196; skipped where
+  the base build has no stewardship ops);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

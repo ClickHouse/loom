@@ -386,7 +386,9 @@ async def test_a_typed_batch_types_its_plain_rows_and_never_a_high_one(
         _BulkSetResult(memory_key="plain", version=1, memory_id=ROW),
         _BulkSetResult(memory_key="secret", version=1, memory_id=secret),
     ]
-    state.memory_rows = [{"memory_id": secret, "version": 1, "sensitivity": "high"}]
+    state.memory_rows = [
+        {"memory_id": secret, "memory_key": "secret", "version": 1, "sensitivity": "high"}
+    ]
     await bulk_set._bulk_run_projections(RecordingCH(), bulk, state, None, None, {}, {})  # type: ignore[arg-type]
     assert typed == ([["plain"]] if types else [])
 

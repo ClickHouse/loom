@@ -2594,6 +2594,7 @@ export interface ContextPackInput {
   session_block?: string;
   only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills">;
   include_decisions?: boolean;
+  reviewed_only?: boolean;
   deadline_ms?: number;
 }
 
@@ -6207,6 +6208,12 @@ export interface KnowledgeSourceSync {
   verified_at?: string;
   /** When the source's copies were last retired because its connection had not been verified within the bound, ISO UTC; empty when never. */
   copies_expired_at?: string;
+  /** Only for a source assigned to a worker subject: when a turn that lists every document last completed its listing, ISO UTC; empty when none has, and while such a */
+  last_full_at?: string;
+  /** Only for a source assigned to a worker subject: how many copies its last full listing no longer named and did not retire, because they were more than the share  */
+  absent_held?: number;
+  /** With `absent_held` above 0: the copies the source held when that listing was measured. 0 otherwise. */
+  copies?: number;
   /** Only for a source assigned to a worker subject: true while it is not paused, its last turn ended ok or importing, and nobody verified it for more than a day; it */
   silent?: boolean;
   /** Only for a source assigned to a worker subject: when its copies stop being served unless its worker verifies the connection first, ISO UTC to the second; a time */
@@ -6519,6 +6526,8 @@ export interface KnowledgeSourceSyncNowInput {
   name: string;
   /** Ask for a pass that lists every document, not only those changed since the last pass. */
   full?: boolean;
+  /** Ask for a full turn that may retire every copy the source's listing no longer names, whatever share of the source they are: the one turn that starts with this r */
+  accept_absent?: boolean;
 }
 
 export interface KnowledgeSourceSyncNowOutput {
@@ -6633,6 +6642,8 @@ export interface KnowledgeSourceWorkerCounts {
   over_cap?: number;
   /** Documents not imported: the model gateway refused the embedding call for the namespace's identity. */
   over_budget?: number;
+  /** Copies the turn's complete listing no longer names, all of them: the total its `absent` observations add up to over the turn's commits; 0 until the listing comp */
+  absent?: number;
 }
 
 export interface KnowledgeSourceWorkerObservation {
@@ -6671,6 +6682,7 @@ export interface KnowledgeSourceWorkerCommitOutput {
   next_due_s?: number;
   source_id?: string;
   retired?: number;
+  absent_held?: number;
 }
 
 export interface KnowledgeSourceWorkerPutInput {
@@ -7642,6 +7654,8 @@ export interface MemoryBulkSetOutput {
   skipped_locked?: string[];
   skipped_blacklisted?: string[];
   skipped_checks_required?: ChecksHeld[];
+  skipped_review_required?: string[];
+  proposed?: string[];
   merged?: string[];
   value_updates_linked?: number;
   rejected_pinned?: string[];
@@ -9275,7 +9289,7 @@ export interface MemoryImportResult {
   index: number;
   key: string;
   outcome: "written" | "held" | "skipped" | "refused";
-  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
+  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "review_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
   held_by?: string;
   content_sha256?: string;
   note?: "" | "category_unregistered" | "category_refused" | "category_not_linked" | "category_rescinded";
@@ -10620,6 +10634,7 @@ export interface RefusedFact {
 export interface MemorySetFromMessagesOutput {
   written?: BulkSetResult[];
   refused?: RefusedFact[];
+  proposed?: string[];
   tokens_in?: number;
   tokens_out?: number;
   llm_provider?: string;
@@ -12080,6 +12095,7 @@ export interface WorklistItem {
   harm_count: number;
   verified_by?: string;
   verified_at?: string | null;
+  state?: string;
   steward?: string | null;
   responsible?: string | null;
   steward_problem?: string | null;
@@ -13401,6 +13417,7 @@ export interface SearchQueryInput {
   bodies?: "full" | "excerpt" | "none" | "unit";
   explain?: boolean;
   live?: boolean;
+  reviewed_only?: boolean;
   page?: string;
 }
 
@@ -13985,6 +14002,7 @@ export interface StewardshipItem {
   problem?: "unassigned" | "steward_revoked" | "steward_no_grant" | "group_inactive" | null;
   next_review_at?: string | null;
   last_review?: StewardshipReview | null;
+  rewritten_since_review?: boolean;
 }
 
 export interface StewardshipReview {
@@ -13993,6 +14011,7 @@ export interface StewardshipReview {
   result: "confirmed" | "correction_requested" | "needs_evidence";
   target_version: number;
   target_version_text: string;
+  target_revision?: number | null;
 }
 
 export interface StewardshipAssignOutput {
@@ -14014,6 +14033,7 @@ export interface StewardshipReviewRow {
   result: "confirmed" | "correction_requested" | "needs_evidence";
   target_version: number;
   target_version_text: string;
+  target_revision?: number | null;
   of_current_content: boolean;
 }
 
@@ -14583,7 +14603,7 @@ export interface TrackerSourceNamespaceSpec {
   namespace: string;
   /** Org/repo prefixes of source_id this namespace may name; a repository not listed is never read. */
   repos?: string[];
-  /** Private record: a token claim and a direct grant; join by approval. */
+  /** Private record: a token claim and a direct grant; join by approval, or closed when the name is taken back from a closed one. */
   restricted?: boolean;
   /** For a standard namespace: open (default) or approval. */
   join_policy?: "open" | "approval" | null;

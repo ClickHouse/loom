@@ -47,11 +47,13 @@ ORG = unique_org("tune")
 async def test_tune_drafts_from_the_rows_and_changes_nothing(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
+    # An org of its own: the snapshot reads the whole org, and the other tests here write to ORG.
+    org = unique_org("tune-drafts")
     ns = f"tu-{uuid.uuid4().hex[:6]}"
-    writer = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject="writer")
+    writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="writer")
     # namespace.tune is a viewer op: the drafts are read with a viewer's token.
-    viewer = mint_test_token(org=ORG, namespaces=[ns], roles=["viewer"], subject="tuner")
-    base = {"org": ORG, "namespace": ns}
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="tuner")
+    base = {"org": org, "namespace": ns}
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
 
         async def post(op: str, body: dict[str, Any], token: str = writer) -> dict[str, Any]:
@@ -88,11 +90,11 @@ async def test_tune_drafts_from_the_rows_and_changes_nothing(
         def snapshot() -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]:
             """The memory rows (`memory_rows`) and the categories, at their latest
             versions (FINAL)."""
-            rows = memory_rows(ch_client, ORG)
+            rows = memory_rows(ch_client, org)
             cats = ch_client.query(
                 "SELECT name, category_id, description, tombstoned_at FROM loom.categories"
                 " FINAL WHERE org = {org:String} ORDER BY name",
-                parameters={"org": ORG},
+                parameters={"org": org},
             ).result_rows
             return rows, [tuple(r) for r in cats]
 

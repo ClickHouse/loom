@@ -542,7 +542,10 @@ entries out, writes the rest and reports each entry it left out:
 - **The commit stays the backstop.** A requirement published between that read and the
   commit refuses the batch whole with 409 `CHECKS_REQUIRED` naming every held key.
   `memory.append_batch` is all or nothing and makes no such read: the commit refuses
-  the whole call when one of its keys is held.
+  the whole call when one of its keys is held. A batch a namespace's
+  [review rule](../features/memory/writing.md#the-review-rule) stores as proposals
+  makes no such read either: a proposal is not served, and its acceptance meets the
+  suite.
 - **What it serves.** An entry follows the refusal's rules: a token narrowed below the
   namespace reads `state` as `''` and no counts. A bulk entry and an import item carry
   their value, so their hash is served.

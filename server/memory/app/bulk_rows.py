@@ -23,6 +23,7 @@ from server.memory.api.models_bulk import (
     CHECKS_REQUIRED,
     LOCKED,
     PINNED,
+    REVIEW_REQUIRED,
     UNCHECKED,
     MemoryBulkSetInput,
     _BulkSetResult,
@@ -230,6 +231,13 @@ class _BulkWriteState:
     vectorless_keys: set[str] = field(default_factory=set)
     # A distinct occurrence batch may neither skip an entry nor revise an existing key.
     strict_append: bool = False
+    # The namespace's review rule decides this batch (a writer who is not a person, the
+    # namespace-wide scope, the rule on): each entry lands as a proposal, but for one
+    # over a key of `fact_keys`, the batch's keys that hold an accepted fact under any
+    # identity of the namespace, which is skipped and listed, in order.
+    review: bool = False
+    fact_keys: set[str] = field(default_factory=set)
+    skipped_review_required: list[str] = field(default_factory=list)
 
 
 # Columns a bulk version row sets from the live row under its key before the rest of
@@ -362,6 +370,18 @@ def _refuse_checks_required(state: _BulkWriteState, memory_key: str, entry_sha: 
     state.skipped_checks_required.append(held)
     state.results.append(
         _BulkSetResult(memory_key=memory_key, version=0, conflict_verdict=CHECKS_REQUIRED)
+    )
+    return True
+
+
+def _refuse_review_required(state: _BulkWriteState, memory_key: str) -> bool:
+    """Whether the namespace's review rule leaves the entry's key as it is: the key holds
+    an accepted fact, which the entry does not change, as memory.set's 409 does not."""
+    if memory_key not in state.fact_keys:
+        return False
+    state.skipped_review_required.append(memory_key)
+    state.results.append(
+        _BulkSetResult(memory_key=memory_key, version=0, conflict_verdict=REVIEW_REQUIRED)
     )
     return True
 
@@ -834,6 +854,9 @@ async def _bulk_build_rows(
         # Refuse (blacklist): the point path 422s; here a match DROPS just
         # the offending entry + logs, rather than failing the whole batch.
         if await _blacklisted(input, state, entry.memory_key, serialized_value):
+            continue
+        # After the refusals a direct write meets first: no row is built for the entry.
+        if _refuse_review_required(state, entry.memory_key):
             continue
         original_entry = entry  # what a later restatement is compared with
         entry = _retyped(state, entry)

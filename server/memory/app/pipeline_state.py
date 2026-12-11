@@ -103,6 +103,8 @@ class WorkflowState:
     # The facts not written: {memory_key, verdict} for each entry bulk_set refused and
     # each one skipped before it for a value its writer deleted.
     refused: list[dict[str, str]] = field(default_factory=list)
+    # The keys among `written` that bulk_set stored as a proposal.
+    proposed: list[str] = field(default_factory=list)
 
     # Pipeline metadata
     # Wall time per step (`step.<step_id>`) and, carried up from the bulk

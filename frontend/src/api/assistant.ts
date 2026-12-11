@@ -366,6 +366,9 @@ export interface WorklistItem {
   /** `human:<subject>` or `process:<subject>`; empty when nobody verified the row. */
   verified_by: string;
   verified_at: string | null;
+  /** What the kind found on the row: `source_changed` or `source_gone` for changed
+   *  evidence, empty for every other kind, absent from a server a release behind. */
+  state?: string;
   /** The steward named for the row's key, the account that should act and what keeps the
    *  steward from acting: empty for none, null when the stewards could not be read, absent
    *  from a server a release behind. */
