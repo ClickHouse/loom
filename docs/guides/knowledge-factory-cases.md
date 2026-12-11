@@ -322,7 +322,8 @@ or field of this case ends it `unavailable`, exit code 4, before any write.
 
 Every definition is a row saved for the whole team namespace under a `definition/` key:
 each `memory.set` sends `agent: "-"` and `memory_type: "definition"`. The reader of the
-dispute is the reporter, a viewer of the team namespace.
+dispute is the reporter: the read needs `viewer` on the team namespace, and the reporter
+holds `writer`.
 
 `setup` registers the two namespaces with the run's marker. The curator writes the
 first definition, and the reviewer reads it and publishes it with `memory.promote` by
@@ -377,11 +378,12 @@ published definition still holds the hash the allow named.
   active customer: allowed
 ```
 
-An allow that Loom refuses stops the stage. One that gets no usable answer is not sent
-again: the reporter's dispute read says whether it was recorded, and the stage fails
-when the read does not show it within 10 s. While a replica that does not read an
-allowed pair is live, an allow answers 503 and the stage ends `failed`: run the case
-after the rollout.
+When the reviewer's read does not show both definitions within 10 s, the stage fails
+with `not_visible_in_time` and sends no allow. An allow that Loom refuses stops the
+stage. One that gets no usable answer is not sent again: the reporter's dispute read
+says whether it was recorded, and the stage fails when the read does not show it within
+10 s. While a replica that does not read an allowed pair is live, an allow answers 503
+and the stage ends `failed`: run the case after the rollout.
 
 ### After an edit
 
@@ -400,7 +402,10 @@ compare the answer with the HTTP one on `disputes`, `compared`, `skipped`, `capp
 `unread_names`. An MCP answer leaves out empty values and writes a large integer as
 decimal text, so both answers are compared without them. The check is
 `mcp_read_equals_http_suspected`, `_allowed` or `_reopened`, and the stage's entry gains
-`mcp_session_id` and `mcp_read_equals_http`. The allow is sent over HTTP.
+`mcp_session_id` and `mcp_read_equals_http`. The allow is sent over HTTP. The result's
+`reach` then holds `mcp`: the stage `dispute`, the first to read over MCP, and the
+operation `memory.definitions.disputes` with the tool `loom_op`; without the flag it
+holds `role` alone.
 
 ### What the dispute result holds
 

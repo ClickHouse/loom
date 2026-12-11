@@ -568,6 +568,21 @@ async def test_an_allow_with_no_usable_answer_is_settled_by_the_dispute_read_and
     assert recorded["passed"] and recorded["detail"].startswith(f"{RESOLVE} got no usable answer")
 
 
+async def test_a_reviewers_read_that_never_shows_both_definitions_sends_no_allow(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    # The stage's first dispute reads are the reviewer's: none inside the wait is served.
+    for number in range(1, kf.VISIBILITY_READS + 1):
+        server.script[(RESOLUTION, DISPUTES, number)] = coded(503, "PROJECTION_BEHIND")
+    code, result = await run_case(kf, tmp_path / "result.json")
+    resolution = stage(result, RESOLUTION)
+    assert code == 1 and resolution["status"] == "failed"
+    assert resolution["detail"].startswith("not_visible_in_time")
+    assert len(server.ops(DISPUTES, REVIEWER)) == kf.VISIBILITY_READS
+    # An allow built from no read would name no id and no hash.
+    assert not server.ops(RESOLVE, REVIEWER) and not server.state["allows"]
+
+
 async def test_the_mcp_read_of_the_dispute_equals_the_http_read_in_each_state(
     kf: ModuleType, dispute: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -640,7 +655,6 @@ async def test_an_mcp_read_answered_503_is_read_again_in_its_session(
 async def test_an_operation_the_connection_does_not_route_ends_the_stage_unavailable(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path
 ) -> None:
-    server.lacks_mcp = False
     # The connection answers `loom_op` for an operation it does not route.
     server.script[(DISPUTE, "/mcp", 2)] = httpx.Response(
         200,

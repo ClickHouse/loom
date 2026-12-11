@@ -460,12 +460,18 @@ async def fresh_run(run: Any, name: str, case: dict[str, Any]) -> dict[str, Any]
 
 async def allowed_by_the_reviewer(run: Any, case: dict[str, Any]) -> dict[str, Any]:
     """The reviewer reads the dispute and allows the two definitions by the ids and the
-    content hashes that read served, once. A refusal stops the stage. A call that got no
-    usable answer, or that the server did not take, is settled by the reader's dispute
-    read and never sent again: the stage stops when that read does not show the allow
-    within the wait. Returns the request and the reader's read."""
+    content hashes that read served, once. A read that does not show both definitions
+    within the wait stops the stage before the allow, which would name no id. A refusal
+    stops the stage. A call that got no usable answer, or that the server did not take,
+    is settled by the reader's dispute read and never sent again: the stage stops when
+    that read does not show the allow within the wait. Returns the request and the
+    reader's read."""
     name = case["name"]
-    got, _ = await shown(run, REVIEWER, name, lambda got: both(got, case))
+    got, late = await shown(run, REVIEWER, name, lambda got: both(got, case))
+    if late:
+        raise run.Stop(
+            "failed", f"{late}: the dispute of both definitions as the {REVIEWER} reads it"
+        )
     asked = allow(case, got)
     answer = await run.send(REVIEWER, RESOLVE, **asked)
     if answer.refused:
