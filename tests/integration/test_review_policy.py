@@ -517,13 +517,13 @@ async def test_a_namespace_table_outage_stores_nothing(
     assert "outage/bot/after" in await _keys(connected, space.org)
 
 
-async def _statements(ch: Any, tag: str) -> tuple[set[int], int]:
-    """(the shapes of the statements over the namespace registry and the memory tables,
-    how many of them read the review rule) this process sent tagged `tag`. A timed poll
-    of another table (a cache's watermark) falls under whichever write is running."""
-    await ch.execute("SYSTEM FLUSH LOGS query_log")
+async def _statements(ch: Any, tag: str) -> tuple[dict[int, str], int]:
+    """(shape -> one statement of it, for the statements over the namespace registry and
+    the memory tables; how many of them read the review rule) this process sent tagged
+    `tag`. A timed poll of another table (a cache's watermark) falls under whichever
+    write is running."""
     rows = await ch.query_all(
-        "SELECT normalized_query_hash AS shape, "
+        "SELECT normalized_query_hash AS shape, any(query) AS statement, "
         "countIf(position(query, 'toString(review_policy) AS review_policy') > 0) AS rule "
         "FROM system.query_log WHERE type = 'QueryFinish' "
         "AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String})) "
@@ -531,35 +531,44 @@ async def _statements(ch: Any, tag: str) -> tuple[set[int], int]:
         "GROUP BY shape",
         params={"tag": tag, "tag_sp": f"{tag} "},
     )
-    return {int(r["shape"]) for r in rows}, sum(int(r["rule"]) for r in rows)
+    shapes = {int(r["shape"]): str(r["statement"])[:300] for r in rows}
+    return shapes, sum(int(r["rule"]) for r in rows)
 
 
 async def test_a_person_issues_the_statements_of_main_and_a_service_account_exactly_one_more(
     space: _Space, connected: Any, writing_as: Callable[[str], None]
 ) -> None:
     """With the rule off. Fails when a person's write reads the rule, when a service
-    account's write reads it more than once, or when a service account's writes send a
-    statement over the namespace registry or the memory tables, other than that read,
-    that a person's do not.
+    account's write does not read it exactly once, or when every write of a service
+    account sends a statement over the namespace registry or the memory tables, other
+    than that read, that no write of a person sends.
 
-    The statements are compared by shape over several writes each: a write's follow-up
-    work runs after it answers, so two writes do not send the same number."""
+    The statements are compared by shape, write by write: a write's follow-up work runs
+    after it answers and a cache refills on its own clock, so two writes do not send the
+    same number, and a statement only some writes send is not a write's own."""
     tag, rounds = f"review-policy-{uuid.uuid4().hex}", 4
     for who in ("human:" + ALICE, "process:release-bot"):  # the namespace's first writes
         writing_as(who)
         await handle_memory_set(_write(space.org, f"warm/{who}"))
     for n in range(rounds):
         writing_as(f"human:{ALICE}")
-        set_query_tag(f"{tag}-person")
+        set_query_tag(f"{tag}-person-{n}")
         await handle_memory_set(_write(space.org, f"measured/person/{n}"))
         writing_as("process:release-bot")
-        set_query_tag(f"{tag}-bot")
+        set_query_tag(f"{tag}-bot-{n}")
         await handle_memory_set(_write(space.org, f"measured/bot/{n}"))
     set_query_tag("")
-    person, person_rule = await _statements(connected, f"{tag}-person")
-    bot, bot_rule = await _statements(connected, f"{tag}-bot")
-    assert (person_rule, bot_rule) == (0, rounds)
-    assert person and len(bot - person) == 1, "a service account sent more than the rule read"
+    await connected.execute("SYSTEM FLUSH LOGS query_log")
+    people = [await _statements(connected, f"{tag}-person-{n}") for n in range(rounds)]
+    bots = [await _statements(connected, f"{tag}-bot-{n}") for n in range(rounds)]
+    assert [rule for _, rule in people] == [0] * rounds
+    assert [rule for _, rule in bots] == [1] * rounds
+    assert all(shapes for shapes, _ in people), "a person's write logged no statement"
+    of_a_person = set().union(*(shapes for shapes, _ in people))
+    every_bot_write = set.intersection(*(set(shapes) for shapes, _ in bots))
+    more = {shape: bots[0][0][shape] for shape in every_bot_write - of_a_person}
+    assert len(more) == 1, more
+    assert "toString(review_policy) AS review_policy" in next(iter(more.values())), more
 
 
 # ----------------------------------------------------------------------- the race

@@ -613,6 +613,18 @@ async def _applies_by(ch: Any, org: str, lowers: bool, lengthens: bool) -> datet
         return None
 
 
+async def _insert_registry_row(ch: Any, row: dict[str, Any], *, committed: bool) -> None:
+    """Write the namespace's row. `committed`: the insert is in the table before this
+    returns, as a changed review rule needs: the next write, through any replica, reads
+    it."""
+    if committed:
+        await ch.insert(
+            "loom.namespaces", [row], settings={"async_insert": 0, "wait_for_async_insert": 1}
+        )
+    else:
+        await ch.insert("loom.namespaces", [row])
+
+
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
@@ -664,13 +676,7 @@ async def handle_namespace_register(
         )
         async with retention_admitted(row, existing, lengthens, ch):
             with identity_write(input.org):
-                # A changed rule is committed before the answer: the next write, through
-                # any replica, reads it.
-                await ch.insert(
-                    "loom.namespaces",
-                    [row],
-                    settings={"async_insert": 0, "wait_for_async_insert": 1} if rule_by else None,
-                )
+                await _insert_registry_row(ch, row, committed=bool(rule_by))
         if rule_by:
             await audit.emit(
                 "namespace.review_policy",
