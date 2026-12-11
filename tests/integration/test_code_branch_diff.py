@@ -1001,3 +1001,39 @@ async def test_a_body_edit_under_a_model_mapped_to_its_own_table_is_listed(
     finally:
         await get_client().execute(f"DROP TABLE IF EXISTS {table}")
         code_tables.reset()
+
+
+async def test_a_file_the_branch_refuses_at_its_published_head_stays_stable(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """`src/lib.py` is indexed on two branches. A commit on `main` adds an ignore file that
+    excludes it and leaves the file as it was: the worker retires the file's rows and moves
+    `git_head` to that commit, whose tree keeps the same blob. While the head is still the
+    earlier commit the retirement is a delete in progress, and the pair is not stable; once
+    the head names the commit whose rules refuse the file, it is."""
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import handle_code_branch_diff
+    from server.code.app.index.ingest import tombstone_file
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+    from server.embedding.embedder import get_embedder
+
+    await get_client().connect()
+    root, commits = await _two_branches(tmp_path, "refused", "\n\ndef later():\n    return 8\n")
+    ns = await _index_branches(monkeypatch, root, "refused", commits)
+    _all_readable(monkeypatch)
+    ask = CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+    assert (await handle_code_branch_diff(ask)).heads_stable
+    _git(root, "checkout", "-q", "main")
+    refusing = _commit(root, {".loomignore": "src/lib.py\n"})
+    repo = CodeRepo()
+    await tombstone_file(
+        repo, ORG, ns["main"], path="src/lib.py", embedding_model=get_embedder().model_name
+    )
+    out = await handle_code_branch_diff(ask)
+    assert out.base.git_head == commits["main"] and "src/lib.py" in out.files_added
+    assert not out.heads_stable
+    await repo.set_state(ORG, ns["main"], "git_head", refusing)
+    out = await handle_code_branch_diff(ask)
+    assert out.base.git_head == refusing and "src/lib.py" in out.files_added
+    assert out.heads_stable

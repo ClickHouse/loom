@@ -638,6 +638,38 @@ async def test_a_deletion_the_head_tree_still_holds_is_fenced_by_the_tree(
 
 
 @pytest.mark.asyncio
+async def test_a_file_the_branch_refuses_at_its_published_head_is_not_a_delete_in_progress(
+    world, monkeypatch
+) -> None:
+    """A file indexed on two branches, then excluded by an ignore file on one of them without
+    being edited: the index retires it there, and the head's tree keeps the same blob the
+    tombstone retired. The head's own rules refuse the path, so the pair is settled. A delete
+    of a path those rules take reads unstable, as it did."""
+    from server.code.app.index import gitrepo
+
+    fake, _ = world
+    trees = _trees(fake)
+
+    async def tree(org: str, ns: str, head: str, paths):
+        return trees.get(head)
+
+    async def show(git_dir: str, sha: str, path: str, max_bytes: int = 0):
+        return b"same.py\n" if (sha, path) == (H[FEATURE], ".loomignore") else None
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    monkeypatch.setattr(gitrepo, "show_file", show)
+    fake.head_set_at[FEATURE] = fake.clock + 10
+    fake.write_files(FEATURE, {"same.py": None}, "e" * 40)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.head.git_head == H[FEATURE] and "same.py" in out.files_removed
+    assert out.heads_stable
+    fake.write_files(FEATURE, {"pkg/a.py": None}, "e" * 40)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert "pkg/a.py" in out.files_removed
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("retired", [blob("moved"), ("", "")], ids=["other-blob", "no-blob"])
 async def test_a_tombstone_that_did_not_retire_the_trees_file_is_left_alone(
     world, monkeypatch, retired

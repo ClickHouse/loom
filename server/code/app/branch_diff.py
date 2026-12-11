@@ -14,9 +14,10 @@ outside the pinned head's history or a file blob outside its tree is also eviden
 An earlier writer can start a delete before the request with no cursor: a live file row
 that records chunks over an entirely tombstoned cohort exposes that window even with
 no mirror. A stable result reports agreement of the available checks.
-A file the index declines to hold — a binary, a path outside the configured prefixes — is
-not a publish. Where the serving process holds no mirror of the repository, or one that has
-not fetched the head, the tree and ancestry legs are left out and the rest stands; a head the
+A file the index declines to hold — a binary, a path outside the configured prefixes, a
+path the branch's own rules refuse at its published head — is not a publish. Where the
+serving process holds no mirror of the repository, or one that has not fetched the head,
+the tree and ancestry legs are left out and the rest stands; a head the
 mirror holds whose tree git cannot list within the divergence budget is a read that did not
 complete, and `heads_stable` is false.
 
@@ -455,7 +456,33 @@ async def _tree_holds(
     except gitrepo.GitError as e:
         logger.debug("code.branch.diff: tree of %s at %s: %s", ns, head[:12], e)
         return False
-    return tree is None or _holds_tree(manifest, tree, None, deleted)
+    if tree is None:
+        return True
+    # a tombstone at a path the tree still holds is a delete the head does not name yet,
+    # unless the branch's rules refuse the path at that head: the index retired it because
+    # of them, and the head keeps the file
+    held = [p for p, (blob, _hash) in deleted.items() if blob and tree.get(p) == blob]
+    refused = await _refused_at_head(org, ns, head, held)
+    return _holds_tree(manifest, tree, None, {p: v for p, v in deleted.items() if p not in refused})
+
+
+async def _refused_at_head(org: str, ns: str, head: str, paths: list[str]) -> set[str]:
+    """The `paths` the namespace's own rules refuse at `head`: not under its prefixes, or
+    refused by its denylist with the ignore file and `.gitattributes` read at that head.
+    The test ingest applies to a path (`ingest_pass._scope_of`), asked of the rules the branch
+    is published under. A path refused there is one the index declines to hold, so its
+    tombstone is not a publish in progress, whether or not the file ever changed."""
+    if not paths:
+        return set()
+    from server.code.app.index import gitrepo
+    from server.code.app.index.denylist import load_denylist, takes_path
+    from server.code.domain.index.repos import repo_for_namespace
+
+    cfg = repo_for_namespace(org, ns)
+    if cfg is None:
+        return set()
+    denylist = await load_denylist(cfg, head, gitrepo.show_file)
+    return {p for p in paths if not takes_path(cfg.path_prefixes, denylist, p, declared=False)}
 
 
 async def _as_of(repo: CodeRepo, org: str, ns: str, commit: str) -> dict[str, Any]:
