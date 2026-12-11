@@ -604,6 +604,9 @@ function ConflictsPanel({
   const [suggestionPage, setSuggestionPage] = useState(0);
   const [bulkSelected, setBulkSelected] = useState<Set<string>>(new Set());
   const [bulkResults, setBulkResults] = useState<ResolverAcceptResult[] | null>(null);
+  // Pairs a bulk accept left stale or failed: sent again they answer the same, so they
+  // leave the suggestions until the queue reloads.
+  const [unsettled, setUnsettled] = useState<Set<string>>(new Set());
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [index, setIndex] = useState(0);
@@ -688,6 +691,7 @@ function ConflictsPanel({
       setSuggestionsAsked(false);
       setSuggestionPage(0);
       setBulkSelected(new Set());
+      setUnsettled(new Set());
       const goneHere = new Set<string>();
       readsOut.current.add(goneHere);
       listConflicts({ org: identity.org, namespace: identity.namespace }, { limit: CONFLICT_PAGE, signal })
@@ -885,6 +889,7 @@ function ConflictsPanel({
       if (
         !target ||
         !peer ||
+        unsettled.has(pairKey) ||
         target.pinned ||
         peer.pinned ||
         target.sensitivity === "high" ||
@@ -993,6 +998,9 @@ function ConflictsPanel({
       if (visit.current !== myVisit || queueNow.current !== myQueue) return;
       setBulkResults(result.results);
       setBulkSelected(new Set());
+      const left = result.results.filter((r) => r.status !== "resolved");
+      if (left.length)
+        setUnsettled((keys) => new Set([...keys, ...left.map((r) => [r.memory_id, r.peer_id].sort().join("/"))]));
       toast(
         `${result.resolved} accepted · ${result.stale} stale · ${result.failed} failed`,
         result.resolved ? "ok" : "error",

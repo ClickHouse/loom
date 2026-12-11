@@ -87,13 +87,13 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       // A draft never outlives the open session it was typed in: a close that delivers no
       // blur (overlay click, parent-driven close) must not bring it back on reopen.
       setCapEdit(null);
+      setCaptureConfidenceEdit(null);
       if (!open) return;
       const info = await getNamespace({ org, namespace }, { signal }).catch(() => null);
       if (!live()) return;
       setLoaded({ key, info });
       setDescDraft(info?.description || "");
       setDescDirty(false);
-      setCaptureConfidenceEdit(null);
     },
     [open, org, namespace],
   );

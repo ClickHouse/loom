@@ -93,7 +93,7 @@ def test_capture_origin_is_signed_and_a_first_write_ignores_the_body_value() -> 
     assert (row["capture_origin"], row["capture_sha256"]) == ("claude-code", "a" * 64)
 
 
-@pytest.mark.parametrize("change", ["unknown-origin", "user-token"])
+@pytest.mark.parametrize("change", ["unknown-origin", "user-token", "list", "object"])
 def test_a_capture_origin_claim_outside_a_captured_credential_refuses_the_token(
     change: str,
 ) -> None:
@@ -105,6 +105,10 @@ def test_a_capture_origin_claim_outside_a_captured_credential_refuses_the_token(
     claims = jwt.decode(token, options={"verify_signature": False})
     if change == "unknown-origin":
         claims["capture_origin"] = "cursor"
+    elif change == "list":
+        claims["capture_origin"] = ["codex"]
+    elif change == "object":
+        claims["capture_origin"] = {"codex": True}
     else:
         claims["sa"] = False
     with pytest.raises(TokenError, match="capture_origin"):

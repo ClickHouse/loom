@@ -449,6 +449,8 @@ describe("ReviewQueue", () => {
       { memory_id: "c", peer_id: "d", memory_sha256: hashC, peer_sha256: hashD },
     ]);
     expect(await screen.findByText(/stale/)).toBeInTheDocument();
+    // The stale pair would answer stale again: it is no longer offered.
+    expect(screen.queryByText("Resolver update suggestions")).not.toBeInTheDocument();
     expect(await screen.findByText("newer", { exact: true })).toBeInTheDocument();
     expect(within(table).getByRole("button", { name: "c" })).toHaveAttribute("aria-current", "true");
     expect(within(table).queryByRole("button", { name: "b" })).not.toBeInTheDocument();

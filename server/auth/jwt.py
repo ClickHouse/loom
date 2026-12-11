@@ -917,7 +917,12 @@ def _capture_origin_claim(decoded: dict[str, Any]) -> str:
     if "capture_origin" not in decoded:
         return ""
     origin = decoded["capture_origin"]
-    if origin not in CAPTURE_ORIGINS or not _bool_claim(decoded, "sa"):
+    # A list or object is unhashable: refuse it before the set lookup raises.
+    if (
+        not isinstance(origin, str)
+        or origin not in CAPTURE_ORIGINS
+        or not _bool_claim(decoded, "sa")
+    ):
         raise TokenError("claim 'capture_origin' is not a captured credential's")
     return str(origin)
 
