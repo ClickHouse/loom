@@ -946,6 +946,41 @@ chunks and recorded observations keep the turns as sent, and `memory.set` and
 the one model-written part, and they follow the policy). Pair it with the
 [blacklist](./conflicts-and-refusal.md) for exact patterns that must never be written.
 
+## When captures keep task-only instructions
+
+A coding-agent session capture already drops a task-only ask. What the user states
+that holds beyond the session is kept. What the user asks for the task alone is not.
+That rule is in [what a call does](#what-a-call-does). It is the capture prompt plus
+the durable-fact filter on that path. There is no counter of the sentences it dropped.
+
+When a namespace wants a tighter rule, an org admin sets it with `extraction_policy.set`.
+The call's `effective` field is the text an extraction on that namespace is given.
+The policy is an instruction to the model, not a check after the write: a row that
+lands is stored even when it ignores the text. The request and the scopes are in
+[operator extraction policy](#operator-extraction-policy).
+
+```console
+$ loom call extraction_policy.set org=dev scope=namespace namespace=local \
+    policy='Keep a standing rule, a preference, or a fact about the setup. Do not keep an instruction that applies only to the current task.'
+```
+
+`namespace.guide_set` (writer) stores the same convention where the next session can
+read it. Pass `expected_revision` from `namespace.guide_get` (`0` when the namespace
+has no guide yet). A write that lands returns `written: true` and the new `revision`.
+When the guide has moved past `expected_revision` and the new text differs, the call
+returns `conflict: true` and does not write.
+
+A row that landed anyway is removed by key, with the `agent` stored on the row.
+`memory.history` lists the versions. `memory.reject` returns `rejected: true` even
+when no row matched, so read the row back. A call with a different `agent` leaves
+`status` `active`. A call with the row's `agent` sets `status` `rejected`.
+`memory.list` and `memory.search` then leave the key out. `memory.get` still returns
+it, with that status.
+
+```console
+$ loom call memory.reject org=dev namespace=local agent=coder memory_key=always-redis
+```
+
 ## Operations
 
 | Op                              | Role      | Does                                                                             |

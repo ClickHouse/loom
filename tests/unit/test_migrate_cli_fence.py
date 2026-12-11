@@ -14,6 +14,7 @@ import pytest
 
 from server.cli import _ch, serve
 from server.core import ch as core_ch
+from server.core import pg_profile
 from server.core.ch import sequential_reads_active
 from server.core.schema import migrate
 from server.insights.store import provider_configuration, provider_lock
@@ -39,10 +40,22 @@ def fence(monkeypatch: pytest.MonkeyPatch):
     client.query_one.return_value = {"n": 1}
     monkeypatch.setattr(core_ch, "get_client", lambda: client)
     held: list[bool] = []
+    waits_on: list[str] = []
+    client.waits_on = waits_on
+    # The discard's store gate, recorded; its own tests make it refuse.
+    client.gated = []
+    monkeypatch.setattr(
+        pg_profile, "check_configured", AsyncMock(side_effect=lambda ch: client.gated.append(ch))
+    )
+    monkeypatch.setattr(
+        _ch, "check_org_free", AsyncMock(side_effect=lambda free: client.gated.append(free))
+    )
 
     @asynccontextmanager
-    async def lock(*, wait_s: float = 5):
+    async def lock(*, wait_s: float = 5, on_wait=None):
         assert wait_s == 7
+        if waits_on:
+            on_wait(waits_on[0])
         held.append(True)
         try:
             yield _Lock()
@@ -310,25 +323,6 @@ def test_a_refused_discard_says_never_to_retry(fence, monkeypatch, capsys) -> No
     assert "copies in use" in err and "never retry it" in err
 
 
-@pytest.mark.asyncio
-async def test_a_lost_lock_is_reported_and_leaves_ctrl_c_alone(monkeypatch, capsys) -> None:
-    import signal
-
-    handlers: list = []
-    monkeypatch.setattr(signal, "signal", lambda sig, h: handlers.append((sig, h)))
-    done = threading.Event()
-    run = asyncio.ensure_future(asyncio.to_thread(lambda: done.wait(5) and 0))
-    task = asyncio.ensure_future(_ch._to_the_end(run, lost=lambda: True))
-    await asyncio.sleep(0.01)
-    task.cancel()
-    await asyncio.sleep(0.01)
-    done.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert handlers == []
-    assert "lock was lost" in capsys.readouterr().err
-
-
 def test_a_discard_cut_short_after_the_files_says_never_to_retry(
     fence, monkeypatch, capsys
 ) -> None:
@@ -366,8 +360,8 @@ async def test_a_lock_lost_after_ctrl_c_is_still_reported(monkeypatch, capsys) -
     assert "lock was lost" in capsys.readouterr().err
 
 
-def test_a_plain_run_reports_a_lost_lock_not_a_ctrl_c(fence, monkeypatch, capsys) -> None:
-    """Lost, the lease cancels the block: that is no interrupt to ignore."""
+def test_a_plain_run_reports_a_lost_lock(fence, monkeypatch, capsys) -> None:
+    """Lost, the lease cancels the block: reported, and Ctrl-C ignored until the files end."""
     import signal
 
     handlers: list = []
@@ -393,8 +387,7 @@ def test_a_plain_run_reports_a_lost_lock_not_a_ctrl_c(fence, monkeypatch, capsys
     # The real lease turns this cancellation into LeaseLost; the fake lock leaves it.
     with pytest.raises(asyncio.CancelledError):
         _ch.run_fenced_migrations(apply, wait_s=7)
-    # asyncio's runner may install its own handler; Ctrl-C is never turned off.
-    assert (signal.SIGINT, signal.SIG_IGN) not in handlers
+    assert (signal.SIGINT, signal.SIG_IGN) in handlers
     assert "lock was lost" in capsys.readouterr().err
 
 
@@ -434,8 +427,13 @@ def test_a_failed_run_with_the_discard_flag_discards_nothing(monkeypatch) -> Non
     assert serve._cmd_migrate(ns) == 1
 
 
-@pytest.mark.parametrize("preview", [{"status": True}, {"dry_run": True}, {"target": 12}])
-def test_the_discard_flag_refuses_a_preview_or_a_target(monkeypatch, preview, capsys) -> None:
+@pytest.mark.parametrize(
+    "preview",
+    [{"status": True}, {"dry_run": True}, {"target": 12}, {"migrations_dir": "/old/journal"}],
+)
+def test_the_discard_flag_refuses_a_preview_a_target_or_another_journal(
+    monkeypatch, preview, capsys
+) -> None:
     monkeypatch.setattr(migrate, "main", Mock(side_effect=AssertionError))
     monkeypatch.setattr(_ch, "run_fenced_migrations", Mock(side_effect=AssertionError))
     ns = argparse.Namespace(
@@ -450,4 +448,112 @@ def test_the_discard_flag_refuses_a_preview_or_a_target(monkeypatch, preview, ca
         }
     )
     assert serve._cmd_migrate(ns) == 2
-    assert "goes without --status, --dry-run and --target" in capsys.readouterr().err
+    assert "goes without --status, --dry-run, --target and --migrations-dir" in (
+        capsys.readouterr().err
+    )
+
+
+def test_a_discarding_run_is_gated_before_the_lock(fence, discarded) -> None:
+    """A discard commits settings and drops tables: the org-free write gate, first."""
+    client, held, rows = fence
+    rows.append(_failed("verify"))
+    order: list[str] = []
+    client.gated = order  # the gate records into the same list as the files
+
+    def apply() -> int:
+        order.append("files")
+        return 0
+
+    assert _ch.run_fenced_migrations(apply, wait_s=7, discard_failed=True) == 0
+    configured, free, files = order
+    assert configured is client and free.kind == "write" and files == "files"
+
+
+def test_a_discard_on_another_deployments_stores_refuses_before_the_lock(
+    fence, discarded, monkeypatch, capsys
+) -> None:
+    from server.core import pg
+
+    _, held, rows = fence
+    rows.append(_failed("verify"))
+    monkeypatch.setattr(
+        pg_profile,
+        "check_configured",
+        AsyncMock(side_effect=pg.AuthorityMismatch("records no Postgres authority")),
+    )
+    entered = Mock()
+    monkeypatch.setattr(provider_lock, "configuration_lock", entered)
+    apply = Mock(return_value=0)
+    assert _ch.run_fenced_migrations(apply, wait_s=7, discard_failed=True) == 1
+    apply.assert_not_called()
+    entered.assert_not_called()
+    assert discarded == [] and "records no Postgres authority" in capsys.readouterr().err
+
+
+def test_a_discard_on_another_cells_stores_refuses_before_the_lock(
+    fence, discarded, monkeypatch
+) -> None:
+    _, _, rows = fence
+    rows.append(_failed("verify"))
+    monkeypatch.setattr(
+        _ch, "check_org_free", AsyncMock(side_effect=_ch.OrgNotHeld("refusing: cell b"))
+    )
+    entered = Mock()
+    monkeypatch.setattr(provider_lock, "configuration_lock", entered)
+    apply = Mock(return_value=0)
+    with pytest.raises(_ch.OrgNotHeld):
+        _ch.run_fenced_migrations(apply, wait_s=7, discard_failed=True)
+    apply.assert_not_called()
+    entered.assert_not_called()
+    assert discarded == []
+
+
+def test_a_plain_run_is_not_gated(fence) -> None:
+    """The files alone write schema, not settings: a fresh install has nothing to check."""
+    client, _, _ = fence
+    assert _ch.run_fenced_migrations(Mock(return_value=0), wait_s=7) == 0
+    assert client.gated == []
+
+
+def test_the_holder_waited_on_is_named_with_its_clear_command(fence, capsys) -> None:
+    client, _, _ = fence
+    client.waits_on.append("other/1")
+    assert _ch.run_fenced_migrations(Mock(return_value=0), wait_s=7) == 0
+    err = capsys.readouterr().err
+    assert "held by other/1" in err and "loom provider-lock clear --holder other/1" in err
+
+
+def test_a_busy_lock_refusal_names_the_holder(fence, monkeypatch, capsys) -> None:
+    @asynccontextmanager
+    async def busy(*, wait_s, on_wait=None):
+        on_wait("other/1")
+        raise provider_lock.ConfigurationLockUnavailable("provider_configuration_lock_unavailable")
+        yield
+
+    monkeypatch.setattr(provider_lock, "configuration_lock", busy)
+    assert _ch.run_fenced_migrations(Mock(return_value=0), wait_s=7) == 1
+    assert "`loom provider-lock clear --holder other/1`)" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancels", [1, 2])  # the loss and Ctrl-C as one, or one after
+async def test_a_lost_lock_waits_and_ignores_ctrl_c(monkeypatch, capsys, cancels) -> None:
+    """After a loss the key still names this command; a Ctrl-C would only put a
+    traceback where the exit code goes, since the file's thread is joined at exit."""
+    import signal
+
+    handlers: list = []
+    monkeypatch.setattr(signal, "signal", lambda sig, h: handlers.append((sig, h)))
+    done = threading.Event()
+    run = asyncio.ensure_future(asyncio.to_thread(lambda: done.wait(5) and 0))
+    task = asyncio.ensure_future(_ch._to_the_end(run, lost=lambda: True))
+    for _ in range(cancels):
+        await asyncio.sleep(0.01)
+        task.cancel()
+    await asyncio.sleep(0.01)
+    done.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert handlers == [(signal.SIGINT, signal.SIG_IGN)]
+    err = capsys.readouterr().err
+    assert err.count("lock was lost; waiting for the running migration files") == 1
