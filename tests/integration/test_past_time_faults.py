@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
 import pytest
 
 from tests.integration._eventually import eventually
@@ -473,9 +472,10 @@ async def test_a_delivery_that_has_not_cleared_refuses_the_read(control_plane_ur
     `PROJECTION_BEHIND` a caller retries: the history it would read lacks the revision.
     Once the delivery is parked, which no read waits for, the read answers that the
     key's history is behind its head."""
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as client:
-        health = (await client.get("/v1/health")).json()
-    if health.get("storage_authority") != "postgres":
+    store, place = Store(control_plane_url, unique_org("past-behind")), Place("behind", "mate")
+    # Bound to this name: the census of Postgres-only cases reads the skip's condition.
+    storage_authority = await store.authority()
+    if storage_authority != "postgres":
         pytest.skip("the server under test is not of the Postgres authority")
     dsn = os.environ["LOOM_PG_DSN"]
     import asyncpg
@@ -485,7 +485,6 @@ async def test_a_delivery_that_has_not_cleared_refuses_the_read(control_plane_ur
     from server.memory.store import inserts, pg_memory, rows
 
     assert pg.enabled(), "the pytest process needs LOOM_STORAGE_AUTHORITY=postgres too"
-    store, place = Store(control_plane_url, unique_org("past-behind")), Place("behind", "mate")
     wrote = await store.set(place, "mast", "the mast is thirty metres tall")
     conn = await asyncpg.connect(dsn)
     await pg.init_connection(conn)

@@ -373,17 +373,18 @@ async def test_the_heads_the_history_lacks_measured(me, ch_client) -> None:
         assert figures[page]["rows"] * 10 <= figures["whole scope"]["rows"], figures
     whole, off = statements["whole scope"], "use_index_for_in_with_subqueries = 0"
     # The rows and the version rows count together against a caller-shaped read's limit:
-    # a limit that holds either alone refuses the statement. `FINAL` reads some granules
-    # of the rows twice, so the limit that answers is what the statement read, and more.
+    # a limit half the scope's keys below the rows the statement read refuses it. `FINAL`
+    # reads some granules of the rows twice, so both limits are taken from that figure.
     throw = {"read_overflow_mode": "throw"}
+    read = figures["whole scope"]["rows"]
+    assert read >= KEYS * (VERSIONS + 1), figures
+    # Either leg alone reads at most `read - KEYS` rows: this limit holds each and not both.
     with pytest.raises(Exception, match="TOO_MANY_ROWS"):
         ch_client.query(
             whole.sql,
             parameters=whole.params,
-            settings={**throw, "max_rows_to_read": KEYS * VERSIONS + 1},
+            settings={**throw, "max_rows_to_read": read - KEYS // 2},
         )
-    read = figures["whole scope"]["rows"]
-    assert read >= KEYS * (VERSIONS + 1), figures
     inside = {**throw, "max_rows_to_read": read + 1024}
     assert ch_client.query(whole.sql, parameters=whole.params, settings=inside).result_rows == []
     assert whole.sql.count(off) == 1

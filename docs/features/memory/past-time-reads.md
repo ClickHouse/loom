@@ -292,8 +292,7 @@ the namespace of 150,000 keys, and in 0.60 s and 0.81 s once each of those users
 deleted a memory.
 
 The statement that reads the rows the history holds no version of is not in the request
-times above. On the same namespaces, at the median of five runs against a ClickHouse
-server that other work shared:
+times above. On the same namespaces, at the median of five runs:
 
 | Keys    | Range                 | Rows read | Bytes read | Memory  | Statement time |
 | ------- | --------------------- | --------- | ---------- | ------- | -------------- |
