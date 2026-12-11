@@ -1734,18 +1734,27 @@ created before owner claims: a platform admin issues one with
   sign-up holds, so a sign-up of the same name cannot pass the same checks meanwhile.
 - **The role.** Sign-in reads the token org's `loom.org_admins` row for the subject: a live
   row gives `org_admin` in place of `writer`, and a platform admin keeps `platform_admin`. A
-  refresh keeps `org_admin` only while the row is live. A password sign-in's token never
-  refreshes, so `org.update(remove_org_admin=<subject>)` revokes the row on the org's cell
-  and writes a cutoff on the org and the subject (`revocation.org_admin_key`). The org's
-  cell serves that change to its own platform admin; the first cell answers it for an org
-  on another cell with 409 `PRECONDITION_FAILED`, naming the cell and its host. A token that
-  carries `org_admin` in that org and was issued to the subject, or minted from a token of
-  it, before the cutoff is refused; the subject signs in again as a writer. Only that org's
-  tokens end: a subject name is unique only within an org, and an account of the same name
-  in another org is another person's. A reissue on a claimed org leaves it unclaimed with a
-  new admin claim, whose redeem adds one more org admin. `org.list(unclaimed_before=<time>)`
-  lists the created orgs whose claim expired unredeemed before it; deleting one is
-  `org.delete`'s, a release later.
+  token carries `org_admin` only when a read that started after its issue time found the row
+  live: a password sign-in takes its issue time before it checks the password and reads the
+  row, and a mint whose roles an earlier request read (the dashboard's callback, a code
+  exchange, a device poll, a refresh) reads the row again after taking its issue time
+  (`login.roles_at_issue`). With no router the read sees every removal that returned on
+  another replica. A password sign-in's token never refreshes, so
+  `org.update(remove_org_admin=<subject>)` revokes the row on the org's cell and writes a
+  cutoff on the org and the subject (`revocation.org_admin_key`), taken from the clock once
+  the revoke returned. A sign-in whose read missed the removal was therefore issued before
+  the cutoff, and its token ends with it. A revoke that raises may still have landed, so
+  the cutoff is written then too and the change answers the revoke's error: the retry
+  revokes the row, and a row still live gives `org_admin` back at the next sign-in. The
+  org's cell serves that change to its own platform admin; the first cell answers it for an
+  org on another cell with 409 `PRECONDITION_FAILED`, naming the cell and its host. A token
+  that carries `org_admin` in that org and was issued to the subject, or minted from a token
+  of it, before the cutoff is refused; the subject signs in again as a writer. Only that
+  org's tokens end: a subject name is unique only within an org, and an account of the same
+  name in another org is another person's. A reissue on a claimed org leaves it unclaimed
+  with a new admin claim, whose redeem adds one more org admin.
+  `org.list(unclaimed_before=<time>)` lists the created orgs whose claim expired unredeemed
+  before it; deleting one is `org.delete`'s, a release later.
 
 ### Self-service sign-up
 
@@ -1803,7 +1812,11 @@ no row still serves as the claim its tokens carry.
   `org.list` lists the rows.
 - **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem writes the
   row, sign-in reads it by key, and `remove_org_admin` revokes it and writes the same cutoff
-  as on a cell. A refused account write revokes the row again, as on a cell.
+  as on a cell. Each write reads the row and writes its next version under the org's lease,
+  the directory's, so the later write wins whatever the clocks say. A refused account write
+  revokes the row again, as on a cell. A grant that could not take the lease wrote nothing
+  and revokes nothing; a write cut off after its insert was sent keeps the lease until its
+  TTL, so a revoke of that org answers 503 `OVERLOADED` until then.
 - Moving to a router leaves both tables behind: the cell's owner claims start from the
   router's directory, and a platform admin reissues a claim for an org whose admins should
   carry over.
