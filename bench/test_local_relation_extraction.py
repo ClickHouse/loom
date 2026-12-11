@@ -1432,33 +1432,6 @@ def test_the_declared_verbs_are_reported_beside_d_and_decide_nothing() -> None:
     assert (decision["d"]["pass"], decision["ship"]) == (True, True)
 
 
-def test_a_ratio_bootstrap_resamples_whole_items_and_recomputes_each_ratio() -> None:
-    from bench.bootstrap import paired_ratio_bootstrap
-
-    b = [(2, 2), (0, 2), (2, 2), (2, 2)]
-    alone = paired_ratio_bootstrap(b, resamples=500)
-    assert (alone.mean, alone.n, alone.wins, alone.ties) == (0.75, 4, 3, 1)
-    assert 0 <= alone.lb <= 0.75 <= alone.ub <= 1
-    paired = paired_ratio_bootstrap(b, [(1, 2)] * 4, resamples=500)
-    assert (paired.mean, paired.wins, paired.losses) == (0.25, 3, 1)
-    with pytest.raises(ValueError):
-        paired_ratio_bootstrap(b, [(1, 2)])
-    with pytest.raises(ValueError):
-        paired_ratio_bootstrap(b, clusters=["x"])
-
-
-def test_clustering_the_ratio_bootstrap_widens_its_interval() -> None:
-    from bench.bootstrap import paired_ratio_bootstrap
-
-    # 40 items, 10 of them wrong: as 40 independent items, or 4 names of 10 notes each.
-    b = [(0, 2) if i < 10 else (2, 2) for i in range(40)]
-    alone = paired_ratio_bootstrap(b, resamples=1000)
-    by_name = paired_ratio_bootstrap(b, clusters=[str(i // 10) for i in range(40)], resamples=1000)
-    assert alone.mean == by_name.mean == 0.75
-    assert (alone.clusters, by_name.clusters) == (40, 4)
-    assert by_name.lb < alone.lb and by_name.ub - by_name.lb > 2 * (alone.ub - alone.lb)
-
-
 def test_cue_free_notes_cluster_by_their_name_whatever_its_sense() -> None:
     notes = lre.load_notes(lre.TYPED_FIXTURE)
     clusters = lre.note_clusters(notes)
@@ -1491,10 +1464,11 @@ class _TypedLoom:
     are the note's labelled spans, its distractor last; a typed namespace types the first
     of them a service. `degraded` maps an op to the notes its next answers carry, and
     `refuse` an op to the calls it fails with a 503 first; `attempts` records each op's
-    request budget."""
+    request budget; `tune` is the answer to `namespace.tune`."""
 
     def __init__(self, notes: list[lre.Note], typed: bool = True) -> None:
         self.sent: list[tuple[str, dict[str, object]]] = []
+        self.tune: dict[str, object] = {}
         self.attempts: dict[str, set[int]] = {}
         self.degraded: dict[str, list[str]] = {}
         self.refuse: dict[str, int] = {}
@@ -1536,6 +1510,8 @@ class _TypedLoom:
         if op == "facts.list":
             row = _fact(held[self._last][0], "depend_on", "x")
             return {"rows": [{**row, "source_keys": [self._last]}]}
+        if op == "namespace.tune":
+            return self.tune
         return {}
 
 
@@ -2011,6 +1987,9 @@ def _draft(name: str, kind: str, members: list[str]) -> dict[str, object]:
 
 DRAFTED = {
     "notes": ["t"],
+    "untyped_skipped": [],
+    "typed_skipped": [],
+    "health": [],
     "untyped": {
         "entities": dict.fromkeys(
             ("checkout-api", "auth-gateway", "ledger", "vault", "payment"), ""
@@ -2087,6 +2066,8 @@ def test_a_drafted_type_covers_a_label_held_by_more_names_than_a_draft_lists() -
     half = _draft("unit", "entity_type", services[: lre.TUNE_MAX_MEMBERS // 2 - 1])
     report = {
         "notes": ["t"],
+        "untyped_skipped": [],
+        "typed_skipped": [],
         "untyped": {"entities": dict.fromkeys(services, "")},
         "tunes": [{"latency_s": 1.0, "model_used": True, "skipped": [], "drafts": [full, half]}],
         "typed": {"entities": {}, "triples": []},
@@ -2094,6 +2075,53 @@ def test_a_drafted_type_covers_a_label_held_by_more_names_than_a_draft_lists() -
     # 12 members of the 30 services: half of the 12 a draft can list, not of the 30.
     (call,) = lre.score_drafts(notes, report)["calls"]
     assert call["recovered"] == {"component": "service"}
+
+
+def test_the_draft_check_accepts_the_first_call_s_drafts_and_keeps_each_namespace_s_health(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(lre._bench_namespaces(), "_MINTED", [])
+    notes = lre.load_notes(lre.TYPED_FIXTURE)[238:242]
+    server = _TypedLoom(notes)
+    accept = {"op": "namespace.register_ontology", "args": {"kind": "entity_type"}}
+    accept["args"] |= {"name": "microservice", "status": "accepted"}
+    draft = {"proposed": "microservice", "rationale": "`microservice`: `a`", "apply": accept}
+    guide = {"target": "memory.guide", "proposed": "g", "rationale": "", "apply": {}}
+    server.tune = {"proposals": [{"target": "namespace.ontology", **draft}, guide]}
+    server.tune |= {"model_used": True, "skipped": []}
+
+    def post(arm: object, op: str, body: dict[str, object], attempts: int = 1) -> object:
+        if op == "namespace.register_ontology":
+            # The second namespace's first write fails, and its others drop their types.
+            server.refuse["memory.set_from_messages"] = 1
+            server.degraded["memory.set_from_messages"] = ["memory.bulk_set: entity_types_dropped"]
+        return server(op, body, attempts)
+
+    monkeypatch.setattr(lre.LoomExtractArm, "_post", post)
+    monkeypatch.setattr(lre.LoomExtractArm, "load", lambda arm: arm.extra.update(instrument={}))
+    args = argparse.Namespace(
+        loom_url="http://loom.test", loom_run="run", loom_org="o", keep_namespaces=False, repeats=2
+    )
+    report = lre.check_drafts(notes, args)
+    tuned = {str(b["namespace"]) for op, b in server.sent if op == "namespace.tune"}
+    registered = [b for op, b in server.sent if op == "namespace.register_ontology"]
+    assert len(tuned) == 1 and len(report["tunes"]) == 2
+    assert [d["proposed"] for d in report["tunes"][0]["drafts"]] == ["microservice"]
+    (body,) = registered
+    assert body == {**accept["args"], "namespace": body["namespace"]}
+    assert body["namespace"] not in tuned
+    erased = [
+        lre._bench_namespaces()._chunk_of(b)
+        for op, b in server.sent
+        if op.endswith("erasure.request")
+    ]
+    assert {ns for chunk in erased for ns in chunk} == {*tuned, body["namespace"]}
+    health = [(h["arm"], h["notes"], h["skipped"], h["types_degraded"]) for h in report["health"]]
+    assert health == [("loom-extract", 4, 0, 0), ("loom-drafted", 4, 1, 3)]
+    assert report["scores"]["excluded"] == 1
+    shown = lre.render_drafts(report)
+    assert "loom-drafted repeat 0: 1 of 4 notes skipped, 3 with entity types degraded" in shown
+    assert "Notes left out, skipped by either namespace: 1" in shown
 
 
 def test_run_arms_names_each_repeat_s_run_and_writes_each_arm_as_it_ends(

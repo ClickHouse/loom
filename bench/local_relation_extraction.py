@@ -1107,7 +1107,7 @@ def _fold(text: str) -> str:
 
 def _named(text: str, stated: tuple[Entity, ...] | list[Entity], name: str) -> list[Entity]:
     """The stated entities a graph endpoint may name, those it spells exactly first. The
-    graph keeps no entity types and stores names normalised ("audit-postgres" as
+    graph's triples carry no entity types and it stores names normalised ("audit-postgres" as
     "audit-postgre"), so an endpoint is read as a stated entity its name falls in."""
     lowered, form = _fold(text), _fold(name)
     if not form:
@@ -1997,10 +1997,10 @@ def typed_counts(labels: Labels, got: dict[str, str], triples: list[list[str]]) 
     matched to the labels by `name_key`. A typed label counts as cue-free or cued; an
     entity no label types counts towards null precision, as left untyped (no type) or not,
     and a labelled untyped one also towards the distractors' null precision. Span counts
-    leave out the names labelled of no type; `unmatched` counts the entities read back
-    that match no label. Relations count twice: declared ones by their verb (`relation`),
-    and every labelled edge by its head, tail and direction whatever the verb (`edge`),
-    over the edges `stated_edges` judges."""
+    leave out the names labelled of no type; `span_fp` counts the entities read back that
+    match no label (`unmatched_share`). Relations count twice: declared ones by their
+    verb (`relation`), and every labelled edge by its head, tail and direction whatever
+    the verb (`edge`), over the edges `stated_edges` judges."""
     c: Counter[str] = Counter()
     got = _by_key(got)
     for name, kind in labels.types.items():
@@ -2575,7 +2575,8 @@ def check_drafts(notes: list[Note], args: argparse.Namespace) -> dict[str, Any]:
     `namespace.tune` with `draft_entity_types` on it `--repeats` times, each call's drafts,
     `model_used`, `skipped` and latency kept; then every note again into a second
     namespace that accepts the first call's drafted types and verbs, each through its
-    draft's `apply`. Both namespaces are registered as bench namespaces and erased when
+    draft's `apply`. Each namespace's skipped notes and degraded entity types are kept as
+    its run health. Both namespaces are registered as bench namespaces and erased when
     the check ends, fails or is interrupted."""
     loom = (notes, args.loom_url, f"{args.loom_run}-drafts", args.loom_org, args.keep_namespaces)
     untyped = LoomExtractArm(*loom, shared=True)
@@ -2610,6 +2611,10 @@ def check_drafts(notes: list[Note], args: argparse.Namespace) -> dict[str, Any]:
         report["typed_skipped"] = _ingest(drafted, notes)
     report["untyped"] = untyped.extra["loom_namespace"]
     report["typed"] = drafted.extra["loom_namespace"]
+    report["health"] = [
+        run_health({"arm": arm.name, "skipped": report[f"{side}_skipped"], **arm.extra})
+        for side, arm in (("untyped", untyped), ("typed", drafted))
+    ]
     report["scores"] = score_drafts(notes, report)
     return report
 
@@ -2624,8 +2629,11 @@ def score_drafts(notes: list[Note], report: dict[str, Any]) -> dict[str, Any]:
     """Per tune call: the labels its drafted types recover, the verbs it drafted and those
     that are a declared relation's stored form, and the drafts named like an identifier.
     Then the second namespace scored as a typed arm, each drafted type read as the label
-    the accepted call's draft recovered; and the tune call's latency p95."""
-    labels = labels_of([n for n in notes if n.id in set(report["notes"])])
+    the accepted call's draft recovered; and the tune call's latency p95. A note either
+    namespace skipped is left out of the labels, and counted (`excluded`)."""
+    skips = [*report["untyped_skipped"], *report["typed_skipped"]]
+    excluded = set(report["notes"]) & {line.split(": ", 1)[0] for line in skips}
+    labels = labels_of([n for n in notes if n.id in set(report["notes"]) - excluded])
     keys = {name_key(e) for e in report["untyped"]["entities"]}
     held = Counter(labels.types[k] for k in keys if k in labels.types)
 
@@ -2660,6 +2668,7 @@ def score_drafts(notes: list[Note], report: dict[str, Any]) -> dict[str, Any]:
         "typed_entities": typed,
         "typed_share": _ratio(typed, len(entities)),
         "latency_p95_s": latencies[math.ceil(0.95 * len(latencies)) - 1] if latencies else None,
+        "excluded": len(excluded),
     }
 
 
@@ -2680,7 +2689,8 @@ def render_drafts(report: dict[str, Any]) -> str:
         f"(share {_cell(scores['typed_share'])})"
         + ("  VOID" if not scores["typed_entities"] else "")
     )
-    return "\n".join(lines)
+    lines.append(f"Notes left out, skipped by either namespace: {scores['excluded']}")
+    return "\n".join([*lines, "", "Run health:", *_health_lines(report["health"])[1:]])
 
 
 # --------------------------------------------------------------------------- rescoring
