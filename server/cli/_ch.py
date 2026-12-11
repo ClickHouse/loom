@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import signal
 import sys
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
@@ -479,7 +480,10 @@ def run_fenced_migrations(apply: Callable[[], int], *, wait_s: float) -> int:
 
     try:
         return run_interruptible(_go())
-    except ConfigurationLockUnavailable:
+    except ConfigurationLockUnavailable as e:
+        if e.__cause__ is not None:  # the lock store did not answer
+            print(f"  ✗ provider configuration lock unavailable: {e.__cause__}", file=sys.stderr)
+            return 1
         print(
             "  ✗ the provider configuration lock is held by a model change step or another "
             "migration; run again once it is free (a holder that died: "
@@ -498,12 +502,18 @@ def run_fenced_migrations(apply: Callable[[], int], *, wait_s: float) -> int:
 
 
 async def _to_the_end(run: asyncio.Future[int]) -> int:
-    """`run`'s result, awaited through every cancellation, which is raised once it ends."""
+    """`run`'s result, awaited through every cancellation, which is raised once it ends.
+    After the first, Ctrl-C is ignored: a second would stop the loop, and with it the
+    lock's renewal, while a file still runs."""
     cancelled = False
     while not run.done():
         try:
             await asyncio.shield(run)
         except asyncio.CancelledError:
+            if not cancelled:
+                with suppress(ValueError):  # not the main thread: no handler to replace
+                    signal.signal(signal.SIGINT, signal.SIG_IGN)
+                print("  … waiting for the running migration files to end", file=sys.stderr)
             cancelled = True
     if cancelled:
         raise asyncio.CancelledError

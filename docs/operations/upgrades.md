@@ -19,25 +19,26 @@ The journal, numbering, runner directives and the rules for writing a migration 
   without a Keeper is refused.
 - **Provider rebuilds.** No file applies while a model change is pending. A boot or
   `loom migrate` with files pending takes the provider configuration lock (one Keeper
-  key) and refuses while a change is pending, a failed one included: `A model change is
-pending: finish or discard it in Admin > Models on the build that started it, then
-apply the schema migrations`. A boot holds the lock for that check only and enrolls as
-  a provider participant under it; the files then apply under the migration lock alone,
-  and a reconfiguration started meanwhile waits until the booting process acknowledges
-  it. `loom migrate` is not a participant: it holds the lock until its files end, so no
-  change starts or advances beside them, and Ctrl-C waits for the files to end.
+  key) and refuses while a change is pending, a failed one included, naming the build
+  to settle it on. A boot holds the lock for that check only and enrolls as a provider
+  participant under it; the files then apply under the migration lock alone, and a
+  reconfiguration started meanwhile waits until the booting process acknowledges it.
+  `loom migrate` is not a participant: it holds the lock until its files end, so no
+  change starts or advances beside them. Ctrl-C waits for the files to end, and further
+  interrupts are ignored until they do.
 - **A failed model change** counts as pending until it is retried to the end or
   discarded, so settle it on the running build before upgrading. A build without
   Discard change retries it to the end.
 - **A container killed while it migrates or reconfigures** blocks the others only for a
   while. The migration lock is taken over once its holder stops renewing it (`ttl_s`).
-  The provider lock (TTL 60 s, renewed every 20 s) is taken over once it expired and its
+  The provider lock (TTL 60 s, renewed every 10 s) is taken over once it expired and its
   holder's participant row expired too: no heartbeat for 60 s (one every 10 s) and no
-  query tagged with its id in `system.processes` on any node. Containers booting together
-  wait up to 120 s for the provider lock instead of failing. A lock whose holder has
-  no participant row, such as a killed `loom migrate`, is freed with `loom provider-lock
-clear --holder <holder>` once that process is confirmed stopped; the command refuses while the holder renews,
-  heartbeats or has a query running.
+  query tagged with its id in `system.processes` on any node. A boot or `loom migrate`
+  waits for the provider lock up to `LOOM_BOOT_MIGRATE_LEASE_WAIT_S` (default 900 s)
+  instead of failing. A lock whose holder has no participant row, such as a killed
+  `loom migrate`, is freed with `loom provider-lock clear --holder <holder>` once that
+  process is confirmed stopped; the command refuses while the holder renews, heartbeats
+  or has a query running.
 - **Mutations.** A file is recorded only once its mutations are done. A failed mutation,
   or one running past `LOOM_MIGRATE_MUTATION_WAIT_S` (default 600), fails the file and
   stops the boot with the file named in the log. The next boot finds a mutation still

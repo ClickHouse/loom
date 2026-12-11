@@ -66,7 +66,7 @@ def test_failed_child_reports_only_allowed_metadata(monkeypatch):
         "001_private_secret.sql",
     ]
     result = subprocess.CompletedProcess(
-        args=["python", "-m", "server.core.schema.migrate"],
+        args=["python", "-m", "server.cli", "migrate"],
         returncode=1,
         stdout=(
             "x" * 10000
@@ -77,9 +77,9 @@ def test_failed_child_reports_only_allowed_metadata(monkeypatch):
     )
     monkeypatch.setattr(fleet.subprocess, "run", lambda *args, **kwargs: result)
     with pytest.raises(AssertionError) as caught:
-        fleet.child(["server.core.schema.migrate"], {})
+        fleet.child(["server.cli", "migrate"], {})
     message = str(caught.value)
-    prefix = "Private fixture command ['server.core.schema.migrate'] failed: "
+    prefix = "Private fixture command ['server.cli'] failed: "
     assert message.startswith(prefix)
     assert ast.literal_eval(message.removeprefix(prefix)) == {
         "exit": 1,
@@ -101,7 +101,7 @@ def test_successful_child_returns_the_original_result(monkeypatch):
         return result
 
     monkeypatch.setattr(fleet.subprocess, "run", run)
-    assert fleet.child(["server.core.schema.migrate"], {}) is result
+    assert fleet.child(["server.cli", "migrate"], {}) is result
     assert len(calls) == 1
     assert calls[0][1]["timeout"] == 240
     assert calls[0][1]["capture_output"] is True

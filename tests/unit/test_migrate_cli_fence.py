@@ -170,3 +170,36 @@ def test_loom_migrate_fences_with_the_boot_wait(monkeypatch) -> None:
 
     assert serve._cmd_migrate(ns) == (settings.boot_migrate_lease_wait_s, 4)
     assert seen["argv"] == ["--target", "12"]
+
+
+@pytest.mark.asyncio
+async def test_after_the_first_interrupt_ctrl_c_is_ignored(monkeypatch) -> None:
+    """A second Ctrl-C would stop the loop and the lock's renewal under a running file."""
+    import signal
+
+    handlers: list = []
+    monkeypatch.setattr(signal, "signal", lambda sig, h: handlers.append((sig, h)))
+    done = threading.Event()
+    run = asyncio.ensure_future(asyncio.to_thread(lambda: done.wait(5) and 0))
+    task = asyncio.ensure_future(_ch._to_the_end(run))
+    await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.sleep(0.01)
+    done.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert handlers == [(signal.SIGINT, signal.SIG_IGN)]
+
+
+def test_an_unanswered_lock_store_names_its_cause(fence, monkeypatch, capsys) -> None:
+    @asynccontextmanager
+    async def unanswered(**kwargs):
+        raise provider_lock.ConfigurationLockUnavailable("x") from OSError("keeper down")
+        yield
+
+    monkeypatch.setattr(provider_lock, "configuration_lock", unanswered)
+    assert _ch.run_fenced_migrations(Mock(return_value=0), wait_s=7) == 1
+    err = capsys.readouterr().err
+    assert "keeper down" in err and "provider-lock clear" not in err
