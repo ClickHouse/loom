@@ -4,7 +4,9 @@
  * last sync. Shown on a repository's card (for its docs namespace) and on the Library
  * (for the namespace in view): a reader sees them. An admin manages the shared-credential
  * sources, and a writer manages the sources they added from their own connected account.
- * A worker source is paused, resumed, refreshed and retired from its row.
+ * A worker source is paused, resumed, refreshed and retired from its row. Where the
+ * server answers a member's own worker accounts, "Worker accounts" opens them, and the
+ * Library's section says once how a connection the person started there ended.
  * Read once when the card is opened (a folded card asks nothing) or the Library's place
  * view opens, the read deciding whether its button shows; the dialogs load on first
  * use. The counts are information only: nothing waits for a person to confirm a row.
@@ -14,7 +16,7 @@ import { createPortal } from "react-dom";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
-import { listKnowledgeSources, syncKnowledgeSourceNow } from "../api/knowledgeSources";
+import { listKnowledgeSources, listWorkerAccounts, syncKnowledgeSourceNow } from "../api/knowledgeSources";
 import { setViewParam, urlParam, useStore } from "../lib/state";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ApiError } from "../lib/errors";
@@ -46,7 +48,7 @@ import {
 } from "../lib/knowledgeSources";
 import { isOpAbsent } from "../lib/opAbsent";
 import { hasPlatformAdminClaim } from "../lib/role";
-import { workerStatusWords } from "../lib/workerStatusWords";
+import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { NameBadge } from "../components/AgentBadge";
 import { Skeleton } from "../components/Skeleton";
@@ -86,6 +88,21 @@ const RetireSourceDialog = lazy(() =>
 const PauseSourceDialog = lazy(() =>
   import("../flows/PauseSourceDialog").then((m) => ({ default: m.PauseSourceDialog })),
 );
+const WorkerAccountsDialog = lazy(() =>
+  import("../flows/WorkerAccounts").then((m) => ({ default: m.WorkerAccountsDialog })),
+);
+
+/** A sentence said once. A live region announces a change to its text, not the text it
+ *  mounts with: it mounts empty and takes its text once it is on the page. */
+function Said({ text }: { text: string }) {
+  const [on, setOn] = useState(false);
+  useEffect(() => setOn(true), []);
+  return (
+    <p role="status" className="text-sm">
+      {on ? text : ""}
+    </p>
+  );
+}
 
 const TONE_STATE: Record<SyncTone, BadgeState> = { ok: "success", warn: "warning", danger: "danger", muted: "neutral" };
 
@@ -316,6 +333,21 @@ function ScopedSourcesList({
   }, [connection]);
   // Details is a read: any reader may open it.
   const [details, setDetails] = useState<string | null>(null);
+  // The person's own worker accounts: the entry shows once the server answered `ok` to a
+  // one-row read, whatever the caller may add here, since the server decides who may hold
+  // an account. A refusal, a deployment with no source worker, a server without the op and
+  // a failed read all hide it without a message.
+  const [accountsEntry, setAccountsEntry] = useState(false);
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  // How a connection of the person's own account ended, which the page the authorization
+  // server returns to puts in the Library's address: said once, and the key leaves.
+  const [returned, setReturned] = useState("");
+  useEffect(() => {
+    const word = section ? urlParam("worker_account") : null;
+    if (word === null) return;
+    setViewParam("worker_account", null);
+    setReturned(workerAccountWords(word));
+  }, [section]);
   const id = { org, namespace };
   const reload = () => {
     // A fresh read shows the source's current state, so the connection hint has done its job.
@@ -472,14 +504,38 @@ function ScopedSourcesList({
 
   // The Library's section hides while its list loads, on an empty place that takes
   // no source or that this caller cannot add to, and from a non-admin when the list failed.
+  // An empty place stays shown once the caller's worker accounts answered: an account is
+  // connected before the place's first worker source exists.
   const empty = state.kind === "ready" && state.sources.length === 0;
   const closedAndEmpty = empty && (!state.accepts || !state.selfService);
   const nothingForReader = empty && !canAdd;
   const loading = state.kind === "loading";
   const failedForReader = state.kind !== "ready" && !loading && !canAdd;
-  if (section && (closedAndEmpty || nothingForReader || loading || failedForReader)) return null;
+  const nothingToShow = (closedAndEmpty || nothingForReader) && !accountsEntry;
+  const hidden = !!section && (nothingToShow || loading || failedForReader);
+  // Asked once, when the list is read and its section is open (a repository card's list
+  // has no section): a Library load with its section closed reads nothing more, and a link
+  // that opens the section (`?sources=open`) reads the accounts of an empty place too.
+  const drawn = state.kind === "ready" && (!section || open);
+  const probed = useRef(false);
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!drawn || probed.current) return;
+      try {
+        const out = await listWorkerAccounts(org, namespace, { limit: 1 }, { signal });
+        if (!live()) return;
+        probed.current = true;
+        setAccountsEntry(out.status === "ok");
+      } catch {
+        /* the entry stays hidden */
+      }
+    },
+    [org, namespace, drawn],
+  );
+  if (hidden) return null;
   const list = (
     <section ref={listFocus} aria-label={`Document sources · ${place.label}`} tabIndex={-1} className="space-y-1.5">
+      {returned && <Said text={returned} />}
       {state.kind === "loading" && (
         <LoadingSkeleton label={`Loading the ${place.noun}'s document sources`}>
           <Skeleton className="h-4 w-1/2" />
@@ -520,10 +576,24 @@ function ScopedSourcesList({
           ))}
         </ul>
       )}
-      {canAdd && state.kind === "ready" && state.accepts && state.selfService && (
-        <Button type="empty" htmlType="button" iconLeft="plus" disabled={blocked} onClick={() => setAdding(true)}>
-          Add a source
-        </Button>
+      {state.kind === "ready" && ((canAdd && state.accepts && state.selfService) || accountsEntry) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {canAdd && state.accepts && state.selfService && (
+            <Button type="empty" htmlType="button" iconLeft="plus" disabled={blocked} onClick={() => setAdding(true)}>
+              Add a source
+            </Button>
+          )}
+          {accountsEntry && (
+            <Button type="empty" htmlType="button" disabled={expired} onClick={() => setAccountsOpen(true)}>
+              Worker accounts
+            </Button>
+          )}
+        </div>
+      )}
+      {accountsOpen && (
+        <Suspense fallback={null}>
+          <WorkerAccountsDialog org={org} namespace={namespace} onClose={() => setAccountsOpen(false)} />
+        </Suspense>
       )}
       {details && (
         <Suspense fallback={null}>

@@ -299,18 +299,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "a worker subject's protocol with the server: it answers ids and hashes for "
             "the worker to compare; the Library shows the copies as documents"
         ),
-        "knowledge.source.worker_accounts": (
-            "Experimental source worker setup; the dashboard has no account enrollment view yet"
-        ),
         "knowledge.source.worker_approve": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
         ),
         "knowledge.source.worker_assign": (
             "an account host's control plane assigns a source and is the only place it is "
             "changed; the Sources page lists the source and who manages it"
-        ),
-        "knowledge.source.worker_disconnect": (
-            "Experimental source worker setup; the dashboard has no account disconnect control yet"
         ),
         "knowledge.source.worker_enroll": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"

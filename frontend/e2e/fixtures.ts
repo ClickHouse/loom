@@ -1264,6 +1264,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           });
         }
         return json({ sources: options.knowledgeSources ?? [], enabled: options.knowledgeSources !== undefined });
+      case "/v1/knowledge.source.worker_accounts":
+        // No worker is set up here, so the Sources list shows no "Worker accounts" entry.
+        return json({ status: "unavailable", profiles: [] });
       case "/v1/namespace.join": {
         calls.join.push({ op: "join", ...body });
         const code = codeRow(ns);

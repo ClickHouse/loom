@@ -80,6 +80,7 @@ import {
 
 import { reloadPage } from "./lib/navigation";
 import { endSession, lostReason, sessionEndedNote, whoamiWhenReady } from "./lib/session";
+import { takeWorkerConnectReturn } from "./lib/workerConnect";
 
 onSignInRejected(endSession);
 // A call carries only the token of the person whose page this is.
@@ -113,6 +114,9 @@ const CodeView = lazy(() => VIEW_LOADERS.code().then((m) => ({ default: m.CodeVi
 const Setup = lazy(() => VIEW_LOADERS.setup().then((m) => ({ default: m.Setup })));
 const ConnectedAccounts = lazy(() =>
   VIEW_LOADERS["connected-accounts"]().then((m) => ({ default: m.ConnectedAccounts })),
+);
+const WorkerConnectCallback = lazy(() =>
+  VIEW_LOADERS["worker-connect"]().then((m) => ({ default: m.WorkerConnectCallback })),
 );
 const Tasks = lazy(() => VIEW_LOADERS.tasks().then((m) => ({ default: m.Tasks })));
 const ReviewQueue = lazy(() => VIEW_LOADERS["admin:review_queue"]().then((m) => ({ default: m.ReviewQueue })));
@@ -199,6 +203,9 @@ export default function App() {
   // view ends (a navigation, the page hiding), never inside the view's own measured
   // window.
   const buildRef = useRef("");
+  // What a source worker profile's authorization server returned leaves the address in
+  // the first effect, before any effect below sends a request that would carry it.
+  useEffect(takeWorkerConnectReturn, []);
   useEffect(() => {
     installVitals();
   }, []);
@@ -768,7 +775,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   const denied = useStore((s) => s.deniedNamespace);
   // A link to a namespace the account cannot read shows that, never the view: on the
   // namespace under it the view would read data the link did not ask for.
-  if (denied && view !== "connected-accounts") return <NamespaceNoAccess namespace={denied} />;
+  if (denied && view !== "connected-accounts" && view !== "worker-connect")
+    return <NamespaceNoAccess namespace={denied} />;
   // A view that reads the memory plane never mounts on a code or tracker namespace, or on
   // no namespace — it would fire memory.* reads the token cannot make against a namespace
   // that holds no memories. One empty state, one place, says what the namespace is and
@@ -809,6 +817,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
       return <Setup />;
     case "connected-accounts":
       return <ConnectedAccounts />;
+    case "worker-connect":
+      return <WorkerConnectCallback />;
     case "tasks":
       return <Tasks />; // task inbox board
     case "admin:review_queue":

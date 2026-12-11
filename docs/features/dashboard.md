@@ -268,6 +268,11 @@ deleted
 The open section is in the address, so a reload and a copied link show it:
 `/library?namespace=<namespace>&sources=open`. A switch of namespace closes it.
 
+Where the server answers a member's own source worker accounts, the open section shows
+**Worker accounts**: the worker profiles the collection approves, with **Connect my
+account** and **Disconnect** for the member's account on each
+([document sources](knowledge.md#document-sources)).
+
 Above the rows the section says how many of the place's sources assigned to a worker
 subject were not verified for more than a day, and how many lost their copies to the age
 bound this week; the line is absent when both are zero. A silent source's row says for
