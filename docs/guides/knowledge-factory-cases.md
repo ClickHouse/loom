@@ -86,8 +86,9 @@ refusal wrote nothing. A refusal that lasts past the wait fails the stage.
    `namespaces` the second, with `namespace_scope: "this"`, `top_k: 5` and
    `rerank: "none"`. `hr-private` is in neither field, though the list shows it: a
    search reads the collections its request names, not every collection its caller
-   may read. `namespace_scope: "this"` says the same on a server that does not read
-   `namespaces`.
+   may read. The server ignores `namespace_scope` while `namespaces` names the set; the
+   request sends `this` so that it asks for nothing wider on a server that applies the
+   scope.
 3. A part is `cited` when a hit is of the collection and the document the fixture
    requires and its `content` holds the required quote whole. The part then names the
    collection, the document and the `revision` the hit carries. Any other part reads
