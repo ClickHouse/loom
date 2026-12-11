@@ -226,6 +226,9 @@ def test_the_noun_lexicon_is_sorted_and_spelled_as_names_are() -> None:
         ("Tomas", ["tomas", "toma"]),
         ("Kubernetes", ["kubernetes", "kubernete"]),
         ("Las Vegas", ["las vegas", "las vega"]),
+        # A proper noun written with another segment end keeps its "s" as well.
+        ("United_States", ["united_states", "united_state"]),
+        ("docs/United-States", ["docs/united-states", "docs/united-state"]),
         ("toma", ["toma", "tomas"]),
         # An abbreviation's plural; a two-letter word with a vowel is no abbreviation.
         ("pr", ["pr", "prs"]),

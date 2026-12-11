@@ -317,6 +317,7 @@ def _settle(text: str, *, lexicon: bool = True) -> str:
 
 
 _SEGMENT_ENDS = " ./_-:"
+_SEGMENT_ENDS_AS_SPACES = str.maketrans(dict.fromkeys(_SEGMENT_ENDS, " "))
 
 # The noun lexicon, generated from WordNet 3.0 by scripts/codegen/entity_lexicon.py. A
 # data file of the package, so the canonical form is the same on every host.
@@ -347,11 +348,15 @@ def _lexicon() -> _Lexicon:
 
 def _ends_in_proper_noun(text: str, s: int, e: int, lexicon: _Lexicon) -> bool:
     """Whether `text[:e]`, its last segment `text[s:e]`, or one of its last words is a
-    proper noun (`texas`, `las vegas`, `the united states`)."""
+    proper noun (`texas`, `las vegas`, `the united states`). The words are read as
+    written and with every segment end as a space, so `united_states` is one too."""
     if text[s:e] in lexicon.proper:
         return True
-    words = text[:e].rsplit(" ", lexicon.proper_words)
-    return any(" ".join(words[i:]) in lexicon.proper for i in range(len(words)))
+    for name in {text[:e], text[:e].translate(_SEGMENT_ENDS_AS_SPACES)}:
+        words = name.rsplit(" ", lexicon.proper_words)
+        if any(" ".join(words[i:]) in lexicon.proper for i in range(len(words))):
+            return True
+    return False
 
 
 def _singular_cut(text: str, s: int, e: int, has_vowel: bool) -> tuple[int, str] | None:
