@@ -589,9 +589,10 @@ no `resources/list`, reads no resource and calls no tool. It reads no tool
 description, annotation or hint: a tool counts when its name and schemas equal the
 mapping, and a listed tool past the profile's data bounds counts as not listed, as
 a search refuses it. A `read` tool that is absent or differs answers `unsupported`
-for the call, as it does for a read; a `search` tool that is absent or differs, or
-a server that advertises no tools, answers `search: "unsupported"`. The worker
-keeps nothing of the answer, so two calls ask the server twice.
+for the call, as it does for a read; a `search` tool that is absent or differs
+answers `search: "unsupported"`, as does a server that advertises no tools when
+the profile has no `read` mapping. The worker keeps nothing of the answer, so two
+calls ask the server twice.
 
 ## Enrollment
 

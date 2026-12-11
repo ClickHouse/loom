@@ -571,12 +571,12 @@ tools. No resource is listed or read and no tool is called. A tool's description
 annotations or hints change no word: a tool counts when its name and schemas equal the
 reviewed mapping, and a listed tool past the profile's data bounds counts as not listed,
 as a search refuses it. A mapped read tool that is absent or differs fails the call as
-`unsupported`, as it fails a read; a search tool that is absent or differs, or a server
-that advertises no tools, makes `search` `unsupported`. Towards Loom: the status, the
-request id and the eight words. Loom accepts exactly those keys within 4,096 bytes, bound
-to the grant by its request id, and a reply that claims `removal_evidence`,
-`document_permissions` or a `supported` `complete_enumeration`, or that leaves a key
-out or adds one, is `unsupported` as a whole.
+`unsupported`, as it fails a read; a search tool that is absent or differs makes `search`
+`unsupported`, as does a server that advertises no tools when the profile maps no read
+tool. Towards Loom: the status, the request id and the eight words. Loom accepts exactly
+those keys within 4,096 bytes, bound to the grant by its request id, and a reply that
+claims `removal_evidence`, `document_permissions` or a `supported` `complete_enumeration`,
+or that leaves a key out or adds one, is `unsupported` as a whole.
 
 A capability read answers the statuses of a [live read](#live-read-statuses) with the
 worker's meanings: `reconnect` is an account that must be connected again, `overloaded`
