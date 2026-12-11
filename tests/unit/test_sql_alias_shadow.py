@@ -47,7 +47,7 @@ def _split_subqueries(stmt: str) -> list[str]:
     i = 0
     n = len(stmt)
     while i < n:
-        if stmt[i] == "(" and re.match(r"\(\s*SELECT\b", stmt[i:], re.IGNORECASE):
+        if stmt[i] == "(" and re.match(r"\(\s*(?:SELECT|WITH)\b", stmt[i:], re.IGNORECASE):
             depth = 0
             j = i
             while j < n:
@@ -94,8 +94,10 @@ def _filter_operand(where: str, name: str) -> bool:
     )
 
 
-_BRACKET_OR_UNION = re.compile(r"[()]|\bUNION\s+(?:ALL|DISTINCT)\b", re.IGNORECASE)
-_COMMENT_OR_LITERAL = re.compile(r"--[^\n]*|'[^']*'")
+_BRACKET_UNION_OR_SELECT = re.compile(
+    r"[()]|\bUNION\s+(?:ALL|DISTINCT)\b|\bSELECT\b", re.IGNORECASE
+)
+_COMMENT_OR_LITERAL = re.compile(r"--[^\n]*|#[^\n]*|/\*.*?\*/|'[^']*'", re.DOTALL)
 
 
 def _blank(text: str, *, literals: bool) -> str:
@@ -117,17 +119,22 @@ def _union_sides(level: str) -> list[str]:
     masked = _blank(level, literals=True)
     sides: list[str] = []
     depth = start = 0
-    for m in _BRACKET_OR_UNION.finditer(masked):
+    select = -1  # where the first side's own SELECT starts
+    for m in _BRACKET_UNION_OR_SELECT.finditer(masked):
         if m.group(0) == "(":
             depth += 1
         elif m.group(0) == ")":
             depth -= 1
-        elif depth == 0:
+        elif depth > 0:
+            continue
+        elif m.group(0).upper() == "SELECT":
+            if select < 0:
+                select = m.start()
+        else:
             sides.append(text[start : m.start()])
             start = m.end()
     first, *rest = [*sides, text[start:]]
-    select = re.search(r"\bSELECT\b", masked[: len(first)], re.IGNORECASE)
-    head = first[: select.start()] if select else first
+    head = first[:select] if 0 <= select < len(first) else first
     return [first, *(head + side for side in rest)]
 
 
@@ -237,7 +244,27 @@ def test_detector_reads_each_side_of_a_union_alone() -> None:
     assert shadowed_aliases(with_select) == ["units"]
     commented = "-- 'x' AS scope\nSELECT v FROM t UNION ALL SELECT v FROM t WHERE scope = 'n'"
     assert shadowed_aliases(commented) == []
-    for mention in ("-- no UNION ALL\n", "'a UNION ALL b' AS label, "):
+    assert shadowed_aliases(commented.replace("-- 'x' AS scope\n", "/* 'x' AS scope */ ")) == []
+    assert shadowed_aliases(opened.replace("WITH ", "WITH /* SELECT */ ")) == ["scope"]
+    # A WITH that holds a bracketed query still carries its later aliases.
+    cte = (
+        "WITH spend AS (WITH 1 AS one SELECT v FROM t), 'x' AS scope SELECT v FROM spend "
+        "UNION ALL SELECT v FROM t WHERE scope = 'n'"
+    )
+    assert shadowed_aliases(cte) == ["scope"]
+    # Inside a bracket that opens with WITH, each side is read alone too.
+    derived = "SELECT * FROM (WITH 1 AS one SELECT scope FROM t WHERE scope = 'n' {} FROM t)"
+    assert shadowed_aliases(derived.format("UNION ALL SELECT 't' AS scope")) == []
+    assert shadowed_aliases(
+        "SELECT * FROM (WITH 1 AS one SELECT v FROM t WHERE scope = 'n' "
+        "UNION ALL SELECT 2 AS v FROM t WHERE v = 2)"
+    ) == ["v"]
+    for mention in (
+        "-- no UNION ALL\n",
+        "/* UNION ALL */ ",
+        "# UNION ALL\n",
+        "'a UNION ALL b' AS label, ",
+    ):
         assert shadowed_aliases(
             f"SELECT {mention}toString(memory_id) AS memory_id FROM loom.memory "
             "WHERE memory_id IN {ids:Array(UUID)}"
