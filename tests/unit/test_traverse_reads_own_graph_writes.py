@@ -698,3 +698,57 @@ async def test_a_revision_records_a_graph_write_for_another_value_or_a_row_that_
         gwm.note_revision(previous, _LIVE_ROW, sha)
         await gwm.drain(timeout_s=2.0)
     assert server.log == ["write"] * len(cases)
+
+
+@pytest.mark.asyncio
+async def test_a_touch_records_a_graph_write_only_over_a_head_that_held_no_edge(
+    monkeypatch: pytest.MonkeyPatch, server: _Server
+) -> None:
+    # Fails when a touch that makes an expired row live again leaves the walks
+    # remembered while the row held no pair (the new row holds its pairs, so the insert
+    # observer passes over it, and a touch writes no edge), or when a touch of a live
+    # row retires them.
+    from server.memory.api.models_crud import MemoryTouchInput
+    from server.memory.app import handlers
+    from server.memory.store.rows import identity_key
+    from tests.unit.test_memory_touch_expiry import _CH, _row
+
+    gone = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)
+    heads = {
+        "live": _row("live", entities=["alice", "cara"], content_sha256="b" * 64),
+        "lapsed": _row(
+            "lapsed", entities=["alice", "bob"], content_sha256="a" * 64, expires_at=gone
+        ),
+    }
+    ch = _CH()
+    ch.heads = {identity_key(head): head for head in heads.values()}
+
+    async def head_of(ident: Any, key: str, **_: Any) -> Any:
+        return heads.get(key)
+
+    async def no_vector(items: list[Any], **_: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(handlers, "get_client", lambda: ch)
+    monkeypatch.setattr("server.memory.store.get_by_key", head_of)
+    monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_keys", no_vector)
+
+    async def touched(key: str) -> set[tuple[str, str]]:
+        """The namespaces a touch of `key` left a graph write for."""
+        head = heads[key]
+        out = await handlers.handle_memory_touch(
+            MemoryTouchInput(
+                org=head.org,
+                namespace=head.namespace,
+                agent=head.agent,
+                memory_key=key,
+                ttl_seconds=3600,
+            )
+        )
+        assert out.touched and ch.inserts[-1][1][0]["memory_key"] == key
+        noted = set(gwm._unrecorded)
+        await gwm.drain(timeout_s=2.0)
+        return noted
+
+    assert await touched("live") == set() and server.log == []
+    assert await touched("lapsed") == {("test", "personal")} and server.log == ["write"]

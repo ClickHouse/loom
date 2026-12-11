@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
 
@@ -44,7 +45,7 @@ def org() -> str:
 
 
 @pytest.fixture
-def swept(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+def swept(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, str]]:
     """The relink worker's cursor as this process reads it: one finished sweep. A test
     sets `["cursor"]` to another place."""
     from server.memory.app import graph_support
@@ -441,6 +442,37 @@ async def test_a_write_that_retires_nothing_keeps_the_remembered_walk(
     await _delete(org, "pairing")
     walk = await _walk(org, remembered=True)
     assert (walk.nodes, read[0]) == ([], before + 3)
+
+
+async def test_a_touch_that_extends_an_expired_row_drops_the_remembered_walk(
+    org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a touch that makes an expired row live again leaves the walk remembered
+    # while the row held no pair: the row holds its pairs again and the touch writes no
+    # graph row.
+    from server.memory.api.models_crud import MemoryTouchInput
+    from server.memory.app.handlers import handle_memory_touch
+
+    async def touch(ttl_seconds: int) -> None:
+        out = await handle_memory_touch(
+            MemoryTouchInput(
+                org=org, namespace=NS, agent="bot", memory_key="pairing", ttl_seconds=ttl_seconds
+            )
+        )
+        assert out.touched
+
+    await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
+    await _set(org, "mentoring", "Alice mentors Cara every Friday", ["alice", "cara"])
+    await touch(1)
+    assert await _until(lambda: _reached(org), lambda reached: "bob" not in reached) == {"cara"}
+    read = await _remembered(org, monkeypatch)
+    before = read[0]
+    walk = await _walk(org, remembered=True)
+    assert ({n.entity for n in walk.nodes}, read[0]) == ({"cara"}, before)
+
+    await touch(3600)
+    walk = await _walk(org, remembered=True)
+    assert ({n.entity for n in walk.nodes}, read[0]) == ({"bob", "cara"}, before + 1)
 
 
 async def test_a_delete_drops_the_remembered_walk_on_another_process(

@@ -936,18 +936,19 @@ relink worker's first sweep has gone past it (`graph_support.applies`, read from
 worker's newest `loom.worker_status` row and kept per process); before that it follows
 every open pair. A read of that row that fails fails the walk or the path, and the next
 one reads it again: a row that could not be read never answers as before the sweep.
-Every pass of the worker writes a status row with its cursor, and the table keeps a row
-for 30 days. A pass whose loop handed it no cursor reads the stored one before it starts
-a sweep at zero, and fails when that read fails: a cursor that could not be read never
-starts the count of sweeps again. Where no worker ran for 30 days the row is gone: the
-worker starts a first sweep again, and a new process reads a namespace as before the
-sweep until that sweep has gone past it. A remembered walk is dropped by the graph write
-mark: the insert observer records one for an insert into `loom.memory` of a row that
-holds no edge, and a revision of the value or of a row that held no edge
-(`graph_write_marks.note_revision`), a restore, a rollback page, an expiry pass and an
-accepted proposal record one where they write (`graph_write_marks.note_rows`). A write
-that retires nothing and changes no value records none. Under the Postgres memory
-authority the test reads the published copy of the row.
+A pass queues a status row with its cursor, dropped if its insert fails, and the table
+keeps a row for 30 days. A pass whose loop handed it no cursor reads the stored one
+before it starts a sweep at zero, and fails when that read fails: a cursor that could
+not be read never starts the count of sweeps again. Where no worker ran for 30 days the
+row is gone: the worker starts a first sweep again, and a new process reads a namespace
+as before the sweep until that sweep has gone past it. A remembered walk is dropped by
+the graph write mark: the insert observer records one for an insert into `loom.memory`
+of a row that holds no edge, and a revision of the value, or a revision or a touch of a
+row that held no edge (`graph_write_marks.note_revision`), a restore, a rollback page,
+an expiry pass and an accepted proposal record one where they write
+(`graph_write_marks.note_rows`). A write that retires nothing and changes no value
+records none. Under the Postgres memory authority the test reads the published copy of
+the row.
 
 A `high` row holds the edges of the entities on the row and nothing else of the graph.
 Its value is never mined: `memory.set` and `memory.bulk_set` project only the edges of

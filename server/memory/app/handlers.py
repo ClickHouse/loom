@@ -50,7 +50,7 @@ from server.memory.api.models_crud import (
     MemoryUnpinInput,
     MemoryUnpinOutput,
 )
-from server.memory.app import past_time, pg_admission, webhooks
+from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
 from server.memory.app.get_output import (
     duplicate_of_shown,
     item_fields,
@@ -1677,6 +1677,10 @@ async def handle_memory_touch(
         await memory_repo.insert_versions_over_heads(
             touch_rows, touched, ch=ch, exact=expected_version is not None
         )
+        # A row that had expired holds its pairs again and writes no edge: the walks
+        # remembered while it held none are dropped. A touch of a live row records nothing.
+        for existing, row in zip(touched, touch_rows, strict=True):
+            graph_write_marks.note_revision(existing, row, str(row["content_sha256"]))
         # search filters on the denormalized memory_embeddings.expires_at, so mirror the new
         # expiry there or a touched row vanishes from search at its old expiry. A versioned
         # re-emit of the keys' live embedding rows, not an in-place UPDATE (which would leave

@@ -33,7 +33,7 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
 
     ch = ch or _default_client()
     with record_pass(WORKER) as rec:
-        cursor = Cursor.parse(await _handed_cursor())
+        cursor = Cursor.parse(await _cursor_to_resume())
         progress = await relink(ch, cursor, seconds=pass_deadline_seconds(WORKER) * _BUDGET_SHARE)
         # The facts found with no link at their row's current value are the gauge
         # `loom.integrity.graph_facts_unlinked`; the pass linked each of them.
@@ -55,7 +55,7 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     return outcome
 
 
-async def _handed_cursor() -> str:
+async def _cursor_to_resume() -> str:
     """The cursor the pass continues from. The loop reads its cursor once, and reads none
     when that read fails, so an empty one is read again here before a sweep starts at
     zero. This read raises when it fails: the pass fails and leaves no cursor, so a

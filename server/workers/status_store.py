@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core.datetimes import UNIX_EPOCH
+from server.core.errors import BackendTimeoutError
 
 log = logging.getLogger(__name__)
 
@@ -563,11 +564,20 @@ async def last_pass_finished(
 
 async def read_resume_cursor(worker: str, *, ch: Any = None, timeout_s: float = 5.0) -> str:
     """The cursor the last pass of `worker` left, '' when none. Raises what the read
-    raises, and `TimeoutError` after `timeout_s`: for a caller that must tell no cursor
-    from a store that cannot answer."""
+    raises, and `BackendTimeoutError` after `timeout_s`: for a caller that must tell no
+    cursor from a store that cannot answer."""
     client = ch if ch is not None else _client()
-    async with asyncio.timeout(timeout_s):
-        row = await client.query_one(RESUME_CURSOR_SQL, {"worker": worker})
+    try:
+        async with asyncio.timeout(timeout_s) as bound:
+            row = await client.query_one(RESUME_CURSOR_SQL, {"worker": worker})
+    except TimeoutError:
+        if not bound.expired():
+            raise
+        raise BackendTimeoutError(
+            f"the cursor of {worker} was not read in {timeout_s:g} s",
+            statement_class="read",
+            timeout_s=timeout_s,
+        ) from None
     return str((row or {}).get("cursor") or "")[:_CURSOR_LIMIT]
 
 

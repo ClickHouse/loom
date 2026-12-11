@@ -124,7 +124,7 @@ def test_a_windowed_test_drops_a_row_past_the_retention_window() -> None:
         followed = followed_sql("reached", past=past, windowed=True)
         assert followed.count(RETAINED_SQL) == (2 if past else 1)
         assert RETAINED_SQL in _hop(supported=True, past=past, windowed=True)
-        assert RETAINED_SQL not in _hop(supported=True, past=past)
+        assert RETAINED_SQL not in _hop(supported=True, past=past, windowed=False)
 
 
 def test_a_read_now_keeps_a_pair_only_while_it_is_supported() -> None:
@@ -166,7 +166,7 @@ def test_the_pairs_a_read_reached_are_read_once() -> None:
     )
 
 
-def _hop(*, windowed: bool = False, **kw: object) -> str:
+def _hop(*, windowed: bool, **kw: object) -> str:
     return _flat(
         _traverse_hop_sql(
             typed=False, relation_predicate="", validity_predicate=NOW, windowed=windowed, **kw
@@ -182,7 +182,7 @@ def test_a_hop_tests_the_pairs_it_reached_before_it_ranks_them() -> None:
     # strongest pairs lost their rows would then yield nothing), tests pairs that end at
     # an entity the walk already visited, or reads the edges more than once.
     for rank_by in ("co_occur", "specificity", "cosine"):
-        hop = _hop(rank_by=rank_by, supported=True)
+        hop = _hop(rank_by=rank_by, supported=True, windowed=False)
         assert hop.startswith(f"WITH ( SELECT groupArray(({HOP_COLUMNS})) FROM ( SELECT * FROM (")
         reached, rest = hop.split(
             ") WHERE NOT has({visited:Array(String)}, dst) ) ) AS reached_rows,", 1
@@ -198,7 +198,7 @@ def test_a_hop_tests_the_pairs_it_reached_before_it_ranks_them() -> None:
 def test_a_past_time_hop_counts_the_observations_with_and_without_a_recorded_end() -> None:
     # Fails when a past-time hop cannot tell an observation with a recorded end from one
     # without, which the two tests of `followed_sql` are held apart by.
-    hop = _hop(supported=True, past=True)
+    hop = _hop(supported=True, past=True, windowed=False)
     assert hop.count("valid_to IS NULL AS open_ended") == 2
     assert "countIf(open_ended) AS open_rows, countIf(NOT open_ended) AS ended_rows" in hop
     assert f"groupArray(({HOP_COLUMNS}, open_rows, ended_rows))" in hop
@@ -208,7 +208,11 @@ def test_a_past_time_hop_counts_the_observations_with_and_without_a_recorded_end
 def test_a_hop_with_no_support_test_reads_no_link_and_no_row() -> None:
     # Fails when a walk of a namespace the relink pass has not gone past joins the rows:
     # it reads the graph tables alone.
-    for hop in (_hop(), _hop(past=True), _hop(rank_by="specificity")):
+    for hop in (
+        _hop(windowed=False),
+        _hop(past=True, windowed=False),
+        _hop(rank_by="specificity", windowed=False),
+    ):
         assert "entity_edge_rows" not in hop and "loom.memory" not in hop
         assert "reached" not in hop and "open_ended" not in hop
 

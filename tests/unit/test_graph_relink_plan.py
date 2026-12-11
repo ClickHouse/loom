@@ -3,11 +3,13 @@ the worker's place in the registry."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
 import pytest
 
+from server.core.errors import BackendTimeoutError
 from server.memory.app import graph_support
 from server.memory.domain import graph_relink as plan
 from server.memory.domain import triples_follow_rows as tfr
@@ -238,6 +240,55 @@ async def test_the_cursor_read_raises_where_a_loops_read_starts_afresh() -> None
     assert await status_store.resume_cursor(plan.WORKER, ch=_Down()) == ""
     for read in (status_store.read_resume_cursor, status_store.resume_cursor):
         assert await read(plan.WORKER, ch=_Stored()) == Cursor(2).text()
+
+
+class _Slow:
+    """A store whose cursor read does not answer in the time a test gives it."""
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(5.0)
+        return {"cursor": Cursor(2).text()}
+
+
+async def test_a_cursor_read_past_its_bound_raises_the_stores_timeout() -> None:
+    # Fails when the bound of the read raises the builtin `TimeoutError`: a walk would
+    # answer 500 where a statement past its deadline answers 504, and the supervisor
+    # would take the relink pass for one cut at its deadline.
+    with pytest.raises(BackendTimeoutError) as late:
+        await status_store.read_resume_cursor(plan.WORKER, ch=_Slow(), timeout_s=0.01)
+    assert not isinstance(late.value, TimeoutError)
+    assert late.value.to_detail() == {
+        "code": "BACKEND_TIMEOUT",
+        "message": f"the cursor of {plan.WORKER} was not read in 0.01 s",
+        "statement_class": "read",
+        "timeout_s": 0.01,
+    }
+    # The read a worker's loop makes still starts afresh on it.
+    assert await status_store.resume_cursor(plan.WORKER, ch=_Slow(), timeout_s=0.01) == ""
+
+
+async def test_a_cursor_read_cut_from_outside_is_not_the_stores_timeout() -> None:
+    # Fails when a deadline around the read, a cancelled task or a timeout the read
+    # itself raised is reported as the read's own bound.
+    with pytest.raises(TimeoutError) as outer:
+        async with asyncio.timeout(0.01):
+            await status_store.read_resume_cursor(plan.WORKER, ch=_Slow(), timeout_s=5.0)
+    assert not isinstance(outer.value, BackendTimeoutError)
+
+    reading = asyncio.ensure_future(
+        status_store.read_resume_cursor(plan.WORKER, ch=_Slow(), timeout_s=5.0)
+    )
+    await asyncio.sleep(0.01)
+    reading.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reading
+
+    class _TimesOut:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            raise TimeoutError("the connection timed out")
+
+    with pytest.raises(TimeoutError, match="the connection timed out"):
+        await status_store.read_resume_cursor(plan.WORKER, ch=_TimesOut(), timeout_s=5.0)
 
 
 def test_the_worker_is_always_on_at_its_interval(monkeypatch: pytest.MonkeyPatch) -> None:

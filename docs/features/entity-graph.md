@@ -192,19 +192,20 @@ named the pair, at any of its values, is neither deleted nor rejected nor a prop
 pairs are served at no time. A pair that only a value written before rows were linked to pairs named is not served
 at a past time when that value was replaced before the `graph_relink` worker linked its row.
 
-A namespace that holds values written before rows were linked to pairs follows every open pair until the first sweep
-of the `graph_relink` worker has gone past it ([workers](../reference/workers.md)). The switch is read from the
-worker's newest status row, which is kept for 30 days: a deployment whose workers have not run for that long reads a
-namespace as before the sweep until the worker's next sweep has gone past it. A walk or a path that cannot read that
-row fails. A walk over typed triples (`labeled`, `relations`) follows every open triple.
+A namespace follows every open pair until the first sweep of the `graph_relink` worker has gone past it
+([workers](../reference/workers.md)), so a deployment that runs no worker never applies the test. The switch is read
+from the worker's newest status row and kept by each process. The row is kept for 30 days: where no worker ran for
+that long, a process started afterwards reads a namespace as before the sweep until the worker's next sweep has gone
+past it. A walk or a path that cannot read that row fails. A walk over typed triples (`labeled`, `relations`) follows
+every open triple.
 
 **Remembered walks.** A walk is remembered for `LOOM_MEMORY_FACTS_TRAVERSE_TTL_S` (60 seconds) per seed and
 arguments, and dropped when the namespace's graph is written. An insert into a graph table records a write. So does
 a memory write that changes what a row holds: a delete or any other retirement, a rejection, a proposal, a revision
-of the value or of a row that held no pair (an expired one made live again), a restore, a rollback, a demotion by
-the expiry sweep and an accepted proposal. A memory write that retires nothing and changes no value records none, so
-the remembered walks stay. A row that expires, whose validity ends or that passes the retention window does so
-with no write: a remembered walk can serve its pairs until the walk's own lifetime ends.
+of the value or of a row that held no pair (an expired one made live again), a touch that extends an expired row, a
+restore, a rollback, a demotion by the expiry sweep and an accepted proposal. A memory write that retires nothing and
+changes no value records none, so the remembered walks stay. A row that expires, whose validity ends or that passes
+the retention window does so with no write: a remembered walk can serve its pairs until the walk's own lifetime ends.
 
 **Hubs.** Generic entities ("user", "pr") co-occur with everything. A hub is reported (`hub: true`, listed in `hubs`)
 but not expanded. The seed always expands, so seed from a hub to see its neighbourhood. `hub_share` is the default
