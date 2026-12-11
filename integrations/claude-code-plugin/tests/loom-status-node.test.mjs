@@ -1,6 +1,6 @@
 import "./temp-home.mjs";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -218,7 +218,7 @@ test("loom-status Node check applies the settings of the directory Claude Code s
     write(path.join(sub, ".claude"), "settings.json", { PATH: "/nowhere" });
     const found = at(sub);
     assert.match(found, /Found only/);
-    assert.ok(found.includes(`env block of ${fs.realpathSync(sub)}/.claude/settings.json to`), found);
+    assert.ok(found.includes(`env block of ${fs.realpathSync(sub)}/.claude/settings.local.json to`), found);
     f.env.CLAUDE_CODE_SESSION_ID = "s-1";
     const slug = fs.realpathSync(project).replace(/[^A-Za-z0-9]/g, "-");
     fs.mkdirSync(path.join(f.dir, ".claude", "projects", slug), { recursive: true });
@@ -228,6 +228,12 @@ test("loom-status Node check applies the settings of the directory Claude Code s
     // changes them.
     write(path.join(f.dir, "managed", "managed-settings.d"), "10-path.json", { PATH: "/nowhere" });
     assert.match(at(sub), /Found only.*managed-settings\.d\/10-path\.json.*ask whoever manages this Mac/);
+    // A later drop-in wins; a hidden one is skipped.
+    const dropIns = path.join(f.dir, "managed", "managed-settings.d");
+    write(dropIns, "20-path.json", { PATH: f.bin });
+    write(dropIns, ".30-path.json", { PATH: "/nowhere" });
+    assert.doesNotMatch(at(sub), /Found only/);
+    fs.rmSync(path.join(dropIns, "20-path.json"));
     if (process.platform === "darwin") {
       // An MDM profile setting a key outranks the managed files.
       const plist = path.join(f.dir, "mdm.plist");

@@ -524,6 +524,13 @@ def test_the_start_dir_and_the_managed_settings_decide(tmp_path: Path) -> None:
     drop_ins.mkdir(parents=True)
     (drop_ins / "10-loom.json").write_text(json.dumps(on))
     assert grade() == "PASS"
+    (drop_ins / ".30-hidden.json").write_text(json.dumps(off))
+    assert grade() == "PASS"  # a hidden drop-in is skipped
+    (drop_ins / "20-off.json").write_text(json.dumps(off))
+    assert grade() == "WARN"  # a later drop-in wins
+    (drop_ins / "20-off.json").unlink()
+    (tmp_path / "mdm.plist").write_text("<plist><dict><key>env</key></dict")
+    assert grade() == "PASS"  # a malformed profile is not a source
     mdm = tmp_path / "mdm.plist"
     mdm.write_bytes(plistlib.dumps({"managedSourcesBehavior": "first-wins"}))
     assert grade() == "PASS"  # a profile with only control keys is not a source

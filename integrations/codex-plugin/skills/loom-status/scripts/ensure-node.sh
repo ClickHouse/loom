@@ -129,8 +129,10 @@ SETTINGS
 }
 
 # How to fix a failed gui_check: in the file whose PATH won, or the user's
-# settings.json when none sets one.
+# settings.json when none sets one. A project's settings.json is shared, so
+# its uncommitted settings.local.json takes this machine's PATH.
 gui_fix() {
+  [ "$PATH_FROM" = "$start/.claude/settings.json" ] && PATH_FROM=$start/.claude/settings.local.json
   case $PATH_FROM in
     "$MDM" | "$MANAGED"/*)
       echo 'PATH comes from the managed settings in '"$PATH_FROM"', which override every other settings file: ask whoever manages this Mac to put that Node'"'"'s directory first.'

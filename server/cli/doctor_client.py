@@ -875,9 +875,10 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
     file's `env` (which Claude Code applies to its hooks), saying what each
     one does."""
     sources: list[tuple[dict[str, Any], str]] = [(env, "the environment")]
-    for path, label in _claude_settings_files(home, project):
+    files = _claude_settings_files(home, project)
+    for path, label in files:
         sources.append((_settings_object(path, "env"), f"{label} env"))
-    managed = {f"{label} env" for _, label in _claude_managed_files()}
+    managed = {f"{label} env" for path, label in files if _claude_is_managed(path)}
     found: list[tuple[str, str, str]] = []
     for name in _HOOK_OVERRIDES:
         for where, source in sources:
@@ -926,7 +927,7 @@ def _settings_document(path: Path) -> dict[str, Any]:
             doc = plistlib.loads(path.read_bytes())
         else:
             doc = json.loads(_read(path) or "{}")
-    except (OSError, ValueError):
+    except Exception:  # noqa: BLE001 — a malformed managed profile must not stop the doctor
         return {}
     return doc if isinstance(doc, dict) else {}
 
@@ -973,7 +974,7 @@ def _claude_settings_files(home: Path, project: Path | None) -> list[tuple[Path,
     """The settings files Claude Code applies in `project`, each with its label,
     a later file winning for a key: the user's, then the project's
     `.claude/settings.json`, then its `.claude/settings.local.json`, then the
-    managed `managed-settings.json` and `managed-settings.d/*.json`. The project
+    managed settings (`_claude_managed_files`). The project
     is the directory Claude Code starts in, not its git root."""
     user = home / ".claude" / "settings.json"
     files = [(user, "~/.claude/settings.json")]
@@ -985,6 +986,11 @@ def _claude_settings_files(home: Path, project: Path | None) -> list[tuple[Path,
             if path.resolve() != user.resolve():
                 files.append((path, str(path)))
     return files + _claude_managed_files()
+
+
+def _claude_is_managed(path: Path) -> bool:
+    mdm, managed = _CLAUDE_MDM_FILES.get(sys.platform), _CLAUDE_MANAGED_DIRS.get(sys.platform)
+    return path == mdm or (managed is not None and managed in path.parents)
 
 
 def _claude_managed_files() -> list[tuple[Path, str]]:
@@ -1353,7 +1359,8 @@ def client_checks(
     if (home / ".claude").is_dir():  # A Claude Code machine
         checks.extend(
             code_access_check(
-                _checkout_slug(project),
+                # The code shunt resolves the checkout from each tool call's cwd.
+                _checkout_slug(Path(env.get("PWD") or os.getcwd())),
                 base_url,
                 [("plugin/hooks", token), *_user_scope_bearers(home, base_url)],
                 probe,
