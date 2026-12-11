@@ -163,8 +163,6 @@ def build_ops() -> str:
         "    # Every served operation: its spec in OPS, and one method per op on the class",
         "    # of its group (`client.memory.set(...)` is `memory.set`).",
         "    module Generated",
-        f"      OP_COUNT = {len(rows)}",
-        "",
         "      # The declared spec of every served op, by name; the HTTP path is /v1/<name>.",
         "      OPS = {",
     ]
@@ -176,8 +174,11 @@ def build_ops() -> str:
             f"{str(facts.read_only).lower()}, {json.dumps(facts.role)}, "
             f"{json.dumps(facts.maturity)}, {_words(fields)}, {_words(required)}),"
         )
+    # The count is the table's size, not a written number: every new op would rewrite
+    # that line, so two changes that each add one would merge cleanly into a count one short.
     out += [
         "      }.freeze",
+        "      OP_COUNT = OPS.size",
         "",
         "      # Each op whose answer carries the coverage block: the request fields that ask it",
         "      # for another time, and the answer field that holds the block.",
