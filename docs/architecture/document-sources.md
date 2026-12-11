@@ -2458,19 +2458,18 @@ matching current registrations, and physically deletes account and source histor
 raw residue verification. Ordinary disconnect still refuses another live generation. The
 cleanup runs before publication in `loom reconcile` for either restored store. For a
 ClickHouse-only deployment, stop every serving process, restore its configured stores,
-then run `python dev/restore_connected_accounts.py` and repeat with `--apply`. The
-script accepts only the configured deployment and preserves its authority and cell
-checks; it does not attach cleanup to the generic loader's arbitrary database or scratch
-target. Recent background-worker activity refuses cleanup, and so does any source row
-carrying a source-worker marker. Owner erasure is not in the erasure ledger that
-`loom reconcile` replays, so a restore can bring back the worker rows of an owner whose
-deletion erased them after the restore point; native rows go because the cleanup deletes
-every connected row, while worker rows are bound to Postgres worker accounts it does not
-clean up, so skipping them would keep erased rows. Local completion precedes bounded
-best-effort provider revocation outside leases, and revocation failure cannot restore
-credentials. Complete the separate mirror-content restore cleanup before serving;
-account cleanup alone does not prove every mirror document, chunk, head and original was
-erased.
+then run `loom restore-cleanup` and repeat with `--apply`. The command accepts only the
+configured deployment and preserves its authority and cell checks; it does not attach
+cleanup to the generic loader's arbitrary database or scratch target. Recent
+background-worker activity refuses cleanup, and so does any source row carrying a
+source-worker marker. Owner erasure is not in the erasure ledger that `loom reconcile`
+replays, so a restore can bring back the worker rows of an owner whose deletion erased
+them after the restore point; native rows go because the cleanup deletes every connected
+row, while worker rows are bound to Postgres worker accounts it does not clean up, so
+skipping them would keep erased rows. Local completion precedes bounded best-effort
+provider revocation outside leases, and revocation failure cannot restore credentials.
+Complete the separate mirror-content restore cleanup before serving; account cleanup
+alone does not prove every mirror document, chunk, head and original was erased.
 
 A source N-1 can operate on (`shared`, `access: namespace`, with items today's config
 can express) keeps today's columns as they are: `kind`, its credential in

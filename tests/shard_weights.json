@@ -2765,7 +2765,7 @@
   "tests/unit/test_resolve_namespaces_inheritance.py": 0.04,
   "tests/unit/test_response_tokens.py": 0.23,
   "tests/unit/test_restatement_reinforces_set.py": 0.1,
-  "tests/unit/test_restore_connected_accounts_script.py": 0.02,
+  "tests/unit/test_restore_cleanup_cli.py": 0.02,
   "tests/unit/test_restore_lock_busy.py": 0.1,
   "tests/unit/test_restore_mirrors_all_types.py": 0.37,
   "tests/unit/test_restore_reconcile.py": 3.15,

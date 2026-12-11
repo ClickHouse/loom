@@ -12462,7 +12462,9 @@
         "help",
         "port",
         "path",
-        "open"
+        "open",
+        "restore_cleanup",
+        "apply"
        ]
       }
      ],
@@ -12527,6 +12529,36 @@
        "type": null,
        "required": false,
        "help": "Open the dashboard in a browser once it is up",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--restore-cleanup"
+       ],
+       "dest": "restore_cleanup",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With Lite stopped, after restoring its data directory from a backup: apply this release's migrations, then run `loom restore-cleanup` on it under Lite's settings and key. Dry run unless --apply; serves nothing",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--apply"
+       ],
+       "dest": "apply",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --restore-cleanup: apply the cleanup",
        "metavar": null
       }
      ]
@@ -16290,6 +16322,93 @@
        "type": null,
        "required": false,
        "help": "run the erasures and redactions again and publish (default: dry run)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--dry-run"
+       ],
+       "dest": "dry_run",
+       "action": "_StoreTrueAction",
+       "default": true,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "report what --apply would write, write nothing (the default)",
+       "metavar": null
+      }
+     ]
+    },
+    "restore-cleanup": {
+     "prog": "loom restore-cleanup",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {
+      "dry_run": true,
+      "apply_gated": true,
+      "func": "server.cli.restore:_cmd_restore_cleanup"
+     },
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help",
+        "dry_run",
+        "dry_run"
+       ]
+      }
+     ],
+     "mutually_exclusive": [
+      {
+       "required": false,
+       "dests": [
+        "dry_run",
+        "dry_run"
+       ]
+      }
+     ],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--apply"
+       ],
+       "dest": "dry_run",
+       "action": "_StoreFalseAction",
+       "default": true,
+       "const": false,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "stop and purge this deployment's connected accounts and crawl sources (default: dry run)",
        "metavar": null
       },
       {
@@ -22598,6 +22717,7 @@
     "namespaces-gc": "loom namespaces-gc",
     "erasure-re-verify": "loom erasure-re-verify",
     "reconcile": "loom reconcile",
+    "restore-cleanup": "loom restore-cleanup",
     "authority": "loom authority",
     "org-usage": "loom org-usage",
     "router": "loom router",
@@ -22867,6 +22987,11 @@
      "dest": "reconcile",
      "help": "After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) publish again every revision committed after it. Stop every server and worker first. Dry run by default.",
      "metavar": "reconcile"
+    },
+    {
+     "dest": "restore-cleanup",
+     "help": "After a restore of a ClickHouse-only deployment or a Loom Lite directory, end the connected-account and crawl-source authority the restored copy brought back. Stop every server and worker first. Dry run by default.",
+     "metavar": "restore-cleanup"
     },
     {
      "dest": "authority",

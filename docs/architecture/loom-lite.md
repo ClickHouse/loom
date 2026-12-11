@@ -29,17 +29,18 @@ so a statement that works on a server and fails on Lite is a Lite bug.
 clickhouse-connect's chDB client is synchronous. `server.core.chdb.AsyncChdbClient`
 gives `server/core/ch.py` the async surface it calls: each call takes an idle client (a
 chDB connection with its own session) and runs on a worker thread, so the event loop
-never waits on the engine. At most `LOOM_CH_POOL_MAXSIZE` statements (32 when it is 0), plus the
-streaming and heartbeat slots, run at once. The migration runner, the preflight and the
-OTel exporters use the synchronous client directly (`server.core.chdb.sync_client`).
-Lite ships no operator tools, so a migration that changes a table's sort or partition key
-copies the table's rows at boot, which a server never does
+never waits on the engine. At most `LOOM_CH_POOL_MAXSIZE` statements (32 when it is 0),
+plus the streaming and heartbeat slots, run at once. The migration runner, the preflight
+and the OTel exporters use the synchronous client directly
+(`server.core.chdb.sync_client`). No operator runs the table rebuild tool before a Lite
+boot, so a migration that changes a table's sort or partition key copies the table's
+rows at boot, which a server never does
 ([migrations](../development/migrations.md#changing-a-sort-key-or-a-partition-key)). The
-copy is one `INSERT ... SELECT` inside the boot migration, so the server serves only once
-it is done. It takes time in proportion to the table, which for `loom.code_chunks` is the
-whole code index with its embeddings, and needs free disk about the table's size until
-the old table is dropped. A boot that runs out of disk fails, and the next boot drops the
-partial copy and starts again.
+copy is one `INSERT ... SELECT` inside the boot migration, so the server serves only
+once it is done. It takes time in proportion to the table, which for `loom.code_chunks`
+is the whole code index with its embeddings, and needs free disk about the table's size
+until the old table is dropped. A boot that runs out of disk fails, and the next boot
+drops the partial copy and starts again.
 
 - **Streaming reads.** A streaming read opens a connection of its own with the
   statement's settings as that connection's session settings, and closes it with the
@@ -110,7 +111,8 @@ them once, from it:
   names `LOOM_JWT_SECRET`. The server signs with it and seals the provider keys saved in
   the dashboard with it, so the keys stay with the data they decrypt. The key is written
   and synced under a temporary name, then linked into place, so it is never seen partial
-  and never replaced; one shorter than 32 bytes stops the start, naming the backup.
+  and never replaced; one shorter than 32 bytes stops the start, naming the backup
+  ([backing up Lite](../operations/backup-and-recovery.md#loom-lite)).
 - With a local embedder, it fetches the model before the server starts
   (`python -m server.embedding.local_models fetch`), so the first write does not wait
   on a download. A model already on disk is not fetched again.
