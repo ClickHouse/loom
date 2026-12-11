@@ -30,6 +30,13 @@ TOKEN = _jwt(
 )
 
 
+@pytest.fixture(autouse=True)
+def _outside_any_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """client_checks reads Claude Code settings from the directory it runs in;
+    a call without PWD reads none of the developer's own."""
+    monkeypatch.chdir(tmp_path)
+
+
 def _args(**kw: Any) -> argparse.Namespace:
     base = {"server_url": None, "token": None, "client": True, "json": False}
     base.update(kw)
@@ -466,6 +473,28 @@ def test_the_project_settings_decide_whether_the_plugin_loads(tmp_path: Path) ->
         _args(), get_json=get_json, post_json=post_json, home=home, env=env, tmp=tmp_path, now=NOW
     )
     assert _grades(checks)["client:claude-code:plugin"] == "PASS"
+
+
+def test_client_checks_name_an_override_in_the_directory_they_run_in(tmp_path: Path) -> None:
+    project = tmp_path / "repo"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.local.json").write_text(
+        json.dumps({"env": {"LOOM_HOOK_TIMEOUT_MS": "8000"}})
+    )
+    get_json, post_json, _ = _http()
+    env = {"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": TOKEN, "PWD": str(project)}
+    checks = dc.client_checks(
+        _args(),
+        get_json=get_json,
+        post_json=post_json,
+        home=tmp_path,
+        env=env,
+        tmp=tmp_path,
+        now=NOW,
+    )
+    assert str(project / ".claude" / "settings.local.json") in _detail(
+        checks, "client:hook-override"
+    )
 
 
 def test_codex_wiring_is_read_from_config_toml_and_the_plugin_cache(tmp_path: Path) -> None:

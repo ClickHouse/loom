@@ -11923,6 +11923,7 @@ type NamespaceEntry struct {
 	WarmDays             *int64            `json:"warm_days,omitempty"`
 	Visibility           *string           `json:"visibility,omitempty"`
 	CuratorMode          *string           `json:"curator_mode,omitempty"`
+	ReviewPolicy         *string           `json:"review_policy,omitempty"`
 	CreatedAt            string            `json:"created_at"`
 	UpdatedAt            string            `json:"updated_at"`
 }
@@ -11994,6 +11995,7 @@ type NamespaceGetOutput struct {
 	ProposalPolicy                      Optional[ProposalPolicy]               `json:"proposal_policy,omitempty"`
 	CodeChangePolicy                    Optional[string]                       `json:"code_change_policy,omitempty"`
 	CuratorMode                         Optional[string]                       `json:"curator_mode,omitempty"`
+	ReviewPolicy                        Optional[string]                       `json:"review_policy,omitempty"`
 	TagRegistry                         Optional[[]map[string]json.RawMessage] `json:"tag_registry,omitempty"`
 	Classification                      Optional[string]                       `json:"classification,omitempty"`
 	GuideRevision                       Optional[int64]                        `json:"guide_revision,omitempty"`
@@ -12301,6 +12303,7 @@ type NamespaceRegisterInput struct {
 	ProposalPolicy             Optional[ProposalPolicy]             `json:"proposal_policy,omitempty"`
 	CodeChangePolicy           Optional[string]                     `json:"code_change_policy,omitempty"`
 	CuratorMode                Optional[string]                     `json:"curator_mode,omitempty"`
+	ReviewPolicy               Optional[string]                     `json:"review_policy,omitempty"`
 }
 
 // NamespaceRegisterOntologyInput is the request to namespace.register_ontology.
@@ -12339,6 +12342,7 @@ type NamespaceRegisterOutput struct {
 	UpdatedAt          string             `json:"updated_at"`
 	Visibility         *string            `json:"visibility,omitempty"`
 	RetentionAppliesBy Optional[string]   `json:"retention_applies_by,omitempty"`
+	ReviewPolicy       *string            `json:"review_policy,omitempty"`
 }
 
 // NamespaceRestoreInput is the request to namespace.restore.

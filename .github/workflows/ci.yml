@@ -1467,6 +1467,7 @@ jobs:
           tests/integration/test_required_suite_write_gate.py
           tests/integration/test_required_suite_batches.py
           tests/integration/test_required_suite_shared_rows.py
+          tests/integration/test_review_policy.py
           tests/integration/test_memory_by_id.py
           tests/integration/test_memory_bulk.py
           tests/integration/test_memory_pin.py
