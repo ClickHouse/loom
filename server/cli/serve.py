@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import os
+from collections.abc import Callable
 from typing import Any
 
 
@@ -102,18 +103,30 @@ def _migrate_argv(args: argparse.Namespace) -> list[str]:
 
 def _cmd_migrate(args: argparse.Namespace) -> int:
     """Pending files apply under the provider fence (`run_fenced_migrations`)."""
+    import sys
+
     from server.cli._ch import run_fenced_migrations
     from server.core.schema.migrate import main as migrate_main
     from server.settings import settings
 
-    return migrate_main(
-        _migrate_argv(args),
-        fence=lambda apply: run_fenced_migrations(
+    fenced: list[bool] = []
+
+    def fence(apply: Callable[[], int]) -> int:
+        fenced.append(True)
+        return run_fenced_migrations(
             apply,
             wait_s=settings.boot_migrate_lease_wait_s,
             discard_failed=args.discard_failed_model_change,
-        ),
-    )
+        )
+
+    rc = migrate_main(_migrate_argv(args), fence=fence)
+    if args.discard_failed_model_change and not fenced:
+        print(
+            "  ! no files applied, so no model change was discarded: discard a failed one "
+            "in Admin > Models",
+            file=sys.stderr,
+        )
+    return rc
 
 
 def _add_serve_and_migrate_parsers(sub: Any) -> None:

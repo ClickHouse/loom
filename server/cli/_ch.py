@@ -484,8 +484,10 @@ def run_fenced_migrations(
                 ch, wait_s=wait_s, discard_failed=discard_failed
             ) as fenced:
                 run = asyncio.ensure_future(asyncio.to_thread(apply))
-                if fenced is None or fenced.discard is None:
+                if fenced is None:
                     return await _to_the_end(run, lost=lambda: False)
+                if fenced.discard is None:
+                    return await _to_the_end(run, lost=lambda: fenced.lock.lost)
                 return await _then_discard(run, fenced)
         finally:
             await ch.disconnect()
@@ -495,6 +497,9 @@ def run_fenced_migrations(
     except ConfigurationLockUnavailable as e:
         if e.__cause__ is not None:  # the lock store did not answer
             print(f"  ✗ provider configuration lock unavailable: {e.__cause__}", file=sys.stderr)
+            return 1
+        if e.args[:1] == ("provider_configuration_lock_lost",):  # after the files
+            print("  ✗ the provider configuration lock was lost", file=sys.stderr)
             return 1
         print(
             "  ✗ the provider configuration lock is held by a model change step or another "

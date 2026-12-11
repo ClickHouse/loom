@@ -364,3 +364,50 @@ async def test_a_lock_lost_after_ctrl_c_is_still_reported(monkeypatch, capsys) -
     with pytest.raises(asyncio.CancelledError):
         await task
     assert "lock was lost" in capsys.readouterr().err
+
+
+def test_a_plain_run_reports_a_lost_lock_not_a_ctrl_c(fence, monkeypatch, capsys) -> None:
+    """Lost, the lease cancels the block: that is no interrupt to ignore."""
+    import signal
+
+    handlers: list = []
+    monkeypatch.setattr(signal, "signal", lambda sig, h: handlers.append((sig, h)))
+    _, held, _ = fence
+    monkeypatch.setattr(_Lock, "lost", True)
+
+    async def lose(task_ref):
+        await asyncio.sleep(0.01)
+        task_ref.cancel()
+
+    def apply() -> int:
+        threading.Event().wait(0.1)
+        return 0
+
+    real = _ch._to_the_end
+
+    async def cancelled_once(run, *, lost):
+        asyncio.get_running_loop().create_task(lose(asyncio.current_task()))
+        return await real(run, lost=lost)
+
+    monkeypatch.setattr(_ch, "_to_the_end", cancelled_once)
+    # The real lease turns this cancellation into LeaseLost; the fake lock leaves it.
+    with pytest.raises(asyncio.CancelledError):
+        _ch.run_fenced_migrations(apply, wait_s=7)
+    assert handlers == []
+    assert "lock was lost" in capsys.readouterr().err
+
+
+def test_the_discard_flag_with_nothing_applied_says_nothing_was_discarded(
+    monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(migrate, "main", lambda argv, *, fence: 0)
+    ns = argparse.Namespace(
+        status=False,
+        dry_run=False,
+        strict=False,
+        target=None,
+        migrations_dir=None,
+        discard_failed_model_change=True,
+    )
+    assert serve._cmd_migrate(ns) == 0
+    assert "no model change was discarded" in capsys.readouterr().err
