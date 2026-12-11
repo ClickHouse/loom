@@ -71,10 +71,7 @@ def entity_types_block(types: list[tuple[str, str]], verbs: list[str]) -> str:
     entity-types block."""
     if not types:
         return ""
-    lines = "\n".join(
-        f"  - {name}: {' '.join(description.split())}"
-        for name, description in types[:OFFERED_ONTOLOGY_NAMES]
-    )
+    lines = "\n".join(_offered(*t) for t in types[:OFFERED_ONTOLOGY_NAMES])
     block = (
         "\n\n=============================================="
         f"\n{ENTITY_TYPES_HEADER}"
@@ -90,6 +87,12 @@ def entity_types_block(types: list[tuple[str, str]], verbs: list[str]) -> str:
         offered = ", ".join(verbs[:OFFERED_ONTOLOGY_NAMES])
         block += "\nPrefer these relation words when one fits: " + offered + "\n"
     return block
+
+
+def _offered(name: str, description: str) -> str:
+    """One offered type's line: its name, and its description on one line if it has one."""
+    text = " ".join(description.split())
+    return f"  - {name}: {text}" if text else f"  - {name}"
 
 
 def _retry_addendum(coding_session: bool) -> str:

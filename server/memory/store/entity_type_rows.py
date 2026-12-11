@@ -8,7 +8,13 @@ from typing import Any
 
 from server.core.ch_params import chunks
 from server.core.ch_writes import async_insert_settings
-from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
+from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
+
+# Rows one type read may scan; past it the read fails, and the page answers without
+# types (`entity_types_unread`). Not a setting: a type only labels the page.
+# ponytail: a fixed cap that fails open; a per-(entity, type) count kept at write time
+# if an entity typed past it needs its type.
+MAX_ROWS_READ = 2_000_000
 
 
 async def insert_rows(ch: Any, rows: Sequence[dict[str, Any]]) -> None:
@@ -21,9 +27,9 @@ async def entity_types(
 ) -> dict[str, str]:
     """The type of each of `entities` that has one: of the `accepted` types, the one the
     most distinct rows gave it, the first by name on a tie. A row counts while it holds
-    the value that gave the type and may hold graph facts (`GRAPH_HOLDER_SQL`, the test
-    the row's triples are read through): a delete, a revision, a retirement, an expiry or
-    a 'high' relabel stops its vote, and a restore of that value brings it back."""
+    the value that gave the type (`TYPE_HOLDER_SQL`): a delete, a revision, a retirement,
+    an expiry or a 'high' relabel stops its vote, and a restore of that value brings it
+    back; the end of the row's validity window does not. Raises past `MAX_ROWS_READ`."""
     if not entities or not accepted:
         return {}
     best: dict[str, tuple[int, str]] = {}
@@ -38,7 +44,7 @@ async def entity_types(
               AND (memory_id, content_sha256) IN (
                   SELECT memory_id, content_sha256 FROM loom.memory FINAL
                   WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                    AND {GRAPH_HOLDER_SQL}
+                    AND {TYPE_HOLDER_SQL}
                     AND memory_id IN (
                         SELECT memory_id FROM loom.entity_type_rows
                         WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -52,6 +58,7 @@ async def entity_types(
                 "entities": part,
                 "accepted": sorted(set(accepted)),
             },
+            settings={"max_rows_to_read": MAX_ROWS_READ, "read_overflow_mode": "throw"},
         )
         for r in rows:
             entity, entity_type, n = str(r["entity"]), str(r["entity_type"]), int(r["rows"])

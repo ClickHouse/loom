@@ -174,7 +174,7 @@ def _extraction_system_prompt(
 ) -> str:
     """The extractor's system prompt: the base prompt (under the strict-examples
     preamble when it is the conversation prompt), the fence note, the namespace's
-    categories, the caller's entity-types block (the pipeline sends none for a
+    categories, the namespace's entity-types block (the pipeline sends none for a
     session capture) and the caller's instructions. Each call appends the operator's
     policy after it (`with_policy`)."""
     system_prompt = _extraction_base_prompt(

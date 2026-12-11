@@ -184,7 +184,9 @@ class KeptCH:
                 f"INSERT INTO {table} ({cols}) SELECT {cols} FROM format(JSONEachRow, $${data}$$)"
             )
 
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> list[Any]:
         lines = _output([], sql, params, path=self.path, fmt="JSONCompactEachRowWithNamesAndTypes")
         names, types, *rows = lines
         # A DateTime column as the driver answers it: a datetime, not JSON text, also

@@ -83,6 +83,24 @@ class _Ontology:
         return [{"kind": "relation_verb", "name": "works at", "cardinality": "one"}]
 
 
+class _Down(_Ontology):
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        await super().query_all(sql, params)
+        raise RuntimeError("TIMEOUT")
+
+
+async def test_a_failed_read_declares_no_cardinality_and_is_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _Down()
+    monkeypatch.setattr(onto, "get_client", lambda: ch)
+    assert await onto.load_relation_cardinality("o", "down") == {}
+    assert await onto.load_relation_cardinality("o", "down") == {}
+    assert ch.reads == ["down", "down"]
+    with pytest.raises(RuntimeError):
+        await onto.load_ontology("o", "down")
+
+
 async def test_past_its_cap_the_least_recent_namespaces_cardinality_reads_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

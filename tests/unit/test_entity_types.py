@@ -53,7 +53,7 @@ def _accepts(monkeypatch: pytest.MonkeyPatch, *types: str) -> None:
 
     entries = tuple(namespace_ontology.OntologyEntry("entity_type", t, "", "") for t in types)
 
-    async def load(org: str, namespace: str, *, fail_open: bool = True) -> tuple[Any, ...]:
+    async def load(org: str, namespace: str) -> tuple[Any, ...]:
         return entries
 
     monkeypatch.setattr(namespace_ontology, "load_ontology", load)
@@ -65,8 +65,7 @@ async def test_a_failed_ontology_read_extracts_without_types_and_says_so(
 ) -> None:
     from server.identity.app import namespace_ontology
 
-    async def down(org: str, namespace: str, *, fail_open: bool = True) -> tuple[Any, ...]:
-        assert fail_open is False
+    async def down(org: str, namespace: str) -> tuple[Any, ...]:
         raise RuntimeError("TIMEOUT")
 
     monkeypatch.setattr(namespace_ontology, "load_ontology", down)
@@ -91,7 +90,7 @@ async def test_a_session_capture_reads_no_ontology(
 
     asked: list[str] = []
 
-    async def load(org: str, namespace: str, *, fail_open: bool = True) -> tuple[Any, ...]:
+    async def load(org: str, namespace: str) -> tuple[Any, ...]:
         asked.append(namespace)
         return ()
 
@@ -126,7 +125,7 @@ def test_the_types_block_follows_the_categories_and_precedes_the_caller() -> Non
     types = prompt.index(ENTITY_TYPES_HEADER)
     assert categories < types < prompt.index("ADDITIONAL CALLER INSTRUCTIONS")
     block = prompt[types:]
-    assert "  - service: A deployed service\n  - team: \n" in block
+    assert "  - service: A deployed service\n  - team\n" in block
     assert '"entity_types": {"<an entity of the fact>": "service"}' in block
     assert "Prefer these relation words when one fits: owns\n" in block
 
@@ -144,6 +143,8 @@ def test_the_sweep_prompt_carries_the_types_block() -> None:
     types = [("service", "A deployed service")]
     with_types = slim_sweep_system_prompt(_prompt(types, instructions="be brief"))
     assert with_types.endswith(entity_types_block(types, []))
+    # The block last in the prompt, with no caller instructions after it.
+    assert slim_sweep_system_prompt(_prompt(types)).endswith(entity_types_block(types, []))
     assert ENTITY_TYPES_HEADER not in slim_sweep_system_prompt(_prompt(instructions="be brief"))
 
 
@@ -232,7 +233,7 @@ async def test_an_ingest_offers_the_accepted_types_and_writes_the_ones_the_model
     )
     await pipeline._step_llm_extract(state, {})
     assert ENTITY_TYPES_HEADER in llm.calls[0].system
-    assert "  - Service: " in llm.calls[0].system
+    assert "  - Service\n" in llm.calls[0].system
     await pipeline._step_bulk_write(state, {})
     assert passed == {"entity_types": {"billing_owner": {"billing api": "Service"}}}
 
@@ -449,7 +450,7 @@ async def test_a_failed_ontology_read_is_said_and_read_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A facts read cannot tell an unread ontology from one with no type, so it says so;
-    and the failure is not cached, so the next write offers the types again."""
+    and the failure is not cached, so the next read asks again."""
     from server.identity.app import namespace_ontology
 
     noted: list[tuple[str, str]] = []
@@ -467,7 +468,8 @@ async def test_a_failed_ontology_read_is_said_and_read_again(
     namespace_ontology._ontology_cache.pop(("o", "n"), None)
     types = await facts._types_of(RecordingCH(), SCOPE, ["billing api"], op="facts.related")
     assert (types, noted) == ({}, [("facts.related", "entity_types_unread")])
-    assert await namespace_ontology.load_ontology("o", "n") == ()
+    with pytest.raises(RuntimeError):
+        await namespace_ontology.load_ontology("o", "n")
     assert len(reads) == 2
 
 

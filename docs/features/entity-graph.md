@@ -121,9 +121,9 @@ the list, and its pairs are linked to the new value.
 ### Entity types
 
 `namespace.register_ontology` with `kind: "entity_type"` and `status: "accepted"` registers a type and its
-description. While a namespace has accepted types, `memory.set_from_messages` offers the first 20 by name, with their
-descriptions, in its extraction prompt (not in a coding session's), beside the namespace's accepted verbs as preferred
-relation words. A fact may then give some of its entities a listed type. A type outside the accepted set is not stored
+description. While a namespace has accepted types, `memory.set_from_messages` offers the first 20 by name, each with
+the first 160 characters of its description, in its extraction prompt (not in a coding session's), beside the first 20
+of the namespace's accepted verbs as preferred relation words. A fact may then give some of its entities a listed type. A type outside the accepted set is not stored
 and yields an `ontology_warnings` entry. Each typed entity of a row the write stores becomes a `loom.entity_type_rows`
 row, under the entity's name as the row stores it.
 
@@ -132,15 +132,17 @@ row, under the entity's name as the row stores it.
   the namespace accepts no type, no read looks it up.
 - A namespace with no accepted type, or with verbs only, gets the extraction prompt with no entity-types block.
 - A `high` row gets no type: a type is read from the row's text.
-- A type counts while its row holds the value that gave it and may hold graph facts, the test its triples are read
-  through: deleting, revising, retiring or expiring the row, or making it `high`, stops its vote, and restoring that
-  value brings it back. A type that is no longer accepted is no longer read.
+- A type counts while its row holds the value that gave it: deleting, revising, retiring or expiring the row, or
+  making it `high`, stops its vote, and restoring that value brings it back. The end of the row's validity window does
+  not: a type belongs to the entity, not to the dated fact. A type that is no longer accepted is no longer read.
 - Only a write that stores a row types it: an extraction that restates a stored fact unchanged stores nothing, so a
   row stored before its namespace accepted a type gets one only when a write changes it.
 - The read takes the type rows of the page's entities and checks each against its `loom.memory` row under `FINAL`,
   through the `memory_id` skip index. Its cost follows the rows that type those entities, not the namespace's size,
   until an entity is typed by rows across the namespace: then the read scans the namespace's `loom.memory`. The
-  most connected entities, which an unfiltered `facts.list` returns first, are the ones most rows type.
+  most connected entities, which an unfiltered `facts.list` returns first, are the ones most rows type. The read
+  stops at 2,000,000 rows scanned: past it the page is answered without types and the reply's degradations name
+  `entity_types_unread`.
 - `memory.set` and the `entity_extractor` worker type no entity.
 
 ## Operations

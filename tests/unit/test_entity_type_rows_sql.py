@@ -70,7 +70,7 @@ async def test_the_writer_stores_every_column_of_each_named_entity(tmp_path: Pat
 
 
 @pytest.mark.asyncio
-async def test_a_type_counts_while_its_row_holds_the_value_and_may_hold_graph_facts(
+async def test_a_type_counts_while_its_row_holds_the_value_its_window_ended_or_not(
     tmp_path: Path,
 ) -> None:
     ch = KeptCH(
@@ -95,27 +95,48 @@ async def test_a_type_counts_while_its_row_holds_the_value_and_may_hold_graph_fa
             _row("maria", "person", A),  # a replay
             _row("billing api", "service", A),
             _row("maria", "team", B),
-            *(_row("maria", "team", m) for m in (C, D, E, F, G, H, J)),
+            *(_row("maria", "team", m) for m in (C, D, E, F, G, H)),
             _row("atlas", "team", D),
+            _row("ledger", "service", J),
             _row("maria", "person", B, org="other"),
         ],
     )
     every = ["person", "team", "service"]
-    entities = ["maria", "billing api", "atlas", "nobody"]
+    entities = ["maria", "billing api", "atlas", "ledger", "nobody"]
 
     async def types(accepted: list[str]) -> dict[str, str]:
         return await entity_type_rows.entity_types(
             ch, org="o", namespace="n", entities=entities, accepted=accepted
         )
 
-    # One vote each for `person` and `team`: the deleted, revised, retired, 'high',
-    # expired and ended rows do not count, the replay counts once, and the first by name
-    # wins the tie.
-    assert await types(every) == {"maria": "person", "billing api": "service"}
+    # One vote each for `person` and `team`: the deleted, revised, retired, 'high' and
+    # expired rows do not count, the replay counts once, and the first by name wins the
+    # tie. A row whose validity window has ended still types its entity.
+    assert await types(every) == {
+        "maria": "person",
+        "billing api": "service",
+        "ledger": "service",
+    }
     assert await types(["team"]) == {"maria": "team"}
     # Restoring the value that typed `atlas` brings its vote back.
     await ch.execute(_memory(D, SHA[D], version=2))
     assert await types(["team"]) == {"maria": "team", "atlas": "team"}
+
+
+@pytest.mark.asyncio
+async def test_the_type_read_scans_at_most_its_row_cap() -> None:
+    asked: list[Any] = []
+
+    class Capture:
+        async def query_all(self, sql: str, params: Any = None, *, settings: Any = None) -> Any:
+            asked.append(settings)
+            return []
+
+    await entity_type_rows.entity_types(
+        Capture(), org="o", namespace="n", entities=["maria"], accepted=["person"]
+    )
+    cap = {"max_rows_to_read": entity_type_rows.MAX_ROWS_READ, "read_overflow_mode": "throw"}
+    assert asked == [cap]
 
 
 @pytest.mark.asyncio
@@ -137,7 +158,7 @@ async def test_the_ontology_read_cuts_a_types_description_on_a_character(
     namespace_ontology._ontology_cache.clear()
     # 160 characters of two bytes each, none split; a verb's description is unused; by
     # kind, then name; a tombstoned entry is not read.
-    assert await namespace_ontology.load_ontology("o-cut", "n", fail_open=False) == (
+    assert await namespace_ontology.load_ontology("o-cut", "n") == (
         OntologyEntry("entity_type", "person", "a human", ""),
         OntologyEntry("entity_type", "team", "é" * 160, ""),
         OntologyEntry("relation_verb", "own_by", "", ""),

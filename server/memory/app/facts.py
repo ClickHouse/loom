@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
@@ -166,12 +167,7 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
     has_more = len(rows) > input.limit
     page = rows[: input.limit]
 
-    types = await _types_of(
-        ch, input, {str(r[side]) for r in page for side in ("subject", "object")}, op="facts.list"
-    )
-    sources: dict[tuple[str, str, str], list[str]] = {}
-    if (input.include_sources or input.include_source_status) and page:
-        sources = await _source_keys_for(ch, input, page)
+    types, sources = await _types_and_sources(ch, input, page)
     status_of: dict[str, str] = {}
     if input.include_source_status and sources:
         status_of = await _source_statuses_for(ch, input, sources)
@@ -199,6 +195,18 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
         )
 
     return FactsListOutput(rows=[_row(r) for r in page], truncated=has_more)
+
+
+async def _types_and_sources(
+    ch: Any, input: Any, page: list[dict[str, Any]]
+) -> tuple[dict[str, str], dict[tuple[str, str, str], list[str]]]:
+    """The page's entity types and, when asked for, each triple's source keys, read
+    together."""
+    entities = {str(r[side]) for r in page for side in ("subject", "object")}
+    types = _types_of(ch, input, entities, op="facts.list")
+    if not ((input.include_sources or input.include_source_status) and page):
+        return await types, {}
+    return await asyncio.gather(types, _source_keys_for(ch, input, page))
 
 
 async def _source_keys_for(
@@ -381,7 +389,7 @@ async def _types_of(ch: Any, input: Any, entities: Collection[str], *, op: str) 
     if not entities:
         return {}
     try:
-        ontology = await load_ontology(input.org, input.namespace, fail_open=False)
+        ontology = await load_ontology(input.org, input.namespace)
         accepted = [e.name for e in ontology if e.kind == "entity_type"]
         if not accepted:
             return {}

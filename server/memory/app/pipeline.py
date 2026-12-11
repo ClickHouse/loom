@@ -177,7 +177,7 @@ async def _read_ontology(state: WorkflowState) -> None:
     from server.identity.app.namespace_ontology import load_ontology
 
     try:
-        entries = await load_ontology(state.org, state.namespace, fail_open=False)
+        entries = await load_ontology(state.org, state.namespace)
     except Exception as e:  # noqa: BLE001 — the ontology only steers the prompt; the ingest stands
         degradations.partial("memory.set_from_messages", "entity_types_unread", e)
         log.warning("set_from_messages: ontology unread (%s); extracting without types", e)

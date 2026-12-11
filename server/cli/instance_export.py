@@ -26,7 +26,7 @@ from server.core.grant_sql import LIVE_GRANT
 from server.core.shielded import in_thread
 from server.identity.domain.instance_map import org_refusal, quoted
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
-from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
+from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 from server.memory.domain.trust import subject_of
 
 # SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
@@ -565,7 +565,7 @@ async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[s
 # its type; the reads count only the types the namespace accepts now.
 _TYPED_LIVE_VALUE = (
     "(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory FINAL "
-    f"WHERE org IN {{orgs:Array(String)}} AND {GRAPH_HOLDER_SQL} "
+    f"WHERE org IN {{orgs:Array(String)}} AND {TYPE_HOLDER_SQL} "
     "AND memory_id IN (SELECT memory_id FROM loom.entity_type_rows "
     "WHERE org IN {orgs:Array(String)}))"
 )

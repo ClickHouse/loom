@@ -79,6 +79,13 @@ EDGE_HOLDER_SQL = (
 # (`graph_holders.holds_graph_facts`) of the row it just wrote.
 GRAPH_HOLDER_SQL = EDGE_HOLDER_SQL + " AND sensitivity != 'high'"
 
+# A row whose entity types count: a graph holder whatever its validity window, since a
+# type belongs to the entity, not to the dated fact that named it.
+TYPE_HOLDER_SQL = (
+    f"tombstoned_at IS NULL AND status IN ({', '.join(repr(s) for s in LIVE_STATUSES)})"
+    " AND (expires_at IS NULL OR expires_at > now()) AND sensitivity != 'high'"
+)
+
 # The statuses of a row that holds its value: live, or proposed.
 VALUE_STATUSES: tuple[str, ...] = (*LIVE_STATUSES, PROPOSED_STATUS)
 
