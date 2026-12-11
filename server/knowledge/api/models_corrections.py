@@ -24,7 +24,7 @@ from server.knowledge.domain.corrections import (
     MAX_STAGE_USD,
     STAGE_NAME_PATTERN,
 )
-from server.memory.api.models_common import version_number
+from server.memory.api.models_common import IdentityName, version_number
 
 CorrectionStateWire = Literal["open", "closed", "cancelled"]
 CorrectionPlanStateWire = Literal[
@@ -72,8 +72,8 @@ class KnowledgeCorrectionsOpenInput(BaseModel):
     org: str
     namespace: str
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
     inputs: list[str] = Field(min_length=1, max_length=10, description=_INPUTS_HELP)
     limits: CorrectionLimits = Field(default_factory=CorrectionLimits)
     run_id: str = Field(

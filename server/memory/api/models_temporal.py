@@ -425,7 +425,7 @@ class MemoryOutcomeInput(BaseModel):
     # The row's key, used when `memory_id` is empty; resolved under `agent`/`user_id`.
     memory_key: str = ""
     agent: str = "*"
-    user_id: str = "-"
+    user_id: IdentityName = "-"
     # `positive` adds evidence, `negative` records harm (and counts toward the
     # auto-quarantine threshold), `used` adds search-side reinforcement.
     outcome: Literal["positive", "negative", "used"]
