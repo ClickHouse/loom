@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from server.cli import doctor_cell
-from server.core import pg, settings_overrides
+from server.core import cell, pg, pg_profile, settings_overrides
 from server.core import runtime_overrides as ro
 from server.settings import settings
 
@@ -231,3 +231,32 @@ async def test_a_refused_deployment_check_lists_no_clearing_line(
     _fake_cell(monkeypatch, refused)
     names = [n for n, _g, _d in await doctor_cell._checks(None)]
     assert "cell_deployment" in names and "cell_payload_clearing" not in names
+
+
+@pytest.mark.parametrize("dsn", ["", "postgresql://cell/x"], ids=["no dsn", "pre-copy dsn"])
+async def test_the_clickhouse_authority_refuses_the_cell_checks_before_any_read(
+    stores: dict[str, Any], monkeypatch: pytest.MonkeyPatch, dsn: str
+) -> None:
+    """The boot refuses LOOM_CELL under the ClickHouse authority, and so does the doctor:
+    a Postgres a pre-copy bound to ClickHouse's deployment id would pass the deployment
+    check, and the clearing line would grade a journal no worker clears."""
+    reads: list[Any] = []
+
+    async def recorded(_ch: Any) -> dict[str, Any]:
+        reads.append(_ch)
+        return {"authority": "clickhouse", "deployment_id": "d", "epoch": 1}
+
+    _fake_cell(monkeypatch, doctor_cell._deployment_check)
+    monkeypatch.setattr(pg_profile, "recorded_authority", recorded)
+    monkeypatch.setattr(pg, "expect_deployment", lambda _expected: None)
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    monkeypatch.setattr(settings, "pg_dsn", dsn)
+    lines = await doctor_cell._checks(None)
+    assert lines[0] == (
+        "cell_deployment",
+        "FAIL",
+        "deployment check refused: " + cell.NEEDS_POSTGRES,
+    )
+    assert "cell_payload_clearing" not in [n for n, _g, _d in lines]
+    assert reads == []
+    assert (stores["loads"], stores["sessions"]) == (0, 0)

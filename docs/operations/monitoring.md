@@ -106,11 +106,11 @@ admin); each subsystem is reported on its own and only ClickHouse decides the HT
 exit code is 1 when any line is `FAIL`. `--json` prints `{ok, checks, problems}`. With
 `LOOM_CELL` set and ClickHouse reachable it also runs the [cell](../architecture/cells.md) checks
 (`cell_state`, `cell_marker`, `cell_marker_everywhere`, `cell_triggers`), graded `WARN`
-at most, and `cell_deployment`, `FAIL` when the deployment check refuses (no
-`LOOM_PG_DSN`, another recorded authority or deployment, or ClickHouse access denied). With
-code intelligence on and ClickHouse reachable it also reads the failing code-index
-tiers, and grades with the deployment's runtime overrides; `problem:code_tier_failing`
-is at most `WARN`, as it never degrades `status`.
+at most, and `cell_deployment`, `FAIL` when the deployment check refuses (the ClickHouse
+authority, no `LOOM_PG_DSN`, another recorded authority or deployment, or ClickHouse access
+denied). With code intelligence on and ClickHouse reachable it also reads the failing
+code-index tiers, and grades with the deployment's runtime overrides;
+`problem:code_tier_failing` is at most `WARN`, as it never degrades `status`.
 
 `--client` also checks this machine as a coding-agent client: the server URL and token
 the hooks would use (`--server-url`, `--token` override them), whether the token is

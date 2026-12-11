@@ -9,10 +9,11 @@ the backup interval and horizon it clears with (`_clearing_reads`), and the org 
 (`_registry_reads`). `--stray-orgs` also reads the orgs the cell's stores hold without a
 tenancy row (`stray_org_checks`).
 
-A refusal (ClickHouse access denied, no LOOM_PG_DSN, another recorded authority or a
-Postgres of another deployment) fails the doctor's exit and reads no cell state;
-any other error is one "not read" line. Configured SCIM policy needs a readable first
-identity and fails the run when invalid or unread. Marker and trigger defects are WARN."""
+A refusal (the ClickHouse authority, ClickHouse access denied, no LOOM_PG_DSN, another
+recorded authority or a Postgres of another deployment) fails the doctor's exit and reads
+no cell state; any other error is one "not read" line. Configured SCIM policy needs a
+readable first identity and fails the run when invalid or unread. Marker and trigger
+defects are WARN."""
 
 from __future__ import annotations
 
@@ -36,13 +37,16 @@ class _Refused(Exception):
 
 async def _deployment_check(ch: Any) -> str:
     """'' when the cell checks may read Postgres; 'before the first boot' when no
-    authority is recorded yet. Raises _Refused otherwise."""
-    from server.core import pg, pg_profile
+    authority is recorded yet. Raises _Refused otherwise, first under the ClickHouse
+    authority, which the boot refuses with LOOM_CELL set."""
+    from server.core import cell, pg, pg_profile
     from server.core.ch_errors import error_code
     from server.core.pg import AuthorityMismatch
     from server.core.schema.preflight import ACCESS_DENIED
     from server.settings import settings
 
+    if not pg.enabled():
+        raise _Refused(cell.NEEDS_POSTGRES)
     if not settings.pg_dsn:
         raise _Refused(pg.NO_DSN)
     try:
@@ -174,7 +178,7 @@ def _clearing_grade(
 async def _clearing_reads(ch: Any) -> tuple[str, str]:
     """The `cell_payload_clearing` grade, read as the workers clear: after the stored
     overrides, since the interval and the horizon are LIVE and the worker clears only
-    once it adopted them."""
+    once it adopted them. Run under the Postgres authority only, past `_deployment_check`."""
     from server.core import pg, settings_overrides
     from server.memory.workers.pg_payload_clear import (
         configured_horizon_minutes,
@@ -182,7 +186,7 @@ async def _clearing_reads(ch: Any) -> tuple[str, str]:
     )
     from server.settings import settings
 
-    if not (settings.pg_payload_clear_enabled and pg.enabled()):
+    if not settings.pg_payload_clear_enabled:
         return PASS, "off: the journal keeps every payload"
     await settings_overrides.refresh(ch=ch)
     async with pg.dedicated(statement_timeout_ms=_STATEMENT_MS) as conn:
