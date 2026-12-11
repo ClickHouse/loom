@@ -29,7 +29,9 @@ async def entity_types(
     most distinct rows gave it, the first by name on a tie. A row counts while it holds
     the value that gave the type (`TYPE_HOLDER_SQL`): a delete, a revision, a retirement,
     an expiry or a 'high' relabel stops its vote, and a restore of that value brings it
-    back; the end of the row's validity window does not. Raises past `MAX_ROWS_READ`."""
+    back; the end of the row's validity window does not. Each type row's memory row is
+    read by its identity, `loom.memory`'s sort key, so the read covers about one granule
+    per type row whatever the namespace's size. Raises past `MAX_ROWS_READ`."""
     if not entities or not accepted:
         return {}
     best: dict[str, tuple[int, str]] = {}
@@ -43,13 +45,13 @@ async def entity_types(
               AND entity_type IN {{accepted:Array(String)}}
               AND (memory_id, content_sha256) IN (
                   SELECT memory_id, content_sha256 FROM loom.memory FINAL
-                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                    AND {TYPE_HOLDER_SQL}
-                    AND memory_id IN (
-                        SELECT memory_id FROM loom.entity_type_rows
+                  WHERE (org, namespace, agent, user_id, session_id, memory_key) IN (
+                        SELECT org, namespace, agent, user_id, session_id, memory_key
+                        FROM loom.entity_type_rows
                         WHERE org = {{org:String}} AND namespace = {{ns:String}}
                           AND entity IN {{entities:Array(String)}}
-                          AND entity_type IN {{accepted:Array(String)}}))
+                          AND entity_type IN {{accepted:Array(String)}})
+                    AND {TYPE_HOLDER_SQL})
             GROUP BY entity, entity_type
             """,
             params={

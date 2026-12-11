@@ -309,7 +309,7 @@ async def write_entity_types(
 ) -> None:
     """The `entity_type_rows` of the entries `types` names (memory key -> {entity: an
     accepted type}): one per entity the entry's row names, as resolved there, with the
-    value the row holds."""
+    value the row holds and the row's identity, which the type read checks it by."""
     from server.memory.app.entity_resolution import apply_entity_resolution
 
     rows: list[dict[str, Any]] = []
@@ -330,6 +330,9 @@ async def write_entity_types(
                         "memory_id": result.memory_id,
                         "user_id": input.user_id,
                         "content_sha256": value_sha256(entry),
+                        "agent": input.agent,
+                        "session_id": input.session_id,
+                        "memory_key": result.memory_key,
                     }
                 )
     if rows:

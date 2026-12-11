@@ -1,10 +1,11 @@
 """The entity type statements on clickhouse-local, against the tables as schema.sql has
 them: the writer's rows read back column by column, and the count by entity over the rows
-that hold their value and may hold graph facts."""
+that hold their value (`TYPE_HOLDER_SQL`)."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,13 +23,15 @@ A, B, C, D, E, F, G, H, J = (f"00000000-0000-0000-0000-00000000000{n:x}" for n i
 SHA = {m: f"{n}" * 64 for n, m in enumerate((A, B, C, D, E, F, G, H, J), start=1)}
 COLUMNS = (
     "SELECT org, namespace, entity, entity_type, toString(memory_id) AS memory_id, user_id,"
-    " content_sha256 FROM loom.entity_type_rows FINAL ORDER BY org, entity, memory_id"
+    " content_sha256, agent, session_id, memory_key FROM loom.entity_type_rows FINAL"
+    " ORDER BY org, entity, memory_id"
 )
 
 
 def _row(
-    entity: str, entity_type: str, memory_id: str, org: str = "o", sha: str = ""
+    entity: str, entity_type: str, memory_id: str, org: str = "o", sha: str = "", key: str = ""
 ) -> dict[str, Any]:
+    """A type row of the `loom.memory` row `_memory` writes for `memory_id`."""
     return {
         "org": org,
         "namespace": "n",
@@ -37,6 +40,9 @@ def _row(
         "memory_id": memory_id,
         "user_id": "u",
         "content_sha256": sha or SHA[memory_id],
+        "agent": "a",
+        "session_id": "-",
+        "memory_key": key or f"k/{memory_id}",
     }
 
 
@@ -66,7 +72,7 @@ async def test_the_writer_stores_every_column_of_each_named_entity(tmp_path: Pat
     await write_entity_types(bulk, results, types, ch=ch, entity_map={})
     sha = value_sha256(bulk.entries[0])
     assert len(sha) == 64
-    assert await ch.query_all(COLUMNS) == [_row("maria", "person", A, sha=sha)]
+    assert await ch.query_all(COLUMNS) == [_row("maria", "person", A, sha=sha, key="k")]
 
 
 @pytest.mark.asyncio
@@ -124,19 +130,32 @@ async def test_a_type_counts_while_its_row_holds_the_value_its_window_ended_or_n
 
 
 @pytest.mark.asyncio
-async def test_the_type_read_scans_at_most_its_row_cap() -> None:
-    asked: list[Any] = []
+async def test_past_its_row_cap_the_type_read_fails_and_the_page_has_no_types(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import facts
 
-    class Capture:
-        async def query_all(self, sql: str, params: Any = None, *, settings: Any = None) -> Any:
-            asked.append(settings)
-            return []
-
-    await entity_type_rows.entity_types(
-        Capture(), org="o", namespace="n", entities=["maria"], accepted=["person"]
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("entity_type_rows"),
+        *(_memory(m, SHA[m]) for m in (A, B, C)),
     )
-    cap = {"max_rows_to_read": entity_type_rows.MAX_ROWS_READ, "read_overflow_mode": "throw"}
-    assert asked == [cap]
+    await ch.insert("loom.entity_type_rows", [_row("maria", "person", m) for m in (A, B, C)])
+
+    async def accepts(org: str, namespace: str) -> tuple[OntologyEntry, ...]:
+        return (OntologyEntry("entity_type", "person", "", ""),)
+
+    monkeypatch.setattr(namespace_ontology, "load_ontology", accepts)
+    noted: list[str] = []
+    monkeypatch.setattr(facts.degradations, "partial", lambda op, reason, *_a: noted.append(reason))
+    scope = SimpleNamespace(org="o", namespace="n")
+    assert await facts._types_of(ch, scope, ["maria"], op="facts.list") == {"maria": "person"}
+    # Three type rows, read twice, and their memory rows: past a cap of 5 rows.
+    monkeypatch.setattr(entity_type_rows, "MAX_ROWS_READ", 5)
+    assert await facts._types_of(ch, scope, ["maria"], op="facts.list") == {}
+    assert noted == ["entity_types_unread"]
 
 
 @pytest.mark.asyncio

@@ -138,11 +138,10 @@ row, under the entity's name as the row stores it.
 - Only a write that stores a row types it: an extraction that restates a stored fact unchanged stores nothing, so a
   row stored before its namespace accepted a type gets one only when a write changes it.
 - The read takes the type rows of the page's entities and checks each against its `loom.memory` row under `FINAL`,
-  through the `memory_id` skip index. Its cost follows the rows that type those entities, not the namespace's size,
-  until an entity is typed by rows across the namespace: then the read scans the namespace's `loom.memory`. The
-  most connected entities, which an unfiltered `facts.list` returns first, are the ones most rows type. The read
-  stops at 2,000,000 rows scanned: past it the page is answered without types and the reply's degradations name
-  `entity_types_unread`.
+  found by the row's identity, which the type row carries and which is that table's sort key. Its cost follows the
+  rows that type those entities, about one `loom.memory` granule each, not the namespace's size. The most connected
+  entities, which an unfiltered `facts.list` returns first, are the ones most rows type. The read stops at 2,000,000
+  rows scanned: past it the page is answered without types and the reply's degradations name `entity_types_unread`.
 - `memory.set` and the `entity_extractor` worker type no entity.
 
 ## Operations

@@ -561,8 +561,8 @@ async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[s
                     sink.write(r)
 
 
-# A type row whose row holds the value that gave it and may hold graph facts, whatever
-# its type; the reads count only the types the namespace accepts now.
+# A type row whose row holds the value that gave it (`TYPE_HOLDER_SQL`), whatever its
+# type; the reads count only the types the namespace accepts now.
 _TYPED_LIVE_VALUE = (
     "(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory FINAL "
     f"WHERE org IN {{orgs:Array(String)}} AND {TYPE_HOLDER_SQL} "

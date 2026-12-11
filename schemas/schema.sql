@@ -2097,10 +2097,13 @@ CREATE TABLE IF NOT EXISTS loom.entity_type_rows
     `memory_id` UUID,
     `user_id` String,
     `content_sha256` FixedString(64),
+    `agent` LowCardinality(String),
+    `session_id` String,
+    `memory_key` String,
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree
-ORDER BY (org, namespace, entity, entity_type, memory_id, user_id, content_sha256)
+ORDER BY (org, namespace, entity, entity_type, memory_id, user_id, content_sha256, agent, session_id, memory_key)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.entity_vectors

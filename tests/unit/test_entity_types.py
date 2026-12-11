@@ -300,7 +300,16 @@ async def test_the_write_stores_each_typed_entity_its_row_names() -> None:
     }
     await write_entity_types(bulk, results, types, ch=ch, entity_map={"maria": "maria carvalho"})
     sha = value_sha256(bulk.entries[0])
-    row = {"org": "o", "namespace": "n", "memory_id": ROW, "user_id": "u", "content_sha256": sha}
+    row = {
+        "org": "o",
+        "namespace": "n",
+        "memory_id": ROW,
+        "user_id": "u",
+        "content_sha256": sha,
+        "agent": "a",
+        "session_id": "-",
+        "memory_key": "k",
+    }
     assert ch.inserted("loom.entity_type_rows") == [
         {**row, "entity": "billing api", "entity_type": "service"},
         {**row, "entity": "maria carvalho", "entity_type": "person"},
