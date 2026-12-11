@@ -2092,8 +2092,8 @@ TYPED_ARMS = ("loom-typed", "loom-typed-aa")
 # The decision rule's floors: (a) the cue-free typed F1, (b) the all-entity typed F1,
 # (c) the null precision.
 CUE_FREE_FLOOR, ALL_F1_FLOOR, NULL_PRECISION_FLOOR = 0.6, 0.85, 0.9
-# (d)'s non-inferiority margin in F1, stated before any run: the A/A band widens it, and
-# a band of 0 does not make (d) a superiority test.
+# (d)'s non-inferiority margin in F1: the A/A band widens it, and a band of 0 does not
+# make (d) a superiority test.
 NON_INFERIORITY_MARGIN = 0.02
 # The decision is withheld when a run skipped, or degraded the entity types of, more than
 # this share of its notes, or the runs together skipped more than this share of all.
@@ -2175,11 +2175,11 @@ def decide(
     pooled: dict[str, dict[str, Counter[str]]],
     resamples: int = 10_000,
     clusters: dict[str, str] | None = None,
-    null_clusters: dict[str, str] | None = None,
+    by_distractor: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """The decision rule. Each bound is a 95% paired bootstrap over the notes the
     criterion's ratio counts in either arm, whole clusters resampled (a note in none is
-    its own): `null_clusters` for (c), `clusters` for the rest. A criterion passes when
+    its own): `by_distractor` for (c), `clusters` for the rest. A criterion passes when
     its lower bound clears its threshold, fails when its upper bound is below it, and is
     unresolved (None) when the interval straddles it, or when its arms did not run or
     its ratio has no counts in an arm. Typing ships when every criterion passes, and does
@@ -2224,7 +2224,7 @@ def decide(
     own = boot("cue_free_f1", "loom-typed", by=clusters)
     gain = boot("cue_free_f1", "loom-typed", "suffix", clusters)
     every = boot("all_f1", "loom-typed", by=clusters)
-    null = boot("null_precision", "loom-typed", by=null_clusters)
+    null = boot("null_precision", "loom-typed", by=by_distractor)
     span, edge, rel = (
         boot(f"{m}_f1", "loom-typed", "loom-extract", clusters)
         for m in ("span", "edge", "relation")
@@ -2406,16 +2406,15 @@ def typed_summary(
             "completion_tokens_per_memory": _ratio(t["tokens_out"], t["written"]),
         }
     health = [run_health(a) for a in runs]
-    excluded = ran & skipped
     out: dict[str, Any] = {
         "layout": runs[0]["layout"],
         "arms": table,
         "treatment": treatment,
         "health": health,
         "excluded": {
-            "notes": len(excluded),
+            "notes": len(skipped),
             "of": len(ran),
-            "cue_free": len(excluded & cue_free),
+            "cue_free": len(skipped & cue_free),
             "cue_free_of": len(ran & cue_free),
         },
         "void": any(_void(t) for t in treatment),
@@ -2428,8 +2427,8 @@ def typed_summary(
             if t["prompt_gain_median"] is None
         ]
         lost = []
-        if len(excluded) > BROKEN_SHARE_CEILING * len(ran):
-            lost = [f"{len(excluded)} of {len(ran)} notes are left out, skipped in some run"]
+        if len(skipped) > BROKEN_SHARE_CEILING * len(ran):
+            lost = [f"{len(skipped)} of {len(ran)} notes are left out, skipped in some run"]
         reasons = missing_runs(arms, plan) + unproven + withheld(health) + lost
         if out["void"] or reasons:
             # No score while the decision is void or withheld: the health and the proof only.

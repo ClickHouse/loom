@@ -1848,8 +1848,8 @@ def test_a_typed_run_file_of_the_decision_run_is_rescored(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # A run file in the layout `--typed --arms loom-extract,loom-typed,loom-typed-aa
-    # --repeats 2` writes, its summary as an earlier build of the summary stored it: three
-    # typed notes, every server call answered by `_TypedLoom`.
+    # --repeats 2` writes, cut to the fields `--rescore` reads: three typed notes, every
+    # server call answered by `_TypedLoom`.
     path = lre.TYPED_FIXTURE.with_name("service_notes_typed_run.json")
     stored = json.loads(path.read_text())
     out = tmp_path / "rescored.json"
