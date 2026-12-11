@@ -6963,6 +6963,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.remote_branches": 30000,
     "code.repo.remove": 30000,
     "code.repo.set_access": 5000,
+    "code.repo.set_documents": 3000,
     "code.repo.set_source": 3000,
     "code.repos": 800,
     # one FINAL point read on the brief's sort-key prefix; a miss builds

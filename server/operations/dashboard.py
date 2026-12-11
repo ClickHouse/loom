@@ -203,6 +203,13 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "Namespaces page shows each namespace's own retention, and the value the org "
         "default gives is in namespace.get's effective retention",
     ),
+    {
+        "code.repo.set_documents": (
+            "a repository's maintainer turns its Markdown files into documents from the API, "
+            "an SDK or `loom call`; code.repos returns the option and what the last ingest "
+            "pass left"
+        ),
+    },
     # ---- a chat client's own feature
     dict.fromkeys(
         (

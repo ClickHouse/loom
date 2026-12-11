@@ -503,6 +503,9 @@ type CodeRepoAddInput = wire.CodeRepoAddInput
 // CodeRepoAddOutput is the response from code.repo.add.
 type CodeRepoAddOutput = wire.CodeRepoAddOutput
 
+// CodeRepoDocuments is a model used by Loom operations.
+type CodeRepoDocuments = wire.CodeRepoDocuments
+
 // CodeRepoRemoteBranchesInput is the request to code.repo.remote_branches.
 type CodeRepoRemoteBranchesInput = wire.CodeRepoRemoteBranchesInput
 
@@ -520,6 +523,12 @@ type CodeRepoSetAccessInput = wire.CodeRepoSetAccessInput
 
 // CodeRepoSetAccessOutput is the response from code.repo.set_access.
 type CodeRepoSetAccessOutput = wire.CodeRepoSetAccessOutput
+
+// CodeRepoSetDocumentsInput is the request to code.repo.set_documents.
+type CodeRepoSetDocumentsInput = wire.CodeRepoSetDocumentsInput
+
+// CodeRepoSetDocumentsOutput is the response from code.repo.set_documents.
+type CodeRepoSetDocumentsOutput = wire.CodeRepoSetDocumentsOutput
 
 // CodeRepoSetSourceInput is the request to code.repo.set_source.
 type CodeRepoSetSourceInput = wire.CodeRepoSetSourceInput
@@ -5369,6 +5378,20 @@ func (s CodeService) RepoSetAccess(ctx context.Context, in CodeRepoSetAccessInpu
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CodeRepoSetAccessOutput](s.client, ctx, "code.repo.set_access", in)
+}
+
+// RepoSetDocuments calls code.repo.set_documents.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoSetDocuments(ctx context.Context, enabled bool, opts ...Option[CodeRepoSetDocumentsInput]) (*CodeRepoSetDocumentsOutput, error) {
+	in := applyOptions(opts)
+	in.Enabled = enabled
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CodeRepoSetDocumentsOutput](s.client, ctx, "code.repo.set_documents", in)
 }
 
 // RepoSetSource calls code.repo.set_source.
@@ -11097,6 +11120,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.repo.remote_branches":          {idempotent: true, readOnly: true},
 	"code.repo.remove":                   {idempotent: true, readOnly: false},
 	"code.repo.set_access":               {idempotent: true, readOnly: false},
+	"code.repo.set_documents":            {idempotent: true, readOnly: false},
 	"code.repo.set_source":               {idempotent: true, readOnly: false},
 	"code.repos":                         {idempotent: true, readOnly: true},
 	"code.review_brief":                  {idempotent: true, readOnly: true},

@@ -14,6 +14,14 @@ runbooks and specifications. The source-sync worker must be enabled, and the cal
 be allowed to read that namespace. See [document sources](#document-sources) and
 [repository scope in unified search](./unified-search.md#loom_search).
 
+A repository's own Markdown files need no source. With
+`code.repo.set_documents` the code ingest pass keeps one document for each selected file
+in the same namespace, at `repo-doc:<repo id>:<path>`, tagged `source-kind:repo_file` and
+`repo:<id>`, with a link to the code host and the date of the commit that last changed
+the file. `knowledge.search` reads them when `namespaces` names that namespace, beside
+any collection the call names. See
+[Markdown files as documents](code-index/repositories.md#markdown-files-as-documents).
+
 This groups the repository's documents for retrieval. The
 [memory-to-symbol links](../concepts/memory.md#memories-linked-to-code) track memories
 against changing definitions; they do not turn every document into a symbol-linked memory.

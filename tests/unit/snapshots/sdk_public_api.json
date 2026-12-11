@@ -462,6 +462,10 @@
               "body",
               "options"
             ],
+            "repo_set_documents": [
+              "body",
+              "options"
+            ],
             "repo_set_source": [
               "body",
               "options"

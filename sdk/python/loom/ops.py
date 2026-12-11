@@ -91,6 +91,7 @@ OpName = Literal[
     "code.repo.remote_branches",
     "code.repo.remove",
     "code.repo.set_access",
+    "code.repo.set_documents",
     "code.repo.set_source",
     "code.repos",
     "code.review_brief",
@@ -562,6 +563,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.repo.remote_branches",
     "code.repo.remove",
     "code.repo.set_access",
+    "code.repo.set_documents",
     "code.repo.set_source",
     "code.repos",
     "code.review_brief",
@@ -1558,6 +1560,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         5000,
+        True,
+        False,
+    ),
+    "code.repo.set_documents": OpSpec(
+        "code.repo.set_documents",
+        "CodeRepoSetDocumentsInput",
+        "CodeRepoSetDocumentsBody",
+        "CodeRepoSetDocumentsOutput",
+        True,
+        "admin",
+        "experimental",
+        3000,
         True,
         False,
     ),
@@ -9077,6 +9091,37 @@ class CodeRepoSetAccessOutput(TypedDict, total=False):
     effective_within_s: Required[int]
 
 
+class CodeRepoSetDocumentsInput(TypedDict, total=False):
+    "A maintainer turns a repository's Markdown files into documents, or off again."
+
+    org: Required[str]
+    namespace: Required[str]
+    enabled: Required[bool]
+    paths: NotRequired[list[str]]
+    link_template: NotRequired[str]
+
+
+class CodeRepoSetDocumentsBody(TypedDict, total=False):
+    "A maintainer turns a repository's Markdown files into documents, or off again."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    enabled: Required[bool]
+    paths: NotRequired[list[str]]
+    link_template: NotRequired[str]
+
+
+class CodeRepoSetDocumentsOutput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    enabled: Required[bool]
+    paths: NotRequired[list[str]]
+    link_template: NotRequired[str]
+    previous_enabled: NotRequired[bool]
+    previous_paths: NotRequired[list[str]]
+    previous_link_template: NotRequired[str]
+
+
 class CodeRepoSetSourceInput(TypedDict, total=False):
     "A maintainer sets the trackers this repository reads (records of issues, PRs,"
 
@@ -9169,8 +9214,21 @@ class CodeRepoSummary(TypedDict, total=False):
     docs_namespace: NotRequired[str]
     primary_namespace: NotRequired[str]
     bound_trackers: NotRequired[Optional[list[str]]]
+    documents: NotRequired[Optional["CodeRepoDocuments"]]
     matched_via: NotRequired[Optional[str]]
     checkout_slug: NotRequired[Optional[str]]
+
+
+class CodeRepoDocuments(TypedDict, total=False):
+    "A repository's Markdown files as documents: the option, where the documents are"
+
+    enabled: NotRequired[bool]
+    paths: NotRequired[list[str]]
+    link_template: NotRequired[str]
+    namespace: NotRequired[str]
+    count: NotRequired[int]
+    head: NotRequired[str]
+    left_out: NotRequired[int]
 
 
 class CodeReviewBriefInput(TypedDict, total=False):

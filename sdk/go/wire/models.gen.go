@@ -2156,6 +2156,17 @@ type CodeRepoAddOutput struct {
 	Skipped        *[]map[string]string `json:"skipped,omitempty"`
 }
 
+// CodeRepoDocuments is a model used by Loom operations.
+type CodeRepoDocuments struct {
+	Enabled      *bool     `json:"enabled,omitempty"`
+	Paths        *[]string `json:"paths,omitempty"`
+	LinkTemplate *string   `json:"link_template,omitempty"`
+	Namespace    *string   `json:"namespace,omitempty"`
+	Count        *int64    `json:"count,omitempty"`
+	Head         *string   `json:"head,omitempty"`
+	LeftOut      *int64    `json:"left_out,omitempty"`
+}
+
 // CodeRepoRemoteBranchesInput is the request to code.repo.remote_branches.
 type CodeRepoRemoteBranchesInput struct {
 	Org              string  `json:"org"`
@@ -2239,6 +2250,31 @@ type CodeRepoSetAccessOutput struct {
 	EffectiveWithinS       int64              `json:"effective_within_s"`
 }
 
+// CodeRepoSetDocumentsInput is the request to code.repo.set_documents.
+type CodeRepoSetDocumentsInput struct {
+	Org          string    `json:"org"`
+	Namespace    string    `json:"namespace"`
+	Enabled      bool      `json:"enabled"`
+	Paths        *[]string `json:"paths,omitempty"`
+	LinkTemplate *string   `json:"link_template,omitempty"`
+}
+
+// CodeRepoSetDocumentsOutput is the response from code.repo.set_documents.
+type CodeRepoSetDocumentsOutput struct {
+	IgnoredArgs          *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored             *bool              `json:"mirrored,omitempty"`
+	Degraded             *[]string          `json:"degraded,omitempty"`
+	Org                  string             `json:"org"`
+	Namespace            string             `json:"namespace"`
+	Enabled              bool               `json:"enabled"`
+	Paths                *[]string          `json:"paths,omitempty"`
+	LinkTemplate         *string            `json:"link_template,omitempty"`
+	PreviousEnabled      *bool              `json:"previous_enabled,omitempty"`
+	PreviousPaths        *[]string          `json:"previous_paths,omitempty"`
+	PreviousLinkTemplate *string            `json:"previous_link_template,omitempty"`
+}
+
 // CodeRepoSetSourceInput is the request to code.repo.set_source.
 type CodeRepoSetSourceInput struct {
 	Org               string   `json:"org"`
@@ -2263,43 +2299,44 @@ type CodeRepoSetSourceOutput struct {
 
 // CodeRepoSummary is a model used by Loom operations.
 type CodeRepoSummary struct {
-	Org               *string            `json:"org,omitempty"`
-	Namespace         *string            `json:"namespace,omitempty"`
-	Repo              *string            `json:"repo,omitempty"`
-	RepoKey           *string            `json:"repo_key,omitempty"`
-	Branch            *string            `json:"branch,omitempty"`
-	GitHead           *string            `json:"git_head,omitempty"`
-	CloneHead         *string            `json:"clone_head,omitempty"`
-	CloneFetchedAt    *string            `json:"clone_fetched_at,omitempty"`
-	FetchOverdue      *bool              `json:"fetch_overdue,omitempty"`
-	FastTierLag       *int64             `json:"fast_tier_lag,omitempty"`
-	ScipLag           *int64             `json:"scip_lag,omitempty"`
-	ScipPyLag         *int64             `json:"scip_py_lag,omitempty"`
-	ScipProducer      *string            `json:"scip_producer,omitempty"`
-	TierHealth        *[]CodeTierHealth  `json:"tier_health,omitempty"`
-	IndexedAt         *string            `json:"indexed_at,omitempty"`
-	LastRefreshAt     *string            `json:"last_refresh_at,omitempty"`
-	Counts            *map[string]int64  `json:"counts,omitempty"`
-	Readable          *bool              `json:"readable,omitempty"`
-	JoinPolicy        *string            `json:"join_policy,omitempty"`
-	Classification    *string            `json:"classification,omitempty"`
-	MyStatus          *string            `json:"my_status,omitempty"`
-	MyRole            *string            `json:"my_role,omitempty"`
-	Source            *string            `json:"source,omitempty"`
-	Stage             *string            `json:"stage,omitempty"`
-	StageDetail       *string            `json:"stage_detail,omitempty"`
-	Indexer           *string            `json:"indexer,omitempty"`
-	ChunksTotal       *int64             `json:"chunks_total,omitempty"`
-	ChunksEmbedded    *int64             `json:"chunks_embedded,omitempty"`
-	EmbeddingCoverage *float64           `json:"embedding_coverage,omitempty"`
-	Searchable        *bool              `json:"searchable,omitempty"`
-	HasMaintainer     *bool              `json:"has_maintainer,omitempty"`
-	UnreadableReason  *string            `json:"unreadable_reason,omitempty"`
-	DocsNamespace     *string            `json:"docs_namespace,omitempty"`
-	PrimaryNamespace  *string            `json:"primary_namespace,omitempty"`
-	BoundTrackers     Optional[[]string] `json:"bound_trackers,omitempty"`
-	MatchedVia        Optional[string]   `json:"matched_via,omitempty"`
-	CheckoutSlug      Optional[string]   `json:"checkout_slug,omitempty"`
+	Org               *string                     `json:"org,omitempty"`
+	Namespace         *string                     `json:"namespace,omitempty"`
+	Repo              *string                     `json:"repo,omitempty"`
+	RepoKey           *string                     `json:"repo_key,omitempty"`
+	Branch            *string                     `json:"branch,omitempty"`
+	GitHead           *string                     `json:"git_head,omitempty"`
+	CloneHead         *string                     `json:"clone_head,omitempty"`
+	CloneFetchedAt    *string                     `json:"clone_fetched_at,omitempty"`
+	FetchOverdue      *bool                       `json:"fetch_overdue,omitempty"`
+	FastTierLag       *int64                      `json:"fast_tier_lag,omitempty"`
+	ScipLag           *int64                      `json:"scip_lag,omitempty"`
+	ScipPyLag         *int64                      `json:"scip_py_lag,omitempty"`
+	ScipProducer      *string                     `json:"scip_producer,omitempty"`
+	TierHealth        *[]CodeTierHealth           `json:"tier_health,omitempty"`
+	IndexedAt         *string                     `json:"indexed_at,omitempty"`
+	LastRefreshAt     *string                     `json:"last_refresh_at,omitempty"`
+	Counts            *map[string]int64           `json:"counts,omitempty"`
+	Readable          *bool                       `json:"readable,omitempty"`
+	JoinPolicy        *string                     `json:"join_policy,omitempty"`
+	Classification    *string                     `json:"classification,omitempty"`
+	MyStatus          *string                     `json:"my_status,omitempty"`
+	MyRole            *string                     `json:"my_role,omitempty"`
+	Source            *string                     `json:"source,omitempty"`
+	Stage             *string                     `json:"stage,omitempty"`
+	StageDetail       *string                     `json:"stage_detail,omitempty"`
+	Indexer           *string                     `json:"indexer,omitempty"`
+	ChunksTotal       *int64                      `json:"chunks_total,omitempty"`
+	ChunksEmbedded    *int64                      `json:"chunks_embedded,omitempty"`
+	EmbeddingCoverage *float64                    `json:"embedding_coverage,omitempty"`
+	Searchable        *bool                       `json:"searchable,omitempty"`
+	HasMaintainer     *bool                       `json:"has_maintainer,omitempty"`
+	UnreadableReason  *string                     `json:"unreadable_reason,omitempty"`
+	DocsNamespace     *string                     `json:"docs_namespace,omitempty"`
+	PrimaryNamespace  *string                     `json:"primary_namespace,omitempty"`
+	BoundTrackers     Optional[[]string]          `json:"bound_trackers,omitempty"`
+	Documents         Optional[CodeRepoDocuments] `json:"documents,omitempty"`
+	MatchedVia        Optional[string]            `json:"matched_via,omitempty"`
+	CheckoutSlug      Optional[string]            `json:"checkout_slug,omitempty"`
 }
 
 // CodeReposInput is the request to code.repos.

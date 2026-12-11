@@ -2014,6 +2014,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "code.repo.set_documents",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "code.index_errors",
         true,
         true,
@@ -15222,6 +15229,88 @@ impl CodeRepoSetAccessInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CodeRepoSetDocumentsOutput {
+    pub org: String,
+    pub namespace: String,
+    pub enabled: bool,
+    #[serde(default = "default_code_repo_set_documents_output_paths")]
+    pub paths: Vec<String>,
+    #[serde(default = "default_code_repo_set_documents_output_link_template")]
+    pub link_template: String,
+    #[serde(default = "default_code_repo_set_documents_output_previous_enabled")]
+    pub previous_enabled: bool,
+    #[serde(default = "default_code_repo_set_documents_output_previous_paths")]
+    pub previous_paths: Vec<String>,
+    #[serde(default = "default_code_repo_set_documents_output_previous_link_template")]
+    pub previous_link_template: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoSetDocumentsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub enabled: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub paths: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub link_template: Option<String>,
+}
+impl CodeRepoSetDocumentsInput {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            enabled,
+            paths: None,
+            link_template: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn paths(mut self, paths: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.paths = Some(paths.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn link_template(mut self, link_template: impl Into<String>) -> Self {
+        self.link_template = Some(link_template.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeRepoSetDocumentsOutput>, crate::CallFailure> {
+        client.call("code.repo.set_documents", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CodeRepoSetSourceOutput {
     pub org: String,
     pub namespace: String,
@@ -15276,6 +15365,25 @@ impl CodeRepoSetSourceInput {
     ) -> Result<crate::CallResult<CodeRepoSetSourceOutput>, crate::CallFailure> {
         client.call("code.repo.set_source", &self, options).await
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoDocuments {
+    #[serde(default = "default_code_repo_documents_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_code_repo_documents_paths")]
+    pub paths: Vec<String>,
+    #[serde(default = "default_code_repo_documents_link_template")]
+    pub link_template: String,
+    #[serde(default = "default_code_repo_documents_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_code_repo_documents_count")]
+    pub count: Integer,
+    #[serde(default = "default_code_repo_documents_head")]
+    pub head: String,
+    #[serde(default = "default_code_repo_documents_left_out")]
+    pub left_out: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -15491,6 +15599,12 @@ pub struct CodeRepoSummary {
         deserialize_with = "present_nullable"
     )]
     pub bound_trackers: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub documents: Option<Option<CodeRepoDocuments>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -79494,6 +79608,21 @@ fn default_code_repo_remove_output_mirror_removed() -> bool {
 fn default_code_repo_remove_output_sources_deactivated() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_code_repo_set_documents_output_paths() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_documents_output_link_template() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_enabled() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_paths() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_link_template() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_code_repo_set_source_output_tracker_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -79505,6 +79634,27 @@ fn default_code_repo_set_source_output_not_covering() -> Vec<String> {
 }
 fn default_code_repo_set_source_output_warning() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_enabled() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_repo_documents_paths() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_documents_link_template() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_repo_documents_head() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_left_out() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_code_review_brief_output_verdict() -> CodeReviewBriefOutputVerdict {
     serde_json::from_str("\"\"").expect("schema default")
