@@ -211,6 +211,18 @@ async def test_a_late_pass_walks_the_missed_windows_in_one_span(log: _Log) -> No
 
 
 @pytest.mark.asyncio
+async def test_audit_verify_span_windows_caps_the_windows_one_span_walks(
+    log: _Log, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "audit_verify_span_windows", 2)
+    log.rows = [_row(i, at=LAST - k * L) for k in range(3) for i in range(k + 1)]
+    _seed(log, v.Progress(through=LAST - 2 * L))
+    res, _ = await _pass(mod._config_from_settings())
+    assert [span for span, _ in log.pages] == [(LAST - 2 * L, LAST), (LAST, LAST + L)]
+    assert res.windows_closed == 3
+
+
+@pytest.mark.asyncio
 async def test_a_progress_row_that_does_not_decode_starts_afresh_and_is_partial(
     log: _Log,
 ) -> None:

@@ -320,6 +320,17 @@ async def test_an_org_with_no_claim_gets_one_only_by_reissue(directory: _Directo
     assert found is not None and found.admits(reissued.owner_claim)
 
 
+async def test_a_created_or_reissued_claim_lives_org_owner_claim_ttl_hours(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "org_owner_claim_ttl_hours", 5)
+    row, _ = await org_claims.create("acme", "Acme", "admin", "admin")
+    assert row["owner_claim_expires_at"] == (directory.now + timedelta(hours=5)).isoformat()
+    await org_claims.reissue("acme", row["version"], "admin")
+    ttls = [b["owner_claim_ttl_s"] for b in directory.bodies if "owner_claim_ttl_s" in b]
+    assert ttls == [5 * 3600] * 2
+
+
 async def test_an_update_makes_exactly_one_change(directory: _Directory) -> None:
     from server.core.errors import ValidationError
 
@@ -1544,6 +1555,10 @@ def test_the_domain_limit_skips_shared_mail_domains(
     for n in range(3):
         token = org_signup.link_token(f"g-{n}", f"g-{n}", f"p{n}@gmail.com")
         assert client.post("/org/signup/verify", data={"token": token}).status_code == 200
+    # A domain the list names, in any case and spacing, is passed over too.
+    monkeypatch.setattr(settings, "self_signup_shared_email_domains", "gmail.com, Corp.com")
+    token = org_signup.link_token("c-3", "c-3", "p3@corp.com")
+    assert client.post("/org/signup/verify", data={"token": token}).status_code == 200
 
 
 def test_under_sso_a_verified_link_for_an_email_with_an_account_creates_no_org(
