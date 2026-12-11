@@ -141,6 +141,9 @@ row the write stores becomes a `loom.entity_type_rows` row, under the entity's n
   row stored before its namespace accepted a type gets one only when a write changes it.
 - `memory.consolidate` writes its summary as a new value with no type rows and retires the cluster's rows, so the
   triples it carries to the summary read untyped until a later write types their entities again.
+- A failed type write answers `entity_types_dropped` in the reply's degradations and is neither logged to
+  `loom.memory_projection_failures` nor retried, since the types come from the model's reply, which a replay does not
+  have: the row reads untyped until a later write types its entities.
 - The read takes the type rows of the page's entities and checks each against its `loom.memory` row under `FINAL`,
   found by the row's identity, which the type row carries and which is that table's sort key. Both tables keep
   128-row granules, so its cost follows the page's entities and the rows that type them, about one `loom.memory`

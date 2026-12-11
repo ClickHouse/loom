@@ -141,11 +141,12 @@ def test_the_block_offers_the_first_twenty_types_and_verbs() -> None:
 
 def test_the_sweep_prompt_carries_the_types_block() -> None:
     types = [("service", "A deployed service")]
-    with_types = slim_sweep_system_prompt(_prompt(types, instructions="be brief"))
-    assert with_types.endswith(entity_types_block(types, []))
+    block = entity_types_block(types, [])
     # The block last in the prompt, with no caller instructions after it.
-    assert slim_sweep_system_prompt(_prompt(types)).endswith(entity_types_block(types, []))
-    assert ENTITY_TYPES_HEADER not in slim_sweep_system_prompt(_prompt(instructions="be brief"))
+    assert slim_sweep_system_prompt(_prompt(types, instructions="be brief"), block).endswith(block)
+    # Caller instructions that quote the header stay out of the sweep's prompt.
+    quoting = _prompt(instructions=f"{ENTITY_TYPES_HEADER}: service, team")
+    assert ENTITY_TYPES_HEADER not in slim_sweep_system_prompt(quoting)
 
 
 def test_a_fact_keeps_the_types_of_its_own_entities() -> None:

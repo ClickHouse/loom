@@ -640,6 +640,7 @@ async def extract_from_messages(
             facts,
             base_prompt=base_prompt,
             operator_policy=operator_policy,
+            types_block=types_block,
             observation_date=observation_date,
             last_messages=last_messages,
             max_tokens=max_tokens,
