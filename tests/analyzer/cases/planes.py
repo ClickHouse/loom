@@ -1709,7 +1709,9 @@ async def _facts_source_status(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
-async def _facts_pair_support(ch: RecordingCH, c: dict[str, Any]) -> None:
+async def _facts_pair_support(
+    ch: RecordingCH, c: dict[str, Any], *, windowed: bool = False
+) -> None:
     """A hop of `facts.traverse` and a frontier of `facts.path` over co-occurrence pairs
     in a namespace the relink pass has gone past: each pair is tested against the rows
     its links name by their sort key, now and at a past time, under each ranking of a
@@ -1736,13 +1738,21 @@ async def _facts_pair_support(ch: RecordingCH, c: dict[str, Any]) -> None:
                 rank_by=rank_by,
                 supported=True,
                 past=past,
+                windowed=windowed,
             )
             await ch.query_all(hop, params={**at, "visited": ["alice"]})
         edges = _edge_set_sql(
             typed=False, relation_predicate="", validity_predicate=validity, open_ended=past
         )
-        frontier = _path_frontier_sql(edges, supported=True, past=past)
+        frontier = _path_frontier_sql(edges, supported=True, past=past, windowed=windowed)
         await ch.query_all(frontier, params=at)
+
+
+async def _facts_pair_support_windowed(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The same hop and frontier as a walk and a path send them first: only each
+    parent's first pairs in rank order are tested, and a row says when that may not be
+    the answer of the statements above."""
+    await _facts_pair_support(ch, c, windowed=True)
 
 
 async def _live_triple_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2403,6 +2413,14 @@ def cases() -> list[Case]:
     out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
     out.append(
         Case("facts_pair_support", "server.memory.store.fact_graph", _facts_pair_support, {})
+    )
+    out.append(
+        Case(
+            "facts_pair_support_windowed",
+            "server.memory.store.fact_graph",
+            _facts_pair_support_windowed,
+            {},
+        )
     )
     out.extend(
         [

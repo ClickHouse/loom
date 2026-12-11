@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import random
+import uuid
 from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
@@ -984,3 +986,229 @@ async def test_a_walk_reads_the_links_of_its_pairs_through_the_projection(org, c
         [],
         [f"{database()}.entity_edge_rows.by_fact"],
     ]
+
+
+# --- a read tests only the pairs a parent can keep ----------------------------------
+
+# The pairs every read of the case keeps of a parent: it tests the first twelve.
+_KEEPS = 3
+# How the only row behind a pair stopped holding it. A revised row holds another value
+# than the one its link names.
+_GONE = ("deleted", "expired", "rejected", "superseded", "revised")
+# The leaves of a spoke by its kind, strongest first: `1` for a pair a live row names,
+# `0` for one whose row is gone. Below its leaves a spoke is paired with two shared
+# entities and with the hub, so in a walk from the hub a spoke with no leaf has fewer
+# candidates than the reads keep and one with one leaf exactly as many. The last four:
+# a window of pairs whose rows are gone with live pairs past it, a window of live
+# pairs, a window with exactly the kept pairs live inside it (a hop is answered, a path
+# cannot tell whether it trimmed), and a window with fewer live pairs than the reads
+# keep and weaker candidates past it.
+_KINDS: tuple[tuple[int, ...], ...] = (
+    (),
+    (1,),
+    (1, 0),
+    (0, 1, 1),
+    (0,) * 13 + (1, 1, 1),
+    (1,) * 16,
+    (0, 1, 0, 1, 0, 1) + (0,) * 8,
+    (0,) * 10 + (1, 1),
+)
+_SPOKES_OF_HUB = 40
+
+
+def _adversarial(rng: random.Random) -> list[tuple[str, str, int, str, str]]:
+    """The pairs of one namespace as (parent, child, weight, state of the pair's row,
+    how its observation is dated). The hub's strongest pairs, more of them than a
+    window, lost their rows; the weights below them tie; each spoke has the leaves of
+    its kind; and ten entities are shared by spokes, so a path joins them."""
+    pairs: list[tuple[str, str, int, str, str]] = []
+    dated = ("open", "open", "ends later", "ended", "begins later")
+    spokes = [f"spoke{i:02d}" for i in range(_SPOKES_OF_HUB)]
+    rng.shuffle(spokes)
+    run = rng.randint(4 * _KEEPS + 1, 6 * _KEEPS)
+    for at, spoke in enumerate(spokes):
+        if at < run:  # the strongest pairs of the hub, in a run longer than its window
+            pairs.append(("hub", spoke, 9, _GONE[at % len(_GONE)], "open"))
+        else:
+            state = "live" if rng.random() < 0.6 else rng.choice(_GONE)
+            pairs.append(("hub", spoke, rng.randint(1, 3), state, rng.choice(dated)))
+    for at, spoke in enumerate(sorted(spokes)):
+        kind = _KINDS[at % len(_KINDS)]
+        for place, live in enumerate(kind):
+            state = "live" if live else _GONE[(at + place) % len(_GONE)]
+            # Strongest first, in ties of two: the name breaks them.
+            weight = 2 * len(kind) - place - place % 2
+            pairs.append((spoke, f"{spoke}leaf{place:02d}", weight, state, rng.choice(dated)))
+        for shared in rng.sample(range(10), 2):
+            state = "live" if rng.random() < 0.7 else rng.choice(_GONE)
+            pairs.append((spoke, f"shared{shared}", rng.randint(1, 4), state, "open"))
+    return pairs
+
+
+async def _write_adversarial(ch: Any, org: str, rng: random.Random) -> None:
+    """The rows, the pairs and the links of `_adversarial`, a row to each pair under a
+    key of its own."""
+    now = naive_utc_now()
+    validity = {
+        "open": (None, None),
+        "ends later": (now - timedelta(days=30), now + timedelta(days=5)),
+        "ended": (now - timedelta(days=30), now - timedelta(days=1)),
+        "begins later": (now - timedelta(days=5), None),
+    }
+    rows, edges, links = [], [], []
+    for parent, child, weight, state, dated in _adversarial(rng):
+        a, b = sorted((parent, child))
+        scope = {"org": org, "namespace": NS}
+        key = {"agent": "bot", "user_id": "-", "session_id": "-", "memory_key": uuid.uuid4().hex}
+        named = {"memory_id": str(uuid.uuid4()), "content_sha256": sha256_value(f"{a} {b}")}
+        held = sha256_value(f"{a} {b} revised") if state == "revised" else named["content_sha256"]
+        rows.append(
+            scope
+            | key
+            | {
+                "memory_id": named["memory_id"],
+                "content_sha256": held,
+                "memory_type": "semantic",
+                "value": '"x"',
+                "version": 1,
+                "tombstoned_at": now if state == "deleted" else None,
+                "expires_at": now - timedelta(hours=1) if state == "expired" else None,
+                "status": state if state in ("rejected", "superseded") else "active",
+            }
+        )
+        valid_from, valid_to = validity[dated]
+        edges.append(
+            scope
+            | {"entity_a": a, "entity_b": b, "co_occur": weight, "last_seen": now}
+            | {"valid_from": valid_from, "valid_to": valid_to}
+        )
+        links.append(scope | key | named | {"entity_a": a, "entity_b": b})
+    await ch.insert("loom.memory", rows)
+    await ch.insert("loom.entity_edges", edges)
+    await ch.insert("loom.entity_edge_rows", links)
+
+
+async def _every_pair_tested(ch: Any, op: str, windowed: str, whole: str, params: Any) -> Any:
+    """`facts._supported_rows` as a read that tests every pair before the rank."""
+    return await ch.query_all(whole, params=params)
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+async def test_a_read_that_tests_only_the_pairs_it_can_keep_answers_as_one_that_tests_all(
+    org, ch, seed: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a walk or a path that tests each parent's first pairs in rank order
+    # answers anything but what the read that tests every pair before the rank answers:
+    # a pair past a parent's window missed, a pair kept out of rank order, a trim told
+    # wrongly to a path, or a short read served without the second read.
+    from server.memory.app import facts
+    from server.observability import metrics
+
+    await _write_adversarial(ch, org, random.Random(seed))
+    again: list[str] = []
+    monkeypatch.setattr(metrics, "record_graph_support_reread", lambda *, op: again.append(op))
+    then = naive_utc_now() - timedelta(days=10)
+
+    async def both(read: Any) -> tuple[Any, Any]:
+        """One read as served, and with every pair tested."""
+        served = await read()
+        with monkeypatch.context() as tested:
+            tested.setattr(facts, "_supported_rows", _every_pair_tested)
+            return served, await read()
+
+    def walked(walk: Any) -> Any:
+        return walk.seed, [n.model_dump() for n in walk.nodes], walk.truncated, walk.hubs
+
+    def crossed(path: Any) -> Any:
+        edges = [e.model_dump() for e in path.edges]
+        return path.found, path.path, edges, path.hops, path.truncated
+
+    whole = {"top_k_per_hop": _KEEPS, "max_hops": 3, "hub_share": 0.0}
+    walks: list[dict[str, Any]] = [
+        {"seed": "hub", "rank_by": rank_by, "as_of": as_of}
+        for rank_by in ("co_occur", "specificity", "cosine")
+        for as_of in (None, then)
+    ]
+    # A spoke of each kind whose window is full, and the hub's weakest neighbours.
+    walks += [
+        {"seed": f"spoke{kind:02d}", "as_of": as_of} for kind in (4, 6, 7) for as_of in (None, then)
+    ]
+    for args in walks:
+        served, tested = await both(lambda args=args: _walk(org, **whole, **args))
+        assert walked(served) == walked(tested), args
+        assert tested.nodes, args  # the case reads something
+    paths = [("hub", "spoke04leaf14"), ("spoke04", "spoke05"), ("spoke06leaf01", "shared3")]
+    for a, b in paths:
+        for as_of in (None, then):
+            args = {"top_k_per_hop": _KEEPS, "max_hops": 4, "as_of": as_of}
+            served, tested = await both(lambda a=a, b=b, args=args: _path(org, a, b, **args))
+            assert crossed(served) == crossed(tested), (a, b, as_of)
+    # Both reads met a parent whose window could not answer and were made again.
+    assert {"facts.traverse", "facts.path"} <= set(again), again
+
+    # A parent with a full window of live pairs is answered by its window alone.
+    before = len(again)
+    served, tested = await both(lambda: _walk(org, "spoke05", top_k_per_hop=_KEEPS, max_hops=1))
+    assert walked(served) == walked(tested) and len(served.nodes) == _KEEPS
+    assert len(again) == before
+
+
+# The rows of a namespace in one part of `loom.memory`, each under a session of its
+# own, so a row lies at its number in the sort key. Every `step`th is the row of one of
+# the hub's pairs: spoke `i` is named by the row at `(7 * i) % pairs * step`, so the
+# rows of the hub's first pairs in rank order lie spread over the namespace.
+_SPREAD_ROWS_SQL = """
+    INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
+                             memory_type, value, version, memory_id, content_sha256)
+    SELECT {org:String}, {ns:String}, 'bot', '-',
+           concat('s', leftPad(toString(number), 7, '0')), 'note', 'semantic', '"x"', 1,
+           toUUID(concat('00000000-0000-4000-8000-', leftPad(toString(number), 12, '0'))),
+           lower(hex(SHA256(toString(number))))
+    FROM numbers({pairs:UInt64} * {step:UInt64})"""
+_SPREAD_LINKS_SQL = """
+    INSERT INTO loom.entity_edge_rows
+        (org, namespace, memory_id, user_id, content_sha256, entity_a, entity_b,
+         agent, session_id, memory_key)
+    SELECT {org:String}, {ns:String},
+           toUUID(concat('00000000-0000-4000-8000-', leftPad(toString(at), 12, '0'))),
+           '-', lower(hex(SHA256(toString(at)))),
+           'alice', concat('spoke', leftPad(toString(number), 5, '0')),
+           'bot', concat('s', leftPad(toString(at), 7, '0')), 'note'
+    FROM (
+        SELECT number, (7 * number) % {pairs:UInt64} * {step:UInt64} AS at
+        FROM numbers({pairs:UInt64})
+    )"""
+
+
+async def test_a_hop_from_a_hub_tests_no_more_rows_as_the_hub_gains_pairs(org, ch) -> None:
+    # Fails when a hop tests every pair of a hub and not the pairs it can keep. The
+    # rows behind the hub's pairs lie spread over the sort key of `loom.memory`, where
+    # a read by key takes a granule a row, so the test then reads rows in proportion
+    # to the hub's pairs.
+    from server.core.ch import query_tag
+    from server.memory.store.graph_support import kept_sql, window_sql
+
+    # The support test over the pairs of `alice` and `{spokes}`, as a hop that keeps
+    # twenty pairs of a parent places it.
+    hub = "SELECT 'alice' AS src, arrayJoin({spokes:Array(String)}) AS dst"
+    sql = window_sql(hub, ["src", "dst"], rank="dst") + kept_sql(["src", "dst"], past=False)
+    read: dict[str, int] = {}
+    for namespace, pairs in (("few", 500), ("many", 5_000)):
+        scope = {"org": org, "ns": namespace}
+        for insert in (_SPREAD_ROWS_SQL, _SPREAD_LINKS_SQL):
+            await ch.execute(insert, params=scope | {"pairs": pairs, "step": 40})
+        spokes = [f"spoke{i:05d}" for i in range(pairs)]
+        tag = f"walk-window {namespace} {org}"
+        with query_tag(tag):
+            kept = await ch.query_all(sql, params=scope | {"top_k_per_hop": 20, "spokes": spokes})
+        assert [(row["dst"], row["short"]) for row in kept] == [(spoke, 0) for spoke in spokes[:20]]
+        await ch.execute("SYSTEM FLUSH LOGS query_log")
+        (row,) = await ch.query_all(
+            "SELECT max(read_rows) AS read_rows FROM system.query_log"
+            " WHERE position(log_comment, {tag:String}) > 0 AND type = 'QueryFinish'"
+            " AND event_time > now() - INTERVAL 10 MINUTE",
+            params={"tag": tag},
+        )
+        read[namespace] = int(row["read_rows"])
+    # One index granule is the least a read can read; the bar is twice the small read.
+    assert read["many"] <= 2 * max(read["few"], 8192), read

@@ -12,7 +12,9 @@ from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL
 from server.memory.store.fact_graph import _edge_set_sql, _path_frontier_sql, _traverse_hop_sql
 from server.memory.store.graph_support import (
     NOT_WITHDRAWN_SQL,
+    WINDOW,
     followed_sql,
+    kept_sql,
     read_once_sql,
     support_sql,
 )
@@ -34,14 +36,14 @@ def _hop(**kw: object) -> str:
     )
 
 
-def _frontier(*, supported: bool = False, past: bool = False) -> str:
+def _frontier(*, supported: bool = False, past: bool = False, windowed: bool = False) -> str:
     edges = _edge_set_sql(
         typed=False,
         relation_predicate="",
         validity_predicate=NOW,
         open_ended=supported and past,
     )
-    return _flat(_path_frontier_sql(edges, supported=supported, past=past))
+    return _flat(_path_frontier_sql(edges, supported=supported, past=past, windowed=windowed))
 
 
 def _supported_reads() -> dict[str, str]:
@@ -52,6 +54,11 @@ def _supported_reads() -> dict[str, str]:
         "hop past": _hop(supported=True, past=True),
         "frontier now": _frontier(supported=True),
         "frontier past": _frontier(supported=True, past=True),
+        "windowed hop now": _hop(supported=True, windowed=True),
+        "windowed hop ranked": _hop(supported=True, windowed=True, rank_by="cosine"),
+        "windowed hop past": _hop(supported=True, windowed=True, past=True),
+        "windowed frontier now": _frontier(supported=True, windowed=True),
+        "windowed frontier past": _frontier(supported=True, windowed=True, past=True),
     }
 
 
@@ -212,3 +219,119 @@ def test_a_path_frontier_tests_its_pairs_before_it_trims_them() -> None:
     plain = _frontier()
     assert "entity_edge_rows" not in plain and "reached" not in plain
     assert "open_ended" not in plain
+
+
+# The first candidates of each parent a windowed read tests, and the pairs it keeps.
+TESTED = f"{{top_k_per_hop:UInt32}} * {WINDOW}"
+KEEPS = "{top_k_per_hop:UInt32}"
+VISITED = "WHERE NOT has({visited:Array(String)}, dst)"
+
+
+def _window(rank: str) -> str:
+    """The cut a windowed read makes of its candidates, per parent in the order `rank`."""
+    return (
+        f"FROM ( SELECT *, row_number() OVER (PARTITION BY src ORDER BY {rank}) AS rn,"
+        f" count() OVER (PARTITION BY src) > {TESTED} AS more FROM ("
+    )
+
+
+def _kept(columns: str, test: str, needs: str = KEEPS) -> str:
+    """What a windowed read keeps of the pairs it tested, and when a parent is short."""
+    return (
+        f"SELECT {columns}, short FROM ( SELECT *, countIf(ok) OVER ( PARTITION BY src"
+        " ORDER BY rn ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW ) AS place,"
+        " countIf(ok) OVER (PARTITION BY src) AS held_pairs,"
+        f" more AND held_pairs < {needs} AS short"
+        f" FROM (SELECT *, {test} AS ok FROM reached) )"
+        f" WHERE (ok AND place <= {KEEPS}) OR (short AND rn = 1) ORDER BY src, rn"
+    )
+
+
+def test_a_windowed_hop_tests_only_the_first_candidates_of_each_parent() -> None:
+    # Fails when the window is cut over the whole hop and not per parent (a busy parent
+    # would take the window of the others), when it is cut in another order than the
+    # hop ranks in or before the visited entities are dropped (the first supported
+    # pairs in rank order would not be the hop's), or when the test reads the links of
+    # pairs outside the windows.
+    assert WINDOW == 4
+    ranks = {
+        "co_occur": "pair_co_occur DESC, dst",
+        "specificity": "rank_score DESC, pair_co_occur DESC, dst",
+        "cosine": "rank_score DESC, pair_co_occur DESC, dst",
+    }
+    for rank_by, rank in ranks.items():
+        degree = "" if rank_by == "co_occur" else ", degree"
+        hop = _hop(rank_by=rank_by, supported=True, windowed=True)
+        reached, rest = hop.split(") AS reached_rows,", 1)
+        assert reached.startswith(
+            f"WITH ( SELECT groupArray(({HOP_COLUMNS}{degree}, rn, more)) FROM ("
+            f" SELECT {HOP_COLUMNS}{degree}, rn, more {_window(rank)}"
+        )
+        assert reached.endswith(f") ) WHERE rn <= {TESTED} ) ")
+        # The candidates are the hop's pairs minus the visited, ranked before the cut.
+        assert reached.index(VISITED) < reached.index(f"WHERE rn <= {TESTED}")
+        assert reached.count("FROM loom.entity_edges") == 2  # the two halves, once
+        assert ("FROM loom.entity_degree" in reached) == bool(degree)
+        # The test names the windowed pairs alone: the links are those of `reached`.
+        assert "loom.entity_edges" not in rest and "loom.entity_degree" not in rest
+        assert "IN (SELECT least(src, dst), greatest(src, dst) FROM reached)" in rest
+        assert rest.endswith(_kept(f"{HOP_COLUMNS}{degree}", HELD))
+        assert "LIMIT" not in hop
+
+
+def test_a_windowed_read_is_short_by_the_pairs_of_its_window_not_by_the_rows_it_keeps() -> None:
+    # Fails when a parent is called short by the rows the read keeps (at most the top-K,
+    # so no parent with candidates past its window would ever be whole), when a parent
+    # with no candidate past its window is called short, or when a short parent with no
+    # supported pair returns no row: the caller would take a cut answer for the whole.
+    for past in (False, True):
+        kept = _flat(kept_sql(["src", "dst"], past=past))
+        test = _flat(followed_sql(past=past))
+        assert kept == _kept("src, dst", test)
+        inner, outer = kept.split(f" FROM (SELECT *, {test} AS ok FROM reached) ) ")
+        # Counted over every pair of the window, before the rows are cut to the top-K.
+        assert "countIf(ok) OVER (PARTITION BY src) AS held_pairs" in inner
+        assert f"more AND held_pairs < {KEEPS} AS short" in inner
+        assert outer == f"WHERE (ok AND place <= {KEEPS}) OR (short AND rn = 1) ORDER BY src, rn"
+
+
+def test_a_windowed_past_time_hop_carries_the_counts_its_test_asks() -> None:
+    # Fails when the window drops the counts of observations with and without a
+    # recorded end, which the two tests of a past-time read are held apart by.
+    hop = _hop(supported=True, past=True, windowed=True)
+    counted = f"{HOP_COLUMNS}, open_rows, ended_rows, rn, more"
+    assert hop.startswith(f"WITH ( SELECT groupArray(({counted})) FROM ( SELECT {counted} FROM (")
+    assert hop.endswith(_kept(HOP_COLUMNS, _flat(followed_sql(past=True))))
+
+
+def test_a_windowed_path_frontier_knows_whether_a_trim_happened() -> None:
+    # Fails when a windowed frontier cannot tell the path that a src has more supported
+    # pairs than it keeps: `degree` counts the supported pairs of the window, and a src
+    # with candidates past its window and no supported pair beyond the top-K inside it
+    # is short, so `degree` is above the top-K exactly when the untrimmed count is.
+    for past in (False, True):
+        frontier = _frontier(supported=True, past=past, windowed=True)
+        counts = ", open_rows, ended_rows" if past else ""
+        columns = f"{PATH_COLUMNS}{counts}, rn, more"
+        assert frontier.startswith(
+            f"WITH ( SELECT groupArray(({columns})) FROM ( SELECT {columns}"
+            f" {_window('pair_co_occur DESC, dst')}"
+        )
+        reached, rest = frontier.split(") AS reached_rows,", 1)
+        assert reached.endswith(f") ) WHERE rn <= {TESTED} ) ")
+        assert reached.count("FROM loom.entity_edges") == 2 and "loom.entity_edges" not in rest
+        assert rest.endswith(
+            _kept(
+                f"{PATH_COLUMNS}, held_pairs AS degree",
+                _flat(followed_sql(past=past)),
+                needs=f"{KEEPS} + 1",
+            )
+        )
+
+
+def test_a_read_that_is_not_windowed_is_the_statement_that_tests_every_pair() -> None:
+    # Fails when the statement a short read falls back to is itself cut to a window.
+    for sql in (_hop(supported=True), _frontier(supported=True)):
+        assert " rn, more" not in sql and "short" not in sql and "held_pairs" not in sql
+    assert _hop(windowed=True) == _hop()  # no window without the test
+    assert _frontier(windowed=True) == _frontier()

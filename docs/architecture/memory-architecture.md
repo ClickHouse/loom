@@ -898,8 +898,9 @@ links it (`loom.entity_edge_rows`) at the value the row holds now and that row i
 edge holder (`EDGE_HOLDER_SQL`: live, not deleted, not expired, its `valid_to` not
 passed). One fragment (`server/memory/store/graph_support.py`) holds the test. A hop or
 a path frontier reads its pairs from `loom.entity_edges`, then makes two reads beside
-them, each once in the statement, and drops the pairs with no holder before it ranks
-them. The first reads the links of exactly those pairs through the link table's
+them, each once in the statement, and keeps of each parent the first `top_k_per_hop`
+pairs in rank order that have a holder. The first reads the links of the pairs under
+test through the link table's
 `by_fact` projection. `memory_id` is no key of `loom.memory`, so a link carries the sort
 key of the row it names (`agent`, `user_id`, `session_id`, `memory_key`). The second
 reads the rows those links name from `loom.memory` by that whole sort key, where
@@ -915,6 +916,20 @@ It leaves a link whose row is gone or is stored under another user, and a pair l
 reads no projection, so a link supports while any stored copy carries its row's key. A
 user's erasure removes key links by key name, and a pair's edge with them when no other
 key name links the pair: no walk reaches that pair until a new value names it.
+
+The two reads are made for the pairs a parent can keep, not for every pair the hop
+reached. The statement ranks each parent's pairs as the hop ranks them, takes the first
+`top_k_per_hop * WINDOW` of them (`graph_support.window_sql`; `WINDOW` is 4), tests
+those, and keeps the first `top_k_per_hop` with a holder (`kept_sql`). That is the
+answer of the test on every pair whenever a parent has no pair past its window or has
+`top_k_per_hop` holders inside it. Otherwise the statement returns a row with `short`
+set, counted over the parent's window and not over the rows it keeps, and the handler
+makes the read again with the statement that tests every pair before the rank
+(`facts._supported_rows`). A path frontier also reports whether it trimmed a parent, so
+it is short unless one holder more than it keeps lies inside the window. The second
+reads are counted in `loom.memory.graph.support_rereads` by operation. They need most
+of a parent's strongest pairs to belong to rows that are gone, so the links and rows a
+hop reads are bounded by the window and not by the pairs of the entity it starts from.
 
 So a delete, an expiry at the second it passes, a rejection, a supersession and an ended
 validity stop a row's pairs with the statements those writes already issue, a pair
