@@ -341,8 +341,9 @@ def _types_from_reply(
     taken: set[tuple[str, str]],
 ) -> list[TuneProposal]:
     """The model's types the server keeps: a plain lower-case name that no entry holds and
-    that holds no sampled entity, with at least `min_rows` members from the sample; a
-    definition that names a sampled entity is left for the admin to write."""
+    that holds no sampled entity, with at least `min_rows` members from the sample, the
+    first `MAX_MEMBERS` of them listed; a definition that names a sampled entity is left
+    for the admin to write."""
     i = run.inp
     sample = set(entities)
     spelled = {_words(e) for e in entities if e != SELF_SUBJECT}
@@ -351,7 +352,7 @@ def _types_from_reply(
         if len(out) >= i.max_ontology_proposals:
             break
         name = t.name.strip()
-        members = list(dict.fromkeys(m for m in t.members if m in sample))
+        members = list(dict.fromkeys(m for m in t.members if m in sample))[:MAX_MEMBERS]
         if (
             not _TYPE_NAME.fullmatch(name)
             or ("entity_type", _words(name)) in taken

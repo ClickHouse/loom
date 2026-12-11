@@ -17,7 +17,7 @@ from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
+from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL, TYPE_HOLDER_SQL
 
 _LIVE = (
     "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} "
@@ -25,18 +25,20 @@ _LIVE = (
 )
 _IDENTITY = "agent, user_id, session_id, memory_key"
 # The rows that may hold graph facts (`GRAPH_HOLDER_SQL`), the test the facts reads count
-# a row's triples and entity types by.
+# a row's triples by.
 _GRAPH_HOLDERS = (
     "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} AND "
     + GRAPH_HOLDER_SQL
 )
 
 
-def _held_value(rows: str) -> str:
-    """A link row whose `(memory_id, content_sha256)` a graph holder holds now. The read
-    of `loom.memory` is narrowed to the rows `rows` selects (`memory_id`s)."""
+def _held_value(rows: str, holder: str = GRAPH_HOLDER_SQL) -> str:
+    """A link row whose `(memory_id, content_sha256)` a row passing `holder` holds now: a
+    graph holder, or for a type row `TYPE_HOLDER_SQL`, the test the type read counts by.
+    The read of `loom.memory` is narrowed to the rows `rows` selects (`memory_id`s)."""
     return (
-        f"(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 {_GRAPH_HOLDERS} "
+        "(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory "
+        f"FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {holder} "
         f"AND memory_id IN ({rows}))"
     )
 
@@ -338,10 +340,10 @@ async def untyped_entities(
     org: str, namespace: str, types: Sequence[str], *, limit: int, ch: _CHClient | None = None
 ) -> list[str]:
     """The entities the most rows state a fact about (the subject or object of a stated
-    triple, of a row the facts reads count) that no such row labels with one of `types`,
-    most rows first, up to `limit`. Not the co-occurrence edges: a delete ends none of its
-    row's edges, and they also join a fact's topics and files, which extraction never
-    types."""
+    triple, of a row the facts reads count) that no row the type read counts labels with
+    one of `types`, most rows first, up to `limit`. Not the co-occurrence edges: a delete
+    ends none of its row's edges, and they also join a fact's topics and files, which
+    extraction never types."""
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT entity, uniqExact(memory_id) AS d FROM (
@@ -352,7 +354,8 @@ async def untyped_entities(
         WHERE entity NOT IN (
             SELECT entity FROM loom.entity_type_rows
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND entity_type IN {{types:Array(String)}} AND {_held_value(_TYPED)})
+              AND entity_type IN {{types:Array(String)}}
+              AND {_held_value(_TYPED, TYPE_HOLDER_SQL)})
         GROUP BY entity ORDER BY d DESC, entity LIMIT {{lim:UInt32}}
         """,
         params={"org": org, "ns": namespace, "types": list(types), "lim": int(limit)},

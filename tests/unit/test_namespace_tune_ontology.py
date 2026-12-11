@@ -328,13 +328,19 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
             {"name": "team", "definition": "Like Alice's group.", "members": people},
         ]
     }
+    many = [f"svc{n}" for n in range(15)]
+    world.sample = [*world.sample, *many]
+    world.reply["types"].append({"name": "component", "members": many})
     drafts, out, run = await _drafts(draft_entity_types=True)
     assert out.model_used is True and run.skipped == []
     assert [(d.proposed, d.apply.args["description"]) for d in drafts] == [
         ("person", "A human who works here."),
         # The definition named a sampled entity: the admin writes one.
         ("team", ""),
+        ("component", ""),
     ]
+    # A draft lists at most 12 members.
+    assert drafts[2].evidence.supporting_count == 12 and "`svc12`" not in drafts[2].rationale
     person = drafts[0]
     assert person.apply.args["kind"] == "entity_type" and person.reject is not None
     assert person.reject.args["status"] == "tombstoned" and person.evidence.supporting_count == 5
@@ -345,7 +351,7 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
     assert "register the name again with a description" in drafts[1].limits
     assert person.refs == ["draft_entity_types", "memory.set_from_messages"]
     assert drafts[1].refs == [*person.refs, "namespace.register_ontology"]
-    assert [_prose_names(d) for d in drafts] == [[], []]
+    assert [_prose_names(d) for d in drafts] == [[], [], []]
     (call,) = world.calls
     assert (call["stage"], call["shape"]) == ("namespace_tune_types", onto.MODEL_SHAPE)
     assert call["max_tokens"] == onto.llm_max_tokens("namespace_tune_types")
@@ -425,15 +431,22 @@ def _id(n: int) -> str:
 
 
 def _memory(
-    n: int, *, ns: str = "ns", gone: bool = False, status: str = "active", high: bool = False
+    n: int,
+    *,
+    ns: str = "ns",
+    gone: bool = False,
+    status: str = "active",
+    high: bool = False,
+    ended: bool = False,
 ) -> str:
-    """A memory row; `status` other than active, or `high`, keeps its graph facts out."""
+    """A memory row; `status` other than active, or `high`, keeps its graph facts out, and
+    an `ended` validity window keeps its triples out but not its types."""
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_type, value, version, memory_id, content_sha256, tombstoned_at, status, "
-        f"sensitivity) VALUES ('o', '{ns}', 'bot', '-', '-', 'k/{n}', 'semantic', 'v', 1, "
-        f"'{_id(n)}', '{'a' * 64}', {'now()' if gone else 'NULL'}, '{status}', "
-        f"'{'high' if high else ''}')"
+        f"sensitivity, valid_to) VALUES ('o', '{ns}', 'bot', '-', '-', 'k/{n}', 'semantic', "
+        f"'v', 1, '{_id(n)}', '{'a' * 64}', {'now()' if gone else 'NULL'}, '{status}', "
+        f"'{'high' if high else ''}', {'now() - INTERVAL 1 DAY' if ended else 'NULL'})"
     )
 
 
@@ -496,6 +509,7 @@ async def test_the_sample_ranks_the_entities_counted_rows_state_facts_about() ->
 
     rows = [_memory(n) for n in range(1, 7)] + [_memory(9)]
     rows += [_memory(7, gone=True), _memory(8, high=True), _memory(10, status="superseded")]
+    rows += [_memory(11, ended=True)]
     rows += [
         _triple(1, "src/app.py", "import", "billing-api"),
         _triple(2, "src/app.py", "import", "zed"),
@@ -509,6 +523,8 @@ async def test_the_sample_ranks_the_entities_counted_rows_state_facts_about() ->
         _triple(1, "frank", "know", "alice", inferred=True),
         _triple(1, "yan", "know", "yuri", ns="other"),
         typed("billing-api", "service", 1),
+        _triple(4, "erin", "know", "carol"),
+        typed("erin", "person", 11),  # an ended window's type still counts, as facts read it
         typed("bob", "person", 9, sha="b"),  # a revised row's type: no longer counted
         typed("carol", "service", 7),  # a deleted row's type
         typed("zed", "service", 8),  # a 'high' row's type
@@ -520,7 +536,7 @@ async def test_the_sample_ranks_the_entities_counted_rows_state_facts_about() ->
         ddl("entity_type_rows"),
         *rows,
     )
-    # Rows: src/app.py 3, alice 2, carol 2, bob 1, zed 1; billing-api is typed.
+    # Rows: src/app.py 3, alice 2, carol 2, bob 1, zed 1; billing-api and erin are typed.
     assert await onto.store.untyped_entities("o", "ns", ["service", "person"], limit=10, ch=ch) == [
         "src/app.py",
         "alice",

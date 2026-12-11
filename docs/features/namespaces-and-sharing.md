@@ -1388,7 +1388,7 @@ tune card shows them with Accept and Reject.
   The call runs under the namespace's daily spend cap and its customer policy, and waits
   at most `namespace_tune_types_timeout_s` (default 20). The server keeps a type whose
   name is lower case (letters, digits and `_`, at most 32 characters) and that groups at
-  least `min_rows` of the sampled entities; its `rationale` lists them. A name that holds
+  least `min_rows` of the sampled entities; its `rationale` lists the first 12. A name that holds
   a sampled entity as whole words (`alice_team`) is dropped, and so is one a registered
   entry spells with other case or separators (`Billing Service` for `billing_service`).
   `user`, the name every first-person form is stored as, does not count as a sampled
