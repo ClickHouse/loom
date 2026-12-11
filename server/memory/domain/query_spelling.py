@@ -16,6 +16,17 @@ MIN_WORD_LEN = 4
 MAX_CANDIDATES = 8
 MIN_ROWS = 2
 LEAD = 2
+# The lookup counts at most COUNT_CAP rows holding an identifier spelling of a
+# word, and at most plain_cap(n) plain uses of it; past either cap the
+# word is rewritten or kept as typed as pick_spellings decides on the capped
+# counts (`server.memory.store.query_spellings`).
+COUNT_CAP = 64
+# Seconds the identifier read may run, rows the plain reads may read (256
+# granules) and rows of key columns one version check may read, whatever the
+# size of the namespace or the table.
+CASED_READ_S = 0.15
+READ_ROWS_BOUND = 65_536
+KEY_ROWS_BOUND = 262_144
 
 
 def spelling_candidates(query: str, *, max_words: int) -> list[str]:
@@ -40,11 +51,19 @@ def pick_spellings(tokens: Iterable[str], rows: Mapping[str, int]) -> dict[str, 
     plainly, in lowercase or with a leading capital. A word capitalised
     only because it opens a sentence ("What") is never a rewrite, and a
     closer split keeps the word as typed. `rows` maps each spelling to the
-    rows that use it."""
+    rows that use it.
+
+    The counts may be capped: at most COUNT_CAP rows of identifier
+    spellings and plain_cap(n) plain uses, n the best spelling's count.
+    Under the cap the decision is the one full counts give. At the cap a
+    plain count under plain_cap(n) still leads 2:1, so the word is
+    rewritten; one that reaches it keeps the word as typed. A count lowered
+    by a dropped stale row or a stopped read, or a plain count raised to
+    plain_cap(n) by a refused read, can only keep a word as typed."""
     out: dict[str, str] = {}
     for tok in tokens:
         plain = rows.get(tok, 0) + rows.get(tok.capitalize(), 0)
-        cased = {s: n for s, n in rows.items() if s.lower() == tok and _is_identifier_case(s)}
+        cased = {s: n for s, n in rows.items() if s.lower() == tok and is_identifier_case(s)}
         if not cased:
             continue
         best, n = max(cased.items(), key=lambda kv: (kv[1], kv[0]))
@@ -53,7 +72,13 @@ def pick_spellings(tokens: Iterable[str], rows: Mapping[str, int]) -> dict[str, 
     return out
 
 
-def _is_identifier_case(spelling: str) -> bool:
+def plain_cap(n: int) -> int:
+    """The fewest plain uses that keep a word as typed against `n` rows of
+    its best identifier spelling: one past n / LEAD."""
+    return n // LEAD + 1
+
+
+def is_identifier_case(spelling: str) -> bool:
     return any(c.isupper() for c in spelling[1:])
 
 

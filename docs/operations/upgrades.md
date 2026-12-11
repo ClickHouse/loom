@@ -201,6 +201,39 @@ slower store or many more parts make that likely. The build is the
 `MATERIALIZE INDEX embedding_dim_minmax` row in `system.mutations`: `parts_to_do` shows how
 far it has got, and `is_done` is 1 once it has run.
 
+## The spelling word indexes on memory_embeddings
+
+Migration 185 adds two `MATERIALIZED` columns to `memory_embeddings`,
+`content_excerpt_cased` and `content_excerpt_plain`, and a text index on each, for the
+spelling lookup of `memory.search`
+([text indexes](../architecture/clickhouse.md#text-indexes-and-lexical-search)). It
+changes metadata only and applies in seconds on any table: inserts and merges write
+both columns and both indexes into every new part. The parts the table already has stay
+without them until they are built, out of band:
+
+```bash
+python -P -m scripts.ops.materialize_partitions --table memory_embeddings \
+    --column content_excerpt_cased --column content_excerpt_plain \
+    --index content_excerpt_cased_text --index content_excerpt_plain_text --yes
+```
+
+Without `--yes` it prints what each partition lacks. With it, it builds one partition at a
+time in a single mutation, waits for it, checks every part of the partition, issues the
+mutation once more when a build wrote nothing (as one issued right after its `ADD INDEX`
+can on ClickHouse Cloud), and fails if the partition still lacks something. A rerun skips
+finished partitions, so the build can be stopped between partitions. Each build reads
+`content_excerpt` and writes two columns and two posting lists for every row of the
+partition, every tenant's: time it on one partition before the rest. An erasure step
+issued during a partition's build waits for it, and fails past `erasure_mutation_wait_s`
+(3600 s), so run the build when no erasure is in flight, or raise that wait for it. On
+Loom Lite the tables are small: run the command once.
+
+Before a partition is built, the lookup still answers on it: its substring test reads the
+partition as before, the columns are computed only for rows that hold the word, and each
+read is bounded. A rare word in a namespace with more unbuilt rows than the bound may be
+kept as typed until the build reaches them. The `memory_spelling_build` check of
+`ops.health` warns, naming the command, while any part lacks a column or an index.
+
 ## The refresh grant at boot
 
 Every Loom process refuses to boot when its ClickHouse user lacks `SYSTEM REFRESH VIEW` on

@@ -3243,7 +3243,7 @@
   "tests/unit/test_tests_patch_only_real_settings.py": 52.13,
   "tests/unit/test_text_date_anchor.py": 0.07,
   "tests/unit/test_text_index_direct_read.py": 0.12,
-  "tests/unit/test_text_indexes_dropped.py": 0.03,
+  "tests/unit/test_memory_text_indexes.py": 0.03,
   "tests/unit/test_time_cue_first.py": 0.05,
   "tests/unit/test_time_dialog_bench.py": 0.11,
   "tests/unit/test_tls.py": 2.3,
