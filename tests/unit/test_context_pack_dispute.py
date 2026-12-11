@@ -4,6 +4,7 @@ prefers no claim, with its own writer, inside the section's budget."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -260,28 +261,57 @@ async def test_an_incomplete_dispute_owes_the_note_with_every_listed_definition_
         assert DISPUTE_UNSHOWN not in state.sections["memories"]
 
 
+async def test_two_rows_of_one_key_print_the_dispute_of_the_row_that_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two hits under one citation carry their own dispute objects, and the section
+    # prints the higher-ranked one.
+    whole, cut = _detail(_other(B)), _detail(_other(B), incomplete=True)
+
+    async def printed(first: DefinitionDisputeDetail, last: DefinitionDisputeDetail) -> str:
+        hits = [_hit(A, first), _hit(A, last, text="thirty days, the lower row")]
+        section = (await _memories(monkeypatch, hits)).sections["memories"]
+        assert section.count("[memory:n/definition/a") == 1 and "the lower row" not in section
+        return _items(section)[0]
+
+    assert await printed(whole, cut) == "- [memory:n/definition/a by=unknown] thirty days"
+    assert await printed(cut, whole) == (
+        f"- [memory:n/definition/a by=unknown] thirty days{DISPUTE_UNSHOWN}"
+    )
+
+
 def test_the_suffix_room_is_counted_when_the_definition_is_fitted() -> None:
-    served = EvidenceItem(citation="memory:n/a", text="thirty days", score=1.0)
     line = "- [memory:n/a] thirty days"
-    others = {"memory:n/a": OtherDefinitions(("memory:n/b",))}
+    served = EvidenceItem(
+        citation="memory:n/a",
+        text="thirty days",
+        score=1.0,
+        others=OtherDefinitions(("memory:n/b",)),
+    )
     # The line alone fits, the line with the suffix it would owe does not.
-    short = pack_evidence([served], char_budget=len(line) + len(DISPUTE_UNSHOWN) - 1, others=others)
+    short = pack_evidence([served], char_budget=len(line) + len(DISPUTE_UNSHOWN) - 1)
     assert (short.rendered, short.truncated) == ("", True)
     room = len(line) + len(DISPUTE_UNSHOWN)
-    fits = pack_evidence([served], char_budget=room, others=others)
+    fits = pack_evidence([served], char_budget=room)
     assert fits.rendered == line + DISPUTE_UNSHOWN
     # A printed claim frees the room: the same budget holds the pair with no suffix.
     claim = EvidenceItem(citation="memory:n/b", text="x", follows="memory:n/a")
     pair = f"{line}\n- [memory:n/b] x{DISPUTE_READ}"
-    packed = pack_evidence([served, claim], char_budget=room, others=others)
+    packed = pack_evidence([served, claim], char_budget=room)
     assert (packed.rendered, packed.citations) == (pair, ["memory:n/a", "memory:n/b"])
     # An incomplete dispute owes the suffix with its claim printed, and counts its room.
-    partial = {"memory:n/a": OtherDefinitions(("memory:n/b",), incomplete=True)}
+    partial = replace(served, others=OtherDefinitions(("memory:n/b",), incomplete=True))
     noted = f"{line}{DISPUTE_UNSHOWN}\n- [memory:n/b] x{DISPUTE_READ}"
-    packed = pack_evidence([served, claim], char_budget=len(noted) - 1, others=partial)
+    packed = pack_evidence([partial, claim], char_budget=len(noted) - 1)
     assert (packed.rendered, packed.truncated) == (line + DISPUTE_UNSHOWN, True)
-    packed = pack_evidence([served, claim], char_budget=len(noted), others=partial)
+    packed = pack_evidence([partial, claim], char_budget=len(noted))
     assert (packed.rendered, packed.truncated) == (noted, False)
+    # Of two items under one citation the higher-scoring one is printed, with its own
+    # dispute and not the other's.
+    lower = replace(partial, text="the lower row", score=0.5)
+    assert pack_evidence([served, claim, lower], char_budget=room).rendered == pair
+    lower = replace(served, text="the lower row", score=0.5)
+    assert pack_evidence([partial, claim, lower], char_budget=len(noted)).rendered == noted
 
 
 async def test_a_claim_that_is_also_a_hit_is_printed_once_with_the_lead(
@@ -375,17 +405,22 @@ async def test_a_definition_whose_other_claim_an_earlier_hit_printed_names_it_in
     assert section.count("[memory:n/definition/c") == 1 and DISPUTE_UNSHOWN not in section
 
 
-def test_a_search_text_owes_the_note_once_a_name_after_its_last_printed_definition() -> None:
+def test_a_search_text_owes_the_note_once_a_group_after_its_last_printed_definition() -> None:
     cut = _detail(_other(B), incomplete=True)
     assert unshown_notes([(A, cut), ("x", None)]) == [True, False]
-    # The name's later hit is its last printed definition, with or without an object.
+    # The group's later hit is its last printed definition, with or without an object.
     assert unshown_notes([(A, cut), ("x", None), (B, _detail(_other(A)))]) == [False, False, True]
     assert unshown_notes([(A, cut), (B, None)]) == [False, True]
     assert unshown_notes([(B, _detail(_other(A))), (A, cut)]) == [False, True]
-    # Two names owe one note each; objects that share a key are of one name.
+    # Objects that share no key owe a note each.
     apart = [(A, cut), (C, _detail(_other(D), incomplete=True))]
     assert unshown_notes(apart) == [True, True]
+    # Objects that share a key are one group, whatever name each disputes: B's term
+    # with A and its alias with C print one note, after C.
     assert unshown_notes([(A, cut), (C, _detail(_other(B)))]) == [False, True]
+    # A later object joins the groups it shares a key with into one.
+    joins = [(A, cut), (C, _detail(_other(D))), ("definition/e", _detail(_other(B), _other(D)))]
+    assert unshown_notes(joins) == [False, False, True]
     # A complete object, definitions that both stand and a hit of another namespace
     # owe none.
     assert unshown_notes([(A, _detail(_other(B)))]) == [False]

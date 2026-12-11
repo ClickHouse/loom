@@ -7,18 +7,28 @@ bounded bullets for context.pack and future search/evidence surfaces.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import (
     DISPUTE_READ,
     DISPUTE_UNSHOWN,
+    escape_data,
     label_part,
     one_item,
 )
 from server.memory.domain.cut_mark import cut_mark
 from server.memory.domain.use_guidance import UseGuidance
+
+
+@dataclass(frozen=True)
+class OtherDefinitions:
+    """The other claims of one disputed definition, as the list that prints it reads its
+    dispute object."""
+
+    citations: tuple[str, ...]  # of the claims the object lists
+    # The object's `incomplete` (`DefinitionDisputeDetail.incomplete`).
+    incomplete: bool = False
 
 
 @dataclass(frozen=True)
@@ -63,6 +73,9 @@ class EvidenceItem:
     # disputed definition, printed under that definition's line. "" for an item that is
     # ordered by its own score.
     follows: str = ""
+    # For a disputed definition, the other claims of its own dispute object: of the
+    # items that share a citation, the one printed speaks for its own. None otherwise.
+    others: OtherDefinitions | None = None
 
 
 @dataclass(frozen=True)
@@ -75,16 +88,6 @@ class PackedEvidence:
     # The item printed for each of `citations`, in their order: of the items that share a
     # citation one is printed.
     kept: list[EvidenceItem] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class OtherDefinitions:
-    """The other claims of one disputed definition, as the list that prints it reads its
-    dispute object."""
-
-    citations: tuple[str, ...]  # of the claims the object lists
-    # The object's `incomplete` (`DefinitionDisputeDetail.incomplete`).
-    incomplete: bool = False
 
 
 def _trim(text: str, char_budget: int) -> tuple[str, bool]:
@@ -222,8 +225,6 @@ class _Lines:
     """The lines of one list as they are fitted inside its budget."""
 
     char_budget: int
-    # By the citation of a disputed definition, its other claims.
-    others: Mapping[str, OtherDefinitions]
     lines: list[str] = field(default_factory=list)
     kept: list[EvidenceItem] = field(default_factory=list)
     served: list[str] = field(default_factory=list)  # the code state of each kept line
@@ -236,7 +237,7 @@ class _Lines:
         or the object is incomplete."""
         owed: list[bool] = []
         for item in kept:
-            other = None if item.follows else self.others.get(item.citation)
+            other = None if item.follows else item.others
             owed.append(
                 other is not None and (other.incomplete or not printed.issuperset(other.citations))
             )
@@ -244,10 +245,13 @@ class _Lines:
 
     def add(self, item: EvidenceItem, line: str) -> bool:
         """Keep `line` when it fits with the sentences the list then opens with and the
-        room of each `DISPUTE_UNSHOWN` the list would then owe."""
+        room of each `DISPUTE_UNSHOWN` the list would then owe. The list is measured as
+        its section stores it (`escape_data`): a `<` or `>` in a text or a label is
+        three characters longer there."""
         said = _opening([*self.served, _state(item)], self.changed or bool(item.changed_in))
         owed = sum(self.unshown([*self.kept, item], self.printed | {item.citation}))
-        size = len("\n".join([*said, *self.lines, line])) + owed * len(DISPUTE_UNSHOWN)
+        stored = escape_data("\n".join([*said, *self.lines, line]))
+        size = len(stored) + owed * len(DISPUTE_UNSHOWN)
         if size > self.char_budget:
             return False
         self.lines.append(line)
@@ -270,7 +274,6 @@ def pack_evidence(
     *,
     char_budget: int,
     max_per_group: int = 3,
-    others: Mapping[str, OtherDefinitions] | None = None,
 ) -> PackedEvidence:
     """Render a bounded, source-diverse evidence list.
 
@@ -281,21 +284,23 @@ def pack_evidence(
     (`_line`). When a line it renders shows a code state the list opens with what was
     compared (`code_change.compared`), and when one is of a memory that states code
     as it was before its session's change, with what that label means
-    (`session_change.NOTE`), both inside the budget.
+    (`session_change.NOTE`), both inside the budget. The budget is of the list as its
+    section stores it, with `<` and `>` escaped (`escape_data`); `rendered` is not
+    escaped.
 
     An item that `follows` another is outside the sort and the group cap: it is printed
     directly after that item's line when that line was kept, inside the budget, and one
     that does not fit is skipped without ending the list. The first one printed ends
-    with `DISPUTE_READ`. `others` holds, by the citation of a disputed definition, its
-    other claims: a kept definition ends with `DISPUTE_UNSHOWN` when one of them is not
-    printed or its dispute object is incomplete, and the room of that note is counted
-    from when its line is fitted.
+    with `DISPUTE_READ`. A kept definition that carries its other claims
+    (`EvidenceItem.others`) ends with `DISPUTE_UNSHOWN` when one of them is not printed
+    or its dispute object is incomplete, and the room of that note is counted from when
+    its line is fitted.
     """
 
     if char_budget <= 0 or not items:
         return PackedEvidence("", [], 0, False, [])
     ordered, followers = _in_print_order(items, max_per_group)
-    fitted = _Lines(char_budget, others or {})
+    fitted = _Lines(char_budget)
     groups: list[str] = []
     truncated = False
     read_named = False  # a following item carries `DISPUTE_READ`

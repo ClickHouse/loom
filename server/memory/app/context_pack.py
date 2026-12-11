@@ -1310,15 +1310,13 @@ async def _pack_memories(st: _PackState) -> None:
                 changed_in=session_change.changed_in(tags_of[id(h)]),
             )
             section.add(item, h)
-        evidence, other_claims_of = section.with_other_claims()
         packed = pack_evidence(
-            evidence,
+            section.with_other_claims(),
             char_budget=_section_budget(
                 input,
                 "memories",
                 default_section_tokens.get("memories", 300),
             ),
-            others=other_claims_of,
             # Keep relevance (rank) order in the packed block; the event
             # date rides each line as a label, not as a sort key.
         )
@@ -1369,17 +1367,17 @@ class _MemoryLines:
         self.row_of[item.citation] = hit_row(hit, self.home)
         self.hit_of.setdefault(item.citation, hit)
 
-    def with_other_claims(self) -> tuple[list[EvidenceItem], dict[str, OtherDefinitions]]:
+    def with_other_claims(self) -> list[EvidenceItem]:
         """The section's items with the other claims of its disputed definitions, as the
-        dispute mark of each definition hit serves them, and for `pack_evidence` each
-        disputed definition's other claims: their citations and the mark's `incomplete`.
+        dispute mark of each definition hit serves them. A disputed definition's item
+        carries, for `pack_evidence`, the citations of the claims its own mark lists
+        and the mark's `incomplete` (`EvidenceItem.others`).
 
         Another claim is data: an item of its own after its definition's line, under a
         lead that prefers no claim, with its own writer label, never the definition's.
-        Its text is escaped as `put` stores it, so its line is measured at its stored
-        length. A claim that is itself a hit is printed once, where it ranks, and its
-        text starts with the lead. A printed claim is a row of the section, with a
-        receipt at the version the mark names and no guidance of its own."""
+        A claim that is itself a hit is printed once, where it ranks, and its text
+        starts with the lead. A printed claim is a row of the section, with a receipt
+        at the version the mark names and no guidance of its own."""
         home = self.home
         # Only a hit of the pack's namespace can be a claim of its definitions.
         keys = [h.memory_key if (h.namespace or home) == home else "" for h in self.hits]
@@ -1392,35 +1390,30 @@ class _MemoryLines:
             if key:
                 cited.setdefault(key, item.citation)
         lines: list[EvidenceItem] = []
-        others: dict[str, OtherDefinitions] = {}
         for hit, item, detail, lead, claims in zip(
             self.hits, self.items, details, leads, under, strict=True
         ):
-            # The lead holds stored names, keys and scopes: escaped here, as the other
-            # claim's text below, so `pack_evidence` measures what `put` stores.
-            line = replace(item, text=f"{escape_data(lead)} {item.text}") if lead else item
+            line = replace(item, text=f"{lead} {item.text}") if lead else item
+            if detail is not None and disputed(detail):
+                listed = tuple(
+                    cited.get(o.memory_key) or f"memory:{home}/{o.memory_key}"
+                    for o in detail.others
+                )
+                line = replace(line, others=OtherDefinitions(listed, detail.incomplete))
             lines.append(line)
             self.receipt_of[id(line)] = hit_item(hit, home)
             versions = {i.key: i for i in other_claims(getattr(hit, "use_guidance", None), home)}
             for claim in claims:
                 other = EvidenceItem(
                     citation=f"memory:{home}/{claim.memory_key}",
-                    text=escape_data(f"{claim.lead} {claim.body}"),
+                    text=f"{claim.lead} {claim.body}",
                     author=_writer_label([claim.actor]),
                     follows=item.citation,
                 )
                 lines.append(other)
                 self.row_of[other.citation] = (home, claim.memory_key)
                 self.receipt_of[id(other)] = versions.get(claim.memory_key)
-            if detail is not None and disputed(detail):
-                others[item.citation] = OtherDefinitions(
-                    tuple(
-                        cited.get(o.memory_key) or f"memory:{home}/{o.memory_key}"
-                        for o in detail.others
-                    ),
-                    incomplete=detail.incomplete,
-                )
-        return lines, others
+        return lines
 
 
 async def _pack_procedures(st: _PackState) -> None:

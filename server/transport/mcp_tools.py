@@ -27,6 +27,7 @@ from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
     dispute_item_line,
     place_dispute_items,
+    unshown_note,
     unshown_notes,
 )
 from server.memory.domain.cut_mark import rest_mark
@@ -952,9 +953,10 @@ def _memory_section_lines(
     (`render_reader_block`). The plain lines print them too: under the hit's line, one
     indented item per other claim, its body on one line and cut as the hit's excerpt
     is. A claim that is itself a hit of `namespace`, the one the search addressed, is
-    printed once: its own line starts with the lead. A disputed name whose dispute
-    object is incomplete says so once, after its last printed definition
-    (`unshown_notes`).
+    printed once: its own line starts with the lead. A disputed definition whose
+    dispute object is incomplete says so (`unshown_notes`): once for the definitions
+    that share a key with it, after the last of them printed, and after the read that
+    lists every claim when no line named it yet.
     """
     block = str(memory.get("reader_block") or "").strip()
     out: list[str] = []
@@ -1005,8 +1007,10 @@ def _memory_section_lines(
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
         rest = rest_mark(h)
         said = f"{lead} " if lead else ""
-        # The note ends the hit's own text when no item is printed under it.
-        note = DISPUTE_UNSHOWN if noted and not claims else ""
+        note = ""
+        if noted and not claims:
+            # No item is printed under the hit: the note ends its own text.
+            note, read_named = unshown_note(read=not read_named), True
         out.append(
             f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {said}{excerpt[:200]}{rest}{note}"
             + (f" [use: {step}]" if (step := _next_step(h)) else "")

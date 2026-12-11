@@ -89,8 +89,8 @@ class DefinitionDisputeDetail(BaseModel):
     names: list[str]  # folded, sorted, the first `DISPUTE_NAMES`
     applies_to: dict[str, str]  # the scope the served definition declares
     others: list[OtherClaim]  # by key, the first `OTHER_CLAIMS`
-    # A claim or a body was left out or cut, or the namespace's definitions were not all
-    # compared.
+    # A claim or a body was left out or cut, the namespace's definitions were not all
+    # compared, or a definition changed during the read.
     incomplete: bool
 
 

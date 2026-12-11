@@ -412,7 +412,8 @@ def test_the_human_output_says_when_a_dispute_may_not_show_every_definition(
 ) -> None:
     """Fails when an incomplete dispute object prints its listed definitions and
     nothing says that it may not show them all, when the note is printed more than
-    once for a name or anywhere but after the name's last printed definition, and
+    once for the definitions that share a key or anywhere but after the last of them
+    printed, when it is printed and no line names the read that lists every claim, and
     when a complete dispute prints it."""
     note = " (disputed: the definitions of this name may not all be shown in full)"
 
@@ -435,6 +436,13 @@ def test_the_human_output_says_when_a_dispute_may_not_show_every_definition(
     whole = printed([_disputed_hit(), other])
     assert whole[-1].endswith(" ninety days")
     assert printed([cut_hit(), other]) == [*whole[:-1], whole[-1] + note]
+    # Every listed definition is a hit: no item is printed, so the last hit's excerpt
+    # ends with the read no line named yet, then the note.
+    third = {"memory_key": "definition/c", "content_excerpt": "sixty days", "similarity": 0.7}
+    whole = printed([_disputed_hit(), other, third])
+    read = " (every claim: memory.definitions.disputes)"
+    assert read not in "\n".join(whole) and whole[-1].endswith(" sixty days")
+    assert printed([cut_hit(), other, third]) == [*whole[:-1], whole[-1] + read + note]
 
 
 def test_json_agent_carries_use_guidance(

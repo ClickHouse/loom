@@ -155,16 +155,16 @@ definition:
 applies to (`team=<value>, product=<value>`, or `no declared scope`). Keys, names and scope values are
 percent-escaped, so stored text cannot close the label or add a writer. A definition served without its text reads
 `(text not shown)`. The first item of a text ends with `(every claim: memory.definitions.disputes)`, the read that
-lists every definition of the name. A name whose state is `suspected` or `confirmed` and whose dispute object reads
-`incomplete` ([using retrieved guidance](./memory/history-and-provenance.md#using-retrieved-guidance)) says so once,
-after the last of its definitions the text prints:
-`(disputed: the definitions of this name may not all be shown in full)`. Another definition that is itself a hit is
-printed once, in its own place, and its text starts with the lead. A definition whose other definition is already
-printed under an earlier hit starts with the lead that names it. In the block each line of an item's text is indented
-under the item, so a line of it starts neither an item nor a paragraph; on the plain hit lines of a later page the
-text is on one line, cut at 200 characters. A token narrowed to one user or session is served no dispute object and so
-no item, and a definition whose dispute was not read (`dispute: unknown`) has none. The structured result keeps the
-object on the hit.
+lists every definition of the name. When the dispute object of a `suspected` or `confirmed` definition reads
+`incomplete` ([using retrieved guidance](./memory/history-and-provenance.md#using-retrieved-guidance)), the text says
+`(disputed: the definitions of this name may not all be shown in full)` once for the definitions that share a key with
+it, after the last of them it prints, and names `memory.definitions.disputes` before the note when no line named it
+yet. Another definition that is itself a hit is printed once, in its own place, and its text starts with the lead. A
+definition whose other definition is already printed under an earlier hit starts with the lead that names it. In the
+block each line of an item's text is indented under the item, so a line of it starts neither an item nor a paragraph;
+on the plain hit lines of a later page the text is on one line, cut at 200 characters. A token narrowed to one user or
+session is served no dispute object and so no item, and a definition whose dispute was not read (`dispute: unknown`)
+has none. The structured result keeps the object on the hit.
 
 The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client
 that sends no session id).

@@ -151,12 +151,13 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
     definition whose guidance carries a dispute object, one item per other claim: data
     with its own writer, under a lead that prefers no claim, its body on one line. A
     claim that is itself a hit is printed once: its excerpt starts with the lead. A
-    disputed name whose dispute object is incomplete says so once, after its last
-    printed definition."""
+    disputed definition whose dispute object is incomplete says so: once for the
+    definitions that share a key with it, after the last of them printed, and after the
+    read that lists every claim when no line named it yet."""
     from server.memory.domain.context_layout import (
-        DISPUTE_UNSHOWN,
         dispute_item_line,
         place_dispute_items,
+        unshown_note,
         unshown_notes,
     )
 
@@ -188,7 +189,8 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
             lines.append(_one_line(dispute_item_line(claim, body_chars=160, read=not read_named)))
             read_named = True
         if noted:
-            lines[-1] += DISPUTE_UNSHOWN
+            lines[-1] += unshown_note(read=not read_named)
+            read_named = True
         for line in lines:
             print(f"      {line}")
 

@@ -32,6 +32,16 @@ def test_pack_evidence_enforces_budget() -> None:
     assert len(packed.rendered) <= 90
 
 
+def test_pack_evidence_measures_a_line_as_its_section_stores_it() -> None:
+    # The section escapes `<` and `>` when it stores the list, in a label as in a text.
+    item = EvidenceItem("memory:ns/map<k>", "a<b", score=1.0)
+    line = "- [memory:ns/map<k>] a<b"
+    stored = len(line) + 3 * 3
+    assert pack_evidence([item], char_budget=stored - 1).rendered == ""
+    packed = pack_evidence([item, EvidenceItem("b", "y", score=0.9)], char_budget=stored)
+    assert (packed.rendered, packed.truncated) == (line, True)
+
+
 def test_pack_evidence_limits_each_group_before_overflow() -> None:
     packed = pack_evidence(
         [

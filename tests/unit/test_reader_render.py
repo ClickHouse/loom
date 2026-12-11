@@ -246,8 +246,9 @@ def _definition(key: str, text: str, others: list[str], **detail: Any) -> dict[s
 def test_an_incomplete_dispute_ends_its_last_printed_definition_with_the_note() -> None:
     """Fails when a name with more definitions than its dispute object lists prints the
     listed ones and nothing says that it may not show them all, when the note is
-    printed more than once for a name, and when a complete dispute or one whose
-    definitions both stand prints it."""
+    printed more than once for the definitions that share a key, when it is printed
+    and no line names the read that lists every claim, and when a complete dispute or
+    one whose definitions both stand prints it."""
     from server.memory.domain.context_layout import DISPUTE_READ, DISPUTE_UNSHOWN
 
     listed = ["definition/b", "definition/c", "definition/d"]
@@ -258,12 +259,13 @@ def test_an_incomplete_dispute_ends_its_last_printed_definition_with_the_note() 
     for standing in ("alternatives", "allowed"):
         hit = _definition("definition/a", "thirty", listed, incomplete=True, state=standing)
         assert DISPUTE_UNSHOWN not in render_reader_block([hit], "q")
-    # Every listed definition is a hit: no item and no read is printed, and the note
-    # ends the paragraph of the name's last hit.
+    # Every listed definition is a hit: no item is printed, so the paragraph of the
+    # later hit ends with the read no line named yet, then the note.
     hits = [
         _definition("definition/a", "thirty", ["definition/b"], incomplete=True),
         _definition("definition/b", "ninety", ["definition/a"], incomplete=True),
     ]
     first, last = render_reader_block(hits, "q").split("\n\n")
-    assert DISPUTE_UNSHOWN not in first and DISPUTE_READ not in first + last
-    assert last.endswith(f"ninety{DISPUTE_UNSHOWN}") and last.count(DISPUTE_UNSHOWN) == 1
+    assert DISPUTE_UNSHOWN not in first and DISPUTE_READ not in first
+    assert last.endswith(f"ninety{DISPUTE_READ}{DISPUTE_UNSHOWN}")
+    assert last.count(DISPUTE_READ) == 1 and last.count(DISPUTE_UNSHOWN) == 1

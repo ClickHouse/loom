@@ -16,10 +16,10 @@ from typing import Any
 
 from server.memory.domain import code_change
 from server.memory.domain.context_layout import (
-    DISPUTE_UNSHOWN,
     dispute_item_line,
     one_item,
     place_dispute_items,
+    unshown_note,
     unshown_notes,
 )
 
@@ -85,8 +85,10 @@ def render_reader_block(
     writer, each on lines indented under it, so a blank line in a body starts no
     paragraph. A claim that is itself a hit of `namespace`, the namespace the search
     addressed, is printed once, in its own paragraph, whose text starts with the lead.
-    A disputed name whose dispute object is incomplete says so once, at the end of the
-    paragraph that holds its last printed definition (`unshown_notes`)."""
+    A disputed definition whose dispute object is incomplete says so
+    (`unshown_notes`): once for the definitions that share a key with it, at the end of
+    the paragraph that holds the last of them printed, and after the read that lists
+    every claim when no line named it yet."""
     if not hits:
         return ""
     from server.memory.app.ask.rendering import evidence_order
@@ -125,9 +127,12 @@ def render_reader_block(
             # Each line of the item is indented under the paragraph's first.
             items += "\n  " + one_item(line).replace("\n", "\n  ")
             read_named = True
+        note = ""
+        if noted:
+            note, read_named = unshown_note(read=not read_named), True
         parts.append(
             f"[{_date_of(h)}] [{key}]{use} ({mtype}){code} {text}"
-            f"{_restatement_note(h, keys)}{items}{DISPUTE_UNSHOWN if noted else ''}"
+            f"{_restatement_note(h, keys)}{items}{note}"
         )
     compared = code_change.compared(str(_get(h, "code_state") or "") for h in ordered)
     return "\n\n".join([compared, *parts] if compared else parts)

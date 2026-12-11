@@ -76,9 +76,8 @@ def author_label(actors: Any) -> str:
 # that lists every claim of a name.
 DISPUTE_READ = " (every claim: memory.definitions.disputes)"
 # What a text ends a disputed definition with when its dispute object is `incomplete`
-# (`DefinitionDisputeDetail.incomplete`: a claim or a body left out or cut, the
-# namespace's definitions not all compared, or a definition changed during the read),
-# and what the pack ends one with when it printed not all of the claims the object lists.
+# (`DefinitionDisputeDetail.incomplete`), and what the pack ends one with when it
+# printed not all of the claims the object lists.
 DISPUTE_UNSHOWN = " (disputed: the definitions of this name may not all be shown in full)"
 _NO_TEXT = "(text not shown)"
 
@@ -196,26 +195,34 @@ def place_dispute_items(
 def unshown_notes(hits: Sequence[tuple[str, Any]]) -> list[bool]:
     """Where a search text prints `DISPUTE_UNSHOWN`, by hit of `hits` (as
     `place_dispute_items` takes them): True for the hit whose text, or whose last item,
-    the note ends. A name owes the note when the dispute object of one of its hits
-    leaves its definitions in disagreement (`disputed`) and reads `incomplete`, and
-    the text prints it once for the name, after the last hit that is one of the
-    name's definitions. Dispute objects that share a key are of one name."""
-    names: list[tuple[set[str], bool]] = []  # each name's keys, and whether it owes the note
+    the note ends. The definitions are grouped by the keys their dispute objects share:
+    a hit whose object leaves its definitions in disagreement (`disputed`) is in one
+    group with the definitions that object lists. A definition disputed under two of
+    its names joins the definitions of both, so a group can hold more than one name. A
+    group owes the note when one of its objects reads `incomplete`, and the text
+    prints it once for the group, after the last hit that is one of its definitions."""
+    # Each group's keys, and whether it owes the note. The groups are pairwise disjoint,
+    # so one that shares no key with an object shares none with the groups joined to it.
+    groups: list[tuple[set[str], bool]] = []
     for key, detail in hits:
         if not key or not disputed(detail):
             continue
         keys = {key, *(str(_of(other, "memory_key")) for other in _of(detail, "others") or [])}
-        owed = bool(_of(detail, "incomplete"))
-        apart = [(held, was_owed) for held, was_owed in names if not held & keys]
-        for held, was_owed in names:
-            if held & keys:
-                keys, owed = keys | held, owed or was_owed
-        names = [*apart, (keys, owed)]
+        joined = [group for group in groups if group[0] & keys]
+        groups = [group for group in groups if not group[0] & keys]
+        owed = bool(_of(detail, "incomplete")) or any(was_owed for _, was_owed in joined)
+        groups.append((keys.union(*(held for held, _ in joined)), owed))
     noted = [False] * len(hits)
-    for keys, owed in names:
+    for keys, owed in groups:
         if owed:
             noted[max(i for i, (key, _) in enumerate(hits) if key in keys)] = True
     return noted
+
+
+def unshown_note(*, read: bool) -> str:
+    """`DISPUTE_UNSHOWN` as a search text ends a definition with it: after
+    `DISPUTE_READ` when `read`, for a text that named that read on no line yet."""
+    return (DISPUTE_READ if read else "") + DISPUTE_UNSHOWN
 
 
 def dispute_item_line(item: DisputeItem, *, body_chars: int | None, read: bool) -> str:

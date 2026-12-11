@@ -744,9 +744,10 @@ def test_the_text_prints_the_other_claim_and_names_the_dispute_read() -> None:
 
 def test_an_incomplete_dispute_says_so_once_after_the_names_last_printed_definition() -> None:
     """Fails when a text prints the definitions an incomplete dispute object lists and
-    nothing says that it may not show them all, when it says so more than once for a
-    name or anywhere but after the name's last printed definition, and when a complete
-    dispute prints a character more than before."""
+    nothing says that it may not show them all, when it says so more than once for the
+    definitions that share a key or anywhere but after the last of them printed, when
+    the note is printed and no line names the read that lists every claim, and when a
+    complete dispute prints a character more than before."""
     from server.memory.domain.context_layout import DISPUTE_UNSHOWN
     from server.transport.mcp_tools import search_answer
 
@@ -761,12 +762,13 @@ def test_an_incomplete_dispute_says_so_once_after_the_names_last_printed_definit
         # nothing else moves.
         cut = text(block=block, incomplete=True)
         assert cut == whole.replace(_DISPUTE_READ, _DISPUTE_READ + DISPUTE_UNSHOWN)
-        # Both definitions are hits: no item is printed, so no line names the read, and
-        # the note ends the text of the later hit.
+        # Both definitions are hits: no item is printed, so the text of the later hit
+        # ends with the read no line named yet, then the note.
         both = text(block=block, both_hits=True, incomplete=True)
-        assert _DISPUTE_READ not in both and both.count(DISPUTE_UNSHOWN) == 1
-        assert f"{_DISPUTED_LEAD} ninety days{DISPUTE_UNSHOWN}" in both
-        assert both.replace(DISPUTE_UNSHOWN, "") == text(block=block, both_hits=True)
+        named = _DISPUTE_READ + DISPUTE_UNSHOWN
+        assert both.count(_DISPUTE_READ) == 1 and both.count(DISPUTE_UNSHOWN) == 1
+        assert f"{_DISPUTED_LEAD} ninety days{named}" in both
+        assert both.replace(named, "") == text(block=block, both_hits=True)
 
 
 def test_the_lean_mcp_result_keeps_the_dispute_object() -> None:
