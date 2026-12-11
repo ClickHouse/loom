@@ -439,7 +439,7 @@ async def test_a_definition_with_a_control_character_is_left_for_the_admin(world
     people = ["alice", "bob", "carol", "dave", "erin"]
     world.reply = {
         "types": [
-            # ASCII, but invisible on the dashboard where a person reads it before Accept.
+            # ASCII, but invisible where it is shown once accepted, and in the prompts.
             {"name": "crew", "definition": "Runs\x07 jobs.", "members": people},
             {"name": "unit", "definition": "Runs jobs.", "members": people},
         ]
@@ -593,6 +593,10 @@ async def test_a_verb_counts_stated_triples_of_live_revisions_only() -> None:
     other = ReadFilters(scope="own_user", user_id="someone-else", session_id=None)
     assert await onto.store.row_identities("o", "ns", ids, scope=other, ch=ch) == {}
     assert await onto.store.row_identities("o", "ns", [], scope=WHOLE_NAMESPACE, ch=ch) == {}
+    narrowed = await onto.store.relation_verbs(
+        "o", "ns", scope=other, min_rows=5, name_pattern=".*", per=2, limit=10, ch=ch
+    )
+    assert narrowed == []
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

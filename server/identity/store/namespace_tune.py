@@ -4,9 +4,10 @@ uses and their spellings, the entities the most rows state facts about, and the 
 draft cites.
 
 Every statement filters on (org, namespace), the prefix of each table's sort key, and
-reads no value. A read of `loom.memory` rows, the test of whether a link row's memory row
-is live included, takes the caller's read `scope`; the entity graph's tables have no scope
-of their own. A tag, key or entity the caller names is bound, never formatted into SQL.
+reads no value. A read of `loom.memory` rows takes the caller's read `scope`, and so
+does the test of whether a link row's memory row is live, which every read of the entity
+graph's tables passes through. A tag, key or entity the caller names is bound, never
+formatted into SQL.
 """
 
 from __future__ import annotations
