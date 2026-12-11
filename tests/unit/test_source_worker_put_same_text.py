@@ -187,6 +187,35 @@ def test_a_copy_that_is_not_searchable_is_rewritten(
     assert (item.revision, item.searchable) == ("r2", True)
 
 
+def test_a_copy_whose_chunks_record_no_revision_is_rewritten(
+    world: ops._World, library: ops._Library
+) -> None:
+    """Fails when a copy whose live chunks record no document revision, and so are its
+    row's by their version alone, is written as its row alone on a new revision of the
+    same text: the new row's version is not the chunks', so the page of stored copies
+    lists the copy as not searchable after a put that answered `unchanged`."""
+    src = world.assign()
+    claim = ops._claim().claim
+    uri, first = _first(library, src, claim)
+    library.chunk_revisions.clear()  # the chunks are the row's by its version alone
+    assert ops._stored(claim).items[0].searchable is True  # the sentinel: still a copy
+    # At the copy's revision nothing is written, as for any searchable copy.
+    assert ops._put(claim, ops._upload()).status == "unchanged"
+    assert library.writes == 2 and library.docs[uri] == first
+    assert ops._put(claim, ops._upload(revision="r2")).status == "stored"
+    assert library.embedder.calls == 2
+    row = dict(library.docs[uri])
+    assert library.chunk_revisions[(uri, row["version"])] == row["revision"] == 2
+    (item,) = ops._stored(claim).items
+    assert (item.revision, item.searchable) == ("r2", True)
+    # The chunks written record the row's revision: the next one writes the row alone.
+    assert ops._put(claim, ops._upload(revision="r3")).status == "unchanged"
+    assert library.embedder.calls == 2 and library.writes == 5
+    assert _chunk_sets(library, uri) == [first["version"], row["version"]]
+    (item,) = ops._stored(claim).items
+    assert (item.revision, item.searchable) == ("r3", True)
+
+
 @pytest.mark.parametrize("moved", ["another_holder", "lapsed", "row_rewritten"])
 def test_a_turn_that_lost_its_claim_writes_no_row(
     world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch, moved: str

@@ -98,6 +98,16 @@ def live_chunk_at_sql(
 LIVE_CHUNK_SQL_ALL = _live_chunk_sql("")
 
 
+def _chunk_ties_sql(chunks_where: str, live: str) -> str:
+    """Each live chunk's address with what ties it to a `loom.documents` row: its
+    version, and the revision it records when it records one."""
+    return (
+        "SELECT source_uri, arrayJoin(if(JSONHas(chunk_metadata, 'revision'), "
+        "[('version', doc_version), ('revision', JSONExtractUInt(chunk_metadata, 'revision'))], "
+        f"[('version', doc_version)])) FROM loom.chunks WHERE {chunks_where} AND {live}"
+    )
+
+
 def has_live_chunks_sql(chunks_where: str, live: str) -> str:
     """Whether a `loom.documents` row has live chunks of its version or of its revision,
     so a row-only rewrite (a new list, a metadata edit) keeps its chunks. `chunks_where`
@@ -106,15 +116,17 @@ def has_live_chunks_sql(chunks_where: str, live: str) -> str:
     their revision counts for its version alone: a copy the sync cannot tie to its
     revision is fetched again. One set of (address, kind, value) serves both tests, so
     ClickHouse reads the chunks once."""
-    live_chunks = (
-        "SELECT source_uri, arrayJoin(if(JSONHas(chunk_metadata, 'revision'), "
-        "[('version', doc_version), ('revision', JSONExtractUInt(chunk_metadata, 'revision'))], "
-        f"[('version', doc_version)])) FROM loom.chunks WHERE {chunks_where} AND {live}"
-    )
     return (
-        f"((source_uri, ('version', version)) IN ({live_chunks}) "
-        f"OR (source_uri, ('revision', revision)) IN ({live_chunks}))"
+        f"((source_uri, ('version', version)) IN ({_chunk_ties_sql(chunks_where, live)}) "
+        f"OR {has_revision_chunks_sql(chunks_where, live)})"
     )
+
+
+def has_revision_chunks_sql(chunks_where: str, live: str) -> str:
+    """The revision test of `has_live_chunks_sql` alone: whether a `loom.documents` row
+    has live chunks that record its revision, which a new version of the row still has.
+    A row whose chunks are its by their version alone has none once it is rewritten."""
+    return f"(source_uri, ('revision', revision)) IN ({_chunk_ties_sql(chunks_where, live)})"
 
 
 # A chunk of the document revision `{rev:UInt64}`, or one written before chunks recorded

@@ -910,6 +910,103 @@ def test_a_new_revision_of_the_same_text_writes_one_row_and_keeps_the_chunks(
     assert _hit(control_plane_url, member, org, query, uri)["source_uri"] == uri
 
 
+def _live_chunk_sets(ch_client: Any, org: str, uri: str) -> list[tuple[int, int | None]]:
+    """Each live chunk set of `uri`: its document version and the document revision its
+    chunks record, None for chunks that record none."""
+    from server.knowledge.domain.live_chunks import live_chunk_sql
+
+    rows = ch_client.query(
+        "SELECT DISTINCT doc_version, if(JSONHas(chunk_metadata, 'revision'), "
+        "JSONExtractUInt(chunk_metadata, 'revision'), NULL) FROM loom.chunks "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
+        f"AND {live_chunk_sql(namespace='ns')} ORDER BY doc_version",
+        parameters={"org": org, "ns": HOME, "uri": uri},
+    ).result_rows
+    return [
+        (int(version), None if revision is None else int(revision)) for version, revision in rows
+    ]
+
+
+def test_a_same_text_revision_over_chunks_that_record_no_revision_is_written_whole(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a new revision of the same title, text and tags is written as the
+    document row alone over chunks that record no document revision, which are the
+    row's by its version alone: the page of stored copies then lists the copy as not
+    searchable after a put that answered `unchanged`. Fails too when the copy written
+    whole does not record its revision on its chunks, so that the revision after it is
+    embedded again, or when a put at the copy's own revision writes anything."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-version-tie"
+    )
+    member = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    mine = {
+        "org": org,
+        "namespace": HOME,
+        "name": "notes",
+        "claim": _claimed(control_plane_url, worker, org)["claim"],
+    }
+    text = "# Ballast log\n\nThe quillhaven sluice is opened an hour before the ebb turns."
+    query = "quillhaven sluice ebb"
+
+    def put(revision: str) -> dict[str, Any]:
+        answer = _post(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.put",
+            {**mine, **_upload("page-1", text, revision=revision)},
+        )
+        assert answer.status_code == 200, answer.text[:300]
+        return dict(answer.json())
+
+    def listed() -> tuple[str, str, bool]:
+        stored = _post(control_plane_url, worker, "knowledge.source.worker.stored", mine)
+        assert stored.status_code == 200, stored.text[:300]
+        (item,) = stored.json()["items"]
+        return item["document_id"], item["revision"], item["searchable"]
+
+    first = put("r1")
+    uri = first["source_uri"]
+    assert first["status"] == "stored"
+    before = _copy_row(ch_client, org, uri)
+    assert _live_chunk_sets(ch_client, org, uri) == [(before["version"], before["revision"])]
+    # As chunk rows from before chunks recorded their revision.
+    ch_client.command(
+        "ALTER TABLE loom.chunks UPDATE chunk_metadata = '{}' WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND source_uri = {uri:String}"
+        " SETTINGS mutations_sync = 2",
+        parameters={"org": org, "ns": HOME, "uri": uri},
+    )
+    # The sentinel: the chunks are the row's by its version alone, and the copy is
+    # searchable.
+    assert _live_chunk_sets(ch_client, org, uri) == [(before["version"], None)]
+    assert listed() == ("page-1", "r1", True)
+    # At the copy's revision nothing is written.
+    assert put("r1") == {"status": "unchanged", "source_uri": uri}
+    assert _copy_row(ch_client, org, uri)["version"] == before["version"]
+
+    # A new revision of the same text is written whole: new chunks that record the
+    # row's revision, the old ones retired, and a copy the next listing can skip.
+    assert put("r2") == {"status": "stored", "source_uri": uri}
+    after = _copy_row(ch_client, org, uri)
+    assert (after["version"] > before["version"], after["revision"]) == (
+        True,
+        before["revision"] + 1,
+    )
+    assert _live_chunk_sets(ch_client, org, uri) == [(after["version"], after["revision"])]
+    assert listed() == ("page-1", "r2", True)
+    assert _hit(control_plane_url, member, org, query, uri)["source_uri"] == uri
+
+    # Those chunks stay the row's under a new version of it: the next revision of the
+    # same text writes the row alone.
+    assert put("r3") == {"status": "unchanged", "source_uri": uri}
+    last = _copy_row(ch_client, org, uri)
+    assert (last["version"] > after["version"], last["revision"]) == (True, after["revision"])
+    assert _live_chunk_sets(ch_client, org, uri) == [(after["version"], after["revision"])]
+    assert listed() == ("page-1", "r3", True)
+    assert _hit(control_plane_url, member, org, query, uri)["source_uri"] == uri
+
+
 @pytest.mark.parametrize(
     "read",
     [

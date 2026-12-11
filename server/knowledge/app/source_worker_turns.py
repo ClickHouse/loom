@@ -924,6 +924,8 @@ async def _keeps_chunks(
     whether it did. The copy's chunks hold what the upload would embed, so they stay,
     with their embeddings, and no version is retired; the row takes the upload's
     `metadata` and keeps the source date the copy holds, since its text did not change.
+    For a copy whose live chunks record its document revision (`store.document_at`):
+    the row keeps that revision, so the chunks are the new version's too.
 
     The row is written over the version read, under the turn's commit guard, as the
     upsert's writes are. A copy another write changed since the put read it is left to
@@ -997,11 +999,21 @@ async def handle_knowledge_source_worker_put(
             )
         # `unchanged` is the server's call: the hash the row builder would write equals
         # that of a copy that can be searched, and either the revision is the copy's
-        # too, and nothing is written, or the tags are, and the row alone is.
+        # too, and nothing is written, or the tags are, and the row alone is. The row
+        # alone is written only over chunks that record its document revision: chunks
+        # that are the row's by their version alone are not its next version's, so
+        # that copy is written whole.
         digest = sha256_document_text(f"{title}\n{text}")
         if held is not None and held["searchable"] and held["content_sha256"] == digest:
-            if held["source_revision"] == input.revision or await _keeps_chunks(
-                turn, uri, digest, tags, {**metadata, "source_worker_subject": src.worker_subject}
+            if held["source_revision"] == input.revision or (
+                held["chunks_of_revision"]
+                and await _keeps_chunks(
+                    turn,
+                    uri,
+                    digest,
+                    tags,
+                    {**metadata, "source_worker_subject": src.worker_subject},
+                )
             ):
                 return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
         if held is None and (

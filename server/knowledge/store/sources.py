@@ -44,7 +44,11 @@ from server.knowledge.domain.assigned_source import (
     copy_source_sql,
     decode_assigned_source,
 )
-from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_sql
+from server.knowledge.domain.live_chunks import (
+    has_live_chunks_sql,
+    has_revision_chunks_sql,
+    live_chunk_sql,
+)
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import (
@@ -1434,15 +1438,18 @@ async def document_at(
     org: str, namespace: str, uri: str, *, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:
     """The live document at `uri`, whoever wrote it: its actor, the revision its
-    metadata names, its document hash and whether its chunks are live; None when no
-    live document is there."""
-    has_live_chunks = has_live_chunks_sql(
+    metadata names, its document hash, whether its chunks are live (`searchable`) and
+    whether live chunks record its document revision (`chunks_of_revision`), so that a
+    new version of the row alone keeps it searchable; None when no live document is
+    there. The two tests read one set of the address's chunks."""
+    chunks = (
         "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
         _LIVE_SQL,
     )
     row = await (ch or _default_client()).query_one(
         "SELECT actor, JSONExtractString(metadata, 'source_revision') AS source_revision, "
-        f"content_sha256, {has_live_chunks} AS searchable "
+        f"content_sha256, {has_live_chunks_sql(*chunks)} AS searchable, "
+        f"{has_revision_chunks_sql(*chunks)} AS chunks_of_revision "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
         "AND superseded_at IS NULL LIMIT 1",
@@ -1455,6 +1462,7 @@ async def document_at(
         "source_revision": str(row.get("source_revision") or ""),
         "content_sha256": hash_text(row.get("content_sha256")),
         "searchable": bool(row.get("searchable")),
+        "chunks_of_revision": bool(row.get("chunks_of_revision")),
     }
 
 
