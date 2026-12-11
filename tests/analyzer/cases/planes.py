@@ -1709,6 +1709,44 @@ async def _facts_source_status(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _facts_pair_support(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A hop of `facts.traverse` and a frontier of `facts.path` over co-occurrence pairs
+    in a namespace the relink pass has gone past, under a retention window: each pair is
+    tested against the rows that name it, now and at a past time, under each ranking of
+    a hop."""
+    from server.memory.store.fact_graph import (
+        _edge_set_sql,
+        _path_frontier_sql,
+        _traverse_hop_sql,
+    )
+
+    now = "AND (valid_to IS NULL OR valid_to >= now())"
+    then = (
+        "AND (valid_from IS NULL OR valid_from <= {as_of:DateTime})"
+        " AND (valid_to IS NULL OR valid_to >= {as_of:DateTime})"
+    )
+    params = {"org": ORG, "ns": NS, "top_k_per_hop": 5, "min_co": 1, "frontier": ["alice"]}
+    params |= {"days": 30, "now_s": 1_767_225_600}
+    for validity, past in ((now, False), (then, True)):
+        at = {**params, "as_of": _dt.datetime(2026, 1, 1)} if past else params
+        for rank_by in ("co_occur", "specificity"):
+            hop = _traverse_hop_sql(
+                typed=False,
+                relation_predicate="",
+                validity_predicate=validity,
+                rank_by=rank_by,
+                supported=True,
+                past=past,
+                windowed=True,
+            )
+            await ch.query_all(hop, params={**at, "visited": ["alice"]})
+        edges = _edge_set_sql(
+            typed=False, relation_predicate="", validity_predicate=validity, open_ended=past
+        )
+        frontier = _path_frontier_sql(edges, supported=True, past=past, windowed=True)
+        await ch.query_all(frontier, params=at)
+
+
 async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of `server.memory.store.curator`. The status read of the harmed ids,
     the stale code links and the citation read are statements of other modules."""
@@ -2324,6 +2362,9 @@ def cases() -> list[Case]:
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(Case("facts_source_status", "server.memory.app.facts", _facts_source_status, {}))
+    out.append(
+        Case("facts_pair_support", "server.memory.store.fact_graph", _facts_pair_support, {})
+    )
     out.append(
         Case(
             "report_counts",

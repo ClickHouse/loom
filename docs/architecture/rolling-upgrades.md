@@ -3655,7 +3655,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      reads public rows only. `tests/unit/test_take_back_registers_again.py` checks N's
      side, and the mixed-version gate does not check this rule.
 
-196. **An empty user or session is the default one** (no migration): N reads
+195. **A walk over pairs reads row links** (`loom.entity_edge_rows`,
+     `loom.entity_edge_memories`, `loom.memory_versions`, `loom.memory`; no migration):
+     N's `facts.traverse` without `labeled` or `relations`, and its `facts.path` over
+     pairs, follow a pair only while a live row links it at the value the row holds now,
+     in a namespace the `graph_relink` worker's first sweep has gone past (rule 126).
+     N-1 follows every open pair, so the two builds can answer one walk differently
+     until N-1 stops serving. A pair an N-1 revision leaves linked at the replaced value
+     (rule 126) is not followed by N until the worker's next sweep links it at the
+     current value. N finds the rows of the links through the key links, which N-1
+     writes with every pair as N does, and the `by_key` projection of rule 180; a part
+     of `loom.memory_versions` that does not hold the projection yet is read through the
+     key's skip index, with the same answer. The change adds no column and no stored
+     shape; the graph write marks N records for memory writes are rows N-1 already
+     reads. N-1 records no mark for a memory write, so a walk N remembered can serve the
+     pairs of a row N-1 retired with no graph insert, or leave out the pairs of an
+     expired row N-1 made live again, until the walk's lifetime ends
+     (`LOOM_MEMORY_FACTS_TRAVERSE_TTL_S`). After a rollback N-1 follows every open pair
+     again. `tests/integration/test_graph_walk_support.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+197. **An empty user or session is the default one** (no migration): N reads
      `user_id: ""` or `session_id: ""` as `'-'` on every op that writes or addresses a
      memory by the identity its request names: the ops built on the shared identity
      model (`memory.set`, `memory.get`, `memory.list`, `memory.delete`, `memory.restore`,
