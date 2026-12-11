@@ -1110,7 +1110,9 @@ async def handle_memory_consolidate(
     from server.embedding import get_embedder
     from server.llm.client import get_llm_client
 
-    if (input.user_id, input.session_id) == ("-", "-"):
+    if input.user_id == "-":
+        # A merge spans its writer's sessions and writes its summary under session '-',
+        # so a session_id does not make it private.
         # Before the candidates are read: a merge the commit check would refuse still
         # costs a model call a cluster, so the dry run is refused too.
         await refuse_non_person(input.org, input.namespace)

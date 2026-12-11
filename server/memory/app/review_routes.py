@@ -1,7 +1,8 @@
-"""The review rule on an op whose write does not pass the commit check: a row of the
-shared tier, a guide revision, the settlement of a conflict, a whole-namespace restore
-or merge. Such an op refuses a writer who is not a person before its first write, so
-none is refused half way (`review_policy.ROUTES`, outcome `op_refusal`)."""
+"""The review rule on an op the commit check does not hold: a row of the shared tier
+and a guide revision are not memory rows, the settlement of a conflict keeps the text
+its rows serve, and a whole-namespace restore or merge would be refused after part of
+it landed or after a model call. Such an op refuses a writer who is not a person before
+its first write (`review_policy.ROUTES`, outcome `op_refusal`)."""
 
 from __future__ import annotations
 

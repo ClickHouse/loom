@@ -386,7 +386,10 @@ async def _sides(
     An ordinary fact is not a resolve's to tombstone, and a proposal awaiting review is
     not a resolve's to serve. A row keeps its `conflict_with` once its conflict is
     settled, so a target names peers settled earlier beside the ones flagged now: a
-    resolve writes the flagged ones and leaves the others as they are."""
+    resolve writes the flagged ones and leaves the others as they are.
+
+    Refuses a writer who is not a person where the namespace requires independent
+    review and the target or a peer it would write is shared."""
     if target is None or not _awaits_decision(target):
         return None
     own = str(target.memory_id)

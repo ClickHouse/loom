@@ -1,4 +1,4 @@
-"""The review rule on the ops whose write does not pass the commit check, and the
+"""The review rule on the ops the commit check does not hold, and the
 table that names what the rule answers every op that writes: each op is in exactly one
 of the two tables, a person's call reads no rule, an unread rule refuses, and a
 background revision the rule refuses is counted and kept from failing its pass."""

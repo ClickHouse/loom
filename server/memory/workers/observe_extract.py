@@ -23,7 +23,6 @@ from server.core import org_registry
 from server.core.error_summary import error_summary
 from server.llm import customer
 from server.memory.app.observe_replay import _extract_replay, replay_messages
-from server.memory.domain import review_policy
 from server.memory.domain.observation_tags import (
     CRYSTALLIZE_DONE_TAG,
     CRYSTALLIZE_READY_TAG,
@@ -74,8 +73,6 @@ class ObserveExtractResult:
     written_memories: int = 0
     observations_consumed: int = 0
     failures: list[str] = field(default_factory=list)
-    # Sessions whose write the namespace's review rule refused: no failure of the pass.
-    review_required: int = 0
     # The event and note pools written next to the facts.
     events_written: int = 0
 
@@ -481,9 +478,6 @@ async def run_pass(
                 result.events_written += distilled.events
                 result.failures.extend(distilled.extra_failures)
             except Exception as e:
-                if review_policy.refused(e):
-                    result.review_required += 1
-                    continue
                 log.exception(
                     "observe_extract failed for %s/%s/%s",
                     session.get("org"),
@@ -497,7 +491,6 @@ async def run_pass(
             "written_memories": result.written_memories,
             "observations_consumed": result.observations_consumed,
             "failed": len(result.failures),
-            "review_required": result.review_required,
         }
 
     if result.distilled_count or result.failures:

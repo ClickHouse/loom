@@ -25,6 +25,7 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -44,10 +45,14 @@ from server.memory.app.restore import handle_memory_restore
 from server.memory.app.write import handle_memory_set
 from server.memory.domain import review_policy
 from server.memory.store import pg_memory, pg_publish, review_gate
+from tests.integration import test_memory_code_links as links
 from tests.integration._eventually import wait_until
 from tests.integration._memory import retire_reversibly
 from tests.integration._resources import past_rate_limit, past_rate_limit_sync, unique_org
 from tests.integration._spawn import loom_server
+from tests.integration.test_memory_code_links import (  # noqa: F401 — `env`: a fixture
+    env,
+)
 
 pytestmark = pytest.mark.lite_zero_server_uuid  # the module starts a second Loom server
 
@@ -61,8 +66,8 @@ BOT = "release-bot"
 @pytest.fixture(scope="module")
 def strict(control_plane_url: str) -> Iterator[str]:
     """A second server on the same store that requires sign-in."""
-    env = {"LOOM_AUTH_REQUIRED": "true", "LOOM_BACKGROUND_WORKERS": "off"}
-    with loom_server("review-policy", env) as url:
+    posture = {"LOOM_AUTH_REQUIRED": "true", "LOOM_BACKGROUND_WORKERS": "off"}
+    with loom_server("review-policy", posture) as url:
         yield url
 
 
@@ -1775,6 +1780,24 @@ async def _replace_in_profile(space: _Space, ch: Any, owned: dict[str, Any]) -> 
     _bot(space, "profile.replace", {**section, "old": "a careful reviewer", "new": MARK})
 
 
+async def _decision_outcome(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    decided = {
+        "agent": AGENT,
+        "category": "deploys",
+        "scenario": "a release is due on a Friday",
+        "reasoning": "the freeze starts at noon",
+        "outcome": "ship on Monday",
+    }
+    made = _bot(space, "decision.record", decided, "alice")
+    assert made.status_code == 200, made.text[:400]
+    key = made.json()["memory_key"]
+    await asyncio.to_thread(
+        wait_until, lambda: space.get(key)["found"], max_wait=15, description="the decision"
+    )
+    # The outcome revises the decision's row through `memory.set`: a key that holds a fact.
+    _over_fact(_bot(space, "decision.outcome", {"memory_key": key, "realized_outcome": MARK}))
+
+
 async def _amend(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     now = time.time()
     span = {
@@ -1786,9 +1809,11 @@ async def _amend(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
 
 async def _restore(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     assert space.set("facts/retired", MARK, "alice").status_code == 200
-    space.serves("facts/retired", MARK)
+    await asyncio.to_thread(space.serves, "facts/retired", MARK)
     await _retire(space.org, "facts/retired")
-    wait_until(lambda: not space.get("facts/retired")["found"], description="the retirement")
+    await asyncio.to_thread(
+        wait_until, lambda: not space.get("facts/retired")["found"], description="the retirement"
+    )
     _bot(space, "memory.restore", {"agent": AGENT, "memory_key": "facts/retired"})
 
 
@@ -1804,25 +1829,107 @@ def _elsewhere(space: _Space) -> dict[str, Any]:
 
 
 async def _copy(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
-    _elsewhere(space)
+    await asyncio.to_thread(_elsewhere, space)
     source = {"from_org": space.org, "from_namespace": ELSEWHERE, "to_namespace": NS}
     _bot(space, "memory.copy_to", {**source, "memory_key": "notes/elsewhere"})
 
 
 async def _cross_promote(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
-    row = _elsewhere(space)
+    row = await asyncio.to_thread(_elsewhere, space)
     source = {"from_org": space.org, "from_namespace": ELSEWHERE, "to_namespace": NS}
     _bot(space, "memory.cross_promote", {**source, "from_memory_id": row["memory_id"]})
 
 
+TRAIN = (
+    "The release train leaves on Tuesday mornings once the regression suite passes, the "
+    "engineer on call signs the checklist, the database migrations are rehearsed against "
+    "a copy of production, the dashboards are watched for an hour and the release manager "
+    "attaches the rollback plan to the ticket before noon."
+)
+
+
+def _duplicate(space: _Space) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A fact a person wrote, and a restatement of it that carries `MARK`: the service
+    account wrote it while the rule was off and the write check filed it as the fact's
+    duplicate, which no read serves. The rule is on again when this returns."""
+    space.turn("off")
+    train = {"agent": AGENT, "memory_key": "facts/train"}
+    assert space.set("facts/train", TRAIN, "alice").status_code == 200
+    canonical = space.serves("facts/train", TRAIN)
+    wait_until(
+        lambda: (
+            "facts/train" in space.post("memory.search", {**train, "query": TRAIN}, "alice").text
+        ),
+        max_wait=15,
+        description="the fact's embedding",
+    )
+    # An aside in parentheses adds no content word, so the write is a restatement.
+    assert space.set("facts/train-restated", f"{TRAIN} ({MARK})", "bot").status_code == 200
+    duplicate = wait_until(
+        lambda: (got := space.get("facts/train-restated"))["found"] and got,
+        max_wait=15,
+        description="the restatement",
+    )
+    assert duplicate["status"] == "duplicate", duplicate
+    assert duplicate["duplicate_of"] == canonical["memory_id"], duplicate
+    space.turn("independent")
+    return canonical, duplicate
+
+
 async def _dedup(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
-    pair = {"canonical_id": owned["memory_id"], "duplicate_id": str(uuid.uuid4())}
+    canonical, duplicate = await asyncio.to_thread(_duplicate, space)
+    pair = {"canonical_id": canonical["memory_id"], "duplicate_id": duplicate["memory_id"]}
     for decision in ("keep_duplicate", "keep_both"):
-        _bot(
-            space,
-            "memory.dedup_resolve",
-            {**pair, "decision": decision, "confirm_canonical_key": "facts/owned"},
-        )
+        body = {**pair, "decision": decision, "confirm_canonical_key": "facts/train"}
+        _review_required(_bot(space, "memory.dedup_resolve", body))
+    assert space.get("facts/train") == canonical
+
+
+async def _orphans(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    _canonical, duplicate = await asyncio.to_thread(_duplicate, space)
+    # A person deletes the fact: its duplicate has nothing live to defer to.
+    deleted = space.post("memory.delete", {"agent": AGENT, "memory_key": "facts/train"}, "alice")
+    assert deleted.status_code == 200, deleted.text[:400]
+    await asyncio.to_thread(
+        wait_until, lambda: not space.get("facts/train")["found"], description="the delete"
+    )
+
+    def _scanned() -> bool:
+        found = _bot(space, "memory.resolve_orphan_duplicates", {"dry_run": True})
+        assert found.status_code == 200, found.text[:400]
+        return bool(found.json()["memory_ids"] == [duplicate["memory_id"]])
+
+    await asyncio.to_thread(
+        wait_until, _scanned, max_wait=15, description="the scan to list the orphan"
+    )
+    _review_required(_bot(space, "memory.resolve_orphan_duplicates", {}))
+
+
+async def _apply_merge(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    """A person previews the merge of two facts and the service account applies the
+    preview: the summary is text no person accepted. The preview's hash is keyed, so
+    the summary cannot carry `MARK`; the answer and the members are read instead."""
+    freeze = [f"facts/freeze-{n}" for n in range(2)]
+    for n, key in enumerate(freeze):
+        text = f"Deploys freeze on Friday afternoons, note {n}"
+        assert space.set(key, text, "alice").status_code == 200
+        await asyncio.to_thread(space.serves, key, text)
+    merge = {"agent": AGENT, "min_age_seconds": 0, "similarity_threshold": 0.5}
+
+    def _previewed() -> dict[str, Any] | None:
+        # Under the Postgres authority the preview reads the facts once they are published.
+        found = space.call("memory.consolidate", {**merge, "dry_run": True}, "alice")
+        clusters = [c for c in found["consolidated"] if sorted(c["merged_keys"]) == freeze]
+        return clusters[0] if clusters else None
+
+    cluster = await asyncio.to_thread(
+        wait_until, _previewed, max_wait=15, description="the preview of the merge"
+    )
+    members = {key: space.get(key) for key in freeze}
+    apply = {"agent": AGENT, "clusters": [cluster]}
+    _review_required(_bot(space, "memory.consolidate_apply", apply))
+    assert {key: space.get(key) for key in freeze} == members
+    await asyncio.to_thread(space.unserved, cluster["canonical_key"])
 
 
 def _procedure(space: _Space, who: str, namespace: str, situation: str) -> str:
@@ -1860,7 +1967,7 @@ async def _run(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
 async def _promote(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     mine = {"agent": AGENT, "user_id": "u1", "memory_key": "notes/mine"}
     assert _bot(space, "memory.set", {**mine, "value": MARK}).status_code == 200
-    space.serves("notes/mine", MARK, user_id="u1")
+    await asyncio.to_thread(space.serves, "notes/mine", MARK, user_id="u1")
     for body in (mine, {**mine, "target_key": "facts/promoted"}, OWNED):
         _review_required(_bot(space, "memory.promote", body))
 
@@ -1874,25 +1981,41 @@ async def _review_candidate(space: _Space, ch: Any, owned: dict[str, Any]) -> No
 
 
 async def _settle(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
-    first, second = _conflict(space)
+    first, second = await asyncio.to_thread(_conflict, space)
     for decision in ("revise", "contract", "allow"):
         body = {"memory_id": first["memory_id"], "decision": decision}
         _review_required(_bot(space, "conflicts.resolve", body))
     assert _conflicted(space) == {"style", "style_v2"}
 
 
-async def _bulk_accept(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
-    first, second = _conflict(space)
-    item = {
-        "memory_id": first["memory_id"],
-        "peer_id": second["memory_id"],
-        "memory_sha256": first["content_sha256"],
-        "peer_sha256": second["content_sha256"],
+def _accepted(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    """The `conflicts.bulk_accept` item in which the later row `second` replaces
+    `first`: the order the resolver itself retires in, so the item reaches the
+    settlement."""
+    return {
+        "memory_id": second["memory_id"],
+        "peer_id": first["memory_id"],
+        "memory_sha256": second["content_sha256"],
+        "peer_sha256": first["content_sha256"],
     }
+
+
+def _refused_item(space: _Space, item: dict[str, Any]) -> None:
+    """A service account's bulk accept of `item` answers 200 with the pair `failed`
+    in the rule's words, and settles nothing."""
     answered = _bot(space, "conflicts.bulk_accept", {"items": [item]})
     assert answered.status_code == 200, answered.text[:400]
-    assert answered.json()["resolved"] == 0, answered.text[:400]
+    out = answered.json()
+    assert (out["resolved"], out["stale"], out["failed"]) == (0, 0, 1), out
+    (result,) = out["results"]
+    assert (result["memory_id"], result["peer_id"]) == (item["memory_id"], item["peer_id"])
+    assert (result["status"], result["reason"]) == ("failed", review_policy.REVIEW_REQUIRED)
     assert _conflicted(space) == {"style", "style_v2"}
+
+
+async def _bulk_accept(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    first, second = await asyncio.to_thread(_conflict, space)
+    _refused_item(space, _accepted(first, second))
 
 
 async def _rollback(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
@@ -1909,7 +2032,7 @@ def _snapshot(space: _Space, who: str, namespace: str) -> dict[str, Any]:
 
 
 async def _snapshot_restore(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
-    _elsewhere(space)
+    await asyncio.to_thread(_elsewhere, space)
     body = {"target_namespace": NS, "payload": _snapshot(space, "bot", ELSEWHERE)}
     _review_required(_bot(space, "namespace.restore", body))
 
@@ -1928,6 +2051,7 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
             "outcome": MARK,
         }
     ],
+    "decision.outcome": _decision_outcome,
     "procedure.add": [{"name": "deploy", "situation": MARK, "steps": [MARK, "ship it"]}],
     "procedure.evolve": _evolve,
     "procedure.revise": _revise,
@@ -1962,28 +2086,9 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
     "memory.restore": _restore,
     "memory.copy_to": _copy,
     "memory.cross_promote": _cross_promote,
-    "memory.consolidate_apply": [
-        {
-            "agent": AGENT,
-            "clusters": [
-                {
-                    "cluster_hash": "0" * 64,
-                    "canonical_key": "facts/merged",
-                    "canonical_value": MARK,
-                    "members": [
-                        {
-                            "memory_key": key,
-                            "memory_id": str(uuid.UUID(int=n)),
-                            "content_sha256": "0" * 64,
-                        }
-                        for n, key in enumerate(("facts/owned", "facts/new"), 1)
-                    ],
-                }
-            ],
-        }
-    ],
+    "memory.consolidate_apply": _apply_merge,
     "memory.dedup_resolve": _dedup,
-    "memory.resolve_orphan_duplicates": [{}],
+    "memory.resolve_orphan_duplicates": _orphans,
     "observe.record": [
         {"agent": AGENT, "tool_name": "bash", "tool_input": {"command": MARK}, "tool_output": MARK}
     ],
@@ -2018,14 +2123,14 @@ async def test_no_route_serves_a_non_persons_new_shared_content(
     scope of a namespace whose rule is on. Fails when a served row of `loom.memory`, a
     live row of the shared tier or the guide then holds that content, or when the fact
     a person wrote no longer reads as written."""
-    owned = _staged(space)
+    owned = await asyncio.to_thread(_staged, space)
     call = CALLS[op]
     if isinstance(call, list):
         for body in call:
             _bot(space, op, body)
     else:
         await call(space, connected, owned)
-    assert _marks_served(space, ch_client) == []
+    assert await asyncio.to_thread(_marks_served, space, ch_client) == []
     assert space.get("facts/owned")["value"] == PERSONS
 
 
@@ -2104,6 +2209,73 @@ def test_a_service_account_settles_a_conflict_between_one_users_rows(space: _Spa
     assert _conflicted(space, user_id="u1") == set()
 
 
+def test_a_service_accounts_bulk_accept_of_a_shared_pair_answers_it_failed_in_the_rules_words(
+    space: _Space,
+) -> None:
+    """Fails when a service account's bulk accept settles a shared pair under the rule,
+    answers the pair with another status or message, or fails the whole call; and when
+    the same item from a person no longer settles the pair."""
+    first, second = _conflict(space)
+    space.turn("independent")
+    item = _accepted(first, second)
+    _refused_item(space, item)
+
+    accepted = space.call("conflicts.bulk_accept", {"items": [item]}, "alice")
+    assert (accepted["resolved"], accepted["results"][0]["status"]) == (1, "resolved"), accepted
+    assert _conflicted(space) == set()
+
+
+LONGER = {"term": "Active user", "body": "Signed in within ninety days."}
+DEFINED = ("definition/active-user", "definition/active-user-finance")
+
+
+def _dispute(space: _Space) -> dict[str, Any]:
+    """The dispute between the two definitions of `DEFINED`, once the read serves both
+    claims: its state and its claims by key."""
+
+    def _read() -> dict[str, Any] | None:
+        for dispute in space.call("memory.definitions.disputes", {}, "alice")["disputes"]:
+            claims = {claim["memory_key"]: claim for claim in dispute["claims"]}
+            if set(claims) == set(DEFINED):
+                return {"state": dispute["state"], "claims": claims}
+        return None
+
+    return wait_until(_read, max_wait=15, description="the dispute between the two definitions")
+
+
+@pytest.mark.parametrize("decision", ["allow", "confirm"])
+def test_a_service_account_cannot_decide_between_two_shared_definitions_and_a_person_can(
+    decision: str, space: _Space
+) -> None:
+    """Two shared definitions of one name that no conflict marks. Fails when a service
+    account's `allow` or `confirm` of the pair is recorded under the rule or changes
+    either definition, or when a person's decision is no longer recorded."""
+    for key, value in zip(DEFINED, (DEFINITION, LONGER), strict=True):
+        body = {"agent": "-", "memory_key": key, "value": value, "memory_type": "definition"}
+        assert space.post("memory.set", body, "alice").status_code == 200
+    before = _dispute(space)
+    first, second = (before["claims"][key] for key in DEFINED)
+    space.turn("independent")
+    decide = {
+        "memory_id": first["memory_id"],
+        "peer_id": second["memory_id"],
+        "decision": decision,
+        "reason": "finance counts a longer window",
+        "approved_sha256": first["content_sha256"],
+        "peer_approved_sha256": second["content_sha256"],
+    }
+    _review_required(_bot(space, "conflicts.resolve", decide))
+    space.landed()
+    assert space.call("conflicts.allowlist_list", {}, "alice")["rows"] == []
+    assert _dispute(space) == before
+
+    decided = space.call("conflicts.resolve", decide, "alice")
+    assert (decided["resolved"], decided["affected_memory_ids"]) == (True, []), decided
+    after = _dispute(space)
+    assert after["state"] == {"allow": "allowed", "confirm": "confirmed"}[decision]
+    assert after["claims"] == before["claims"]
+
+
 # ------------------------------------------------------------------------ the guide
 
 
@@ -2142,7 +2314,7 @@ async def test_a_service_accounts_review_promotion_is_refused_and_the_candidate_
     promote = {"candidate_id": promoted, "decision": "promote"}
     _review_required(_bot(space, "learnings.review", promote))
     assert await _candidate_status(space, promoted) == "pending"
-    space.landed()
+    await asyncio.to_thread(space.landed)
     assert _stored_keys(ch_client, space.org) == {"notes/private"}
     assert _shared_rows(ch_client, space.org) == {}
 
@@ -2216,8 +2388,8 @@ async def test_a_consolidation_by_a_service_account_is_refused_before_any_model_
     space: _Space, connected: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a service account's merge of the shared scope reaches the merge model
-    or writes a summary under the rule, as a dry run too, or when its merge of one
-    user's rows is refused."""
+    or writes a summary under the rule, as a dry run too and with a `session_id` in the
+    request, or when its merge of one user's rows is refused."""
     from server.llm import client as llm_client
     from server.memory.api.models_admin import MemoryConsolidateInput
     from server.memory.app.consolidate import handle_memory_consolidate
@@ -2225,25 +2397,32 @@ async def test_a_consolidation_by_a_service_account_is_refused_before_any_model_
     for n in range(2):
         text = f"Deploys freeze on Friday afternoons, note {n}"
         assert space.set(f"facts/freeze-{n}", text, "alice").status_code == 200
-        space.serves(f"facts/freeze-{n}", text)
+        await asyncio.to_thread(space.serves, f"facts/freeze-{n}", text)
     space.turn("independent")
     merge = {"agent": AGENT, "min_age_seconds": 0, "similarity_threshold": 0.5}
-    for dry_run in (False, True):
-        _review_required(_bot(space, "memory.consolidate", {**merge, "dry_run": dry_run}))
+    # A merge reads every session of its user and writes its summary under session
+    # '-': a `session_id` names no private scope.
+    scopes: tuple[dict[str, str], ...] = ({}, {"session_id": "s1"})
+    for scope in scopes:
+        for dry_run in (False, True):
+            body = {**merge, **scope, "dry_run": dry_run}
+            _review_required(_bot(space, "memory.consolidate", body))
 
     # In this process, as a writer with no identity: the handler takes its model
     # client before it reads a candidate, so a refusal after that point is seen here.
     reached: list[str] = []
     monkeypatch.setattr(llm_client, "get_llm_client", lambda: reached.append("model"))
-    for dry_run in (False, True):
-        with pytest.raises(AuthInsufficientError) as refused:
-            await handle_memory_consolidate(
-                MemoryConsolidateInput(org=space.org, namespace=NS, **merge, dry_run=dry_run)
+    for scope in scopes:
+        for dry_run in (False, True):
+            asked = MemoryConsolidateInput(
+                org=space.org, namespace=NS, **merge, **scope, dry_run=dry_run
             )
-        assert review_policy.refused(refused.value)
+            with pytest.raises(AuthInsufficientError) as refused:
+                await handle_memory_consolidate(asked)
+            assert review_policy.refused(refused.value)
     assert reached == []
 
-    space.landed()
+    await asyncio.to_thread(space.landed)
     kept = {"facts/freeze-0", "facts/freeze-1", "notes/private"}
     assert _stored_keys(ch_client, space.org) == kept
     runs = ch_client.query(
@@ -2287,7 +2466,7 @@ async def test_with_the_rule_off_every_refused_route_answers_as_before(
     namespace whose rule is off."""
     assert space.register().json()["review_policy"] == "off"
     assert space.set("facts/owned", PERSONS, "bot").status_code == 200
-    space.serves("facts/owned", PERSONS)
+    await asyncio.to_thread(space.serves, "facts/owned", PERSONS)
     promoted = _bot(space, "memory.promote", {"agent": AGENT, "memory_key": "facts/owned"})
     assert promoted.status_code == 200, promoted.text[:400]
     assert set(_shared_rows(ch_client, space.org)) == {"facts/owned"}
@@ -2306,3 +2485,131 @@ async def test_with_the_rule_off_every_refused_route_answers_as_before(
     payload = _snapshot(space, "bot", NS)
     restored = _bot(space, "namespace.restore", {"target_namespace": NS, "payload": payload})
     assert restored.status_code == 200, restored.text[:400]
+
+
+# ---------------------------------------------------------------- a background pass
+
+
+async def test_a_pipelines_revision_of_a_persons_shared_row_is_refused_and_counted(
+    env: Any,  # noqa: F811 — the fixture imported above
+    strict: str,
+    mint_test_token: Callable[..., str],
+    writing_as: Callable[[str], None],
+) -> None:
+    """A person's memory in a repository's code namespace names a definition that is
+    then renamed, and the namespace's rule is on: the link pass's revision of the text
+    is a pipeline's write. Fails when the row's text changed, the pass raised or noted
+    an error, or its result does not count the refusal."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.code.domain.index.repos import configured_repos, set_registry_repos
+    from server.memory.app.provenance import writer_actor
+    from server.operations.base import Role
+
+    if pg.enabled():
+        pytest.skip("the code-link harness indexes and links under the ClickHouse authority")
+    repo, org, trunk = env, links.ORG, links.TRUNK
+    # The commit check judges the writer the server wires, as in a running worker;
+    # `writing_as` puts the earlier one back.
+    review_gate.use_writer(writer_actor)
+    pg_publish.use_writer(writer_actor)
+    set_registry_repos([c for c in configured_repos() if c.namespace == trunk], frozenset())
+    path = "src/widgets/io.py"
+    src = "def fetch_rows(conn, n):\n    rows = conn.read(n)\n    return [r for r in rows if r]\n"
+    await links._index(trunk, repo, repo.commit({path: src}), [path])
+    text = "`fetch_rows` drops empty rows"
+    person = AuthInfo(
+        subject=ALICE, org=org, namespaces=(trunk,), roles=(Role.ADMIN,), is_service_account=False
+    )
+    set_current_auth(person)
+    try:
+        mid = await links._remember(trunk, "fetch-rows", text)
+    finally:
+        set_current_auth(None)
+    await links._pass()
+    before = await links._row(mid)
+    assert (before.value, before.actor) == (text, f"human:{ALICE}")
+
+    token = mint_test_token(org=org, roles=["admin"], subject=ALICE, is_service_account=False)
+    turned = await asyncio.to_thread(
+        httpx.post,
+        f"{strict}/v1/namespace.register",
+        json={
+            "org": org,
+            "namespace": trunk,
+            "owner_email": ALICE,
+            "review_policy": "independent",
+        },
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=120,
+    )
+    assert turned.status_code == 200, turned.text[:400]
+    assert turned.json()["review_policy"] == "independent"
+
+    renamed = repo.commit({path: src.replace("fetch_rows", "load_rows")})
+    await links._index(trunk, repo, renamed, [path])
+    result = await links._pass()  # fails on an error the pass noted
+    assert (result.review_required, result.renamed) == (1, 0), result.as_dict()
+    after = await links._row(mid)
+    assert (after.value, after.version, after.actor) == (text, before.version, before.actor)
+
+
+# ------------------------------------------------------- a call racing the turn-on
+
+
+def test_refused_routes_racing_the_turn_on_write_nothing_after_it(
+    space: _Space, ch_client: Any
+) -> None:
+    """Twenty promotions and twenty guide saves by a service account, half of them sent
+    while a person turns the rule on and half once the turn-on answered. Fails when a
+    call that began after the turn-on answered is not refused, or when the shared tier
+    or the guide holds anything but what the calls that began before it were answered
+    they wrote."""
+    assert space.register().json()["review_policy"] == "off"
+    keys = [f"facts/raced-{n}" for n in range(20)]
+    for key in keys:
+        assert space.set(key, f"{MARK} under {key}", "bot").status_code == 200
+    for key in keys:
+        space.serves(key, f"{MARK} under {key}")
+
+    def promote(key: str) -> tuple[float, str, httpx.Response]:
+        began = time.monotonic()
+        return began, key, _bot(space, "memory.promote", {"agent": AGENT, "memory_key": key})
+
+    def save(n: int) -> tuple[float, str, httpx.Response]:
+        began = time.monotonic()
+        note = f"save {n}"
+        body = {"content": f"{MARK}, {note}", "note": note}
+        revision = _guide(space)["revision"]
+        saved = _bot(space, "namespace.guide_set", {**body, "expected_revision": revision})
+        return began, note, saved
+
+    with ThreadPoolExecutor(max_workers=40) as pool:
+        promotions = [pool.submit(promote, key) for key in keys[:10]]
+        saves = [pool.submit(save, n) for n in range(10)]
+        space.turn("independent")
+        answered = time.monotonic()
+        promotions += [pool.submit(promote, key) for key in keys[10:]]
+        saves += [pool.submit(save, n) for n in range(10, 20)]
+        promoted = [call.result() for call in promotions]
+        saved = [call.result() for call in saves]
+
+    # Every call that began once the turn-on had answered is refused.
+    late = [r for began, _name, r in promoted + saved if began > answered]
+    assert len(late) >= 20
+    for r in late:
+        detail = r.json()["detail"]
+        assert (r.status_code, detail["reason"]) == (403, "review_required"), r.text[:400]
+    # What is stored is what the earlier calls were answered they wrote, and no more.
+    early = [(key, r) for began, key, r in promoted if began <= answered]
+    assert all(r.status_code in (200, 403) for _key, r in early), [r.text[:200] for _, r in early]
+    assert set(_shared_rows(ch_client, space.org)) == {
+        key for key, r in early if r.status_code == 200
+    }
+    written = {
+        note
+        for began, note, r in saved
+        if began <= answered and r.status_code == 200 and r.json()["written"]
+    }
+    history = space.call("namespace.guide_history", {"limit": 200}, "alice")["revisions"]
+    assert sorted(revision["note"] for revision in history) == sorted(written)

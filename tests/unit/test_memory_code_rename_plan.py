@@ -1277,7 +1277,7 @@ async def _revise(world: dict[str, Any], text: Any = TEXT, **head: Any) -> bool:
     namespace, linked by `RENAMED`."""
     link = head.pop("link", RENAMED) | {"memory_id": "m1", "inputs_hash": "inputs"}
     memory = _head("m1", text, **{"namespace": "code"} | head)
-    return await code_renames.revise("o", memory, [link], FILES)
+    return await code_renames.revise("o", memory, [link], FILES, code_link_pass.PassResult())
 
 
 def _read_back(world: dict[str, Any], link: dict) -> list[tuple[str, str]]:
@@ -1383,7 +1383,9 @@ async def test_a_changed_link_edited_where_it_is_stays_changed_beside_a_rename(
     renamed = RENAMED | {"memory_id": "m1", "inputs_hash": "inputs"}
     writer["defs"] = [_d(PATH, NEW), _d("src/io/writer.py", "src.io.writer::Writer::flush")]
     head = _head("m1", "`read_rows` retries and `Writer.flush` runs.", namespace="code")
-    assert await code_renames.revise("o", head, [renamed, edited], FILES)
+    assert await code_renames.revise(
+        "o", head, [renamed, edited], FILES, code_link_pass.PassResult()
+    )
     states = {a["qualified_name"]: (a["state"], a["former"]) for a in writer["stored"]}
     assert states == {NEW: ("fresh", []), "src.io.writer::Writer::flush": ("changed", [])}
 
@@ -1544,14 +1546,16 @@ async def test_a_memory_of_another_namespace_keeps_its_text_and_stays_listed(wri
     _stored(writer, "m1", TEXT)  # held in `ns`, linked to `code` by its `repo:x` tag
     (head,), links = writer["heads"], writer["links"]
     assert head["namespace"] == "ns" and head["tags"] == ["repo:x"]
-    assert not await code_renames.revise("o", head, links, FILES)
+    assert not await code_renames.revise("o", head, links, FILES, code_link_pass.PassResult())
     # decided before the index is read
     assert writer["written"] == [] and "names" not in writer
     # a caller who may read the repository is still offered the edit
     (row,) = await code_renames.planned("o", "ns")
     assert row["edits"] == [{"start": 1, "end": 10, "old": "read_rows", "new": "fetch_rows"}]
     # the same memory held in the repository's code namespace is revised
-    assert await code_renames.revise("o", head | {"namespace": "code"}, links, FILES)
+    assert await code_renames.revise(
+        "o", head | {"namespace": "code"}, links, FILES, code_link_pass.PassResult()
+    )
     assert [w["at"] for w in writer["written"]] == [("o", "code", "m1")]
 
 
@@ -1569,7 +1573,9 @@ async def test_a_repository_indexed_on_two_branches_keeps_its_memories_text(writ
 @pytest.mark.asyncio
 async def test_links_made_from_an_earlier_text_revise_nothing(writer: dict) -> None:
     link = RENAMED | {"memory_id": "m1", "inputs_hash": "older"}
-    assert not await code_renames.revise("o", _head("m1", TEXT), [link], FILES)
+    assert not await code_renames.revise(
+        "o", _head("m1", TEXT), [link], FILES, code_link_pass.PassResult()
+    )
     # nor does a memory none of whose links moved
     assert not await _revise(writer, link=_link(PATH, NEW))
     assert writer["written"] == []

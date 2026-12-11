@@ -258,6 +258,7 @@ ROUTES: tuple[Route, ...] = (
     Route(
         PROPOSAL,
         (
+            "decision.outcome",
             "decision.record",
             "memory.import_curated",
             "memory.pin",
@@ -326,8 +327,8 @@ ROUTES: tuple[Route, ...] = (
         OP_REFUSAL,
         ("memory.consolidate", "namespace.restore", "namespace.rollback"),
         "rewrites many shared rows at once (a merge, a snapshot restore into an existing "
-        "namespace, a rollback): refused before any read, model call or write, dry run "
-        "included",
+        "namespace, a rollback): refused before its first write, and a merge before any "
+        "model call; a dry run is refused too",
     ),
     Route(
         ADDS_NOTHING,
@@ -488,7 +489,6 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "conversation.update",
             "cost.record_turns",
             "curator.opinions_request",
-            "decision.outcome",
             "erasure.export",
             "erasure.request",
             "extraction_policy.clear",

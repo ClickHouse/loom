@@ -105,7 +105,7 @@ async def revise(
     head: dict[str, Any],
     links: Sequence[LinkRow],
     files: link_pass.RepoReads,
-    result: link_pass.PassResult | None = None,
+    result: link_pass.PassResult,
 ) -> bool:
     """Bring the text of memory `head` up to the renames its `links` followed, with
     their code as it was (`moved`) or changed, when its plan offers edits and it is
@@ -167,7 +167,7 @@ async def revise(
         written = True  # committed: the delivery worker publishes its rows
     except Exception as e:  # a text committed before the failure is linked all the same
         if _refused(e):
-            if result is not None and review_policy.refused(e):
+            if review_policy.refused(e):
                 result.review_required += 1
             return False
         if not await _committed(org, as_revised, current[0]["code_namespace"]):
