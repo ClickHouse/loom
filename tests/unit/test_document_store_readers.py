@@ -388,7 +388,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/memory/store/curator.py": "count",
     "server/memory/store/learnings.py": "count",
     "server/memory/store/term_freq.py": "count",
-    "server/observability/otel_probes.py": "count",
+    "server/observability/integrity_census.py": "count",
     "server/observability/state_inputs.py": "text",
     "server/settings/catalog.py": "text",
     "server/storage/retention_overrides.py": "text",

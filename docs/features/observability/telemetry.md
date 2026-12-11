@@ -433,9 +433,10 @@ or the deployment's `LOOM_LLM_MODEL` / `LOOM_LLM_FALLBACK_MODEL`, and reads `unl
 any other, since a request can name a model.
 
 Gauges that need a table scan are computed by the workers-lease holder: the integrity
-invariants and embed backlog from a rotation that reads `LOOM_OTEL_INVARIANTS_ORGS_PER_PASS`
-orgs (200) every `LOOM_OTEL_INVARIANTS_PROBE_S` (3600 s): the invariants read the last full
-rotation and the embed backlog each org's last pass
+invariants and embed backlog from a walk over every org, one bounded step every
+`LOOM_OTEL_INVARIANTS_STEP_S` (30 s), each step one slice of an org's memory keys or a range
+of its namespaces; the invariants read the greater of the last walk's count and the running
+one, and the embed backlog the last walk's
 ([monitoring](../../operations/monitoring.md#integrity-invariants)).
 
 ### Requests and cost
@@ -585,7 +586,7 @@ A level is expected to be non-zero and to drain.
 | Metric                                                                                      | Type      | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------------------------------------------------------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.embed.pending`                                                                        | gauge     | live memories that get an embedding and have no vector yet, so search does not find them; episodic, profile and `high` memories never get one and do not count                                                                                                                                                                                                                                                                                                                                                             |
-| `loom.vectors.total`                                                                        | gauge     | embedded vectors present                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `loom.vectors.stored_rows`                                                                  | gauge     | rows in the active parts of `loom.memory_embeddings`, unmerged versions and tombstoned rows included: what a brute-force scan reads, from the parts' metadata                                                                                                                                                                                                                                                                                                                                                              |
 | `loom.vector_index.searches_total`, `adds_total`, `reads_indexed_ratio`                     | gauge     | vector-index use on the probed replica: searches served against build cost paid, and the share of recent vector reads that opened the index                                                                                                                                                                                                                                                                                                                                                                                |
 | `loom.vector_index.builds`                                                                  | counter   | vector index builds begun again from an empty partition, by `index` (the index table) and `reason`: a reset's `set`, `erasure` or `reembed`; `worn` (a key held twice, or dead rows past the bound); `purge` (a purge request newer than the build's start); `stale` (another model or width, or a process below the index's migration since the build began)                                                                                                                                                              |
 | `loom.process.open_fds`, `loom.process.fd_limit`                                            | gauge     | open descriptors and the soft limit per process (the `service.instance.id` resource attribute); a rising line is a leak                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -638,15 +639,16 @@ backlog: aggregate these gauges with `max`, not `sum`.
 
 ### Integrity invariants
 
-Each should read 0 forever, except `loom.integrity.graph_facts_unlinked`. A non-zero
-value of any other is a defect that has already happened and will not drain; that gauge
-is what the last `graph_relink` pass linked, and reads 0 on the pass after.
+Each should read 0 forever, except `loom.integrity.graph_facts_unlinked`. A non-zero value
+of any other is a defect that has already happened and will not drain; that gauge is what
+the last `graph_relink` pass linked, and reads 0 on the pass after.
+`loom.integrity.census_walk_seconds` (unit `s`) is how long the census's last walk over
+every org took ([monitoring](../../operations/monitoring.md#integrity-invariants)).
 
 | Metric                                                          | A non-zero value means                                                                                      | Repair                                          |
 | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
 | `loom.integrity.divergent_entities`                             | entities differ between `loom.memory` and `loom.memory_embeddings` for a memory                             | investigate the write path                      |
 | `loom.integrity.orphan_vectors`                                 | embedded vectors whose memory row is gone                                                                   | `orphan_vector_reconcile` worker                |
-| `loom.integrity.orphan_entity_vectors`                          | entity vectors whose memory row is gone                                                                     | `orphan_vector_reconcile` worker                |
 | `loom.integrity.orphan_graph_namespaces`                        | namespaces with entity edges but no live memory or knowledge                                                | `loom erasure-re-verify --orphan-graph --erase` |
 | `loom.integrity.live_ns_unregistered`, `live_rows_unregistered` | live memory in namespaces with no `loom.namespaces` row                                                     | register the namespace                          |
 | `loom.integrity.dim0_with_vector`                               | rows with a vector but `embedding_dim = 0`, invisible to search                                             | `loom integrity-repair --apply`                 |

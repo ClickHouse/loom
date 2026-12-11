@@ -1312,7 +1312,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "run.retract_credit": ("sdk_method",),
-    "run.revision_runs": ("sdk_method",),
+    "run.revision_runs": (
+        "sdk_method",
+        "dashboard",
+    ),
     "search.query": (
         "sdk_method",
         "sdk_example",
