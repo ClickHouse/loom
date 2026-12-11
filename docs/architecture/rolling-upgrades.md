@@ -3575,6 +3575,29 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      The fleet gate protects the roll forward only. `tests/integration/test_review_policy.py` writes a row without the
      column and reads it as off, and the mixed-version gate does not check this rule.
 
+192. **A suite's document selection** (migration `189_knowledge_suite_documents.sql`,
+     the columns `source_uris`, `source_uri_prefixes` and `documents_stated` of
+     `loom.knowledge_suites`, and `target_kind` of `loom.knowledge_suite_results`). N
+     stores the document addresses a suite covers on a revision that states them
+     (`documents_stated = 1`) and reads the selection as
+     `argMaxIf((source_uris, source_uri_prefixes), revision, documents_stated >= 0)`.
+     N-1 neither reads nor names the columns: a revision it publishes holds their
+     defaults (`documents_stated = -1`), so every read on N keeps the selection of the
+     newest revision that states one, and a publish through N-1 drops no document. N-1
+     ignores `source_uris` and `source_uri_prefixes` in a request and names them in
+     `ignored_args`, which a client reads as its signal that the selection was not
+     taken. So `knowledge.suites.publish` with an entry in either list answers 503
+     `OVERLOADED` with `retry_after_s: 30` until every live replica of every deployment
+     on the store runs the migration (`DOCUMENTS_MIGRATION`, `machines.fleet_at`), and
+     while the fleet cannot be read. A publish that omits both fields, or sends both
+     empty, is not held by this gate. After a rollback N-1 serves no document selection
+     and reads a suite of documents only as covering nothing; the stored selection
+     applies again once N serves. `target_kind` is `'memory'` on every row: no build
+     writes another value or reads the column. `tests/unit/test_knowledge_suites.py`
+     checks the gate, the constant against the migration's file name and the read of a
+     row N-1 wrote, and the mixed-version gate does not check this rule
+     ([regression suites](regression-suites.md#rolling-upgrades)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

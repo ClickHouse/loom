@@ -33,6 +33,8 @@ export function NewSuiteDialog({
   const [name, setName] = useState("");
   const [keys, setKeys] = useState<string[]>([]);
   const [prefixes, setPrefixes] = useState<string[]>([]);
+  const [documents, setDocuments] = useState<string[]>([]);
+  const [documentPrefixes, setDocumentPrefixes] = useState<string[]>([]);
   const [first, setFirst] = useState<SuiteCase>(NEW_CASE);
   // Errors show from the first Create on.
   const [checked, setChecked] = useState(false);
@@ -44,13 +46,23 @@ export function NewSuiteDialog({
   const firstCase = finished(first);
   const errors = caseErrors(firstCase, []);
   const nameError = SUITE_NAME.test(suite) ? null : "Use lower-case letters, digits, _ . and -, at most 64 characters.";
-  const suiteDocument = { memory_keys: keys, memory_key_prefixes: prefixes, cases: [firstCase] };
-  const coverError =
-    keys.length + prefixes.length > 0 ? documentProblem(suiteDocument) : "Add at least one memory key or key prefix.";
+  // A suite with no document goes out without the two document lists, as the request a
+  // server a release behind expects.
+  const selected = documents.length + documentPrefixes.length > 0;
+  const suiteDocument = {
+    memory_keys: keys,
+    memory_key_prefixes: prefixes,
+    ...(selected ? { source_uris: documents, source_uri_prefixes: documentPrefixes } : {}),
+    cases: [firstCase],
+  };
+  const covered = keys.length + prefixes.length > 0 || selected;
+  const coverError = covered
+    ? documentProblem(suiteDocument)
+    : "Add at least one memory key, key prefix or document address.";
 
   // Typed text is dropped only on a yes: by Escape, a click beside the dialog or Close,
   // and by leaving the page. Cancel says so itself.
-  const typed = name !== "" || keys.length + prefixes.length > 0 || first.case_id !== "" || !sameCase(first, NEW_CASE);
+  const typed = name !== "" || covered || first.case_id !== "" || !sameCase(first, NEW_CASE);
   // Once the suite is created nothing typed is unsent: opening its page asks nothing.
   const created = useRef(false);
   const discard = () => (created.current ? Promise.resolve(true) : discardTyped("for the new suite"));
@@ -114,6 +126,18 @@ export function NewSuiteDialog({
             names={prefixes}
             onAdd={(n) => setPrefixes((was) => [...without(was, n), n])}
             onRemove={(n) => setPrefixes((was) => without(was, n))}
+          />
+          <SelectionField
+            {...SELECTION.documents}
+            names={documents}
+            onAdd={(n) => setDocuments((was) => [...without(was, n), n])}
+            onRemove={(n) => setDocuments((was) => without(was, n))}
+          />
+          <SelectionField
+            {...SELECTION.documentPrefixes}
+            names={documentPrefixes}
+            onAdd={(n) => setDocumentPrefixes((was) => [...without(was, n), n])}
+            onRemove={(n) => setDocumentPrefixes((was) => without(was, n))}
           />
           {checked && coverError && <Alert role="alert" state="danger" text={coverError} />}
         </div>

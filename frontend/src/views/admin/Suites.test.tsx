@@ -38,7 +38,7 @@ const HOME = "/admin/suites";
 const NOT_SERVED = "Regression suites are not available on this deployment yet.";
 // For FINANCE, whose row shows revision 3.
 const RETIRE_WARNING =
-  "This suite will cover no key. Its cases stay stored until the namespace is erased. Results recorded for revision 3 stop counting.";
+  "This suite will cover no key and no document. Its cases stay stored until the namespace is erased. Results recorded for revision 3 stop counting.";
 
 const person: WhoAmI = {
   authenticated: true,
@@ -417,7 +417,7 @@ describe("Suites", () => {
       expect.objectContaining({ org: "acme", namespace: "team" }),
       "finance",
       3,
-      DETAIL.cases,
+      DETAIL,
     ]);
     // The list is read again, and the suite now covers nothing.
     await waitFor(() => expect(vi.mocked(listSuites)).toHaveBeenCalledTimes(2));
@@ -798,7 +798,9 @@ describe("Suites", () => {
 
     // Nothing filled in: the dialog says what is missing and sends nothing.
     await user.click(within(dialog).getByRole("button", { name: "Create suite" }));
-    expect(within(dialog).getByText("Add at least one memory key or key prefix.")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("Add at least one memory key, key prefix or document address."),
+    ).toBeInTheDocument();
     expect(name).toHaveAttribute("aria-invalid", "true");
     expect(within(dialog).getByLabelText("Prompt")).toHaveAccessibleDescription("Enter the prompt.");
     expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
@@ -928,7 +930,7 @@ describe("Suites", () => {
     await user.type(screen.getByRole("textbox", { name: "Add a memory key" }), "billing/tax{Enter}");
     const blocked = await screen.findByRole("button", { name: "Publish (1)" });
     expect(blocked).toHaveAttribute("aria-disabled", "true");
-    expect(blocked).toHaveAccessibleDescription("A suite that covers a key holds at least one case.");
+    expect(blocked).toHaveAccessibleDescription("A suite that covers a key or a document holds at least one case.");
     await user.click(blocked);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText(/^Covers nothing/)).toBeNull();
@@ -1445,5 +1447,177 @@ describe("Suites", () => {
     await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
     const sent = vi.mocked(publishSuite).mock.calls[0][3];
     expect(sent.cases[2]).toEqual({ ...WITH_REPORT.cases[2], prompt: REWORDED });
+  });
+
+  const POLICY = "https://docs.example.com/policy/refunds";
+  const PAGES = "https://docs.example.com/pages/";
+  const SELECTING: SuiteDetail = { ...DETAIL, source_uris: [POLICY], source_uri_prefixes: [PAGES] };
+  const DOCUMENTS_ONLY: SuiteHead = {
+    ...FINANCE,
+    suite: "policies",
+    memory_keys: [],
+    memory_key_prefixes: [],
+    source_uris: [POLICY, "https://docs.example.com/a", "https://docs.example.com/b", "https://docs.example.com/c"],
+    source_uri_prefixes: [PAGES],
+  };
+
+  // Fails if the editor does not show the suite's addresses, if an added or a removed
+  // address is not an unpublished change, or if Publish sends a document list other than
+  // the suite's with exactly those changes.
+  it("the editor adds and removes a document address", async () => {
+    vi.mocked(getSuite).mockResolvedValue(SELECTING);
+    const user = userEvent.setup();
+    const { container } = await openSuite(user);
+    const documents = screen.getByRole("list", { name: "Documents" });
+    expect(within(documents).getByText(POLICY)).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Document prefixes" })).getByText(PAGES)).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+
+    await user.type(
+      screen.getByRole("textbox", { name: "Add a document address" }),
+      "https://docs.example.com/runbook{Enter}",
+    );
+    await user.click(screen.getByRole("button", { name: `Remove ${POLICY}` }));
+    await publishNow(user, "Publish (2)");
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(publishSuite).mock.calls[0][3]).toEqual({
+      memory_keys: DETAIL.memory_keys,
+      memory_key_prefixes: DETAIL.memory_key_prefixes,
+      source_uris: ["https://docs.example.com/runbook"],
+      source_uri_prefixes: [PAGES],
+      cases: DETAIL.cases,
+    });
+    expect(screen.queryByText(/did not take the document selection/)).toBeNull();
+  });
+
+  // Fails if New suite needs a memory key, sends a key list for a suite of documents
+  // only, or leaves the address out of the first revision.
+  it("a suite of documents only can be created", async () => {
+    const user = userEvent.setup();
+    page();
+    await table();
+    await user.click(screen.getByRole("button", { name: "New suite" }));
+    const dialog = await screen.findByRole("dialog", { name: "New suite" });
+    await fill(user, within(dialog).getByLabelText("Name"), "policies");
+    await user.type(within(dialog).getByRole("textbox", { name: "Add a document address" }), `${POLICY}{Enter}`);
+    await user.type(within(dialog).getByRole("textbox", { name: "Add a document address prefix" }), `${PAGES}{Enter}`);
+    await fill(user, within(dialog).getByLabelText("Case id"), "refund-policy");
+    await fill(user, within(dialog).getByLabelText("Prompt"), "What does the refund policy say?");
+    await fill(user, within(dialog).getByLabelText("Expected behaviour or rubric"), "Thirty days.");
+    vi.mocked(publishSuite).mockResolvedValueOnce({ written: true, conflict: false, revision: 1 });
+    await user.click(within(dialog).getByRole("button", { name: "Create suite" }));
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    expect(within(dialog).queryByText(/Add at least one/)).toBeNull();
+    expect(vi.mocked(publishSuite).mock.calls[0].slice(1)).toEqual([
+      "policies",
+      0,
+      expect.objectContaining({
+        memory_keys: [],
+        memory_key_prefixes: [],
+        source_uris: [POLICY],
+        source_uri_prefixes: [PAGES],
+      }),
+    ]);
+    await waitFor(() => expect(suiteAddress()).toBe("policies"));
+  });
+
+  // Fails if the publish dialog leaves a document change out of what it is about to send.
+  it("the change summary names the addresses", async () => {
+    vi.mocked(getSuite).mockResolvedValue(SELECTING);
+    const user = userEvent.setup();
+    await openSuite(user);
+    await user.type(
+      screen.getByRole("textbox", { name: "Add a document address" }),
+      "https://docs.example.com/runbook{Enter}",
+    );
+    await user.click(screen.getByRole("button", { name: `Remove ${POLICY}` }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Add a document address prefix" }),
+      "https://wiki.example.com/{Enter}",
+    );
+    await user.click(screen.getByRole("button", { name: `Remove ${PAGES}` }));
+    await user.click(screen.getByRole("button", { name: "Publish (4)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Publish finance?" });
+    for (const [group, name] of [
+      ["Documents added", "https://docs.example.com/runbook"],
+      ["Documents removed", POLICY],
+      ["Document prefixes added", "https://wiki.example.com/"],
+      ["Document prefixes removed", PAGES],
+    ])
+      expect(within(within(dialog).getByRole("list", { name: group })).getByText(name)).toBeInTheDocument();
+    expect(within(dialog).getAllByRole("list")).toHaveLength(4);
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  // Fails if a suite with no key is drawn as retired while it selects a document, if its
+  // row does not name its addresses, or if its page says it covers nothing.
+  it("a suite of documents only is not listed as covering nothing", async () => {
+    vi.mocked(listSuites).mockResolvedValue({ suites: [DOCUMENTS_ONLY, LEGACY] });
+    vi.mocked(getSuite).mockResolvedValue({ ...SELECTING, memory_keys: [], memory_key_prefixes: [] });
+    const user = userEvent.setup();
+    page();
+    const row = await rowOf("policies");
+    expect(within(row).queryByText("Covers nothing")).toBeNull();
+    // The first three addresses, then the count of the rest, as for keys.
+    expect(within(row).getByText(DOCUMENTS_ONLY.source_uris?.slice(0, 3).join(" · ") ?? "")).toBeInTheDocument();
+    expect(within(row).getByText("and 1 more")).toBeInTheDocument();
+    expect(within(row).getByText(PAGES)).toBeInTheDocument();
+    expect(within(await rowOf("legacy-pricing")).getByText("Covers nothing")).toBeInTheDocument();
+    // Retire is offered: the suite covers a document.
+    await user.click(screen.getByRole("button", { name: "Actions for policies" }));
+    expect(await screen.findByRole("menuitem", { name: "Retire…" })).not.toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Escape}");
+
+    await user.click(within(row).getByRole("button", { name: "policies" }));
+    await screen.findByRole("heading", { level: 1, name: "policies" });
+    expect(screen.queryByText(/Covers nothing/)).toBeNull();
+    // Without its last address and prefix the suite would be retired, and the page says so.
+    await user.click(screen.getByRole("button", { name: `Remove ${POLICY}` }));
+    await user.click(screen.getByRole("button", { name: `Remove ${PAGES}` }));
+    expect(screen.getByText("Published like this, the suite covers nothing and is retired.")).toBeInTheDocument();
+  });
+
+  // Fails if the page offers the server a required suite with a document selection, which
+  // the server refuses, or does not say which of the two to change.
+  it("a required suite with documents is not published and says why", async () => {
+    vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, required: true });
+    const user = userEvent.setup();
+    await openSuite(user);
+    await user.type(screen.getByRole("textbox", { name: "Add a document address" }), `${POLICY}{Enter}`);
+    const blocked = await screen.findByRole("button", { name: "Publish (1)" });
+    expect(blocked).toHaveAttribute("aria-disabled", "true");
+    expect(blocked).toHaveAccessibleDescription(
+      "A required suite cannot select documents: turn the requirement off or remove the documents.",
+    );
+    await user.click(blocked);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
+    // With the requirement turned off in the same changes the publish goes out.
+    await user.click(screen.getByRole("switch", { name: "Require passing results for new text under these keys" }));
+    await publishNow(user, "Publish (2)");
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(publishSuite).mock.calls[0][3]).toMatchObject({ required: false, source_uris: [POLICY] });
+  });
+
+  // Fails if a server that named the document lists as ignored leaves the page showing
+  // the addresses as the suite's, or says nothing about the selection it did not take.
+  it("a selection an older server ignored is reported", async () => {
+    // A server a release behind: it wrote the revision without the lists and named them.
+    vi.mocked(publishSuite).mockResolvedValue({
+      written: true,
+      conflict: false,
+      revision: 4,
+      ignored_args: ["source_uris", "source_uri_prefixes"],
+    });
+    const user = userEvent.setup();
+    await openSuite(user);
+    await user.type(screen.getByRole("textbox", { name: "Add a document address" }), `${POLICY}{Enter}`);
+    await publishNow(user, "Publish (1)");
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This server did not take the document selection: it runs a release that does not hold one. Publish it again once the server is upgraded.",
+    );
+    expect(screen.queryByRole("list", { name: "Documents" })).toBeNull();
+    expect(screen.queryByText(POLICY)).toBeNull();
   });
 });

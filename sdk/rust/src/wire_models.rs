@@ -37643,6 +37643,10 @@ pub struct KnowledgeSuitesGetOutput {
     pub memory_keys: Vec<String>,
     #[serde(default = "default_knowledge_suites_get_output_memory_key_prefixes")]
     pub memory_key_prefixes: Vec<String>,
+    #[serde(default = "default_knowledge_suites_get_output_source_uris")]
+    pub source_uris: Vec<String>,
+    #[serde(default = "default_knowledge_suites_get_output_source_uri_prefixes")]
+    pub source_uri_prefixes: Vec<String>,
     #[serde(default = "default_knowledge_suites_get_output_cases")]
     pub cases: Vec<SuiteCase>,
     #[serde(default = "default_knowledge_suites_get_output_written_by")]
@@ -37715,6 +37719,10 @@ pub struct SuiteHead {
     pub revision: Integer,
     pub memory_keys: Vec<String>,
     pub memory_key_prefixes: Vec<String>,
+    #[serde(default = "default_suite_head_source_uris")]
+    pub source_uris: Vec<String>,
+    #[serde(default = "default_suite_head_source_uri_prefixes")]
+    pub source_uri_prefixes: Vec<String>,
     pub case_counts: std::collections::HashMap<String, Integer>,
     pub written_by: String,
     pub written_at: String,
@@ -37871,6 +37879,18 @@ pub struct KnowledgeSuitesPublishInput {
     pub expected_revision: Integer,
     pub memory_keys: Vec<String>,
     pub memory_key_prefixes: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_uris: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_uri_prefixes: Option<Option<Vec<String>>>,
     pub cases: Vec<KnowledgeSuitesPublishInputSuiteCase>,
     #[serde(
         default,
@@ -37894,6 +37914,8 @@ impl KnowledgeSuitesPublishInput {
             expected_revision: expected_revision.into(),
             memory_keys: memory_keys.into_iter().map(Into::into).collect(),
             memory_key_prefixes: memory_key_prefixes.into_iter().map(Into::into).collect(),
+            source_uris: None,
+            source_uri_prefixes: None,
             cases,
             required: None,
         }
@@ -37904,6 +37926,27 @@ impl KnowledgeSuitesPublishInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn source_uris(mut self, source_uris: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.source_uris = Some(Some(source_uris.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn source_uris_null(mut self) -> Self {
+        self.source_uris = Some(None);
+        self
+    }
+    pub fn source_uri_prefixes(
+        mut self,
+        source_uri_prefixes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.source_uri_prefixes = Some(Some(
+            source_uri_prefixes.into_iter().map(Into::into).collect(),
+        ));
+        self
+    }
+    pub fn source_uri_prefixes_null(mut self) -> Self {
+        self.source_uri_prefixes = Some(None);
         self
     }
     pub fn required(mut self, required: bool) -> Self {
@@ -83349,6 +83392,12 @@ fn default_knowledge_suites_get_output_memory_keys() -> Vec<String> {
 fn default_knowledge_suites_get_output_memory_key_prefixes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_suites_get_output_source_uris() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_suites_get_output_source_uri_prefixes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_suite_case_expectation() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -83378,6 +83427,12 @@ fn default_knowledge_suites_get_output_drafts() -> Vec<SuiteDraft> {
 }
 fn default_knowledge_suites_get_output_required() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_suite_head_source_uris() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_suite_head_source_uri_prefixes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_suite_head_pending_drafts() -> Integer {
     serde_json::from_str("0").expect("schema default")

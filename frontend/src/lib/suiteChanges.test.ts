@@ -157,7 +157,9 @@ describe("suiteChanges", () => {
     expect(caseErrors(make("x", { kind: "must_not_state", expectation: "" }), [])).toEqual({
       withdrawn: "Enter the statement the answer must not make.",
     });
-    expect(documentProblem({ ...BASE, cases: [] })).toBe("A suite that covers a key holds at least one case.");
+    expect(documentProblem({ ...BASE, cases: [] })).toBe(
+      "A suite that covers a key or a document holds at least one case.",
+    );
     expect(documentProblem({ memory_keys: [], memory_key_prefixes: [], cases: [] })).toBeNull();
     expect(documentProblem(BASE)).toBeNull();
   });
@@ -189,5 +191,67 @@ describe("suiteChanges", () => {
       "A suite covers at most 50 key prefixes.",
     );
     expect(documentProblem({ ...BASE, cases: cases(201) })).toBe("A suite holds at most 200 cases.");
+  });
+
+  const POLICY = "https://docs.example.com/policy/refunds";
+  const PAGES = "https://docs.example.com/pages/";
+  const SELECTING: SuiteDocument = { ...BASE, source_uris: [POLICY], source_uri_prefixes: [PAGES] };
+
+  // Fails if a document change is lost when the suite moved: an address the newer head
+  // already holds is still counted, a removal of one it no longer holds is kept, or the
+  // document sent on the newer head differs from the one the changes describe.
+  it("document changes survive a rebase onto a newer revision", () => {
+    const runbook = "https://docs.example.com/runbook";
+    const changes: SuiteChanges = {
+      ...NO_CHANGES,
+      documents: { added: [runbook, "https://docs.example.com/fees"], removed: [POLICY] },
+      documentPrefixes: { added: ["https://wiki.example.com/"], removed: [PAGES] },
+    };
+    expect(changeCount(changes)).toBe(5);
+    const head: SuiteDocument = { ...BASE, source_uris: [POLICY, runbook], source_uri_prefixes: [] };
+    const again = rebase(head, changes);
+    expect(again.documents).toEqual({ added: ["https://docs.example.com/fees"], removed: [POLICY] });
+    expect(again.documentPrefixes).toEqual({ added: ["https://wiki.example.com/"], removed: [] });
+    expect(changeCount(again)).toBe(3);
+    expect(applyChanges(head, again)).toEqual(applyChanges(head, changes));
+    expect(applyChanges(head, again)).toMatchObject({
+      source_uris: ["https://docs.example.com/fees", runbook],
+      source_uri_prefixes: ["https://wiki.example.com/"],
+    });
+    // A head read from a server a release behind holds no document list.
+    expect(rebase(BASE, changes).documents).toEqual({ added: changes.documents.added, removed: [] });
+  });
+
+  // Fails if a publish that changes no document states the selection: the request would
+  // differ from the one a server a release behind expects, and an empty list read from
+  // such a server would empty the suite's selection.
+  it("an unchanged document selection is not sent", () => {
+    const keysOnly: SuiteChanges = { ...NO_CHANGES, keys: { added: ["billing/tax"], removed: [] } };
+    const sent = applyChanges(SELECTING, keysOnly);
+    expect(sent).not.toHaveProperty("source_uris");
+    expect(sent).not.toHaveProperty("source_uri_prefixes");
+    // One changed list states both, so the stored selection is the whole of it.
+    const one = applyChanges(SELECTING, { ...NO_CHANGES, documents: { added: [], removed: [POLICY] } });
+    expect(one).toMatchObject({ source_uris: [], source_uri_prefixes: [PAGES] });
+    // The checks read the suite's own selection where the document leaves it out.
+    expect(documentProblem({ ...sent, cases: [] }, SELECTING)).toBe(
+      "A suite that covers a key or a document holds at least one case.",
+    );
+    expect(documentProblem({ memory_keys: [], memory_key_prefixes: [], cases: [] }, SELECTING)).toBe(
+      "A suite that covers a key or a document holds at least one case.",
+    );
+    const required = "A required suite cannot select documents: turn the requirement off or remove the documents.";
+    expect(documentProblem({ ...sent, required: true }, SELECTING)).toBe(required);
+    expect(documentProblem(sent, { ...SELECTING, required: true })).toBe(required);
+    expect(documentProblem({ ...sent, required: false }, { ...SELECTING, required: true })).toBeNull();
+    expect(documentProblem({ ...one, source_uri_prefixes: [], required: true })).toBeNull();
+    const names = (n: number) => Array.from({ length: n }, (_, i) => `https://docs.example.com/${i}`);
+    expect(documentProblem({ ...BASE, source_uris: names(200), source_uri_prefixes: names(50) })).toBeNull();
+    expect(documentProblem({ ...BASE, source_uris: names(201) })).toBe(
+      "A suite covers at most 200 document addresses.",
+    );
+    expect(documentProblem({ ...BASE, source_uri_prefixes: names(51) })).toBe(
+      "A suite covers at most 50 document address prefixes.",
+    );
   });
 });

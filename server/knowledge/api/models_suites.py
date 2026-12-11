@@ -18,6 +18,9 @@ from server.core.naming import NAMESPACE_MAX_LEN
 _SuiteName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_.-]{0,63}$")]
 _MemoryKey = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
 _KeyPrefix = Annotated[str, StringConstraints(min_length=1, max_length=256)]
+# A document's address, its `source_uri` exactly as it is stored, and a prefix of one.
+_SourceUri = Annotated[str, StringConstraints(min_length=1, max_length=1024)]
+_SourceUriPrefix = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 
 CaseKind = Literal["expect", "decline", "must_not_state"]
 
@@ -125,8 +128,8 @@ class SuiteDraft(BaseModel):
 
 
 class KnowledgeSuitesPublishInput(BaseModel):
-    """Publish one frozen revision of a namespace's regression suite: the memory keys
-    and key prefixes it covers, and the cases a change to those keys must not break."""
+    """Publish one frozen revision of a namespace's regression suite: the memory keys,
+    key prefixes and documents it covers, and the cases a change to them must not break."""
 
     org: str
     namespace: str
@@ -138,9 +141,18 @@ class KnowledgeSuitesPublishInput(BaseModel):
     expected_revision: int = Field(ge=0, le=2**32 - 1)
     # Exact memory keys the suite covers, at most 200.
     memory_keys: list[_MemoryKey] = Field(max_length=200)
-    # Prefixes of memory keys the suite covers, at most 50. Both lists empty retires the
-    # suite: it then covers nothing.
+    # Prefixes of memory keys the suite covers, at most 50. A suite whose key lists and
+    # document lists are all empty is retired: it then covers nothing.
     memory_key_prefixes: list[_KeyPrefix] = Field(max_length=50)
+    # Addresses of documents the suite covers, at most 200, each a document's
+    # `source_uri` exactly as it is stored. Omitted keeps the suite's addresses; a list,
+    # an empty one included, replaces them. Check the answer's `ignored_args`: a server
+    # that does not hold the field ignores it.
+    source_uris: list[_SourceUri] | None = Field(default=None, max_length=200)
+    # Prefixes of document addresses the suite covers, at most 50: a prefix covers every
+    # address that starts with it. Omitted keeps the suite's prefixes; a list, an empty
+    # one included, replaces them.
+    source_uri_prefixes: list[_SourceUriPrefix] | None = Field(default=None, max_length=50)
     # The whole set of cases of the new revision, at most 200. A case under the id of a
     # pending draft of the suite adds that draft, with the origin its drafter stored;
     # no other new case may take an id that starts with `draft-`.
@@ -184,6 +196,10 @@ class KnowledgeSuitesGetOutput(BaseModel):
     memory_keys: list[str] = Field(default_factory=list)
     # The prefixes of memory keys the revision covers.
     memory_key_prefixes: list[str] = Field(default_factory=list)
+    # The document addresses the suite covers as of the revision read.
+    source_uris: list[str] = Field(default_factory=list)
+    # The prefixes of document addresses the suite covers as of the revision read.
+    source_uri_prefixes: list[str] = Field(default_factory=list)
     # The revision's cases, sorted by id.
     cases: list[SuiteCase] = Field(default_factory=list)
     # The actor (`human:<subject>` or `process:<subject>`) that published the revision.
@@ -211,9 +227,13 @@ class _SuiteHead(BaseModel):
     revision: int
     # The exact memory keys the current revision covers.
     memory_keys: list[str]
-    # The key prefixes the current revision covers; both lists are empty for a
-    # retired suite.
+    # The key prefixes the current revision covers.
     memory_key_prefixes: list[str]
+    # The document addresses the suite covers.
+    source_uris: list[str] = Field(default_factory=list)
+    # The prefixes of document addresses the suite covers; the two key lists and the two
+    # document lists are all empty for a retired suite.
+    source_uri_prefixes: list[str] = Field(default_factory=list)
     # Cases of the current revision by kind.
     case_counts: dict[str, int]
     # The actor that published the current revision, and when (UTC).
