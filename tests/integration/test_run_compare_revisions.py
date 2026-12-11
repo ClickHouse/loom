@@ -968,7 +968,8 @@ async def test_a_comparison_over_the_ceiling_says_what_narrows_it(
         await revision_compare.handle_run_compare_revisions(asked(many_runs))
     finally:
         set_query_tag("")
-    pairs, counts, runs = await _logged(ch, tag)
+    # The fourth statement is the read of the cost: the item's runs are on its sides.
+    pairs, counts, runs, _ = await _logged(ch, tag)
     ceiling = max(int(pairs["read_rows"]), int(counts["read_rows"])) + _OVER_CEILING // 4
     assert ceiling < min(_OVER_CEILING, int(runs["read_rows"])), (pairs, counts, runs)
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", ceiling)
@@ -1162,6 +1163,7 @@ async def test_cost_over_the_ceiling_says_what_narrows_it(
     """Twenty receipts and twenty run rows beside 400,000 turns of their sessions, under
     a ceiling between the two. Fails unless the call is a 422 that says a shorter window
     or a narrower task set, or when the comparison is answered with an unknown cost."""
+    from server.core.ch import set_query_tag
     from server.core.errors import ValidationError
     from server.settings import settings
     from server.tasks.api.models_revision import RunCompareRevisionsInput
@@ -1178,12 +1180,20 @@ async def test_cost_over_the_ceiling_says_what_narrows_it(
     asked = RunCompareRevisionsInput(
         org=org, namespace=ns, key=KEY, baseline="1", compared="2", since=now - timedelta(hours=2)
     )
-    # Under the ceiling the three reads before the cost answer, and so does the cost.
-    whole = await revision_compare.handle_run_compare_revisions(asked)
+    # A read of one item also takes the granules that hold the ends of its range in each
+    # part, so the ceiling is set from the rows the three reads before the cost take in
+    # this table: above each of them, and under the read of the cost.
+    tag = f"it.compare_cost_ceiling.{uuid.uuid4().hex[:8]}"
+    set_query_tag(tag)
+    try:
+        whole = await revision_compare.handle_run_compare_revisions(asked)
+    finally:
+        set_query_tag("")
     assert whole.baseline is not None and whole.baseline.runs == 10
-    # Above the granules that hold the 20 receipts and run rows, however the parts were
-    # merged and each read more than once, and under the turns.
-    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", 100_000)
+    *before, cost = await _logged(ch, tag)
+    ceiling = max(int(read["read_rows"]) for read in before) + 100_000
+    assert len(before) == 3 and ceiling < int(cost["read_rows"]), (before, cost)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", ceiling)
 
     with pytest.raises(ValidationError) as refused:
         await revision_compare.handle_run_compare_revisions(asked)
