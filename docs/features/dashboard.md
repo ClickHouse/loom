@@ -1777,6 +1777,34 @@ shown with its title and who can change it, a namespace outside `assist` mode re
 opinions are asked for in that mode, a request that is already queued or running is said,
 and a busy curator offers **Retry**. The rows stay selected when the dialog closes.
 
+A proposal's review offers **Get an opinion** beside its decisions. It opens the same
+dialog on that one proposal, over the review, which stays open: a row with no checkbox,
+whose key several proposals hold, is asked about from there. It is unavailable, with the
+reason, for a role that cannot file a request and for a sensitive proposal, which is not
+sent to a model.
+
+Under the toolbar the tab says how the namespace's newest
+[request for opinions](memory/writing.md#a-models-opinion-on-a-proposal) stands, whoever
+filed it: when it was asked and that the curator starts at its next check, within 5
+minutes; how many proposals the model is reading; how many of them got an opinion, with
+why when fewer did; that the request was not started within 20 minutes and was dropped,
+or stopped before it finished, with what to do; or that the namespace left `assist` mode
+before it finished. The line comes with the tab's read of the opinions on the first 100
+rows listed. While the request is queued or running and the page is visible, the tab
+makes that one read again every 15 seconds, and once more when a request has been queued
+for 20 minutes; it reads no more once the request ended. The opinions appear on the rows
+with the read that says the request is done, and on the rows listed after the first 100
+with the reads that follow it. A read of the opinions that fails, whichever rows it
+named, leaves every row the opinion it showed, and the line says that the opinions could
+not be loaded, with the reason, and offers **Retry**. Retry, and the next 15-second read
+under a request that is queued or running, read the opinions of every row listed again,
+and the failure leaves the line once all of those reads answered and no other read of
+the opinions failed meanwhile, the read after **Load more** included. While the list
+itself could not be read, the opinions' failure and its **Retry** are left off the line;
+the list's own are shown. A request that ended is shown for an hour after it was filed. A
+namespace with no request shows no line unless a read failed, and then the line is that
+failure and **Retry**; an empty list and a role below admin show none.
+
 The **Learnings** tab (`?tab=learnings`) shows a namespace admin each
 [answer the curator drafted](memory/writing.md#a-drafted-answer-to-a-repeated-question)
 with the badge **Curator draft** and, under its key, the question it answers. The key
