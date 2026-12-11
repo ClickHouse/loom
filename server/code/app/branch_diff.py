@@ -7,19 +7,13 @@ compared through the content hashes of the `code_chunks` rows tagged with them. 
 namespace is one branch's indexed head, so the answer says what the two indexes hold, not
 what a merge would do. Both heads are pinned in the answer, and `divergence` gives their
 merge-base and ahead/behind counts from the shared git mirror when this process holds it.
-`heads_stable` is false when either head, or the head of an overlap row, moved during the
-reads, when that side was partway through publishing a commit before or after them, or when
-the rows the answer is built from were not the rows the read captured. That leg is the whole
-of what each side's definitions were taken from, asked a second time after the diff and
-compared read by read: `definition_capture`'s digest of the live `code_chunks` and
-`code_symbols` rows, with the commits they name; the `code_symbols` rows `diff_definitions`
-paired and compared; and the `definition_fingerprints` it weighed their text by. A publish
-that changed a listed definition between those reads moves at least one of the three, and no
-one digest standing in for another is trusted. It is also false for definitions that name a
-commit the head does not contain (another commit's, either way, whatever version its writer
-stamped it with), for a path whose definition rows are all tombstones while its file row is
-live (a publish between its chunk tombstones and its file row), and for files the head's
-tree does not hold at the manifest's paths.
+`heads_stable` is false when a head or its commit cursor moves, the definition reads
+disagree, or the rows supply evidence of an unfinished publish. The fence re-reads the
+definition capture, symbols and fingerprints for the paths the diff compared. A commit
+outside the pinned head's history or a file blob outside its tree is also evidence.
+An earlier writer can start a delete before the request with no cursor: a live file row
+that records chunks over an entirely tombstoned cohort exposes that window even with
+no mirror. A stable result reports agreement of the available checks.
 A file the index declines to hold — a binary, a path outside the configured prefixes — is
 not a publish. Where the serving process holds no mirror of the repository, or one that has
 not fetched the head, the tree and ancestry legs are left out and the rest stands; a head the
@@ -375,41 +369,19 @@ async def _settled(
     paths: set[str] | None = None,
     captures: dict[str, _Captured] | None = None,
 ) -> bool:
-    """After the reads: every namespace still at the head read before them, none partway
-    through publishing, and none holding a row under `prefix` written after its `git_head`
-    for another commit. Every writer moves `git_head` only after a commit's rows, whichever
-    build it runs, so such a row belongs to a commit the head does not name yet. A live row
-    rewritten at the head itself (a heal) is not counted, but a tombstone is: it keeps the
-    commit of the row it retires, so it cannot be told from a previous-build commit's
-    deletion. A reconcile that tombstones rows after the head therefore reads as unstable
-    until the branch's next commit; unstable is a lower bound, never a false stable.
+    """Check the pinned heads and look for changes or unfinished publications.
 
-    That count reads one writer's clock against another's, so it is the first exclusion and
-    not the fence: a previous build whose clock trails the head's is invisible to it. The
-    fence is what the read itself captured. `captures` is what each side's definitions were
-    read from — the capture's digest of the live chunk and symbol rows, the symbol rows the
-    diff paired, and the fingerprints it weighed their text by — asked again here as the
-    same three reads over the same paths (`_definition_reads`), so a publish that landed
-    between any of them is not read as a pair that held still, whatever it changed and
-    whatever clock its writer stamped it with; and the commits those rows
-    name, asked of git against the head, so a row that had already landed before the read
-    began — N-1's shape, it writes a round's chunks before its file rows — is another
-    commit's too. A retirement is neither: its rows have left the set the digest and the
-    commits are read from, so the paths the read took definitions from are asked what the
-    store holds for them now — a path whose definition chunks are all tombstones while its
-    file row is still live is a publish between its chunk tombstones and its file row, and
-    the version count sees it only when its writer's clock is ahead of this one. `manifests`
-    is the file manifest the read judged
-    the files by, compared with the blobs `head`'s tree holds at exactly those paths: a row
-    whose path the tree does not hold, or whose blob differs, is a file of another commit,
-    and a tree path with no row is one the index declines to hold (see `_holds_tree`). A
-    deleted file has no row to compare, so the paths the diff reports as missing on this side
-    (the other manifest holds them, this one lacks them) and whose newest row is a tombstone
-    are asked of the same tree: one it still holds as the file the tombstone retired was
-    deleted by a commit the head does not name yet, whichever clock stamped the tombstone. A mirror
-    this process does not hold leaves the tree leg out, as before, and the capture leg does not
-    depend on git; a mirror it holds whose tree git cannot list is a read that failed, and
-    answers unstable."""
+    N's active commit has a slice cursor. An earlier writer can lack one: a newer
+    row version sometimes exposes its publish, and the repeated definition reads
+    detect changes during the call even on a slower writer. Before the first read,
+    a full deletion can retire all chunks before its live file row goes away.
+    The live file row and the entirely tombstoned chunk cohort expose this case.
+
+    The git checks validate the captured commits against the pinned head and the
+    manifests against its tree. When a mirror is unavailable the store checks
+    still run. An older publication without a cursor, evidence in the checked
+    rows or a usable mirror can be invisible to this fence.
+    """
     after, publishing = await _published_heads(repo, org, list(heads))
     if publishing or after != tuple(heads.values()):
         return False
@@ -424,28 +396,15 @@ async def _settled(
         fresh = await asyncio.gather(
             *(_definition_reads(repo, org, n, held.paths, model) for n, held in sides)
         )
-        if any(
-            digests != held.rows or definitions != held.definitions
-            for (digests, definitions), (_n, held) in zip(fresh, sides, strict=True)
-        ):
-            return False
-        outside = await asyncio.gather(
-            *(_commits_outside(org, n, heads[n], held.commits) for n, held in sides)
-        )
-        if any(outside):
-            return False
-        if manifests:
-            retired = await asyncio.gather(
-                *(
-                    repo.paths_with_retired_definitions(
-                        org, n, [p for p in held.paths if p in manifests[n]], model
-                    )
-                    for n, held in sides
-                    if n in manifests
-                )
-            )
-            if any(retired):
+        for (digests, definitions), (_n, captured) in zip(fresh, sides, strict=True):
+            if digests != captured.rows or definitions != captured.definitions:
                 return False
+        unfinished = await asyncio.gather(
+            *(_commits_outside(org, n, heads[n], held.commits) for n, held in sides),
+            *(repo.has_retired_file_chunks(org, n, held.paths, model) for n, held in sides),
+        )
+        if any(unfinished):
+            return False
     if manifests:
         held = await asyncio.gather(
             *(

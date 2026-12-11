@@ -52,7 +52,8 @@ test("Back from a document opened from a run restores the run, and so does a rel
   const address = new RegExp(`/runs\\?namespace=${NAMESPACE}&run=${run}$`);
   await expect(page).toHaveURL(address);
 
-  await dialog.getByRole("button", { name: "https://docs.example.com/runbooks/ingest-lag.md" }).click();
+  // By its whole name: the row's "Report a problem…" button is named with the address too.
+  await dialog.getByRole("button", { name: "https://docs.example.com/runbooks/ingest-lag.md", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/library\\?namespace=${NAMESPACE}`));
   await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
 

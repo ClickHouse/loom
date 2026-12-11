@@ -271,6 +271,18 @@ _WORKERS: tuple[_Worker, ...] = (
         "retention_reconcile_interval_seconds",
     ),
     _Worker(
+        "retention_backfill",
+        "server.erasure.workers.retention_backfill",
+        "retention_reconcile_enabled",
+        "retention_reconcile_interval_seconds",
+    ),
+    _Worker(
+        "retention_restamp",
+        "server.erasure.workers.retention_restamp",
+        "retention_reconcile_enabled",
+        "retention_reconcile_interval_seconds",
+    ),
+    _Worker(
         "document_blob_gc",
         "server.knowledge.workers.blob_gc",
         "document_blob_gc_enabled",
@@ -366,6 +378,24 @@ _WORKERS: tuple[_Worker, ...] = (
     # nothing.
     _Worker("org_directory_sync", "server.identity.workers.org_directory_sync", None, 2),
     _Worker("org_backfill", "server.identity.workers.org_backfill", None, 60),
+    # Always on: with a Postgres authority, or no org limit set, a pass runs no statement.
+    _Worker(
+        "org_usage_measure",
+        "server.identity.workers.org_usage_measure",
+        None,
+        "org_usage_measure_interval_s",
+    ),
+    # Always on: with the ClickHouse authority a pass runs no statement. A pass may run two
+    # timed-out recounts besides its budget: the headroom is the timeout's upper bound, the
+    # pass budget (PASS_BUDGET_S) and a minute for connects and locks.
+    _Worker(
+        "org_usage_recount",
+        "server.identity.workers.org_usage_recount",
+        None,
+        60,
+        max_pass_setting="org_usage_recount_timeout_s",
+        max_pass_headroom=420.0,
+    ),
     # Always on: the exports and imports a platform admin queued over the API, one a pass.
     _Worker(
         "instance_transfers",
@@ -833,6 +863,8 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "erasure_reclaim": "rewrites parts without the rows an erasure already deleted",
     "retention_reconcile": "sets table TTLs, which delete by age",
     "retention_recalc": "recalculates the expiry parts record, so TTLs delete by age",
+    "retention_backfill": "writes each row's retention stamps, so TTLs delete by age",
+    "retention_restamp": "writes a retention change onto older rows, so TTLs delete by age",
     "document_blob_gc": "deletes originals no live document names",
     "namespace_gc": "erases idle bench namespaces: a deletion",
     "pg_retention_sweep": "deletes rows past their retention, by age",
@@ -845,6 +877,8 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
+    "org_usage_measure": "counts every org's live rows into its own table; writes no org's rows",
+    "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
 }
 
 _CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")

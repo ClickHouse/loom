@@ -91,6 +91,8 @@ from server.knowledge.domain.mcp_worker_source import (
 )
 from server.knowledge.domain.source_fields import display_link
 from server.knowledge.domain.sources import (
+    CUT_DOCUMENTS,
+    CUT_TIME,
     KnowledgeSource,
     json_object,
     mirror_uri_suffix,
@@ -140,15 +142,16 @@ async def require_current(src: KnowledgeSource) -> None:
             raise sync.SourceGone(sync._cursor_of(src))
 
 
-type Authority = Literal["current", "gone", "unserved"]
+type Authority = Literal["current", "gone", "revoked", "unserved"]
 
 
 async def authority(src: KnowledgeSource, directory: LiveSourceDirectory) -> Authority:
     """`current` while the collection approves the registration's mode at its generation and
     the owner's worker account is active at the registered generation, as `CurrentRead`
     checks them for each request; `gone` when a read no longer matches, which no later read
-    undoes for this registration; `unserved` when this process's routes file does not
-    provision the profile. A read that fails raises."""
+    undoes for this registration; `revoked` when the account still matches and its owner
+    disconnected it, which asked for no copy's deletion; `unserved` when this process's
+    routes file does not provision the profile. A read that fails raises."""
     try:
         config, _ = decode_worker_source(src)
     except WorkerSourceRefused:
@@ -167,12 +170,11 @@ async def authority(src: KnowledgeSource, directory: LiveSourceDirectory) -> Aut
     if (
         approval != config.approval_generation
         or record is None
-        or not record.active
         or record.binding.connection_generation != config.owner_connection_generation
         or record.binding.profile_digest != config.profile_digest
     ):
         return "gone"
-    return "current"
+    return "current" if record.active else "revoked"
 
 
 async def account_current(src: KnowledgeSource, directory: LiveSourceDirectory) -> bool:
@@ -418,7 +420,7 @@ class _Turn:
         if due and not content:
             # Out of the document bound: the copy waits for a pass with room, which the
             # turn says; a stored copy still has its access checked when that is due.
-            self.result.mark(sync.TurnMark.PASS_BOUND)
+            self.result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_DOCUMENTS)
             if not copy.stored or not copy.check_due(now):
                 return
         asked = datetime.now(UTC)
@@ -468,7 +470,7 @@ class _Turn:
             return  # a turn a refusal ended retires nothing and records no listing
         failing = [c for c in self.lapsing if _confirmed_since_due(c, copies)]
         if failing and self.run.budget.exhausted():
-            self.result.mark(sync.TurnMark.PASS_BOUND)
+            self.result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
             return
         if not failing or not await self._authority_holds():
             return
@@ -594,7 +596,7 @@ async def _sweep(
         if copy["source_uri"] in held:
             continue
         if run.budget.exhausted():
-            result.mark(sync.TurnMark.PASS_BOUND)
+            result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
             return
         await require_current(src)
         pass_context.check_stop()
@@ -657,7 +659,10 @@ async def _sync_copies(
         # This process's routes file does not provision the profile: an operator's matter.
         result.fail("unavailable", "unavailable")
         return
-    if not await connected_accounts.worker_owner_standing(src):
+    # A revoked account keeps the registration and every copy, unserved, until the
+    # source is retired; its turn fails on every pass, which is no failure of the pass.
+    result.owner_revoked = held == "revoked"
+    if result.owner_revoked or not await connected_accounts.worker_owner_standing(src):
         result.fail("owner_unavailable", "owner_unavailable")
         return
     work = _Turn(src, directory, run, result, requested)
@@ -686,7 +691,7 @@ async def _start_due(work: _Turn, due: list[_Copy], now: datetime, visits: InFli
         if result.status != "ok" or visits.error is not None:
             return
         if work.run.budget.exhausted():
-            result.mark(sync.TurnMark.PASS_BOUND)
+            result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
             return
         pass_context.check_stop()
         result.documents_seen += 1
@@ -712,7 +717,8 @@ async def _vouch(
     if oldest is None or result.status != "ok" or oldest.isoformat() == result.kind_state[_LISTED]:
         return
     if run.budget.exhausted():
-        result.mark(sync.TurnMark.PASS_BOUND)  # out of time before the listing: say so
+        # Out of time before the listing: say so.
+        result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
         return
     if await documents.publications_owed(src.org, src.mirror, mirror_uri_suffix(src.source_id)):
         return

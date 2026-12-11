@@ -503,7 +503,7 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 | `state` | `str` | pending, processing, ready, partial, failed or cancelled. |
 | `stage` | `str` | Where a processing job is, or where it last ran: parse, embed or publish; empty once it published. |
 | `attempts` | `int` | Runs of the job so far, a retry after a transient failure included. |
-| `error_code` | `str` | Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`, `revision_conflict`, `too_large`, `no_text`, `retries_exhausted`, ...), or `retrying` while it waits for its next attempt; empty otherwise. |
+| `error_code` | `str` | Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`, `revision_conflict`, `too_large`, `no_text`, `quota_exceeded`, `retries_exhausted`, ...), or `retrying` while it waits for its next attempt; empty otherwise. |
 | `error_message` | `str` | The failure in words, for a person; empty when it did not fail. |
 | `format` | `str` | The format the file was extracted as, empty before extraction. |
 | `coverage` | `dict[str, Any] \| None` | What the extraction covered (unit, total, extracted, failed, lost). |
@@ -1500,6 +1500,26 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `source_id` | `str` | The registration's id: the same across changes, new after a remove. |
 | `created` | `bool` | Whether this call made the source. |
 | `changed` | `bool` | Whether this call wrote a row; false when the assignment was already as sent. |
+
+## `knowledge.source.worker_disconnect`
+
+Disconnect the caller's own worker accounts on one profile of a collection.
+
+`POST /v1/knowledge.source.worker_disconnect` · MCP `loom_knowledge_source_worker_disconnect` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the accounts are linked in. |
+| `worker_id` | `UUID` | required | Worker of the profile, as the accounts list names it. |
+| `profile_digest` | `str` | required | Digest of the profile. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'overloaded', 'unavailable']` | `ok`: Loom reads through none of the caller's accounts on the profile; `denied`: the caller cannot disconnect here; `overloaded`: a writer holds an account row, so retry; `unavailable`: no source workers are provisioned. |
+| `accounts` | `int` | The caller's accounts found on the profile here, active or not. |
+| `credential` | `Literal['deleted', 'kept', 'pending', 'none']` | `deleted`: the worker deleted the stored token; `kept`: the credential is one an operator wrote, which stays with them; `pending`: the worker has not confirmed every account, so call again; `none`: no account was found. |
+| `copies` | `Literal['kept', 'none']` | `kept`: an active source reads through one of the accounts, and its stored copies are kept until the source is retired; `none` otherwise. |
 
 ## `knowledge.source.worker_enroll`
 

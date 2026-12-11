@@ -137,6 +137,14 @@ class KnowledgeSourceSync(BaseModel):
     # an incomplete listing, an unreadable item, new files held back at the bound);
     # '' when neither.
     error: str = ""
+    cut_reason: str = Field(
+        default="",
+        description="Which bound cut the last turn short: documents (the pass's document "
+        "limit), time (the pass's time limit), rate_limited (the source limited the "
+        "requests) or reader_bound (the reader stopped before the end of its listing); "
+        "empty when the turn ran to its end, for a turn written by a build without the "
+        "field, and for a source whose copies are in a mirror.",
+    )
     # Documents whose stored revision is not yet mined for decisions, as of the last pass.
     pending_extract: int = 0
     # When the worker last mined the source's written documents for decisions, ISO

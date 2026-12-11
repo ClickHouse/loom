@@ -262,7 +262,7 @@ The files, then the definitions, that `namespace` has and `against` lacks or hol
 | `head` | `BranchDiffSide \| None` | `namespace`'s side, then `against`'s: each head is the commit pinned for every row below. |
 | `base` | `BranchDiffSide \| None` |  |
 | `divergence` | `BranchDiffDivergence \| None` | The two heads' merge-base and how far each is from it, so a removal can be read as this branch removing a path or the trunk adding it after the fork. |
-| `heads_stable` | `bool` | False when either side's indexed head, or an overlap row's, moved while the rows were read; was partway through publishing a commit; holds definition rows another commit's — changed under the read, whatever version their writer stamped… |
+| `heads_stable` | `bool` | False when a head moves, the reads disagree, or a checked row shows an unfinished publish. |
 | `files_added` | `list[str]` | Paths `namespace` has and `against` lacks, removed paths the other way round, and paths both have with a different blob; each list is sorted and cut at `limit`. |
 | `files_removed` | `list[str]` |  |
 | `files_changed` | `list[str]` |  |
@@ -1318,7 +1318,7 @@ Add a repository's branch as a new read-only index.
 | `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository). |
 | `classification` | `str` | The classification as registered: `standard` or `restricted`. |
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
-| `my_role` | `str` | `admin` when the caller became the index's first maintainer; '' for a caller with no subject. |
+| `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
 | `remote_head` | `str` | The branch head SHA the remote answered with at add time. |
 | `also` | `list[dict[str, str]]` | The other branches registered in the same call ({branch, namespace, remote_head}) |
 | `skipped` | `list[dict[str, str]]` | The extra branches refused, per branch {branch, reason}; the others stay registered. |
@@ -1346,7 +1346,7 @@ Index another branch of a repository the caller maintains.
 | `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository). |
 | `classification` | `str` | The classification as registered: `standard` or `restricted`. |
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
-| `my_role` | `str` | `admin` when the caller became the index's first maintainer; '' for a caller with no subject. |
+| `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
 | `remote_head` | `str` | The branch head SHA the remote answered with at add time. |
 | `also` | `list[dict[str, str]]` | The other branches registered in the same call ({branch, namespace, remote_head}) |
 | `skipped` | `list[dict[str, str]]` | The extra branches refused, per branch {branch, reason}; the others stay registered. |

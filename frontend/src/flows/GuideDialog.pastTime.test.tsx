@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { GuideDialog } from "./GuideDialog";
 import * as api from "../api";
-import { NOT_ANSWERED } from "../components/PastTimeControl";
+import { NOT_ANSWERED } from "../lib/pastTimeWords";
 import { axeViolations } from "../test/axe";
 
 vi.mock("../api", async (importOriginal) => {

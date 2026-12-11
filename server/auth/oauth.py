@@ -30,7 +30,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from server.auth import agents, claims, machines, scim, scim_people, sso_links
+from server.auth import agents, claims, machines, org_host, scim, scim_people, sso_links
 from server.auth.attempts import Attempts, Busy, address_key, admit, client_address, slot
 from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.oauth_store import (
@@ -46,7 +46,8 @@ from server.auth.oauth_store import (
     SessionRetired,
     token_id,
 )
-from server.core import shielded
+from server.auth.public_url import on_own_host
+from server.core import admission, shielded
 from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.secrets_at_rest import open_sealed, seal, unseal
 from server.observability import audit
@@ -118,12 +119,49 @@ def verify_pkce_s256(verifier: str, challenge: str) -> bool:
     return secrets.compare_digest(expected, challenge)
 
 
-def issuer(request: Request) -> str:
+def own_issuer(request: Request) -> str:
     """LOOM_OAUTH_ISSUER, else the address every other client-facing URL uses
     (LOOM_PUBLIC_BASE_URL, then the proxy's forwarded scheme and host)."""
     from server.auth.public_url import public_base_url
 
     return settings.oauth_issuer.rstrip("/") or public_base_url(request)
+
+
+def issuer(request: Request) -> str:
+    """The issuer of this request's host: an org host's own origin where it signs in
+    itself (`org_host.is_issuer`), else `own_issuer`."""
+    org = org_host.current()
+    if org and org_host.is_issuer(org):
+        return org_host.origin(org)
+    return own_issuer(request)
+
+
+def resource_base(request: Request) -> str:
+    """The base of this host's MCP resource and its protected-resource metadata: an org
+    host's own origin, whichever host signs in for it, so the resource a client is told
+    is the URL it called (RFC 9728 3.3); elsewhere `issuer`."""
+    org = org_host.current()
+    return org_host.origin(org) if org else issuer(request)
+
+
+def handed_off(request: Request) -> JSONResponse | None:
+    """The 404 an org host answers on a sign-in step it hands to the deployment's own
+    host (an issuer's metadata, authorize, device start), naming that host's issuer; None
+    where this host signs in itself. /oauth/token and /oauth/revoke are never handed off:
+    a grant carries no host, so a session keeps refreshing where it signed in."""
+    org = org_host.current()
+    if not org or org_host.is_issuer(org):
+        return None
+    own = own_issuer(request)
+    return JSONResponse(
+        {
+            "error": "sign_in_elsewhere",
+            "error_description": f"{org_host.origin(org)} hands sign-in to {own}",
+            "authorization_server": own,
+        },
+        status_code=404,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def form_body(request: Request) -> dict[str, str]:
@@ -219,13 +257,13 @@ def protected_resource_metadata(issuer: str, resource: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 @router.get("/.well-known/oauth-authorization-server")
 async def as_metadata(request: Request) -> JSONResponse:
-    return JSONResponse(authorization_server_metadata(issuer(request)))
+    return handed_off(request) or JSONResponse(authorization_server_metadata(issuer(request)))
 
 
 @connect_router.get("/.well-known/oauth-protected-resource")
 async def prm_metadata(request: Request) -> JSONResponse:
-    iss = issuer(request)
-    return JSONResponse(protected_resource_metadata(iss, f"{iss}/mcp"))
+    resource = f"{resource_base(request)}/mcp"
+    return JSONResponse(protected_resource_metadata(issuer(request), resource))
 
 
 _MAX_REDIRECT_URIS = 10
@@ -274,7 +312,7 @@ def valid_redirect_uri(uri: str) -> bool:
 @connect_router.post("/oauth/register")
 async def register(request: Request) -> JSONResponse:
     try:
-        body = await request.json()
+        body = await admission.json_body(request)
     except ValueError as e:  # JSONDecodeError and UnicodeDecodeError both are
         raise OAuthError(
             "invalid_client_metadata", description="the registration body must be a JSON object"
@@ -335,6 +373,8 @@ async def authorize_form(
     scope: str = "",
     resource: str = "",
 ) -> Response:
+    if refused := handed_off(request):
+        return refused
     if response_type != "code":
         raise OAuthError("unsupported_response_type")
     client = await _validate_authorize_params(
@@ -384,7 +424,9 @@ After you sign in, Loom sends the authorization to <b>{destination}</b>.</p>
 
 
 @connect_router.post("/oauth/authorize")
-async def authorize_submit(request: Request) -> RedirectResponse:
+async def authorize_submit(request: Request) -> Response:
+    if refused := handed_off(request):
+        return refused
     f = await form_body(request)
     client_id = f.get("client_id", "")
     redirect_uri = f.get("redirect_uri", "")
@@ -579,6 +621,9 @@ async def dashboard_sso(request: Request) -> Response:
     """The dashboard's "Sign in with SSO" button."""
     if settings.oauth_login_provider != "oidc":
         raise OAuthError("sso_not_configured", 404)
+    if org_host.current():
+        # The IdP's callback and its cookie live on the own host: start there.
+        return RedirectResponse(on_own_host(request), status_code=303)
     tab_nonce = _tab_nonce(request.query_params.get("n", ""))
     data = {"tab_nonce": tab_nonce} if tab_nonce else {}
     return await start_oidc_login("dashboard", client_address(request), **data)

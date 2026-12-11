@@ -141,8 +141,37 @@ Served facts, `status` `active` or `conflicted`.
 
 1. The namespace's code links in the state `changed`, `unresolved` or `missing`, made from the fact as it is now, into repositories whose code namespace the caller may read, one per fact, newest check first.
 2. The live rows tagged `source-changed`, newest write first. [Decision extraction](../features/tasks-and-decisions.md#extract-decisions-from-a-document) sets the tag on a decision that its source document no longer states.
+3. The facts of the namespace-wide scope (`user_id` and `session_id` both `-`) whose cited document holds another title or text or is gone, newest write first, less the facts the tag already lists.
 
-The list holds the stale links first, then the tagged facts, cut at `limit`.
+The list holds the stale links first, then the tagged facts, then the facts of the third kind, cut at `limit`.
+
+#### A cited document
+
+Two kinds of fact are judged against the namespace's own shared documents:
+
+- A fact graded `cited`: an accepted [drafted answer](#the-fact), an accepted proposal that [cites a document](../features/memory/writing.md#citing-a-document-on-a-proposal), a row an accepted correction plan wrote. Each stored reference of kind `document` that names a document of the fact's namespace and holds `doc_sha256`, the hash the document's row stored when the citation was checked, is compared with the hash the document's live head stores. The hash covers the document's title and text. The finding is `source_changed` when the head holds another hash, and `source_gone` when the document has no live head: it was deleted or erased. A fact is listed once, for its first such reference in stored order, with `ref` `document:<address>`.
+- A definition that is not graded `cited` and whose `source_resource_id` is the address of a shared document of the namespace: `source_changed` when the document's row was written after the definition's row, `source_gone` when the document was deleted after the definition's row was written. A definition whose source names no document row is not listed.
+
+The revision number is not the rule. Writing the same title and text again, a rechunk, a reindex and a metadata update that leaves the title store the same hash and list no fact; a changed title lists it. A reference without `doc_sha256`, of another kind or to another namespace's document is not judged. A document that belongs to one user reads as an address that holds nothing, as does a copy of an assigned source that is [withheld](./document-sources.md#copies-of-a-connection-nobody-verified): a `cited` fact that names one is `source_gone`, and a definition that names one is not listed.
+
+Three reads, with no title, text or fact value: the facts (one row over `SCAN_CAP`), the document addresses and hashes of the `cited` ones, extracted from the stored references in the statement, and the heads of the distinct addresses, one statement for each list of addresses a parameter carries. A namespace with no such fact issues the first read alone. The first read takes a definition only when its source is the address of a document row of the namespace, so a definition whose source is a gap or a group of questions takes no place under `SCAN_CAP`. It looks the document rows up by the sources the namespace's definitions name, keys of the documents' sort key `(org, namespace, source_uri)`, so its cost grows with the namespace's facts and not with its documents: a namespace with no definition reads no document row. When a cited address is a copy of an assigned source, the sources' verification stamps are read first, two statements a process keeps for 30 seconds, and under the Postgres authority each list of addresses also asks Postgres for its heads.
+
+The facts of this kind are listed whole or not at all. `citing_unavailable` on the section says why they are missing, and the stale links and tagged facts are listed either way:
+
+| `citing_unavailable` | Meaning                                                                                                                                          |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `too_large`          | More than `SCAN_CAP` (2,000) facts cite a document or are a definition taken from a document. A list of the newest would read as all of them.    |
+| `unavailable`        | A read failed, or the verification stamps of a cited copy could not be read. The answer says so in `degraded` (`curator.status: citing_unread`). |
+| ""                   | Every such fact was judged.                                                                                                                      |
+
+A fact leaves the list when:
+
+- its text is saved: `memory.update_by_id` or `memory.update` with a `value`, changed or not, writes the new version with no grade, no stored citations and no `source_resource_id`. The person who saves the text stands behind it without the old source. A revision that names only tags, concepts or relations keeps the citation, and so does a revision a pipeline makes with no caller;
+- a write stores a new reference on it;
+- the document holds the cited title and text again. Nothing is written to the fact;
+- for a definition without a reference, any new version of it is written.
+
+The status changes no fact, and a scheduled pass counts what the section lists.
 
 ### `primer`
 
@@ -267,7 +296,8 @@ A finding carries the fact's `memory_id` and `memory_key`, a `code`, the code's 
 | `harm_reported`   | Reported harmful                                                                                                           | `flagged` | The harm reports left after retractions.   |                                                                        |
 | `graded_fails`    | Relied on by runs graded fail                                                                                              | `flagged` | The runs graded `fail` that named the key. |                                                                        |
 | `stale_link`      | Linked code changed                                                                                                        | `stale`   | 0                                          | The linked file, then `::` and the definition when the link names one. |
-| `source_changed`  | Source document changed                                                                                                    | `stale`   | 0                                          |                                                                        |
+| `source_changed`  | Source document changed                                                                                                    | `stale`   | 0                                          | For a cited document, `document:` and its address.                     |
+| `source_gone`     | Source document gone                                                                                                       | `stale`   | 0                                          | `document:` and the document's address.                                |
 | `served_often`    | Served on 3 or more of the last 7 days, or to 3 or more readers in them; a pin stamps the fact with the person who pins it | `pin`     | The days of the last 7 it was served on.   |                                                                        |
 | `unused_pin`      | Pinned, with no use labelled in 30 days                                                                                    | `unpin`   | 0                                          |                                                                        |
 | `over_budget_pin` | Among the least used pins while the pinned facts are over budget                                                           | `unpin`   | Its `used` labels of the last 30 days.     |                                                                        |
@@ -350,13 +380,14 @@ Under the state the card lists each entry of [`setup`](#what-the-curator-needs) 
 | The prerequisites             | One read each: the registry row, the classification, the schema versions of the live replicas, the org's model switch, the guide's current revision, and the namespace's cap and 24-hour spend.                                                             |
 | The whole call                | A p99 budget of 1,500 ms (`OP_BUDGETS_P99_MS` in `server/settings/catalog.py`).                                                                                                                                                                             |
 | Drafted answers               | 20 candidates, the questions of their gaps, and one citation check per draft, each inside [the check's own bounds](../features/knowledge.md#checking-a-quote), one after the other on one connection.                                                       |
-| Calls at once                 | Two in a process (`CALLS_AT_ONCE`); a call past them waits its turn. One call holds 24 ClickHouse connections at its widest, so two hold 48 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`).                                                             |
+| Calls at once                 | Two in a process (`CALLS_AT_ONCE`); a call past them waits its turn. One call holds 25 ClickHouse connections at its widest, so two hold 50 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`).                                                             |
+| Facts that cite a document    | `SCAN_CAP` rows without a value, the addresses and hashes their stored references name (each stored value at most 16 KiB) and the heads of the distinct addresses. The statement asks for one row more.                                                     |
 
-A `flagged`, `pin` or `unpin` section with a read over its bound answers `unavailable: "too_large"` with no items, because a cut list would read as the whole one, and so does the `primer`, whose pinned tokens would be those of a part. The other sections still answer. The breadth read of the `pin` section is the exception: over its bound the section lists the facts of the day rule, which are known, and says in `partial` that the others are missing.
+A `flagged`, `pin` or `unpin` section with a read over its bound answers `unavailable: "too_large"` with no items, because a cut list would read as the whole one, and so does the `primer`, whose pinned tokens would be those of a part. The other sections still answer. The `stale` section over the bound of its citing facts keeps its other findings and says [`citing_unavailable: "too_large"`](#a-cited-document). The breadth read of the `pin` section is the exception: over its bound the section lists the facts of the day rule, which are known, and says in `partial` that the others are missing.
 
 `loom.memory_usage_events` keeps every event and has no TTL. No statement here reads it without the ids and the 30-day bound, and the question whether anybody labels usage is asked of the totals.
 
-A failed statement fails the call, which gives its turn back while the statements read beside the failed one still run: the 48 connections are those of two calls that are computing. A failed breadth read fails neither the call nor a scheduled pass. A repository whose grant could not be read is left out of the stale links, and the answer says so in `degraded` (`identity: code_links_unverified`).
+A failed statement fails the call, which gives its turn back while the statements read beside the failed one still run: the 50 connections are those of two calls that are computing. A failed breadth read fails neither the call nor a scheduled pass, and neither does a failed read of the facts that cite a document. A repository whose grant could not be read is left out of the stale links, and the answer says so in `degraded` (`identity: code_links_unverified`).
 
 ## Limits
 
@@ -740,6 +771,36 @@ The scheduled cadence never reads a request. `curq-` sorts past the end of the `
 
 The row is a run of the namespace, deleted with the namespace's runs as a pass row is. It names only proposals filed under no user and no session.
 
+### Filing a request
+
+`curator.opinions_request` files the request. It is an experimental operation for a namespace admin whose token reads the whole namespace; a token narrowed to a user or a session is refused by the transport, as for `curator.status`. It takes `memory_ids`, 1 to 20 ids as `memory.proposals` lists them, and `dry_run`, true by default. The operation calls no model, and with `dry_run` true it stores nothing: it answers the plan, and the same call with `dry_run` false files it. A filed request cannot be withdrawn; the namespace's mode or cost cap stops it before its next call, and one no worker took in 1,200 s is never run.
+
+The handler reads, in this order:
+
+1. The prerequisites of a pass and of its opinions ([what the curator needs](#what-the-curator-needs)), side by side, with one difference: `mode` is met only by `assist`. The first that is not met, in the order of the list, refuses the call with 409 `PRECONDITION_FAILED`, whose detail holds `gate`, `title` and `changed_by` of that entry. One that cannot be read is not met.
+2. The namespace's newest request row. One that reads `queued` or `running` refuses the call with 409 `PRECONDITION_FAILED`, whose detail holds its `request_id` and `state`: a namespace has one open request. A closed, `expired` or `abandoned` request blocks nothing, and the handler closes no row.
+3. The chosen rows, by id inside the namespace, in one statement that names no value column. Then, for the rows a model may be sent, the stored opinions of the lookback through the function the model step's selection uses, beside their texts cut to 2,000 characters in the statement.
+
+Each id is answered once, in the order sent, under `asked` with its key or under `passed_over` with a code and its title. The first code that holds is the one served:
+
+| `code`        | When                                                                                                                                                              |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not_pending` | No pending proposal of the namespace has the id: it is missing, decided, deleted, of another namespace, rewritten since it was read, or no UUID. No key is named. |
+| `sensitive`   | The row is marked `high`, or its text reads as sensitive by the check the model step makes.                                                                       |
+| `scoped`      | The proposal is filed under a user or a session.                                                                                                                  |
+| `no_text`     | The proposal's value is empty: there is nothing to ask about.                                                                                                     |
+| `has_opinion` | An opinion on this content at the guide's current revision is stored.                                                                                             |
+
+A passed-over id costs nothing. An id of another namespace, a missing one and a malformed one answer the same, so the answer confirms nothing about a row outside the namespace. An id that is no UUID is not bound.
+
+`estimate` holds `calls`, the number of proposals asked about, and `usd`. For each call the input is the characters of the system text and of the prompt the worker would send, at four characters a token, and the output is the whole output limit of the call, so the estimate leans high. The price is the deployment's model's in the price table; for a model the table does not hold `usd` is null and `priced` is false. The estimate is not compared with what is left of the curator's share of the cap: the worker reads the cap before each call and stops there. `starts_within_s` is 300, the worker's tick.
+
+With `dry_run` false and nothing to ask the call answers `state: "nothing_to_ask"` and writes nothing. Otherwise it takes the namespace's lease without waiting, for at most 30 s. A lease a pass or the worker holds answers 503 `OVERLOADED` with `retry_after_s` 5. Under the lease it reads the mode and the newest request row again, as of every write that landed, and refuses as above when either changed, so two filings at once leave one row. It then writes the filed version of the row under an id a second later than the newest request's at the least, and answers `state: "queued"` with the row's id as `request_id`. The plan and the filed request can differ, because each call plans again: a proposal decided in between is passed over, and one whose opinion a newer guide revision no longer covers is asked about. A caller that files only the ids its plan answered under `asked` asks about no proposal the plan passed over, as the dashboard's dialog does. The call answers what it filed.
+
+A filed request leaves one row of the audit log, `curator.opinions_request`, with the caller as actor and a subject of the request's id, `asked`, `passed_over`, `estimate_calls`, `estimate_usd` and `priced`: counts, and no id of a proposal. A plan leaves none.
+
+On the dashboard, the Proposals tab's selection bar offers "Get opinions…" ([dashboard](../features/dashboard.md#the-review-queue)).
+
 ### Bounds of the pass
 
 | Bound                                             | Value                                                                                                                                                                                                                                                                                                                        |
@@ -772,7 +833,7 @@ The row is a run of the namespace, deleted with the namespace's runs as a pass r
 - A count is cut at 20 for a list section: a pass says that a section has findings, and `curator.status` lists them.
 - The counts include a fact that changed between the section's read and the report's citation read, which `curator.status` leaves out of its list.
 - A pass reads with no caller, so its `stale` count includes a link into any repository of the org, where `curator.status` lists only those its caller may read.
-- Cadence is one setting for the deployment. No namespace has a schedule of its own, and no operation starts a pass on demand.
+- Cadence is one setting for the deployment. No namespace has a schedule of its own, and no operation starts a pass on demand. Opinions on chosen proposals can be asked for with `curator.opinions_request` ([filing a request](#filing-a-request)).
 - Pass rows follow the run ledger's retention.
 - A stored finding count is the number its op answers at default inputs: a worklist kind's count is cut where the op's is, and a day whose pass ran on a build without the table has no row.
 - A namespace with no daily cost cap, of its own or the deployment's, has no share to spend: its model calls are bound by the 20 a pass and the cadence.
@@ -921,8 +982,10 @@ A promotion writes the draft through `memory.set` as the curator's namespace-wid
 | `source_class`          | `derived`                                                                              |
 | `source_trace`          | `curator:<candidate_id>`                                                               |
 | `source_resource_id`    | The `key` of the cited document.                                                       |
-| `grounding`, `evidence` | `verbatim` and the draft's pointer. No `memory.set` body sets either column.           |
+| `grounding`, `evidence` | `cited` and the reference to the cited document. No `memory.set` body sets either.     |
 | Precondition            | `if_match_sha256: absent`: the write lands only where no live row holds the key.       |
+
+The reference is the draft's pointer in the shape every `cited` row stores, `{"citations": [reference]}`: the document's `kind`, `namespace`, `key` and `version`, the hash of the text the quotes stand in (`sha256`), the hash the document's row stored (`doc_sha256`), where each quote stands (`recheck`) and `missed`, which is 0. It holds no quoted text, and the pass that drafted the answer stays on the candidate. A draft made by a build that stored no `doc_sha256` becomes a `cited` fact whose reference has none: the [`stale` section](#a-cited-document) does not judge it.
 
 A `memory.bulk_set` entry sets `grounding` and `evidence` on the row it writes, so neither column proves that a review accepted a row.
 
@@ -974,6 +1037,7 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 - `server/memory/domain/context_layout.py`: the startup budgets, the token estimate (`tokens_of`) and the guide's item in the startup context (`guide_item`).
 - `server/identity/app/namespace_guide.py` (`current_guide`): the guide the primer measures.
 - `server/memory/app/code_link_reads.py` (`stale_links`): the stale link read.
+- `server/memory/app/curator_citing.py` (`stale_citing`), `server/memory/store/curator.py` (`citing_rows`, `cited_evidence`), `server/knowledge/app/document_state.py` (`head_states`) and `server/memory/domain/curator.py` (`citation_state`): the facts whose cited document changed or is gone, and the rule.
 - `server/memory/app/finding_evidence.py` (`revisions_for`): the live revision and served hash of each fact a list shows.
 - `server/memory/app/curator_gates.py` (`GATES`, `setup`), `server/memory/domain/curator.py` (`SETUP`, `curator_cap`): the read of each prerequisite, the entries and the curator's share of the cap.
 - `server/observability/budget.py` (`budget_snapshot`, `namespace_over_cap`): the cap and the spend the `budget` section and the `under_cap` entry read.
@@ -995,7 +1059,8 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 - `server/tasks/app/run.py` (`open_request`, `take_request`, `close_request`, `request_rows`) and `server/tasks/store/runs.py` (`request_rows`, `NOT_A_REQUEST`, `NOT_A_CURATOR_ROW`): the request row, the one statement that reads it, and the predicates that keep it out of `run.list` and both of the worker's rows out of the reads that count an agent's work.
 - `server/tasks/domain/session_runs.py` (`request_run_id`, `is_request_run_id`, `is_curator_run_id`): the request's id and the shapes no caller's run takes.
 - `server/memory/domain/curator.py` (`request_state`, `request_facts`, `request_open_metadata`, `REQUEST_QUEUED_SECONDS`, `REQUEST_LOOKBACK_ROWS`, `REQUEST_ROWS_A_TICK`, `REQUEST_TICK_BACK_SECONDS`, `REQUEST_MODEL_TITLES`): the states of a request, what its row's metadata holds, its bounds and the words for a stop code.
-- `server/memory/app/curator_status.py` (`_request`): the `request` of the `opinions` section.
+- `server/memory/app/curator_status.py` (`newest_request`): the `request` of the `opinions` section.
+- `server/memory/app/curator_requests.py` (`handle_curator_opinions_request`), `server/memory/app/curator_gates.py` (`first_unmet`), `server/memory/store/curator.py` (`chosen_rows`), `server/memory/app/curator_opinions.py` (`opinion_keys`) and `server/memory/domain/curator.py` (`PASSED_OVER_TITLES`, `REQUEST_STARTS_WITHIN_SECONDS`): the plan of a request, its refusals, the chosen rows, the stored opinions it reads and the words for a passed-over id.
 - `server/memory/domain/curator.py` (`PASS_STEPS`, the `OUTCOME_` codes, `PASS_SECONDS`, `PASS_ABANDONED_SECONDS`, `TICK_START_SECONDS`): the steps, the outcomes and the bounds.
 - `server/identity/app/restricted_access.py` (`note_worker_access`): the audit row of a pass over a restricted namespace.
 - `server/memory/app/curator_opinions.py` (`run_step`, `current_opinions`, `hash_prefix`): the model step, the opinions `curator.status` serves or withholds and the keyed prefix.
@@ -1018,7 +1083,7 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 
 - The operation writes no row and calls no model.
 - A statement reads one namespace, and no answer holds a value: a value is read only to hash it or to measure its length.
-- A list is whole or absent: a section that could be cut answers `too_large`. The `pin` section whose readers could not be counted says so in `partial` and lists the facts of the day rule, never an answer that reads as no fact read widely.
+- A list is whole or absent: a section that could be cut answers `too_large`. Two sections say what they leave out and keep the rest: `pin`, whose readers could not be counted, says so in `partial` and lists the facts of the day rule, and `stale`, whose citing facts were not all judged, says so in `citing_unavailable` and lists its stale links and tagged facts.
 - `readers` and `sessions` are counts for every caller: no field, line or log names a reader, a token or a session. An erased reader's receipts leave the record by its erasure step, and the next answer counts without them.
 - A write named in `apply` that changes or re-writes a fact's content carries the content hash a read of the fact served when the report ran, and a fact with no such hash names no such write.
 - The findings name Reinforce (`memory.pin`) and its reversal (`memory.unpin`) for a person to run. The operation performs neither.

@@ -801,10 +801,20 @@ def json_object(raw: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+# Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
+# set: nothing else is written or answered.
+CUT_DOCUMENTS = "documents"  # the pass's document bound was spent
+CUT_TIME = "time"  # the pass's time budget was spent
+CUT_RATE_LIMITED = "rate_limited"  # the source limited the requests
+# The source's own reader stopped before the end of its listing: a listing the store
+# could not search whole, an item that listed nothing, a result the store cut.
+CUT_READER_BOUND = "reader_bound"
+CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND)
+
 # The parts of a stored sync state a reader sees, with their types. The rest
 # (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
-# `request_idle_at`, `push_delivered_at`, and a page store's `child_pages`) is the
-# worker's own bookkeeping.
+# `request_idle_at`, `push_delivered_at`, `cut_at`, and a page store's `child_pages`) is
+# the worker's own bookkeeping.
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,
@@ -816,6 +826,7 @@ SYNC_FIELDS: dict[str, type] = {
     "unconverted_reasons": dict,
     "skipped": int,
     "error": str,
+    "cut_reason": str,
     "pending_extract": int,
     "last_extracted_at": str,
     "extracted": int,
@@ -827,9 +838,16 @@ SYNC_FIELDS: dict[str, type] = {
 
 def sync_of(detail: str) -> dict[str, Any]:
     """The parts of a stored sync state a reader sees, each of its type; {} before
-    any request or pass."""
+    any request or pass. The cut reason is the last turn's alone: a turn that stamps
+    `last_synced_at` and leaves `cut_at` (a build without the field wrote it) shows none,
+    and neither does a stored word outside `CUT_REASONS`."""
     state = json_object(detail)
-    return {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
+    shown = {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
+    cut_at = state.get("cut_at")
+    of_last_turn = isinstance(cut_at, str) and cut_at == state.get("last_synced_at")
+    if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:
+        shown.pop("cut_reason", None)
+    return shown
 
 
 def prompt_not_before(detail: dict[str, Any], *, gap_s: float, hold_s: float) -> datetime | None:
@@ -877,6 +895,11 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 __all__ = [
     "ASSIGNED_SOURCE_MIGRATION",
+    "CUT_DOCUMENTS",
+    "CUT_RATE_LIMITED",
+    "CUT_READER_BOUND",
+    "CUT_REASONS",
+    "CUT_TIME",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",

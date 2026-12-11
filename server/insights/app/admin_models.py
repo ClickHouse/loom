@@ -78,6 +78,38 @@ class RatelimitSetInput(BaseModel):
     clear: bool = False
 
 
+class TenantQuotaSetInput(BaseModel):
+    """Install an org's own limit on one unit ({org, unit, limit}), or remove it so the
+    deployment's default applies again ({org, unit, clear: true})."""
+
+    org: str = Field(min_length=1, max_length=256)
+    # memories and documents: live heads; code_repos: active repository indexes.
+    unit: Literal["memories", "documents", "code_repos"]
+    limit: int | None = Field(None, ge=1, le=2**53)
+    clear: bool = False
+
+    @model_validator(mode="after")
+    def _limit_or_clear(self) -> TenantQuotaSetInput:
+        if self.clear == (self.limit is not None):
+            raise ValueError("exactly one of limit or clear: true")
+        return self
+
+
+class TenantInflightSetInput(BaseModel):
+    """Install an org's own in-flight request cap per process ({org, per_process}), or
+    remove it so the deployment's formula applies again ({org, clear: true})."""
+
+    org: str = Field(min_length=1, max_length=256)
+    per_process: int | None = Field(None, ge=1, le=100_000)
+    clear: bool = False
+
+    @model_validator(mode="after")
+    def _cap_or_clear(self) -> TenantInflightSetInput:
+        if self.clear == (self.per_process is not None):
+            raise ValueError("exactly one of per_process or clear: true")
+        return self
+
+
 class SettingsListInput(BaseModel):
     # Only the settings whose field name starts with this.
     prefix: str = Field(default="", max_length=128)
@@ -319,6 +351,25 @@ class RatelimitSetOutput(BaseModel):
     capacity: float | None = None
     rate: float | None = None
     cleared: bool | None = None
+
+
+class TenantQuotaSetOutput(BaseModel):
+    ok: bool
+    org: str
+    unit: str
+    # The org's own limit now; null once cleared (the default applies).
+    limit: int | None
+    # The org's own limit before; null when the default applied.
+    previous: int | None
+
+
+class TenantInflightSetOutput(BaseModel):
+    ok: bool
+    org: str
+    # The org's own cap now; null once cleared (the formula applies).
+    per_process: int | None
+    # The org's own cap before; null when the formula applied.
+    previous: int | None
 
 
 class SettingRow(BaseModel):

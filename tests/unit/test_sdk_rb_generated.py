@@ -40,6 +40,17 @@ def test_generated_table_covers_every_operation() -> None:
     assert f"OP_COUNT = {len(ALL_OPERATIONS)}" in text
 
 
+def test_the_ruby_count_is_the_table_it_counts() -> None:
+    """The table and its count are generated from one registry in one pass, so a merge that
+    keeps both sides' entries and one side's count reads as a lie: a tested merge held 466
+    rows under `OP_COUNT = 465`. The count is checked against the rows beside it, not only
+    against the registry, so neither can be hand-merged apart from the other."""
+    text = (sdk_rb_gen.OUT_DIR / "ops.rb").read_text(encoding="utf-8")
+    rows = text.count("=> OpSpec.new(")
+    assert rows == len(ALL_OPERATIONS)
+    assert f"OP_COUNT = {rows}" in text
+
+
 def test_ruby_method_names_follow_the_python_sdk_and_skip_object_methods() -> None:
     assert sdk_rb_gen.split_op("tracker.source.add") == ("tracker", "source_add")
     assert sdk_rb_gen.split_op("memory.import") == ("memory", "import")

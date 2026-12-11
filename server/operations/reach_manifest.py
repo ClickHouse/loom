@@ -310,6 +310,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "curator.opinions_request": (
+        "sdk_method",
+        "dashboard",
+    ),
     "curator.status": (
         "sdk_method",
         "dashboard",
@@ -688,6 +692,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.source.worker_accounts": ("sdk_method",),
     "knowledge.source.worker_approve": ("sdk_method",),
     "knowledge.source.worker_assign": ("sdk_method",),
+    "knowledge.source.worker_disconnect": ("sdk_method",),
     "knowledge.source.worker_enroll": ("sdk_method",),
     "knowledge.source.worker_link": ("sdk_method",),
     "knowledge.source.worker_preview": ("sdk_method",),
@@ -847,10 +852,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
-    "memory.delete_version": (
-        "sdk_method",
-        "dashboard",
-    ),
+    "memory.delete_version": ("sdk_method",),
     "memory.demonstrate": ("sdk_method",),
     "memory.demote": (
         "sdk_method",
@@ -1221,10 +1223,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.retention": ("sdk_method",),
     "org.set_model_calls": (
         "sdk_method",
         "dashboard",
     ),
+    "org.set_retention": ("sdk_method",),
     "org.update": ("sdk_method",),
     "policy.check": (
         "sdk_method",
@@ -1303,6 +1307,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "run.reliance": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "run.retract_credit": ("sdk_method",),

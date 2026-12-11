@@ -511,6 +511,42 @@ class FilesMixin(CodeRepoBase):
         )
         return bool(row and int(row["n"] or 0))
 
+    async def has_retired_file_chunks(
+        self, org: str, ns: str, paths: tuple[str, ...], embedding_model: str
+    ) -> bool:
+        """A live file records chunks whose newest rows under this model are all tombstones.
+
+        Full-file deletion retires every chunk before the file row. Count live untagged
+        chunks too: a settled file can have chunks without a definition tag. Requiring a
+        tombstone distinguishes a retired cohort from a model this path never populated.
+        """
+        from server.core.vectors.code_tables import code_vector_table
+
+        table = code_vector_table(embedding_model)
+        for batch in _batched(sorted(set(paths)), 500):
+            row = await self._ch.query_one(
+                f"""
+                SELECT path
+                FROM {table} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
+                  AND path IN {{paths:Array(String)}}
+                  AND path IN (
+                      SELECT path FROM loom.code_files FINAL
+                      WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                        AND path IN {{paths:Array(String)}}
+                        AND tombstoned_at IS NULL AND chunk_count > 0
+                  )
+                GROUP BY path
+                HAVING countIf(tombstoned_at IS NULL) = 0
+                LIMIT 1
+                """,
+                {"org": org, "ns": ns, "model": embedding_model, "paths": batch},
+            )
+            if row:
+                return True
+        return False
+
     async def definition_fingerprints(
         self, org: str, ns: str, paths: list[str], embedding_model: str
     ) -> dict[tuple[str, str], str]:
@@ -612,71 +648,6 @@ class FilesMixin(CodeRepoBase):
             for path, (chunks, symbols) in held.items():
                 digests[path] = f"{chunks}:{symbols}"
         return digests, tuple(sorted(commits))
-
-    async def paths_with_retired_definitions(
-        self, org: str, ns: str, paths: list[str], embedding_model: str
-    ) -> set[str]:
-        """The `paths` whose definitions are all tombstones while their file row is still live:
-        a publish that retired a path's chunks and symbols and has not retired its file row
-        yet. `code.branch.diff` asks it of the paths it took definitions from, after the read,
-        because a retirement contributes nothing to the capture — its rows have left the live
-        set the digest and the commits are read from — and the version count misses a writer
-        whose clock trails the head's. Every commit that writes a path rewrites its chunks and
-        its file row, so a live file row over definition chunks that are all tombstones is a
-        publish in progress, whatever clock stamped the tombstones.
-
-        A chunk row here is one `definition_capture` counts: `content_hash != ''` and tagged
-        with a definition, so a path with no definition chunk before a publish is judged by
-        the chunks a publish would have retired. `chunk_count` counts every chunk the live
-        file row's publication wrote — a header, an import block, a constant that declares
-        nothing — so it stays above zero after a publish that replaced a path's last
-        definition with code that declares none, and that settled path would read as a
-        retirement for good. `symbol_count` is the column that answers what this asks: the
-        definitions the row's own publication found, written into that row after the chunks
-        and the symbols it describes. A publish in progress reads the definitions of the
-        row it has not yet replaced; a settled file that declares none reads `0` and is
-        left alone, as a path no live file row holds is.
-
-        Two reads per 500 paths, and both are ranges of a key: the chunk rows under
-        `embedding_model` at exactly those paths, then the file rows of the paths the count
-        left with no live definition chunk (usually none, so the second statement is usually
-        not run). Nothing is read outside `paths`, and no column of a whole namespace is
-        scanned: the cost is the chunk rows of the paths asked about, under one model.
-        """
-        retired: set[str] = set()
-        if not paths:
-            return retired
-        for batch in _batched(sorted(set(paths)), 500):
-            rows = await self._ch.query_all(
-                """
-                SELECT path,
-                       countIf(tombstoned_at IS NULL) AS live,
-                       countIf(tombstoned_at IS NOT NULL) AS gone
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND embedding_model = {model:String}
-                  AND path IN {paths:Array(String)}
-                  AND content_hash != '' AND notEmpty(symbol_ids)
-                GROUP BY path
-                HAVING gone > 0 AND live = 0
-                """,
-                {"org": org, "ns": ns, "model": embedding_model, "paths": batch},
-            )
-            suspects = [str(r["path"]) for r in rows]
-            if not suspects:
-                continue
-            declares = await self._ch.query_all(
-                """
-                SELECT path
-                FROM loom.code_files FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND path IN {paths:Array(String)}
-                  AND tombstoned_at IS NULL AND symbol_count > 0
-                """,
-                {"org": org, "ns": ns, "paths": suspects},
-            )
-            retired.update(str(r["path"]) for r in declares)
-        return retired
 
     async def file_rows_for_paths(
         self, org: str, ns: str, paths: list[str]

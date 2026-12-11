@@ -87,7 +87,9 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
     # Only a platform admin's token names a mirror or a code store; with auth off nobody does.
     if names_reserved(input.scope_type, input.scope_value) and not _is_platform_admin(auth):
         refused = f"{RESERVED_REFUSED}: only a platform admin erases one"
-        raise AuthInsufficientError(authz.unwielded_note(refused, authz.wielding_admits(auth)))
+        raise AuthInsufficientError(
+            authz.unwielded_note(refused, authz.wielding_admits(auth), auth)
+        )
     if auth is not None:
         allowed = _org_wide_admin(auth, input.org) or (
             input.scope_type == "namespace"
@@ -100,6 +102,7 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
                     f"erasure on scope_type={input.scope_type!r} requires admin on the target "
                     f"{input.scope_value!r}; principal {auth.subject!r} doesn't have it",
                     authz.wielding_admits(auth),
+                    auth,
                 )
             )
 
@@ -296,6 +299,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
                     authz.unwielded_note(
                         f"erasure.export scope_type={input.scope_type!r} requires org admin",
                         authz.wielding_admits(auth),
+                        auth,
                     )
                 )
             hidden = set(await auth_context.restricted_namespaces_hidden_from(input.org))

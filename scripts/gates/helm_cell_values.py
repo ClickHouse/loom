@@ -3,9 +3,12 @@
 overlays and over the EKS one alone, and check what it configures: with
 `cache.cloneMirrors` false the web pods clone no git mirror and every other Loom pod keeps
 the defaults; the settings file holds the cell's values, each a setting the build has (an
-unknown key would only be logged and ignored), with no bucket until the install names one;
-without the value no pod renders the mirror switches; and the chart refuses the value
-without workers pods, and the switches set anywhere beside it.
+unknown key would only be logged and ignored), with no bucket until the install names one,
+and the coded vector layout, the codes-first hold, payload clearing and the event
+ledgers' retention, which no other overlay sets; the restore runbook's env override of
+the clearing switch reaches every Loom pod; without the value no pod renders the mirror
+switches; and the chart refuses the value without workers pods, and the switches set
+anywhere beside it.
 
     python -m scripts.gates.helm_cell_values
 
@@ -47,29 +50,51 @@ CELL_SETTINGS = {
     "self_signup": "off",
     "self_signup_new_org": False,
 }
+# The coded vector layout and the codes-first hold: a multi-org deployment takes them in
+# both modes, every other deployment keeps the defaults.
+VECTOR_SETTINGS = {
+    "vector_codec_required": True,
+    "vector_search_quantized_codes": False,
+    "namespace_scan_ceiling_rows": 25000,
+}
+# Payload clearing at the service's daily backup, with the derived horizon; no other
+# overlay turns it on.
+CLEARING_SETTINGS = {
+    "pg_payload_clear_enabled": True,
+    "ch_backup_interval_minutes": 1440,
+}
+# The event ledgers' retention, in both modes; every other deployment keeps them forever.
+RETENTION_SETTINGS = {"retention_agent_events_days": 90}
+CLEAR_SWITCH = "LOOM_PG_PAYLOAD_CLEAR_ENABLED"
+# `helm test`'s pod: it probes health and runs no Loom process.
+HEALTH_TEST = "Pod/loom-test-health"
 
 
-def mirror_env(pod: dict[str, Any]) -> dict[str, Any]:
+def pod_env(pod: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
     spec = pod["spec"]
     return {
         e["name"]: e.get("value")
         for c in spec.get("containers", []) + spec.get("initContainers", [])
         for e in c.get("env", [])
-        if e["name"] in MIRRORS
+        if e["name"] in names
     }
+
+
+def mirror_env(pod: dict[str, Any]) -> dict[str, Any]:
+    return pod_env(pod, MIRRORS)
 
 
 def bucket_set(bucket: str = BUCKET) -> str:
     return f"settingsFile.document_s3_bucket={bucket}"
 
 
-def cell_settings_file(overlays: tuple[str, ...] = CELL, bucket: str = BUCKET) -> str:
+def cell_settings_file(overlays: tuple[str, ...] = CELL, *extra: str, bucket: str = BUCKET) -> str:
     """The settings file the pods mount (templates/settings-file.yaml), with the bucket
-    the install names ("" for none)."""
+    the install names ("" for none) and any `extra` helm arguments."""
     named = sets(bucket_set(bucket)) if bucket else ()
     (text,) = [
         d["data"]["loom.yaml"]
-        for d in render(*overlays, *named)
+        for d in render(*overlays, *named, *extra)
         if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "loom-settings"
     ]
     return str(text)
@@ -90,14 +115,38 @@ def check_no_pod_has_mirror_switches(docs: list[dict[str, Any]], what: str) -> N
         assert not mirror_env(pod), (what, name, mirror_env(pod))
 
 
-def check_cell_settings(overlays: tuple[str, ...]) -> None:
-    settings = yaml.safe_load(cell_settings_file(overlays))["settings"]
-    for key, want in CELL_SETTINGS.items():
-        assert settings.get(key) == want, (key, settings.get(key))
+def check_cell_settings(overlays: tuple[str, ...], *extra: str) -> None:
+    settings = yaml.safe_load(cell_settings_file(overlays, *extra))["settings"]
+    for key, want in (
+        CELL_SETTINGS | VECTOR_SETTINGS | CLEARING_SETTINGS | RETENTION_SETTINGS
+    ).items():
+        assert settings.get(key) == want, (overlays, key, settings.get(key))
+    # 0, its default, derives the horizon from the interval.
+    assert "pg_payload_restore_horizon_minutes" not in settings, settings
     # The schema is generated from the Settings fields (make lint checks it is current).
     schema = json.loads((ROOT / "schemas" / "loom-settings.schema.json").read_text())
     unknown = set(settings) - set(schema["properties"]["settings"]["properties"])
     assert not unknown, f"no setting is named {sorted(unknown)}"
+
+
+def check_no_cell_only_settings(overlays: tuple[str, ...], what: str) -> None:
+    """Without the cell overlay no render sets the vector layout, the hold, payload
+    clearing or the ledgers' retention."""
+    settings = yaml.safe_load(cell_settings_file(overlays, bucket=""))["settings"] or {}
+    cell_only = VECTOR_SETTINGS | CLEARING_SETTINGS | RETENTION_SETTINGS
+    assert not set(settings) & set(cell_only), (what, settings)
+
+
+def check_clearing_stops_on_every_pod() -> None:
+    """The restore runbook's override: the environment ranks above the settings file, and
+    every pod of the release that runs Loom, hook Jobs included, carries it."""
+    stop = ("--set-string", f"env.{CLEAR_SWITCH}=false")
+    pods = loom_pods(render(*CELL, *sets(bucket_set(), *EVERYTHING), *stop))
+    assert set(pods) >= LOOM_PODS, f"found only {sorted(pods)}"
+    for name, pod in pods.items():
+        if name != HEALTH_TEST:
+            assert pod_env(pod, (CLEAR_SWITCH,)) == {CLEAR_SWITCH: "false"}, name
+    check_cell_settings(CELL, *stop)
 
 
 def check_bucket_left_to_the_install() -> None:
@@ -119,6 +168,10 @@ def main() -> None:
         check_only_web_pods_clone_no_mirror(docs, what)
         check_cell_settings(overlays)
     check_bucket_left_to_the_install()
+    check_no_cell_only_settings((), "defaults")
+    check_no_cell_only_settings(EKS, "eks")
+    check_no_cell_only_settings(CLOUD, "cloud")
+    check_clearing_stops_on_every_pod()
     on = sets("cache.cloneMirrors=false", *EVERYTHING)
     check_only_web_pods_clone_no_mirror(render(*on), "the value alone")
     check_no_pod_has_mirror_switches(render(*sets(*EVERYTHING)), "defaults")
@@ -135,7 +188,10 @@ def main() -> None:
             f"set {field} through cache.cloneMirrors, not settingsFile",
             *sets(f"settingsFile.{field}=true"),
         )
-    print("cell values: only the workers pods clone git mirrors; the cell's settings exist")
+    print(
+        "cell values: only the workers pods clone git mirrors; the cell's settings exist; "
+        "an env override stops payload clearing on every pod"
+    )
 
 
 if __name__ == "__main__":

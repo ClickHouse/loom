@@ -314,19 +314,30 @@ def apply(ch: Any, table: str, stmt: str) -> None:
         raise RebuildBlocked(
             f"loom.{table} holds rows; run {TOOL} --table {table} --dry-run, then --yes, first"
         )
+    create, settings = twin_ddl(ch, table, stmt)
+    exchange_twin(ch, table, create, settings, copy_rows=kind == "blocked")
+
+
+def exchange_twin(
+    ch: Any, table: str, create: str, settings: dict[str, int], *, copy_rows: bool = False
+) -> None:
+    """Create `loom.<table>_rebuild` with `create`, exchange it in and drop the old
+    table. `copy_rows` copies the table's rows into the twin first (chDB only,
+    `copies_at_boot`); without it the table is empty."""
+    twin = table + TWIN_SUFFIX
+    copies = copies_at_boot()
     if live_layout(ch, twin) is not None:
         # On chDB that twin is the copy of a boot that stopped before its exchange.
         if row_count(ch, twin) and not copies:
             raise RebuildBlocked(f"loom.{twin} holds rows: a {TOOL} run is in progress")
         ch.command(f"DROP TABLE loom.{twin} SYNC")
-    create, settings = twin_ddl(ch, table, stmt)
     ch.command(create, settings=settings or None)
     same_columns(ch, table, twin)
-    if kind == "blocked":
+    if copy_rows:
         ch.command(copy_sql(table, twin, insertable_columns(ch, table)))
     ch.command(f"EXCHANGE TABLES loom.{table} AND loom.{twin}")
     # A write that raced the exchange of an empty table sits in the old one; move it over.
-    if kind == "empty" and row_count(ch, twin):
+    if not copy_rows and row_count(ch, twin):
         ch.command(copy_sql(twin, table, insertable_columns(ch, table)))
     ch.command(f"DROP TABLE loom.{twin} SYNC")
 

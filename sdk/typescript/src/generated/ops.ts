@@ -3084,6 +3084,41 @@ export interface CostSummaryOutput {
   cache_saved_usd?: number;
 }
 
+export interface CuratorOpinionsRequestInput {
+  org: string;
+  namespace: string;
+  memory_ids: string[];
+  dry_run?: boolean;
+}
+
+export interface CuratorAsked {
+  memory_id: string;
+  memory_key: string;
+}
+
+export interface CuratorPassedOver {
+  memory_id: string;
+  memory_key?: string;
+  code: string;
+  title: string;
+}
+
+export interface CuratorEstimate {
+  calls?: number;
+  usd?: number | null;
+  priced?: boolean;
+}
+
+export interface CuratorOpinionsRequestOutput {
+  dry_run: boolean;
+  asked?: CuratorAsked[];
+  passed_over?: CuratorPassedOver[];
+  estimate?: CuratorEstimate;
+  starts_within_s: number;
+  request_id?: string;
+  state?: string;
+}
+
 export interface CuratorStatusInput {
   org: string;
   namespace: string;
@@ -3136,6 +3171,7 @@ export interface CuratorFindings {
   items?: CuratorFinding[];
   unavailable?: string;
   partial?: CuratorCode | null;
+  citing_unavailable?: string;
 }
 
 export interface CuratorFinding {
@@ -6141,6 +6177,8 @@ export interface KnowledgeSourceSync {
   unconverted_reasons?: Record<string, number>;
   skipped?: number;
   error?: string;
+  /** Which bound cut the last turn short: documents (the pass's document limit), time (the pass's time limit), rate_limited (the source limited the requests) or read */
+  cut_reason?: string;
   pending_extract?: number;
   last_extracted_at?: string;
   extracted?: number;
@@ -6752,6 +6790,28 @@ export interface KnowledgeSourceWorkerAssignOutput {
   source_id: string;
   created?: boolean;
   changed?: boolean;
+}
+
+export interface KnowledgeSourceWorkerDisconnectInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection the accounts are linked in. */
+  namespace: string;
+  /** Worker of the profile, as the accounts list names it. */
+  worker_id: string;
+  /** Digest of the profile. */
+  profile_digest: string;
+}
+
+export interface KnowledgeSourceWorkerDisconnectOutput {
+  /** `ok`: Loom reads through none of the caller's accounts on the profile; `denied`: the caller cannot disconnect here; `overloaded`: a writer holds an account row, */
+  status: "ok" | "denied" | "overloaded" | "unavailable";
+  /** The caller's accounts found on the profile here, active or not. */
+  accounts?: number;
+  /** `deleted`: the worker deleted the stored token; `kept`: the credential is one an operator wrote, which stays with them; `pending`: the worker has not confirmed  */
+  credential?: "deleted" | "kept" | "pending" | "none";
+  /** `kept`: an active source reads through one of the accounts, and its stored copies are kept until the source is retired; `none` otherwise. */
+  copies?: "kept" | "none";
 }
 
 export interface KnowledgeSourceWorkerEnrollInput {
@@ -10146,6 +10206,7 @@ export interface MemorySearchInput {
   exclude_keys?: string[];
   kinds_first?: string[];
   quality_filter?: boolean;
+  reviewed_only?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
   /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
   entity_filter?: string[];
@@ -10281,6 +10342,7 @@ export interface MemorySearchTraceInput {
   exclude_keys?: string[];
   kinds_first?: string[];
   quality_filter?: boolean;
+  reviewed_only?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
   /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
   entity_filter?: string[];
@@ -11421,6 +11483,7 @@ export interface NamespaceRegisterOutput {
   namespace: string;
   updated_at: string; // date-time
   visibility?: "private" | "public";
+  retention_applies_by?: string | null;
 }
 
 export interface NamespaceRegisterCategoryInput {
@@ -12213,11 +12276,28 @@ export interface OrgModelCallsOutput {
   locked_by?: string;
 }
 
+export interface OrgRetentionInput {
+  org: string;
+}
+
+export interface OrgRetentionOutput {
+  org: string;
+  retention_days?: number;
+  updated_by?: string;
+  retention_changed_at?: string | null;
+  retention_applies_by?: string | null;
+}
+
 export interface OrgSetModelCallsInput {
   org: string;
   enabled: boolean;
   reason?: string;
   locked?: boolean | null;
+}
+
+export interface OrgSetRetentionInput {
+  org: string;
+  retention_days: number;
 }
 
 export interface OrgUpdateInput {
@@ -12872,19 +12952,25 @@ export interface RunListInput {
   q?: string;
   memory_activity?: "" | "with" | "without";
   grade?: "" | "ungraded" | "graded" | "pass" | "fail";
+  served_key?: string;
+  served_kind?: "memory" | "document" | "skill";
   fields?: string[] | null;
 }
 
 export interface RunListOutput {
   runs: RunRow[];
   total?: number | null;
+  coverage?: Coverage | null;
 }
 
 export interface RunRelianceInput {
   org: string;
   namespace: string;
-  run_id: string;
+  run_id?: string;
+  request_id?: string;
   namespaces?: string[];
+  include_content?: boolean;
+  keys?: string[];
 }
 
 export interface RunRelianceItem {
@@ -12894,16 +12980,53 @@ export interface RunRelianceItem {
   state: "returned" | "reported" | "reported_and_served" | "not_recorded";
   revisions?: RunRelianceRevision[];
   last_served_at?: string;
+  now?: RunRelianceNow | null;
 }
 
 export interface RunRelianceRevision {
   versions?: string[];
+  past_time?: boolean;
+  match?: "hash" | "version" | "nearest_version" | "none" | null;
+  served?: RunRelianceServed | null;
+}
+
+export interface RunRelianceServed {
+  value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
+  passages?: RunReliancePassage[];
+  whole_document?: boolean;
+  withheld?: "" | "refused" | "high";
+  redacted_at?: string | null;
+  redaction_reason?: string;
+  version?: string;
+  recorded_at?: string | null;
+  actor?: string;
+  source_class?: string;
+  status?: string;
+  valid_from?: string | null;
+  valid_to?: string | null;
+  valid_basis?: string | null;
+  since?: "current" | "changed" | "deleted" | null;
+  superseded_at?: string | null;
+}
+
+export interface RunReliancePassage {
+  chunk_idx: number;
+  text: string;
+}
+
+export interface RunRelianceNow {
+  found?: boolean;
+  version?: string;
+  recorded_at?: string | null;
+  value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
+  withheld?: "" | "high";
 }
 
 export interface RunRelianceOutput {
   found: boolean;
   items?: RunRelianceItem[];
   truncated?: boolean;
+  coverage?: Coverage | null;
 }
 
 export interface RunRetractCreditInput {
@@ -12929,11 +13052,19 @@ export interface RunRevisionRunsInput {
   org: string;
   namespace: string;
   kind?: "memory" | "document" | "skill";
-  key: string;
+  key?: string;
+  report_id?: string;
   since?: string | null;
   until?: string | null;
   limit?: number;
   run_namespaces?: string[];
+}
+
+export interface RunRevisionRunsReport {
+  report_id: string;
+  state: string;
+  target_version?: string;
+  resolution_revision?: string;
 }
 
 export interface RunRevisionRunsRevision {
@@ -12953,11 +13084,19 @@ export interface RunRevisionRunsRevision {
   reliance_unknown?: number | null;
   runs_elsewhere?: number;
   runs_ambiguous?: number;
+  reports?: RunRevisionRunsReports | null;
+  resolved_reports?: string[] | null;
   flags?: RunRevisionRunsFlag[];
   runs_listed?: RunRevisionRunsListedRun[];
   session_runs: number;
   readers: number;
   statement: string;
+}
+
+export interface RunRevisionRunsReports {
+  open: number;
+  closed: number;
+  ids?: string[];
 }
 
 export interface RunRevisionRunsFlag {
@@ -12980,11 +13119,15 @@ export interface RunRevisionRunsOutput {
   found: boolean;
   kind: string;
   key: string;
+  report?: RunRevisionRunsReport | null;
+  reason?: string;
   since: string;
   until: string;
   revisions?: RunRevisionRunsRevision[];
   revisions_total?: number | null;
   truncated?: boolean;
+  reports_on_other_revisions?: number | null;
+  reports_truncated?: boolean;
   statement: string;
 }
 
@@ -13335,6 +13478,7 @@ export interface SkillForkOutput {
   findings?: SkillNote[];
   operations?: SkillOperation[];
   current?: SkillCurrent | null;
+  no_publisher?: string;
   forked_from?: SkillForkedFrom | null;
 }
 
@@ -13348,6 +13492,7 @@ export interface SkillGetInput {
   revision?: number;
   history?: boolean;
   known_as_of?: string | null;
+  include_evidence?: boolean;
 }
 
 export interface SkillBinding {
@@ -13378,6 +13523,14 @@ export interface SkillOpenDraft {
   author?: string;
   source_class?: string;
   saved_at?: string | null;
+}
+
+export interface SkillEvidenceEntry {
+  position: number;
+  kind: string;
+  namespace: string;
+  id: string;
+  available: boolean;
 }
 
 export interface SkillHistoryEntry {
@@ -13415,8 +13568,12 @@ export interface SkillGetOutput {
   contributors?: string[];
   open_draft?: SkillOpenDraft | null;
   operations?: SkillOperation[];
+  no_publisher?: string;
   forked?: boolean;
   forked_from?: SkillForkedFrom | null;
+  evidence_count?: number;
+  evidence?: SkillEvidenceEntry[];
+  evidence_withheld?: boolean;
   history?: SkillHistoryEntry[];
   recorded_at?: string | null;
   since?: "" | "current" | "changed" | "deleted";
@@ -13488,6 +13645,7 @@ export interface SkillSaveOutput {
   findings?: SkillNote[];
   operations?: SkillOperation[];
   current?: SkillCurrent | null;
+  no_publisher?: string;
 }
 
 export interface SkillUsageInput {
@@ -14650,6 +14808,7 @@ export type OpName =
   | "cost.budget_status"
   | "cost.record_turns"
   | "cost.summary"
+  | "curator.opinions_request"
   | "curator.status"
   | "decision.chain"
   | "decision.outcome"
@@ -14757,6 +14916,7 @@ export type OpName =
   | "knowledge.source.worker_accounts"
   | "knowledge.source.worker_approve"
   | "knowledge.source.worker_assign"
+  | "knowledge.source.worker_disconnect"
   | "knowledge.source.worker_enroll"
   | "knowledge.source.worker_link"
   | "knowledge.source.worker_preview"
@@ -14915,7 +15075,9 @@ export type OpName =
   | "org.get"
   | "org.list"
   | "org.model_calls"
+  | "org.retention"
   | "org.set_model_calls"
+  | "org.set_retention"
   | "org.update"
   | "policy.check"
   | "policy.decisions"
@@ -15118,6 +15280,7 @@ export interface OpMap {
   "cost.budget_status": { input: CostBudgetStatusInput; output: CostBudgetStatusOutput };
   "cost.record_turns": { input: CostRecordTurnsInput; output: CostRecordTurnsOutput };
   "cost.summary": { input: CostSummaryInput; output: CostSummaryOutput };
+  "curator.opinions_request": { input: CuratorOpinionsRequestInput; output: CuratorOpinionsRequestOutput };
   "curator.status": { input: CuratorStatusInput; output: CuratorStatusOutput };
   "decision.chain": { input: DecisionChainInput; output: DecisionChainOutput };
   "decision.outcome": { input: DecisionOutcomeInput; output: DecisionOutcomeOutput };
@@ -15225,6 +15388,7 @@ export interface OpMap {
   "knowledge.source.worker_accounts": { input: KnowledgeSourceWorkerAccountsInput; output: KnowledgeSourceWorkerAccountsOutput };
   "knowledge.source.worker_approve": { input: KnowledgeSourceWorkerApproveInput; output: KnowledgeSourceWorkerApproveOutput };
   "knowledge.source.worker_assign": { input: KnowledgeSourceWorkerAssignInput; output: KnowledgeSourceWorkerAssignOutput };
+  "knowledge.source.worker_disconnect": { input: KnowledgeSourceWorkerDisconnectInput; output: KnowledgeSourceWorkerDisconnectOutput };
   "knowledge.source.worker_enroll": { input: KnowledgeSourceWorkerEnrollInput; output: KnowledgeSourceWorkerEnrollOutput };
   "knowledge.source.worker_link": { input: KnowledgeSourceWorkerLinkInput; output: KnowledgeSourceWorkerLinkOutput };
   "knowledge.source.worker_preview": { input: KnowledgeSourceWorkerPreviewInput; output: KnowledgeSourceWorkerPreviewOutput };
@@ -15383,7 +15547,9 @@ export interface OpMap {
   "org.get": { input: OrgGetInput; output: OrgGetOutput };
   "org.list": { input: OrgListInput; output: OrgListOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
+  "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
+  "org.set_retention": { input: OrgSetRetentionInput; output: OrgRetentionOutput };
   "org.update": { input: OrgUpdateInput; output: OrgClaimed };
   "policy.check": { input: PolicyCheckInput; output: PolicyCheckOutput };
   "policy.decisions": { input: PolicyDecisionsInput; output: PolicyDecisionsOutput };
@@ -15586,6 +15752,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "cost.budget_status", group: "cost", method: "budgetStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "cost.record_turns", group: "cost", method: "recordTurns", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "cost.summary", group: "cost", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "curator.opinions_request", group: "curator", method: "opinionsRequest", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "decision.chain", group: "decision", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
@@ -15693,6 +15860,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker_accounts", group: "knowledge", method: "sourceWorkerAccounts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "knowledge.source.worker_disconnect", group: "knowledge", method: "sourceWorkerDisconnect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_link", group: "knowledge", method: "sourceWorkerLink", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_preview", group: "knowledge", method: "sourceWorkerPreview", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: false, readOnly: false, clientTimeoutMs: 300000 },
@@ -15851,7 +16019,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.list", group: "org", method: "list", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "org.model_calls", group: "org", method: "modelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.set_model_calls", group: "org", method: "setModelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
+  { name: "org.set_retention", group: "org", method: "setRetention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.update", group: "org", method: "update", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "policy.check", group: "policy", method: "check", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "policy.decisions", group: "policy", method: "decisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
@@ -15957,4 +16127,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 465;
+export const GENERATED_OP_COUNT = 469;

@@ -2986,15 +2986,10 @@
           "type": "integer",
           "description": "Seconds between recovery worker passes while there is work."
         },
-        "embedding_worker_orphan_full_scan_seconds": {
-          "default": 1800,
-          "type": "integer",
-          "description": "Seconds between orphan reconciliation's full memory × embedding anti-joins; other passes check only memories of the last `embedding_worker_orphan_recent_seconds`. 0 = full join every pass. The full join queues only a key with no live embedding row. A key that holds a vector of other text is queued by the other passes alone: at 0 it keeps that vector until it is written again or `memory.reindex` runs with `force`."
-        },
         "embedding_worker_orphan_recent_seconds": {
           "default": 900,
           "type": "integer",
-          "description": "Age window, seconds, of the memories a non-full orphan pass checks. A memory is an orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the window wider, or these passes find nothing. The full scan then queues a key with no live embedding row, and a key that holds a vector of other text, which these passes alone queue, keeps it until it is written again or `memory.reindex` runs with `force`. 0 = full join every pass, with the same result."
+          "description": "Age window, seconds, of the memories each orphan pass checks, by the hash of their text; older ones are found by the walk over every memory (`repair_slice_rows`), which queues a key with no live embedding row only: a key that holds a vector of other text keeps it until it is written again or `memory.reindex` runs with `force`. A memory is an orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the window wider, or this read finds nothing. 0 = no windowed read."
         },
         "entity_communities_enabled": {
           "default": false,
@@ -3036,25 +3031,10 @@
           "type": "integer",
           "description": "A pass covers the namespaces with consolidation_enabled plus those whose graph was walked (facts.traverse / related / path, namespace.taxonomy) within this many days; 0 = the opted-in set only."
         },
-        "entity_extract_backlog_per_namespace": {
-          "default": 500,
-          "type": "integer",
-          "description": "Backlog keys per namespace in one refill, oldest first, round-robin across namespaces so one cannot starve the rest. 0 = org-wide newest first."
-        },
         "entity_extract_enabled": {
           "default": true,
           "type": "boolean",
           "description": "Async LLM entity tagging of memory rows (fills `entities` for search's entity match); off the memory.set hot path."
-        },
-        "entity_extract_full_scan_keys": {
-          "default": 5000,
-          "type": "integer",
-          "description": "Keys the full scan queues for the passes in between (refilled early when the queue runs dry)."
-        },
-        "entity_extract_full_scan_seconds": {
-          "default": 1800,
-          "type": "integer",
-          "description": "Seconds between entity extraction's full candidate scans (without the value column); other passes scan only `entity_extract_recent_seconds`. 0 = full scan every pass."
         },
         "entity_extract_idle_interval_seconds": {
           "default": 300,
@@ -3069,7 +3049,7 @@
         "entity_extract_recent_seconds": {
           "default": 7200,
           "type": "integer",
-          "description": "Window, seconds, of recent memories each pass scans for untagged rows."
+          "description": "Window, seconds, of recent memories each pass reads for untagged rows; older ones are found by the walk over every memory (`repair_slice_rows`). 0 = no windowed read."
         },
         "entity_heal_interval_seconds": {
           "default": 900,
@@ -4259,6 +4239,36 @@
           "default": "",
           "type": "string",
           "description": "The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none."
+        },
+        "max_in_flight_body_bytes": {
+          "default": 201326592,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Bytes of JSON request bodies in memory at once, counted at their parsed size; one body that needs more gets 413. 0 = no limit."
+        },
+        "max_in_flight_held": {
+          "default": 1024,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Held calls in flight: task.watch, assistant answers, knowledge.download and task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no limit."
+        },
+        "max_in_flight_requests": {
+          "default": 512,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Requests in flight in one process that are not held calls or uploads; past it a request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit."
+        },
+        "max_in_flight_upload_bytes": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Bytes of knowledge.upload bodies in memory at once, counted at their peak, 5x their size. 0 = one knowledge_upload_max_bytes file's peak."
+        },
+        "max_in_flight_uploads": {
+          "default": 4,
+          "minimum": 0,
+          "type": "integer",
+          "description": "knowledge.upload calls reading or storing their body at once; 0 = no limit."
         },
         "max_request_bytes": {
           "default": 33554432,
@@ -5751,7 +5761,7 @@
         "memory_search_quality_pool_multiplier": {
           "default": 3,
           "type": "integer",
-          "description": "Pool widening factor for a quality-filtered search (loom_search, context.pack), applied before junk is dropped."
+          "description": "Pool widening factor for a quality-filtered search (loom_search, context.pack) and for a `reviewed_only` search, applied before junk or unreviewed rows are dropped."
         },
         "memory_search_query_rewrite_threshold": {
           "default": 0.38,
@@ -6410,6 +6420,23 @@
           "type": "integer",
           "description": "Days the `procedure_plane` check of ops.health reads: it warns when ≥ `ops_procedure_plane_min_packs` packs flowed and none showed a procedure while procedures exist, or when success retention over ≥ `ops_procedure_plane_min_pairs` pairs is below `ops_procedure_plane_retention_warn`."
         },
+        "org_default_max_documents": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Live knowledge sources one org may hold, each at most knowledge_ingest_max_chunks chunks; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it."
+        },
+        "org_default_max_memories": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Live memories one org may hold; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it. Org sign-up needs this and the next one set."
+        },
+        "org_host_suffix": {
+          "default": "",
+          "type": "string",
+          "description": "The parent host of org hosts (`orgs.example.com`): a request to `<org>.orgs.example.com` acts in that org alone. The router sends it to the cell the org is placed on, once that cell's fingerprint carries the same suffix; a server with no router takes the org from the host. Needs auth on every transport and LOOM_PUBLIC_BASE_URL outside the suffix. \"\" = no org hosts."
+        },
         "org_owner_claim_ttl_hours": {
           "default": 72,
           "maximum": 720,
@@ -6426,6 +6453,31 @@
           "default": "",
           "type": "string",
           "description": "Comma-separated org names, beside the built-in list (www, api, admin, ...) and the cells' own host labels, that only a platform admin's org.create may take; read by the router. \"\" = the built-in list alone."
+        },
+        "org_usage_measure_interval_s": {
+          "default": 300,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between counts of every org's live memories and sources, with no router under the ClickHouse authority; counted only while a limit is set. At least 60."
+        },
+        "org_usage_recount_interval_s": {
+          "default": 604800,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between recounts of an org's live memories and sources under the Postgres authority, which correct its usage counters; at least 3600. An org is first counted once it changes what it holds, and its limit is checked from then on."
+        },
+        "org_usage_recount_timeout_s": {
+          "default": 120,
+          "maximum": 300,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Seconds one org's recount may run, 10 to 300: its snapshot holds back the Postgres vacuum horizon meanwhile. `loom org-usage recount` counts a larger org with none."
+        },
+        "org_usage_refresh_s": {
+          "default": 30,
+          "minimum": 5,
+          "type": "integer",
+          "description": "Seconds between each process's reads of those counts, at least 5."
         },
         "orphan_vector_reconcile_enabled": {
           "default": true,
@@ -6893,6 +6945,13 @@
           "type": "integer",
           "description": "Table slots (32 bytes each). Every process of a server must agree; a mismatch falls back to per-process buckets and shows in /v1/health."
         },
+        "ratelimit_subject_fraction": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number",
+          "description": "Per-credential rate-limit bucket, keyed (org, the token's own subject or its end-user issuer), as a fraction of the org limit, drawn before any gate work with the org bucket. A refused call gets its org token back but not this one, so a token that earns only refusals empties its own bucket, not its org's. 1.0 = the org bucket's size; a trusted caller draws none."
+        },
         "read_receipts_enabled": {
           "default": true,
           "type": "boolean",
@@ -6976,6 +7035,18 @@
           "type": "string",
           "description": "Reflection distillation: the outcome labeller and the contrast writer."
         },
+        "repair_slice_rows": {
+          "default": 50000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows of loom.memory one step of a repair walk reads: the embedding worker's orphan scan and the entity extractor's backlog read walk every org's memories in slices of this many rows of the sort key, one slice a pass."
+        },
+        "repair_walk_interval_seconds": {
+          "default": 1800,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds from the start of one repair walk to the start of the next. A walk over a small table ends within a few passes and the next waits out the rest; a longer walk starts the next at once. 0 = at once."
+        },
         "replica_count": {
           "default": 1,
           "minimum": 1,
@@ -7022,6 +7093,19 @@
           "type": "integer",
           "description": "Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it."
         },
+        "retention_hold_pairs_per_org": {
+          "default": 500,
+          "maximum": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Lengthened namespaces of one org a table's hold list carries at once; a lengthening past it answers 503 with a Retry-After until the next hold restamp."
+        },
+        "retention_hold_restamp_interval_s": {
+          "default": 21600,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between the hold restamps of a table, which restamp the namespaces whose retention was lengthened and empty its hold list. One starts early, never within an hour of the last, once the list is half full or an org reaches its share."
+        },
         "retention_memory_days": {
           "default": 0,
           "type": "integer",
@@ -7032,15 +7116,46 @@
           "type": "integer",
           "description": "Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are kept; 0 = forever. The Postgres authority refuses it."
         },
+        "retention_patch_fold_age_s": {
+          "default": 604800,
+          "minimum": 86400,
+          "type": "integer",
+          "description": "Seconds a lightweight update's patch part may stay unfolded before the restamp worker recalculates its partition, which folds it into the parts."
+        },
         "retention_reconcile_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "The supervisor re-applies table TTLs from settings + namespace rows on this timer as metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL recalculates each part's recorded expiry (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge. Also runs the retention_recalc worker."
+          "description": "The supervisor re-applies table TTLs from settings + namespace rows on this timer as metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL recalculates each part's recorded expiry (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge. Also runs the retention_recalc, retention_restamp and retention_backfill workers."
         },
         "retention_reconcile_interval_seconds": {
           "default": 300,
           "type": "integer",
-          "description": "Seconds between TTL re-apply passes, and between retention_recalc passes."
+          "description": "Seconds between TTL re-apply passes, and between the passes of those workers."
+        },
+        "retention_restamp_interval_s": {
+          "default": 86400,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between the daily restamp runs of one table, which write a retention change onto the rows written before it."
+        },
+        "retention_restamp_pairs_per_org": {
+          "default": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Namespaces (an org's default counts as one) of one org a daily restamp run takes, so one org's backlog delays only itself."
+        },
+        "retention_restamp_rewrite_interval_s": {
+          "default": 604800,
+          "minimum": 86400,
+          "type": "integer",
+          "description": "Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings and chunks, a table without the block-number columns, or every table where lightweight updates are off); one such run does the daily and the hold work together."
+        },
+        "retention_restamp_statements_per_run": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Statements one restamp run of a table sends; past them its changes wait for the next run."
         },
         "retrieval_judge_model": {
           "default": "gpt-6.1-sol",
@@ -7399,11 +7514,23 @@
           "type": "number",
           "description": "Seconds (at least 1) between reads of the cell state rows once the first read landed (every second until then), in every process that reads them under the Postgres authority, and before an org read as not held is read again; also the most a first cell's server process waits between reads of the router's state route (with LOOM_INSTANCE_HEARTBEAT_SECONDS) and the window of a process that reads it on demand. LOOM_JWT_REVOCATION_MAX_STALE_SECONDS must be at least three times this."
         },
+        "tenant_max_concurrent_held": {
+          "default": 256,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Held calls (task.watch, knowledge.download, assistant answers and moved task.pull / task.updates long-polls) one org may have in flight at once, deployment-wide; each process holds its share, at least 1. A long-poll or a watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a request and a stream gets 429 RATE_LIMITED. 0 = no cap."
+        },
         "tenant_max_concurrent_requests": {
           "default": 256,
           "minimum": 0,
           "type": "integer",
-          "description": "Requests one org may have in flight at once, deployment-wide. Each process holds its share (divided by replicas × web workers, at least 1); a call over it gets 429 RATE_LIMITED. 0 = no cap."
+          "description": "Requests one org may have in flight at once, deployment-wide. Each process holds its share (divided by replicas × web workers), never below tenant_min_in_flight_per_process; a call over it gets 429 RATE_LIMITED. 0 = no cap. An org's own cap (/v1/admin/tenant_inflight.set) replaces it."
+        },
+        "tenant_min_in_flight_per_process": {
+          "default": 16,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The fewest requests one org may have in flight in each process, whatever the share of tenant_max_concurrent_requests comes to. An org's own cap (/v1/admin/tenant_inflight.set) may be lower."
         },
         "tiering_agent_events_warm_days": {
           "default": 0,
@@ -8025,6 +8152,11 @@
           "minimum": 10,
           "type": "number",
           "description": "Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing record): a crash loses at most this much metering; read at each pass."
+        },
+        "vector_codec_required": {
+          "default": false,
+          "type": "boolean",
+          "description": "Refuse a `loom migrate` run, and so the boot migration, while new vector tables would be created plain: a plain table is coded only by a rebuild with every writer stopped. Off, they are created plain where the Quantized codec cannot be on."
         },
         "vector_codes_state_probe_seconds": {
           "default": 60,

@@ -10,7 +10,10 @@ in server/identity/api/ops_namespace.py.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -18,7 +21,7 @@ from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
-from server.auth.grant_claims import account_change
+from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
 from server.core import grant_cache
 from server.core.ch import CHClient, get_client
@@ -66,6 +69,8 @@ from server.operations.base import Role, grant_rank
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
 
+log = logging.getLogger(__name__)
+
 
 def resolve_subject(input_subject: str | None = None) -> str:
     """Return the caller's identity for a self-service op.
@@ -108,20 +113,24 @@ async def _is_admin(auth: AuthInfo | None, org: str, namespace: str, caller: str
 
 
 async def insert_admin_grant(ch: CHClient, org: str, namespace: str, subject: str) -> None:
-    """Insert an admin grant row for `subject` on `(org, namespace)`.
+    """Insert the admin grant of the namespace `subject` created, or restored a snapshot
+    into, on `(org, namespace)`: for `subject`, or a delegated token's creator
+    (`registration.admin_grantee`), granted by that grantee, as `grant_self_admin` does. A
+    restore into a namespace that exists writes it again.
 
     Idempotent — re-inserting replaces the prior row on RMT merge.
     """
     now = datetime.now(UTC).replace(tzinfo=None)
+    grantee = registration.admin_grantee(namespace, subject)
     await grants_repo.insert_rows(
         [
             {
                 "org": org,
                 "namespace": namespace,
-                "subject": subject,
+                "subject": grantee,
                 "role": "admin",
                 "granted_at": now,
-                "granted_by": subject,
+                "granted_by": grantee,
                 "revoked_at": None,
                 "version": time.time_ns(),
             }
@@ -136,6 +145,7 @@ def registry_row(
     now: datetime,
     *,
     retention_lowered: bool = False,
+    retention_lengthened: bool = False,
 ) -> dict[str, Any]:
     """The loom.namespaces row `namespace.register` writes for `input`.
 
@@ -238,7 +248,7 @@ def registry_row(
         "conflict_threshold": _sent_or_stored(input, existing, "conflict_threshold"),
         "retention_days": _set_or_stored(input.retention_days, existing, "retention_days", 0),
         "warm_days": _set_or_stored(input.warm_days, existing, "warm_days", 0),
-        **_retention_change(input, existing, now, retention_lowered),
+        **_retention_change(input, existing, now, retention_lowered, retention_lengthened),
         "requires_approval": _set_or_stored(
             input.requires_approval, existing, "requires_approval", False
         ),
@@ -285,11 +295,13 @@ def _retention_change(
     existing: dict[str, Any] | None,
     now: datetime,
     retention_lowered: bool,
+    retention_lengthened: bool = False,
 ) -> dict[str, Any]:
     """When the namespace's own retention or tiering last changed, and when a change last
-    shortened what its rows keep (`retention_lowered`, which the caller judges): the
-    `retention_recalc` worker follows a lowering. Carried forward when the call changes
-    neither."""
+    shortened (`retention_lowered`) or lengthened (`retention_lengthened`) what its rows
+    keep, both judged by the caller: the `retention_recalc` worker follows a lowering,
+    and the TTL clauses hold a lengthening until its restamp. Carried forward when the
+    call changes neither."""
     old = existing or {}
     before = (int(old.get("retention_days") or 0), int(old.get("warm_days") or 0))
     after = (
@@ -298,11 +310,18 @@ def _retention_change(
     )
     changed = old.get("retention_changed_at") or EPOCH
     lowered_at = old.get("retention_lowered_at") or EPOCH
+    lengthened_at = old.get("retention_lengthened_at") or EPOCH
     if after != before:
         changed = now
         if retention_lowered:
             lowered_at = now
-    return {"retention_changed_at": changed, "retention_lowered_at": lowered_at}
+        if retention_lengthened:
+            lengthened_at = now
+    return {
+        "retention_changed_at": changed,
+        "retention_lowered_at": lowered_at,
+        "retention_lengthened_at": lengthened_at,
+    }
 
 
 def _set_or_stored(value: Any, existing: dict[str, Any] | None, column: str, fresh: Any) -> Any:
@@ -402,7 +421,7 @@ async def require_admin_of_existing(
             # Where wielding a held platform_admin would pass, the gate says so.
             noted = isinstance(refused, UnwieldedRefusal)
             refusal = f"{caller!r} cannot update {org}/{namespace}"
-            raise AuthInsufficientError(unwielded_note(refusal, noted)) from refused
+            raise AuthInsufficientError(unwielded_note(refusal, noted, auth)) from refused
         if visibility == "public":
             raise AuthInsufficientError(
                 f"{org}/{namespace} is restricted and cannot be made public"
@@ -473,19 +492,68 @@ async def _refuse_warm_days_without_a_volume(input: NamespaceRegisterInput, ch: 
         )
 
 
-async def _shortens_retention(
+async def _judge_retention(
     input: NamespaceRegisterInput, existing: dict[str, Any] | None, ch: Any
-) -> bool:
-    """Whether the call's `retention_days` shortens what the namespace's rows keep on
-    some table, which depends on its org's default."""
+) -> tuple[bool, bool]:
+    """Whether the call's `retention_days` shortens, and whether it lengthens, what the
+    namespace's rows keep on some table, which depends on its org's default."""
     old_days = int((existing or {}).get("retention_days") or 0)
     if input.retention_days in (None, old_days):
-        return False
+        return False, False
     from server.settings import settings
-    from server.storage.retention_overrides import lowers_retention
+    from server.storage.retention_overrides import lengthens_retention, lowers_retention
 
-    org_days = (await retention_repo.org_days([input.org], ch=ch)).get(input.org, 0)
-    return lowers_retention(settings, old_days, int(input.retention_days), org_days)
+    new_days = int(input.retention_days)
+    try:
+        org_days = (await retention_repo.org_days([input.org], ch=ch)).get(input.org, 0)
+    except (ClickHouseError, OSError) as e:
+        raise BackendUnavailableError("the retention state could not be read") from e
+    return (
+        lowers_retention(settings, old_days, new_days, org_days),
+        lengthens_retention(settings, old_days, new_days, org_days),
+    )
+
+
+@asynccontextmanager
+async def _retention_admitted(
+    row: dict[str, Any], existing: dict[str, Any] | None, lengthens: bool, ch: Any
+) -> AsyncIterator[None]:
+    """Hold the write of `row` under the retention admission its change needs. Under the
+    Postgres authority a lengthening must fit the hold lists; on a ClickHouse-only
+    deployment a new or changed value of the namespace's own must keep every TTL under
+    `max_query_size`. Neither checks a change that only shrinks the clauses."""
+    from server.storage import retention_admission, retention_state
+
+    stamped = retention_state.stamped_clauses()
+    old = existing or {}
+    grows = any(row[c] and row[c] != int(old.get(c) or 0) for c in ("retention_days", "warm_days"))
+    if not (lengthens if stamped else grows):
+        yield
+        return
+    org, namespace = row["org"], row["namespace"]
+    async with retention_clauses_change():
+        try:
+            if stamped:
+                await retention_admission.admit(ch, org, namespace)
+            else:
+                await retention_admission.admit_named(
+                    ch, org, namespace, int(row["retention_days"]), int(row["warm_days"])
+                )
+        except (ClickHouseError, OSError) as e:
+            raise BackendUnavailableError("the retention state could not be read") from e
+        yield
+
+
+async def _applies_by(ch: Any, org: str, lowers: bool, lengthens: bool) -> datetime | None:
+    """The estimate `retention_applies_by` answers; None when it cannot be read, since
+    the change itself is written."""
+    from server.storage import retention_admission
+
+    try:
+        return await retention_admission.applies_by(ch, org, lowers=lowers, lengthens=lengthens)
+    except (ClickHouseError, OSError):
+        log.warning("namespace.register: the retention estimate for %s could not be read", org)
+        return None
 
 
 async def handle_namespace_register(
@@ -497,9 +565,10 @@ async def handle_namespace_register(
     caller = resolve_subject()
     refuse_unwritable_name(input.namespace)
 
-    # Create-or-update. Fresh row ⇒ caller becomes admin; existing row ⇒
-    # only an admin may update it. The whole stored row is read, so every setting the
-    # call omits (and the login fields the form never carries) is written forward.
+    # Create-or-update. Fresh row ⇒ caller (a delegated token: its creator) becomes
+    # admin; existing row ⇒ only an admin may update it. The whole stored row is read, so
+    # every setting the call omits (and the login fields the form never carries) is
+    # written forward.
     # Held from the read to the write: a release or a password set rewrites the row too.
     async with account_change(input.org, input.namespace):
         existing = await namespaces_repo.fetch_row(input.org, input.namespace, ch=ch)
@@ -525,11 +594,14 @@ async def handle_namespace_register(
         await _refuse_foreign_inboxes(input)
         await _refuse_warm_days_without_a_volume(input, ch)
         now = naive_utc_now_seconds()
-        shortens = await _shortens_retention(input, existing, ch)
-        row = registry_row(input, existing, now, retention_lowered=shortens)
+        lowers, lengthens = await _judge_retention(input, existing, ch)
+        row = registry_row(
+            input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
+        )
         refuse_curator_mode(row)
-        with identity_write(input.org):
-            await ch.insert("loom.namespaces", [row])
+        async with _retention_admitted(row, existing, lengthens, ch):
+            with identity_write(input.org):
+                await ch.insert("loom.namespaces", [row])
     retention_stamp.forget(input.org, input.namespace)
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(input.org)
@@ -597,6 +669,7 @@ async def handle_namespace_register(
         namespace=input.namespace,
         updated_at=now,
         visibility=row["visibility"],
+        retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
     )
 
 

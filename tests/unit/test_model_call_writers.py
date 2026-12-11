@@ -64,6 +64,11 @@ def test_every_process_actor_the_server_writes_is_a_registered_pipeline() -> Non
                     found.add(node.value)
     assert found, "the scan found no pipeline actor"
     assert {a for a in found if not provenance.is_pipeline_actor(a)} == set()
+    # A vector index's build actor is computed from its worker's name, which the scan
+    # of literals above cannot see.
+    from server.memory.domain.vector_index import INDEX_SPECS
+
+    assert all(provenance.is_pipeline_actor(spec.actor) for spec in INDEX_SPECS)
 
 
 def test_the_embedding_worker_calls_for_each_stubs_writer(writers: _Directory) -> None:

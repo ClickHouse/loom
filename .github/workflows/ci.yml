@@ -609,6 +609,105 @@ jobs:
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=169.254.169.254/32
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=0
+          # An existing claim needs its name.
+          refused "cache.volume existingClaim needs cache.existingClaim" --set cache.volume=existingClaim
+          # A workers existing claim needs no claim size: the template it replaces is not rendered.
+          render() { helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" "$@"; }
+          count() { grep -c -e "$1" <<<"$2" || true; }
+          render --set workers.enabled=true --set workers.claim.size= --set workers.claim.existingClaim=ci-workers >/dev/null || { echo "a workers existing claim still requires claim.size"; exit 1; }
+          # A ReadWriteOnce claim serves one pod: the server's three replicas, an autoscaled
+          # server, two workers pods and one claim for both roles are each refused.
+          claim=(--set cache.volume=existingClaim --set cache.existingClaim=ci)
+          refused "a ReadWriteOnce claim is held by one pod" "${claim[@]}"
+          # An existing claim needs autoscaling off: the HPA owns the count and every
+          # revision records the live replica count, which no bound caps, so any bound
+          # can run more than one pod on the claim.
+          refused "autoscaling must stay off with an existing claim" "${claim[@]}" --set replicaCount=1 --set autoscaling.enabled=true
+          refused "autoscaling must stay off with an existing claim" "${claim[@]}" --set replicaCount=1 --set autoscaling.enabled=true --set autoscaling.maxReplicas=1 --set autoscaling.minReplicas=1
+          refused "autoscaling must stay off with an existing claim" "${claim[@]}" --set replicaCount=1 --set autoscaling.enabled=true --set autoscaling.maxReplicas=1 --set autoscaling.minReplicas=3
+          refused "a ReadWriteOnce claim is held by one pod" --set workers.enabled=true --set workers.replicaCount=2 --set workers.claim.existingClaim=ci
+          refused "would mount the same claim" "${claim[@]}" --set replicaCount=1 --set workers.enabled=true --set workers.claim.existingClaim=ci
+          # The same name arriving as an int on one side and a string on the other is still one
+          # claim, and the refusal must name it rather than fail on the comparison.
+          refused "would mount the same claim" --set cache.volume=existingClaim --set cache.existingClaim=123 --set replicaCount=1 --set workers.enabled=true --set-string workers.claim.existingClaim=123
+          # What an existing claim renders, read off the output: the named claim and the
+          # Recreate strategy on the web Deployment that mounts it, and nothing on one that does
+          # not. The workers keep a claim per pod unless the claim is theirs, and then the
+          # template leaves the StatefulSet and the pod mounts the name.
+          out=$(render --set replicaCount=1 "${claim[@]}" --show-only templates/deployment.yaml)
+          [ "$(count 'claimName: "ci"' "$out")" = 1 ] && [ "$(count 'type: Recreate' "$out")" = 1 ] || { echo "the web Deployment does not render its claim with Recreate"; exit 1; }
+          out=$(render --show-only templates/deployment.yaml)
+          [ "$(count 'claimName:' "$out")" = 0 ] && [ "$(count 'type: Recreate' "$out")" = 0 ] || { echo "a default render mounts a claim"; exit 1; }
+          out=$(render --set workers.enabled=true --show-only templates/workers.yaml)
+          [ "$(count 'volumeClaimTemplates:' "$out")" = 1 ] && [ "$(count 'claimName:' "$out")" = 0 ] || { echo "the default workers render does not keep a claim per pod"; exit 1; }
+          out=$(render --set workers.enabled=true --set workers.claim.existingClaim=ci-workers --show-only templates/workers.yaml)
+          [ "$(count 'volumeClaimTemplates:' "$out")" = 0 ] && [ "$(count 'claimName: "ci-workers"' "$out")" = 1 ] && [ "$(count 'podManagementPolicy: Parallel' "$out")" = 1 ] || { echo "a workers existing claim does not replace the claim template"; exit 1; }
+          both=(--set replicaCount=1 "${claim[@]}" --set workers.enabled=true --set workers.claim.existingClaim=ci-workers)
+          server=$(render "${both[@]}" --show-only templates/deployment.yaml)
+          workers=$(render "${both[@]}" --show-only templates/workers.yaml)
+          [ "$(count 'claimName: "ci"' "$server")" = 1 ] && [ "$(count 'claimName:' "$server")" = 1 ] && [ "$(count 'type: Recreate' "$server")" = 1 ] && [ "$(count 'claimName: "ci-workers"' "$workers")" = 1 ] && [ "$(count 'claimName:' "$workers")" = 1 ] || { echo "each role does not mount only its own claim"; exit 1; }
+          # One replica is the property the claim needs; Recreate alone does not say it, and a
+          # two-digit count would slip past a [2-9] match.
+          out=$(render "${both[@]}" --show-only templates/deployment.yaml)
+          [ "$(count '^  replicas: ' "$out")" = "$(count '^  replicas: 1$' "$out")" ] || { echo "an accepted render puts more than one replica on a claim"; exit 1; }
+          # No HPA targets the workers pods, so their claim renders with the server autoscaled:
+          # one HPA, the claim on the workers pod, none on the server.
+          ws=(--set replicaCount=1 --set autoscaling.enabled=true --set workers.enabled=true --set workers.claim.existingClaim=ci-workers)
+          out=$(render "${ws[@]}")
+          server=$(render "${ws[@]}" --show-only templates/deployment.yaml)
+          workers=$(render "${ws[@]}" --show-only templates/workers.yaml)
+          [ "$(count 'kind: HorizontalPodAutoscaler' "$out")" = 1 ] && [ "$(count 'claimName:' "$server")" = 0 ] && [ "$(count 'claimName: "ci-workers"' "$workers")" = 1 ] || { echo "a workers claim does not render with the server autoscaled"; exit 1; }
+          # A numeric server claim and a string workers claim are two different names, not a
+          # type error: both are valid claim names on their own.
+          out=$(render --set replicaCount=1 --set cache.volume=existingClaim --set cache.existingClaim=123 --set workers.enabled=true --set-string workers.claim.existingClaim=worker-cache)
+          [ "$(count 'claimName: "123"' "$out")" = 1 ] && [ "$(count 'claimName: "worker-cache"' "$out")" = 1 ] || { echo "a numeric claim and a string claim do not render together"; exit 1; }
+          # The other way round: a string server claim beside a numeric workers claim.
+          out=$(render --set replicaCount=1 --set cache.volume=existingClaim --set-string cache.existingClaim=srv --set workers.enabled=true --set workers.claim.existingClaim=456)
+          [ "$(count 'claimName: "srv"' "$out")" = 1 ] && [ "$(count 'claimName: "456"' "$out")" = 1 ] || { echo "a string claim and a numeric claim do not render together"; exit 1; }
+          # A numeric claim name must render as a quoted string: unquoted `claimName: 123`
+          # is YAML-parsed as an int and Kubernetes rejects the Deployment's string field.
+          out=$(render --set replicaCount=1 --set cache.volume=existingClaim --set cache.existingClaim=123 --show-only templates/deployment.yaml)
+          [ "$(count 'claimName: "123"' "$out")" = 1 ] || { echo "a numeric claim name does not render as a quoted string"; exit 1; }
+          # A claim name is read in its string form: `--set cache.existingClaim=0` arrives as an
+          # int, so testing the value itself refuses a name Kubernetes accepts as "0".
+          for zero in --set --set-string; do
+            if ! out=$(render --set replicaCount=1 --set cache.volume=existingClaim $zero cache.existingClaim=0 --show-only templates/deployment.yaml 2>&1); then
+              echo "$zero cache.existingClaim=0 does not render: $out"; exit 1
+            fi
+            [ "$(count 'claimName: "0"' "$out")" = 1 ] && [ "$(count 'type: Recreate' "$out")" = 1 ] || { echo "$zero cache.existingClaim=0 does not mount claim \"0\""; exit 1; }
+          done
+          # An empty name is what "needs cache.existingClaim" means, set to "" or left unset,
+          # and a blank one is no more a name than an empty one.
+          refused "cache.volume existingClaim needs cache.existingClaim" --set replicaCount=1 --set cache.volume=existingClaim --set-string cache.existingClaim=
+          refused "cache.volume existingClaim needs cache.existingClaim" --set replicaCount=1 --set cache.volume=existingClaim --set-string "cache.existingClaim= "
+          # The workers' name is read the same way: a numeric name mounts the claim instead of
+          # leaving the claim template in place, which keeps a claim per pod and mounts nothing named.
+          if ! out=$(render --set workers.enabled=true --set workers.claim.existingClaim=0 --show-only templates/workers.yaml 2>&1); then
+            echo "a numeric workers claim does not render: $out"; exit 1
+          fi
+          [ "$(count 'volumeClaimTemplates:' "$out")" = 0 ] && [ "$(count 'claimName: "0"' "$out")" = 1 ] || { echo "a numeric workers claim does not mount the claim"; exit 1; }
+          # One claim named 0 on one side and "0" on the other is still one claim.
+          refused "would mount the same claim" --set cache.volume=existingClaim --set cache.existingClaim=0 --set replicaCount=1 --set workers.enabled=true --set workers.claim.existingClaim=0
+          refused "would mount the same claim" --set cache.volume=existingClaim --set cache.existingClaim=0 --set replicaCount=1 --set workers.enabled=true --set-string workers.claim.existingClaim=0
+          # A zero-named claim takes the same autoscaling refusal as any other claim.
+          refused "autoscaling must stay off with an existing claim" --set cache.volume=existingClaim --set cache.existingClaim=0 --set replicaCount=1 --set autoscaling.enabled=true
+          # Both mounts read the name through loom.claimName, which trims it, so the guard
+          # compares that form. The raw values can differ by surrounding whitespace while
+          # both roles render one claim name: that must be refused, and the refusal must
+          # name the trimmed name rather than the padded value.
+          padded="cache.existingClaim ci: the server and the workers would mount the same claim"
+          refused "$padded" --set cache.volume=existingClaim --set "cache.existingClaim= ci" --set replicaCount=1 --set workers.enabled=true --set-string workers.claim.existingClaim=ci
+          # Whitespace on both sides is still one claim once trimmed.
+          refused "$padded" --set cache.volume=existingClaim --set "cache.existingClaim= ci" --set replicaCount=1 --set workers.enabled=true --set-string "workers.claim.existingClaim=ci "
+          # A numeric name padded on one side is the same name in its string form too.
+          refused "would mount the same claim" --set cache.volume=existingClaim --set cache.existingClaim=123 --set replicaCount=1 --set workers.enabled=true --set-string "workers.claim.existingClaim= 123"
+          # Different names still render, each role mounting its own trimmed name.
+          if ! out=$(render --set cache.volume=existingClaim --set "cache.existingClaim= ci" --set replicaCount=1 --set workers.enabled=true --set-string "workers.claim.existingClaim=ci-workers " 2>&1); then
+            echo "two differently named claims do not render: $out"; exit 1
+          fi
+          [ "$(count 'claimName: "ci"' "$out")" = 1 ] && [ "$(count 'claimName: "ci-workers"' "$out")" = 1 ] || { echo "two differently named claims do not render as two claims"; exit 1; }
+          [ "$(count 'claimName: " ci"' "$out")" = 0 ] && [ "$(count 'claimName: "ci-workers "' "$out")" = 0 ] || { echo "a claim mounts its name with surrounding whitespace"; exit 1; }
+          echo "an existing claim renders as expected"
       - name: install PyYAML for the render gates
         run: |
           python3 -m pip install --quiet --user --require-hashes --only-binary=:all: -r scripts/gates/requirements.txt
@@ -1259,6 +1358,9 @@ jobs:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: |
           uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          # The worker package, beside the server: tests/integration/test_worker_disconnect.py
+          # serves the worker's revoke route over its credential store.
+          uv pip install --python "$PWD/.venv/bin/python" --no-deps ./source_worker
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Start ClickHouse (loom config + lemmagen dictionary)
         run: bash dev/ci_start_clickhouse.sh
@@ -1319,9 +1421,11 @@ jobs:
           tests/integration/test_pg_authority.py
           tests/integration/test_pg_connection_budget.py
           tests/integration/test_mcp_worker_pg_fence.py
+          tests/integration/test_worker_boundary_requirements.py
           tests/integration/test_mcp_worker_pg_erasure.py
           tests/integration/test_mcp_worker_pg_member_page.py
           tests/integration/test_worker_authorize_routes.py
+          tests/integration/test_worker_disconnect.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_knowledge_pg_heads.py

@@ -163,6 +163,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
                     await wielding_admits_read(
                         current_auth(), Role.WRITER, input.org, input.namespace
                     ),
+                    current_auth(),
                 ),
             },
         )

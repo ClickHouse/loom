@@ -1089,27 +1089,18 @@ to date with `against`, and its removals are its own; otherwise some may be addi
 on `against` after the fork. The divergence is read from the git mirror both namespaces
 share, never cloned or fetched for this: two git reads, each bounded at 2 s. Without that
 mirror on the serving process, with a head the mirror lacks, or when git fails or runs out
-of time, it is `unknown` with a `reason`, and the rest of the answer stands. If a side's
-head moves while the rows are read, or the side is partway through publishing a
-commit (its rows hold files, definitions or chunk text of a commit its head does not name yet),
-`heads_stable` is false and the answer may mix two commits of that side. The same holds
-for the head of every overlap row. A publish is decided by what the read captured, not by
-the writers' clocks: the definition rows the answer is built from are digested when they are
-read and read again after them, so a row that moves under the read is caught whatever
-version its worker stamped, and every commit those rows name must be the head's, so a row
-that had already landed before the read began is caught too. A retirement leaves neither
-trace, so for the paths it read definitions for the read also asks the store whether their
-definition chunks are all tombstones while the file row still declares chunks: a publish
-tombstones a path's chunks and symbols before its file row, so that pair is a publish in
-progress whatever clock wrote it. The files are compared, one way, with the blobs the head's
-tree holds at exactly the manifest's paths, so a row whose blob is not the head's is another
-commit's file while a file the index declines to hold — a binary, a path outside the
-configured prefixes — is not, and a path the diff reports as missing on a side because the
-file was deleted is asked of the same tree: one the tree still holds, with the blob the
-deletion retired, was deleted by a commit the head does not name yet. Where the serving
-process holds no mirror the tree comparison is left out and the definition capture and head
-checks stand; where it holds one and the tree cannot be listed within the 2 s budget, the
-read did not complete and `heads_stable` is false.
+of time, it is `unknown` with a `reason`, and the rest of the answer stands. If a head moves, the definition reads disagree, or
+the checks find an unfinished publish, `heads_stable` is false. This applies to both
+sides and to overlap rows. A deletion can retire all of a file's chunks before changing
+its file row. On a compared path, a live file row that still records chunks over an
+entirely tombstoned cohort is evidence of that retirement. Live chunks without a
+definition tag also count, including those of a file that has settled on a constant.
+
+The git checks compare captured commits with the pinned head and file blobs with its
+tree. The tree check skips a missing mirror or a head it has yet to fetch. A tree
+listing that exceeds its budget sets `heads_stable` to false. A true result reports
+agreement of the available checks. An older worker can publish without a cursor,
+and rows outside the checks or invisible to them can escape the fence.
 
 Both namespaces are authorized before any read, failing closed: one the caller cannot read
 refuses the call, as in every named fan-out. `overlaps: true` adds the other namespaces of

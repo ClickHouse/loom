@@ -40,7 +40,7 @@ from collections.abc import AsyncIterator, Sequence
 from typing import Any
 from uuid import UUID
 
-from server.core import pg
+from server.core import org_quota, pg, usage_counts
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -290,15 +290,19 @@ async def _erase_page(
             *args,
             pg.insert_bound_s(),
         )
-        heads = await conn.fetchval(
+        heads = await conn.fetchrow(
             f"WITH gone AS (DELETE FROM loom.memory_current WHERE {where_c} "
-            f"RETURNING org, namespace, memory_id), {_evidence()} SELECT count(*) FROM gone",
+            "RETURNING org, namespace, memory_id, row->>'tombstoned_at' AS tombstoned_at), "
+            f"{_evidence()} SELECT count(*) AS n, "
+            "count(*) FILTER (WHERE tombstoned_at IS NULL) AS live FROM gone",
             *args,
         )
         if last:
             await _mark_step(conn, org)
+        # Last, so the counter row is the last lock taken and held only to the commit.
+        await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
     leases = [float(x) for x in [*removed["left_s"], *earlier]]
-    return int(removed["n"] or 0) + int(heads or 0), leases, last
+    return int(removed["n"] or 0) + int(heads["n"]), leases, last
 
 
 def _page_where(alias: str) -> str:
@@ -493,7 +497,7 @@ async def _erase_knowledge_once(
         )
         heads = await conn.fetch(
             f"DELETE FROM loom.knowledge_heads WHERE {where} "
-            "RETURNING namespace, row->>'doc_id' AS doc_id",
+            "RETURNING namespace, row->>'doc_id' AS doc_id, NOT deleted AS live",
             org,
             arg,
         )
@@ -524,6 +528,9 @@ async def _erase_knowledge_once(
             arg,
         )
         await _mark_step(conn, org)
+        # Last: the counter row is held only to the commit, never across the reads above.
+        live = sum(1 for r in heads if r["live"])
+        await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -live, key=org)
     count = len(heads) + len(leases) + int(jobs) + int(catalog) + worker_metadata
     return count, [*left, *earlier]
 
@@ -764,6 +771,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "and when each was granted or revoked; no memory content. A revoked row is kept, as "
         "a revoked grant is, and no erasure deletes a row: org.update remove_org_admin "
         "revokes one. Move class: fenced."
+    ),
+    "loom.org_usage_counts": (
+        "each org's counts of live memory heads and live sources, sharded, and when the org "
+        "was last recounted; no memory content. An erasure's own deletes lower the counts."
     ),
     "loom.org_sync_state": (
         "the org directory sync worker's place in the router's feed; no tenant data. Move "

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import shutil
 import tempfile
@@ -24,6 +25,7 @@ import pytest
 from server.core import cell, org_admins, org_registry, pg
 from server.core.errors import (
     CellFullError,
+    NotFoundError,
     OrgExistsError,
     OwnerClaimSpentError,
     PreconditionFailedError,
@@ -40,7 +42,7 @@ from server.identity.app import orgs as handlers
 from server.identity.store import org_replica
 from server.identity.workers import org_directory_sync
 from server.operations.base import Role
-from server.router import directory, orgs
+from server.router import directory, org_hosts, orgs, routing
 from server.router.app import Router, build_app, placement_refusal
 from server.settings import settings
 from tests.integration._pg_database import create_database, drop_database, own_database
@@ -157,6 +159,67 @@ async def test_the_feed_is_in_commit_order_whatever_build_writes(router_db: str)
             await c.close()
 
 
+async def test_the_routers_placement_set_reads_every_cells_routable_orgs(
+    router_db: str,
+) -> None:
+    """The org host placement set (server/router/org_hosts.py) over the real feed: every
+    cell's orgs from seq 0, without a placement that has no row, a legacy or a deleted
+    one; a backfilled row joins within one refresh with its legacy mark. The routing read
+    carries each cell's fingerprint suffix, and an org a platform admin created under a
+    reserved name, which the set holds, gets no org host."""
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await _cell_row(conn, LATER)
+        await conn.execute(
+            "UPDATE loom_router.cells SET current_fp = $1::jsonb WHERE cell = $2",
+            '{"v": 1, "fields": {"org_host_suffix": "orgs.example.test"}}',
+            LATER,
+        )
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) VALUES "
+            "('acme', $1), ('Old_Org', $1), ('gone', $1), ('early', $1), ('beta', $2), "
+            "('www', $2)",
+            FIRST,
+            LATER,
+        )
+        await conn.execute(
+            "INSERT INTO loom_router.org_directory (org, state, display_name, legacy_name, "
+            "origin, version) VALUES ('acme', 'active', 'acme', false, 'admin', 1), "
+            "('Old_Org', 'active', 'Old_Org', true, 'backfill', 1), "
+            "('gone', 'deleted', 'gone', false, 'admin', 1), "
+            "('beta', 'active', 'beta', false, 'admin', 1), "
+            "('www', 'active', 'www', false, 'admin', 1)"
+        )
+        placements = org_hosts.Placements()
+        await placements.refresh(0.0)
+        assert placements.cells == {"acme": FIRST, "beta": LATER, "www": LATER}
+        assert placements.cursor == max((await _feed(conn)).values())
+        await conn.execute(
+            "INSERT INTO loom_router.org_directory (org, state, display_name, legacy_name, "
+            "origin, version) VALUES ('early', 'active', 'early', false, 'backfill', 1)"
+        )
+        await placements.refresh(5.0)
+        assert placements.cells == {"acme": FIRST, "beta": LATER, "www": LATER, "early": FIRST}
+        cells, aliases = await directory.routing()
+        assert {c["cell"]: c["org_host_suffix"] for c in cells} == {
+            FIRST: None,
+            LATER: "orgs.example.test",
+        }
+        table = routing.build(
+            cells, aliases, shared_host="", passthrough="", org_host_suffix="orgs.example.test"
+        )
+
+        def status(host: str) -> int:
+            return routing.decide(table, host=host, path="/", org_cells=placements.cells).status
+
+        assert status("beta.orgs.example.test") == 503  # its cell, with no upstream here
+        assert status("www.orgs.example.test") == 421
+    finally:
+        await conn.close()
+
+
 async def test_the_name_lock_lets_one_spelling_of_a_new_name_commit(router_db: str) -> None:
     await directory.migrate()
     conn = await _connect(router_db)
@@ -231,6 +294,83 @@ async def test_backfill_records_the_case_variants_an_attach_placed(router_db: st
         await conn.close()
 
 
+async def test_backfill_after_a_cell_of_the_orgs_name_registered_keeps_its_org_host(
+    router_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Org 'eu-2' was placed before the directory, and cell eu-2 registered before its
+    backfill: the cell's label keeps only new orgs from the name, so the row is not legacy
+    and the org host routes, as for a row written before the cell registered. The same for
+    the shared host's label."""
+    monkeypatch.setattr(settings, "router_shared_host", "loom.example.test")
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await _cell_row(conn, LATER)
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) "
+            "SELECT o, $1 FROM unnest($2::text[]) AS o",
+            FIRST,
+            [LATER, "loom", "api"],
+        )
+        await _reconcile(conn, FIRST)
+        presented = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+        assert (await orgs.backfill(FIRST, presented))["registered"] == 3
+        rows = await conn.fetch("SELECT org, legacy_name FROM loom_router.org_directory")
+        assert dict((r["org"], r["legacy_name"]) for r in rows) == {
+            LATER: False,
+            "loom": False,
+            "api": True,  # the built-in list still marks it
+        }
+        placements = org_hosts.Placements()
+        await placements.refresh(0.0)
+        assert placements.cells == {LATER: FIRST, "loom": FIRST}
+    finally:
+        await conn.close()
+
+
+async def test_a_configured_reserved_name_backfilled_routes_once_the_setting_clears(
+    router_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Org 'billing' was placed before the directory and is backfilled while
+    LOOM_ORG_RESERVED_NAMES lists it: the row is not legacy, routing refuses its org host
+    while the name is configured and routes it once the setting clears."""
+    monkeypatch.setattr(settings, "org_reserved_names", "billing")
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await conn.execute(
+            "UPDATE loom_router.cells SET current_fp = $1::jsonb WHERE cell = $2",
+            '{"v": 1, "fields": {"org_host_suffix": "orgs.example.test"}}',
+            FIRST,
+        )
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) VALUES ('billing', $1)", FIRST
+        )
+        await _reconcile(conn, FIRST)
+        presented = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+        assert (await orgs.backfill(FIRST, presented))["registered"] == 1
+        assert await conn.fetchval("SELECT legacy_name FROM loom_router.org_directory") is False
+        placements = org_hosts.Placements()
+        await placements.refresh(0.0)
+        assert placements.cells == {"billing": FIRST}
+        cells, aliases = await directory.routing()
+
+        def status() -> int:
+            table = routing.build(
+                cells, aliases, shared_host="", passthrough="", org_host_suffix="orgs.example.test"
+            )
+            host = "billing.orgs.example.test"
+            return routing.decide(table, host=host, path="/", org_cells=placements.cells).status
+
+        assert status() == 421
+        monkeypatch.setattr(settings, "org_reserved_names", "")
+        assert status() == 503  # its cell, with no upstream here
+    finally:
+        await conn.close()
+
+
 async def test_each_route_takes_only_its_cells_credential(router_db: str) -> None:
     await directory.migrate()
     conn = await _connect(router_db)
@@ -269,6 +409,13 @@ async def test_each_route_takes_only_its_cells_credential(router_db: str) -> Non
             f"/cells/v1/cells/{FIRST}/orgs/create", headers=auth(FIRST), json=create
         )
         assert r.status_code == 200 and r.json()["org"] == "acme"
+        # A later cell reads only the orgs placed on it: another cell's org answers as a
+        # missing one does.
+        for name in ("acme", "nosuch"):
+            r = await client.get(
+                f"/cells/v1/cells/{LATER}/orgs/get", headers=auth(LATER), params={"name": name}
+            )
+            assert (r.status_code, r.json()["code"]) == (404, "ORG_NOT_FOUND"), name
         # A later cell reads its own feed: no entry for the first cell's org, and a cursor
         # past that entry, so its next poll reads none.
         r = await client.get(f"/cells/v1/cells/{LATER}/orgs/changes", headers=auth(LATER))
@@ -405,6 +552,216 @@ async def test_a_full_or_closed_cell_creates_nothing(first_cell: Any) -> None:
     held = await first_cell.fetch("SELECT org FROM loom_router.org_directory ORDER BY org")
     assert [r["org"] for r in held] == ["one", "two"]
     assert await first_cell.fetchval("SELECT count(*) FROM loom_router.placements") == 2
+
+
+def _presented(name: str) -> str:
+    return hashlib.sha256(TOKENS[name].encode()).hexdigest()
+
+
+async def _two_cells(router_db: str, first_max: int | None, later_max: int | None) -> Any:
+    """The first and a later cell, both serving and reconciled; the router's connection."""
+    await directory.migrate()
+    conn = await _connect(router_db)
+    await _cell_row(conn, FIRST, first=True, limit=first_max)
+    await _cell_row(conn, LATER, limit=later_max)
+    await _reconcile(conn, FIRST)
+    await _reconcile(conn, LATER)
+    return conn
+
+
+async def _router_create(name: str, *, any_cell: bool = True) -> dict[str, Any]:
+    return await orgs.create(
+        FIRST,
+        _presented(FIRST),
+        name=name,
+        display_name=name,
+        origin="admin",
+        actor="admin@example.com",
+        refusal=placement_refusal,
+        any_cell=any_cell,
+    )
+
+
+async def _per_cell(conn: Any) -> dict[str, int]:
+    rows = await conn.fetch("SELECT cell, placed FROM loom_router.cells ORDER BY cell")
+    return {r["cell"]: r["placed"] for r in rows}
+
+
+async def test_creates_split_between_two_cells_by_room_until_both_are_full(
+    router_db: str,
+) -> None:
+    conn = await _two_cells(router_db, 100, 300)
+    try:
+        for n in range(200):
+            await _router_create(f"o{n:03d}")
+        assert await _per_cell(conn) == {FIRST: 50, LATER: 150}
+        for n in range(200, 400):
+            await _router_create(f"o{n:03d}")
+        assert await _per_cell(conn) == {FIRST: 100, LATER: 300}
+        with pytest.raises(orgs.OrgRefused) as full:
+            await _router_create("o400")
+        assert full.value.code == "CELL_FULL" and FIRST in full.value.reason
+        assert LATER in full.value.reason
+        counted = await conn.fetch(
+            "SELECT cell, count(*) AS n FROM loom_router.placements GROUP BY cell ORDER BY cell"
+        )
+        assert [(r["cell"], r["n"]) for r in counted] == [(FIRST, 100), (LATER, 300)]
+        # Each answer names the host of the org's cell.
+        answered = await orgs.get(FIRST, _presented(FIRST), "o001")
+        assert answered["host"] == f"{answered['cell']}.example.test"
+    finally:
+        await conn.close()
+
+
+async def test_a_retried_create_answers_the_cell_its_first_call_chose(router_db: str) -> None:
+    conn = await _two_cells(router_db, None, None)
+    try:
+        made = await _router_create("acme")
+        assert (made["cell"], made["host"]) == (FIRST, f"{FIRST}.example.test")
+        # The later cell now has more room; the retry does not choose again.
+        assert (await _router_create("acme"))["cell"] == FIRST
+        assert await _per_cell(conn) == {FIRST: 1, LATER: 0}
+    finally:
+        await conn.close()
+
+
+async def _waits_on_a_row_lock(conn: Any) -> None:
+    """Until a router statement locking a row FOR UPDATE waits, for at most ten seconds."""
+    for _ in range(200):
+        if await conn.fetchval(
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'loom-router' "
+            "AND wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE%'"
+        ):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("no router statement waits on a row lock")
+
+
+async def test_a_create_judges_a_later_cell_again_under_its_row_lock(router_db: str) -> None:
+    """The create reads the later cell with room, then waits on its row lock, which a live
+    place holds; the place takes the last slot and commits, and the create, judging the
+    locked row again, goes to the first cell."""
+    conn = await _two_cells(router_db, None, 1)
+    place = await _connect(router_db)
+    try:
+        await conn.execute("UPDATE loom_router.cells SET placed = 1000 WHERE cell = $1", FIRST)
+        tx = place.transaction()
+        await tx.start()
+        await place.execute("SELECT 1 FROM loom_router.cells WHERE cell = $1 FOR UPDATE", LATER)
+        create = asyncio.create_task(_router_create("made"))
+        await _waits_on_a_row_lock(conn)
+        await place.execute(
+            "UPDATE loom_router.cells SET placed = placements_max WHERE cell = $1", LATER
+        )
+        await tx.commit()
+        assert (await create)["cell"] == FIRST
+        assert await _per_cell(conn) == {FIRST: 1001, LATER: 1}
+    finally:
+        await place.close()
+        await conn.close()
+
+
+async def test_a_create_stays_on_the_first_cell_without_any_cell_or_under_an_idp(
+    router_db: str,
+) -> None:
+    conn = await _two_cells(router_db, None, None)
+    idp = json.dumps({"v": 1, "fields": {"oidc_issuer": "https://idp.example"}})
+    try:
+        # The later cell has the more room in every case below.
+        await conn.execute("UPDATE loom_router.cells SET placed = 1000 WHERE cell = $1", FIRST)
+        assert (await _router_create("before", any_cell=False))["cell"] == FIRST
+        cases = [(cell, column) for cell in (LATER, FIRST) for column in ("current_fp", "next_fp")]
+        for n, (cell, column) in enumerate(cases):
+            await conn.execute("UPDATE loom_router.cells SET current_fp = NULL, next_fp = NULL")
+            await conn.execute(
+                f"UPDATE loom_router.cells SET {column} = $2::jsonb WHERE cell = $1", cell, idp
+            )
+            assert (await _router_create(f"idp{n}"))["cell"] == FIRST, (cell, column)
+        await conn.execute("UPDATE loom_router.cells SET current_fp = NULL, next_fp = NULL")
+        assert (await _router_create("open"))["cell"] == LATER
+        # Closed, the first cell refuses a create that may not go elsewhere.
+        await conn.execute("UPDATE loom_router.cells SET closed = true WHERE cell = $1", FIRST)
+        with pytest.raises(orgs.OrgRefused) as full:
+            await _router_create("closed", any_cell=False)
+        assert full.value.code == "CELL_FULL"
+        # A closed first cell beside a later cell still reading its feed answers
+        # DIRECTORY_RECONCILING, as the later cell opens once it reconciles; a closed
+        # first cell alone still reading its own answers CELL_FULL.
+        rotate = "UPDATE loom_router.cells SET mutation_generation = gen_random_uuid()"
+        await conn.execute(f"{rotate} WHERE cell = $1", LATER)
+        with pytest.raises(orgs.OrgRefused) as mixed:
+            await _router_create("mixed")
+        assert mixed.value.code == "DIRECTORY_RECONCILING" and mixed.value.retry_after_s
+        await _reconcile(conn, LATER)
+        await conn.execute(f"{rotate} WHERE cell = $1", FIRST)
+        with pytest.raises(orgs.OrgRefused) as full:
+            await _router_create("alone", any_cell=False)
+        assert full.value.code == "CELL_FULL"
+        # Every cell still reading its feed, and nothing else refused: DIRECTORY_RECONCILING.
+        await conn.execute(
+            "UPDATE loom_router.cells SET closed = false, mutation_generation = gen_random_uuid()"
+        )
+        with pytest.raises(orgs.OrgRefused) as waiting:
+            await _router_create("waiting")
+        assert waiting.value.code == "DIRECTORY_RECONCILING" and waiting.value.retry_after_s
+        await _reconcile(conn, FIRST)
+        assert (await _router_create("waiting"))["cell"] == FIRST
+    finally:
+        await conn.close()
+
+
+async def test_with_the_first_cell_closed_a_created_org_is_claimed_on_the_later_cell(
+    first_cell: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two cells, each with its own Postgres: org.create on the first cell places the org
+    on the open later cell and answers its claim URL; the first cell reissues the claim;
+    the later cell's sync worker provisions the org, its copy admits the reissued claim, and
+    it spends the claim at the router and reads the org's row with its own credential."""
+    from server.auth import org_claims
+
+    await _cell_row(first_cell, LATER)
+    await _reconcile(first_cell, LATER)
+    await org_directory_sync.sync(FIRST)
+    assert (await _create("home")).cell == FIRST  # both empty: ties go to the lowest name
+    await first_cell.execute("UPDATE loom_router.cells SET closed = true WHERE cell = $1", FIRST)
+    made = await _create("acme", "Acme")
+    assert (made.cell, made.claim_url) == (LATER, f"https://{LATER}.example.test/org/claim")
+    with acting_as(principal(Role.PLATFORM_ADMIN)):
+        reissued = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=1, reissue_owner_claim=True)
+        )
+    assert reissued.claim_url == made.claim_url and reissued.owner_claim_version == 2
+    await org_directory_sync.sync(FIRST)
+    assert await pg.fetchval("SELECT count(*) FROM loom.orgs WHERE org = 'acme'") == 0
+    # The later cell: its own credential and Postgres.
+    monkeypatch.setattr(settings, "cell", LATER)
+    monkeypatch.setattr(settings, "cell_router_token", TOKENS[LATER])
+    monkeypatch.setattr(cell, "is_first", lambda: False)
+    monkeypatch.setattr(cell, "gate_reason", lambda: "")
+    async with own_database() as later_dsn:
+        monkeypatch.setattr(settings, "pg_dsn", later_dsn)
+        monkeypatch.setattr(pg, "_expected", None)
+        await pg.close_pool()
+        org_registry._reset_for_tests()
+        await org_directory_sync.sync(LATER)
+        assert await pg.fetchval("SELECT version FROM loom.orgs WHERE org = 'acme'") == 2
+        assert await pg.fetchval("SELECT 1 FROM loom.tenancy WHERE org = 'acme'") == 1
+        found = await org_admins.claimable("acme")
+        assert found is not None and found.admits(reissued.owner_claim)
+        assert not found.admits(made.owner_claim)
+        spent = await org_claims.org_directory().claimed("acme", 2, found.claim_hash or b"")
+        assert spent["claimed_at"] is not None and spent["cell"] == LATER
+        # remove_org_admin reads the row with the later cell's own credential (its
+        # revocation cutoff, in ClickHouse, is in tests/unit/test_org_owner_claims.py).
+        row = await org_claims.directory_row("acme")
+        assert (row["cell"], row["version"]) == (LATER, spent["version"])
+        # The first cell's org, like a missing one, is no org of this cell's: 404.
+        for name in ("home", "nosuch"):
+            with acting_as(principal(Role.PLATFORM_ADMIN)), pytest.raises(NotFoundError):
+                await handlers.handle_update(
+                    OrgUpdateInput(name=name, version=1, remove_org_admin="ann")
+                )
+        await pg.close_pool()
 
 
 async def test_overlapping_sync_passes_keep_the_newer_version(

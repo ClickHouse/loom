@@ -25,6 +25,29 @@ settingsFile:
   # what the operator chose (docs/operations/clickhouse-cloud.md).
   self_signup: "off"
   self_signup_new_org: false
+  # Vectors are stored coded in ClickHouse in both modes, and a plain vector table is
+  # coded only by a rebuild with every writer stopped.
+  vector_codec_required: true
+  # Full precision until scripts/ops/vector_codes_recall.py exits 0 on this deployment.
+  vector_search_quantized_codes: false
+  # Full-precision search past 25,000 vector rows misses 200 ms; after the recall probe
+  # passes, its printed ceiling.
+  namespace_scan_ceiling_rows: 25000
+  # The journal keeps metadata only past the horizon, about half its size at a cell's
+  # write rate; needs Postgres 17+ and two kept ClickHouse backups (clickhouse-cloud.md).
+  # Under the ClickHouse authority its passes are idle.
+  pg_payload_clear_enabled: true
+  # The ClickHouse service's backup frequency: never set below it.
+  ch_backup_interval_minutes: 1440
+  # One row per op in agent_events and agent_events_private, kept 90 days rather than
+  # forever. This is the table default, not a cap: a namespace's own retention_days, or
+  # under the Postgres authority its org's default, replaces it on both ledgers, longer
+  # or shorter, and the cell keeps more rows for each tenant above 90 days.
+  # namespace.audit, namespace.tune, the mentor and memory.inspect read at most 90 days
+  # back, and the cost roll-up refolds two months; the SQL surface and erasure.export,
+  # which read with no time bound, see only the rows kept. Cost history stays in
+  # agent_cost_rollup_daily, which no retention reaches.
+  retention_agent_events_days: 90
 
 workers:
   enabled: true

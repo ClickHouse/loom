@@ -99,6 +99,8 @@ def _display(user_code: str) -> str:
 
 @router.post("/oauth/device_authorization")
 async def device_authorization(request: Request) -> JSONResponse:
+    if refused := oauth.handed_off(request):
+        return refused
     f = await oauth.form_body(request)
     if f.get("client_id") != DEVICE_CLIENT_ID:
         raise oauth.OAuthError("invalid_client")
@@ -165,14 +167,16 @@ def _code_form(user_code: str, error: str = "", status_code: int = 200) -> Respo
 
 
 @router.get("/oauth/device")
-async def device_page(user_code: str = "") -> Response:
-    return _code_form(user_code)
+async def device_page(request: Request, user_code: str = "") -> Response:
+    return oauth.handed_off(request) or _code_form(user_code)
 
 
 @router.post("/oauth/device")
 async def device_sign_in(request: Request) -> Response:
     from server.auth.login import LoginThrottled, resolve_user_credentials
 
+    if refused := oauth.handed_off(request):
+        return refused
     f = await oauth.form_body(request)
     typed = f.get("user_code", "")
     address = client_address(request)

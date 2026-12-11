@@ -198,6 +198,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "a platform admin onboards orgs from the API or an SDK, on a deployment with a "
         "router; a self-hosted dashboard has no org directory to show",
     ),
+    dict.fromkeys(
+        ("org.retention", "org.set_retention"),
+        "an org admin sets the org's default retention from the API or an SDK; the "
+        "Namespaces page shows each namespace's own retention, and the value the org "
+        "default gives is in namespace.get's effective retention",
+    ),
     # ---- a chat client's own feature
     dict.fromkeys(
         (
@@ -227,6 +233,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "memory.cross_promote": (
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
             "link; this by-id form needs admin on both namespaces"
+        ),
+        "memory.delete_version": (
+            "the Memories page deletes the rows ticked on it with memory.apply, which "
+            "tombstones each row at the version its preview showed"
         ),
         "memory.search_trace": "Recall Lab explains each ranking with memory.search explain=true",
         "memory.touch": (
@@ -295,6 +305,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_assign": (
             "an account host's control plane assigns a source and is the only place it is "
             "changed; the Sources page lists the source and who manages it"
+        ),
+        "knowledge.source.worker_disconnect": (
+            "Experimental source worker setup; the dashboard has no account disconnect control yet"
         ),
         "knowledge.source.worker_enroll": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"

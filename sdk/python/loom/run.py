@@ -84,6 +84,25 @@ AMBIENT_PLANE_PREFIXES: tuple[str, ...] = (
 AMBIENT_RUN_HEADER = "X-Loom-Run-Id"
 
 
+def _require_coverage(
+    op: str, payload: Mapping[str, Any], answer: Mapping[str, Any], fields: tuple[str, ...]
+) -> None:
+    """Raise `PastTimeNotAnswered` when the request sent one of `fields` and the answer
+    has no `coverage`: a server that does not read them, as an older build during a
+    rolling upgrade does not, answered as if they were not sent."""
+    from loom.errors import PastTimeNotAnswered
+
+    sent = tuple(f for f in fields if payload.get(f))
+    if not sent or answer.get("coverage") is not None:
+        return
+    raise PastTimeNotAnswered(
+        f"{op} was sent {', '.join(sent)} and its answer carries no coverage: the server "
+        "that answered does not read them and answered without them. Send the request "
+        "again; during a rolling upgrade an older build answers this way.",
+        sent,
+    )
+
+
 def run_header(run_id: str | None) -> dict[str, str]:
     """The header that labels a call with `run_id`, or {} when it names no run
     or is not a header value. A run id is the caller's own string: one with a
@@ -379,27 +398,54 @@ class RunClient:
         )
 
     async def reliance(
-        self, run_id: str, namespaces: Sequence[str] | None = None
+        self,
+        run_id: str | None = None,
+        namespaces: Sequence[str] | None = None,
+        *,
+        request_id: str | None = None,
+        include_content: bool = False,
+        keys: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """What the run was served, at which revisions, and what its client
         reported relying on: `found`, `items` (each with `namespace`, `kind`,
-        `key`, `state`, `revisions` and `last_served_at`) and `truncated`.
-        `namespaces` are other namespaces whose receipts of the run are listed
-        too; the caller needs `viewer` on each, else the call is refused."""
+        `key`, `state`, `revisions` and `last_served_at`), `truncated` and
+        `coverage`. `request_id` lists what one request served instead of a
+        run; send one of the two. `namespaces` are other namespaces whose
+        receipts of the run are listed too; the caller needs `viewer` on each,
+        else the call is refused. `include_content=True` adds to each revision
+        the text the run was served where its history retains it (`match`,
+        `served`) and to each item what it says now (`now`). `keys` keeps the
+        items with those keys, which reaches an item a long run's answer cut.
+
+        `PastTimeNotAnswered` is raised when `request_id`, `include_content`
+        or `keys` was sent and the answer carries no `coverage`: a server that
+        does not read them answered the plain list."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
-            "run_id": run_id,
         }
+        if run_id:
+            payload["run_id"] = run_id
+        if request_id:
+            payload["request_id"] = request_id
         if namespaces:
             payload["namespaces"] = list(namespaces)
-        return await self._agent.transport.post("/v1/run.reliance", payload)
+        if include_content:
+            payload["include_content"] = True
+        if keys:
+            payload["keys"] = list(keys)
+        answer = await self._agent.transport.post("/v1/run.reliance", payload)
+        _require_coverage(
+            "run.reliance", payload, answer, ("request_id", "include_content", "keys")
+        )
+        return answer
 
     async def revision_runs(
         self,
-        key: str,
+        key: str = "",
         kind: str = "memory",
         *,
+        report_id: str = "",
         since: datetime | str | None = None,
         until: datetime | str | None = None,
         limit: int = 10,
@@ -418,14 +464,24 @@ class RunClient:
         in `run_namespaces` (each needs `viewer`; `@me` is the end user's
         personal collection), counted by grade in `grades`, by reliance in
         `reported`, `retrieved_only` and `reliance_unknown`, and listed in
-        `runs_listed`; `runs_elsewhere` and `runs_ambiguous` count the rest."""
+        `runs_listed`; `runs_elsewhere` and `runs_ambiguous` count the rest.
+
+        `report_id` names a problem report instead of `key` and `kind`: the
+        answer is the one for the memory key or document the report is about,
+        with `report` (its id, state, `target_version` and
+        `resolution_revision`); a report that opens no item answers `found`
+        false with a `reason`. A namespace admin also reads `reports` and
+        `resolved_reports` on each revision and `reports_on_other_revisions`."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
-            "kind": kind,
-            "key": key,
             "limit": limit,
         }
+        if report_id:
+            payload["report_id"] = report_id
+        else:
+            payload["kind"] = kind
+            payload["key"] = key
         for name, at in (("since", since), ("until", until)):
             if at is not None:
                 payload[name] = at.isoformat() if isinstance(at, datetime) else at
@@ -452,6 +508,8 @@ class RunClient:
             "relied_on_asc",
         ] = "started_desc",
         q: str = "",
+        served_key: str | None = None,
+        served_kind: Literal["memory", "document", "skill"] = "memory",
     ) -> dict[str, Any]:
         """Runs in `order_by` order (newest first by default).
 
@@ -460,6 +518,12 @@ class RunClient:
         runs still owed a verdict (`"graded"`, `"pass"`, `"fail"` also work).
         `q` matches the goal, run id or agent, in any case; `offset` skips at
         most 100,000 runs. Filters apply before `limit`.
+
+        `served_key` keeps only the runs whose read receipts name that item (a
+        memory key, or with `served_kind` a document's source URI or a skill's
+        name); the answer then carries `coverage`, and `PastTimeNotAnswered`
+        is raised when it does not: a server that does not read `served_key`
+        answered the unfiltered page.
 
         `total` is None on a full page after the first."""
         payload: dict[str, Any] = {
@@ -478,7 +542,12 @@ class RunClient:
             payload["order_by"] = order_by
         if q.strip():
             payload["q"] = q
-        return await self._agent.transport.post("/v1/run.list", payload)
+        if served_key:
+            payload["served_key"] = served_key
+            payload["served_kind"] = served_kind
+        answer = await self._agent.transport.post("/v1/run.list", payload)
+        _require_coverage("run.list", payload, answer, ("served_key",))
+        return answer
 
     async def grade(
         self,

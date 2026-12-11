@@ -51,6 +51,9 @@ export interface CuratorFindings {
   /** What a listed section leaves out, with the server's words for it; null or absent when
    *  it leaves nothing out. */
   partial?: CuratorCode | null;
+  /** On the stale section, why no fact is listed for its cited document: `too_large`,
+   *  `unavailable`, or "" when those facts were judged. */
+  citing_unavailable?: string;
 }
 
 /** The namespace's newest scheduled pass, from its row of the run ledger. */
@@ -245,4 +248,45 @@ export async function curatorStatus(
     ...(opts.candidateIds ? { candidate_ids: opts.candidateIds } : {}),
   };
   return post<CuratorStatus>("/v1/curator.status", body, opts.signal);
+}
+
+/** A proposal a request for opinions asks about. */
+export interface CuratorAsked {
+  memory_id: string;
+  memory_key: string;
+}
+
+/** An id a request does not ask about. `title` is the server's words for `code`. */
+export interface CuratorPassedOver {
+  memory_id: string;
+  /** The proposal's key; "" for an id that names no pending proposal of the namespace. */
+  memory_key: string;
+  code: string;
+  title: string;
+}
+
+/** The plan of a request for opinions, and for a sent one the request that was filed. */
+export interface CuratorOpinionsRequest {
+  dry_run: boolean;
+  asked: CuratorAsked[];
+  passed_over: CuratorPassedOver[];
+  /** `usd` is null when the deployment's model has no listed price. */
+  estimate: { calls: number; usd: number | null; priced: boolean };
+  /** The longest the request waits before the curator's worker reads it, in seconds. */
+  starts_within_s: number;
+  /** The request filed; "" for a plan and when nothing was asked. */
+  request_id: string;
+  /** `queued` once filed, `nothing_to_ask` when every id was passed over, "" for a plan. */
+  state: string;
+}
+
+/** POST /v1/curator.opinions_request (admin): the plan of a request for the model's
+ *  opinion on the proposals `memoryIds`, at most 20; with `dryRun` false the request is
+ *  filed and cannot be withdrawn. */
+export async function curatorOpinionsRequest(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: { memoryIds: string[]; dryRun: boolean } & RequestOpts,
+): Promise<CuratorOpinionsRequest> {
+  const body = { org: id.org, namespace: id.namespace, memory_ids: opts.memoryIds, dry_run: opts.dryRun };
+  return post<CuratorOpinionsRequest>("/v1/curator.opinions_request", body, opts.signal);
 }

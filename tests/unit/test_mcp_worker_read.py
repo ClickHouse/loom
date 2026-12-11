@@ -640,8 +640,49 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         # A freed slot serves the next one.
         await channel.request_authorization(worker_id, "authorize_finish", "g")
 
+    async def test_a_revoke_request_sends_no_body_and_holds_an_enroll_slot(self) -> None:
+        seen = []
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def worker(request: httpx.Request) -> httpx.Response:
+            seen.append(
+                (
+                    request.url.path,
+                    request.content,
+                    request.headers.get("content-length"),
+                    request.headers.get("content-type"),
+                    request.headers["authorization"],
+                )
+            )
+            if len(seen) > 1:
+                if len(seen) == 3:
+                    entered.set()
+                await release.wait()
+            return _json_response({"status": "ok", "credential": "deleted"})
+
+        channel = self._channel(httpx.MockTransport(worker))
+        worker_id = self.scope.worker_id
+        answer = await channel.request_authorization(worker_id, "authorize_revoke", "revoke-grant")
+        self.assertEqual(json.loads(answer), {"status": "ok", "credential": "deleted"})
+        self.assertEqual(seen, [("/v1/authorize/revoke", b"", "0", None, "Bearer revoke-grant")])
+        # Two revocations in flight fill the enrollment share of two.
+        held = [
+            asyncio.create_task(channel.request_authorization(worker_id, "authorize_revoke", "g"))
+            for _ in range(2)
+        ]
+        await entered.wait()  # both reached the worker
+        try:
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await channel.request_authorization(worker_id, "authorize_revoke", "g")
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await channel.request_enrollment(worker_id, "grant")
+        finally:
+            release.set()
+            await asyncio.gather(*held)
+        self.assertEqual(len(seen), 3)
+
     async def test_an_oversize_authorization_answer_is_refused(self) -> None:
-        sizes = {"authorize_start": 8192 + 256, "authorize_finish": 256}
+        sizes = {"authorize_start": 8192 + 256, "authorize_finish": 256, "authorize_revoke": 256}
         for operation, limit in sizes.items():
             for size, refused in ((limit, False), (limit + 1, True)):
                 content = json.dumps({"pad": ""}).encode()

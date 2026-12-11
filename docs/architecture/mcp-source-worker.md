@@ -66,15 +66,15 @@ contract between the two. Running the worker is in its
 
 The worker contains no Loom server, database client or indexing code. It serves its
 routes on a private Unix socket behind a TLS proxy that admits only the Loom service:
-`POST /v1/live` returns the document, and `POST /v1/check-access` returns its content
-digest and fetch time without the body. Neither read route takes a query string or a
-body. When `enrollment` is on, which requires the enrollment key, `POST /v1/enroll`
+`POST /v1/live` returns the document, `POST /v1/check-access` returns its content
+digest and fetch time without the body, and `POST /v1/list` returns one page of the ids
+and titles an account sees. None of the three takes a query string or a body. When `enrollment` is on, which requires the enrollment key, `POST /v1/enroll`
 returns a signed statement that a connection is provisioned; it takes exactly the body
 `{}` as `application/json` and no query string, and with `enrollment` off the worker
 does not serve it. When a profile carries an authorization block,
 `POST /v1/authorize/start` and `POST /v1/authorize/finish` run a person's own
-authorization; they take no body and no query string, and a worker with no block does
-not serve them. The worker answers a query string, a body on a read or authorization
+authorization and `POST /v1/authorize/revoke` ends it; they take no body and no query
+string, and a worker with no block does not serve them. The worker answers a query string, a body on a read, listing or authorization
 route, or a transfer encoding with `400` and `invalid`, and on the enrollment route also
 a body other than `{}`, another content type or a content encoding; the proxy refuses
 most of these first with its own non-JSON error page, whose statuses the
@@ -87,7 +87,9 @@ selected resource, and the worker refuses one whose fields disagree with its own
 identity or the connection record. The grant also carries the namespace, source and
 selection generation, which only the issuer can check: it must check them, the
 selection and the requester's authority before it issues a grant and again before it
-delivers a result. A grant never authorizes a stored write.
+delivers a result. A listing grant names the account in the same way and, in place of
+a source, a selection and a resource, carries the query and the cursor. Each kind of
+grant is refused on the other's routes. A grant never authorizes a stored write.
 
 ## Enrollment
 
@@ -111,10 +113,11 @@ carries no token, realm, upstream endpoint or document data. The issuer verifies
 the enrollment key's public half, which must differ from its grant key, and consumes the
 nonce once. Enrollment has its own four slots, apart from read slots.
 
-Two more grant operations belong to the same family: the same key, audience and life,
-and the same binding with generation `1`, because the connection is new. They run a
-person's own authorization of an account through a profile's reviewed authorization
-block, and they share the four enrollment slots.
+Three more grant operations belong to the same family: the same key, audience and
+life, and the same binding. They run and end a person's own authorization of an account
+through a profile's reviewed authorization block, and they share the four enrollment
+slots. A start and a finish name a new connection, so their generation is `1`; a
+revocation names the generation the issuer stores for the account.
 
 - `authorize_start` carries Loom's `state`. The worker answers the address the person's
   browser opens: the block's authorization endpoint with the block's client, redirect
@@ -129,6 +132,14 @@ block, and they share the four enrollment slots.
   binding record, redeems the code at the block's token endpoint with the verifier, and
   stores the token record. Only the call that created the binding record redeems the
   code; a repeat answers `ok` once the token is stored and `unavailable` until then.
+  After its token write the finish reads the binding record again, and when that record
+  is no longer active it deletes the token it wrote and answers `denied`.
+- `authorize_revoke` carries the family's claims alone. The worker answers
+  `{"status": "ok", "credential": "deleted"}` once the connection's binding record is
+  revoked and no version of its token record is left, and `"kept"` for a record an
+  operator wrote or one of another binding, which it leaves as it is
+  ([credentials](#credentials)). It needs no state key and no client secret, and calls
+  no endpoint.
 
 The worker stores a token reply only when it is a bearer token with a positive life and
 no scope outside the block's. A token endpoint that refuses the code, or answers `200`
@@ -196,6 +207,16 @@ have landed, so its caller reads the path again. The mount is the one store that
 state outside Loom's own
 ([storage authority](storage-authority.md#the-source-workers-secret-mount)).
 
+A revocation changes a connection the worker wrote in two writes, in this order: the
+binding record is rewritten with `state: "revoked"`, then every version of the token
+record is deleted. A read loads the binding record before the token and refuses a
+revoked one, and a refresh in flight writes with a check-and-set on a version the delete
+removed, so its write is refused and no token is left. For a connection with no record,
+a worker whose profile carries a block and admits the grant's organization creates the
+binding record a finish would create and revokes it, so a finish still on its way
+redeems nothing; that record holds no credential. A second revocation answers the same
+word and writes nothing.
+
 ## Reads
 
 A profile fixes the endpoint, its HTTPS citation origins, the bearer audience, the
@@ -212,14 +233,27 @@ that landed during the read is reported as the refusal it is, not as the upstrea
 it caused. A byte, request, page, count or parser limit ends the read as `unsupported`,
 the deadline as `timeout` and a full read slot as `overloaded`, with no upstream text.
 
+A listing is one more read of the account, under the same record checks, credential,
+deadline, limits and read slots. `list` sends one `resources/list` where the server
+advertises resources and the profile reads by `resources/read`, so that a listed id is
+an id a read takes. `search` calls the one tool the profile's `search` mapping names,
+after the discovery and schema comparison a mapped read makes, with the grant's query
+and cursor. Each call asks for one upstream page and answers the id and the title of
+each row, the next cursor and whether the page is complete: the upstream named no
+further page and no row was left out. A row whose id no selection could name is left
+out without hiding the others. Returned content selects no tool, endpoint or identity.
+The upstream's 403 to a listing call is a plain `denied`: the `upstream_access` reason
+is a verdict about one resource, and a listing names none.
+
 A profile digest covers every parsed field and default, so a worker version that adds a
 profile field or changes a profile default, like a profile edit, can change a profile's
 digest. Each record and grant names one digest, so only the records of a profile whose
 digest changed are rewritten: the old version refuses them as `denied` once rewritten
 and the new one until then, which the README's procedure keeps short by switching
-straight after the rewrite. An absent `authorization` block is not part of a profile's
-digest: only a profile that carries one hashes it, with every field and default, so a
-profile without one has the same digest under a build that knows no block.
+straight after the rewrite. An absent `authorization` block and an absent `search`
+mapping are not part of a profile's digest: only a profile that carries one hashes it,
+with every field and default, so a profile without one has the same digest under a
+build that knows neither.
 
 ## What it does not do
 
@@ -229,4 +263,6 @@ block, at Loom's signed request, and refreshes only a token a person authorized 
 such a block, at that block's token endpoint: it reads no authorization server's
 metadata, registers no client and calls no address a server names. It refreshes no token
 an operator provisioned and none ahead of a read. It does not index,
-store or cache what it reads, and it does not log request or document content.
+store or cache what it reads, and it does not log request or document content. A
+listing is held to the same rule: no page, cursor, query, id or title is stored,
+indexed or logged, and nothing is kept in memory between two calls.

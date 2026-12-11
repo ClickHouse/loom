@@ -41,7 +41,7 @@ from server.auth.authz import row_in_scope, row_reach, scope_refusal
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
 from server.auth.single_user import acting_subject, single_user_subject
-from server.core import leases
+from server.core import leases, org_quota
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import (
@@ -592,6 +592,10 @@ async def evaluated(
     )
     outcomes = judged.outcomes
     if not dry_run:
+        # Each proposal is a new key in the destination: a run past the org's memories
+        # limit is refused whole before the first, not cut off partway.
+        proposals = sum(1 for o in outcomes if o.status == "would_apply")
+        await org_quota.refuse(org, org_quota.MEMORIES, proposals, read=True)
         origin = copy_rule_trace(rule_id, int(stored["revision"]))
         outcomes = [
             await _propose(

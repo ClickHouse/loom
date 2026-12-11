@@ -2,7 +2,7 @@
 the person's browser opens, redeem the code it brings back and store the token in the
 worker's own secret mount. Loom relays both steps with signed grants and never holds
 the token, the code verifier or the client secret. A stored token that is about to
-expire is refreshed when a read loads it."""
+expire is refreshed when a read loads it, and a revocation Loom relays deletes it."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from .enrollment import (
     verify_authorization_grant,
 )
 from .mcp_client import _endpoint_url
-from .protocol import MAX_GRANT_SECONDS, ReadGrantRefused
+from .protocol import MAX_GRANT_SECONDS, ConnectionBinding, ReadGrantRefused
 from .read_service import FailureCode, ReadFailure
 
 _PKCE_DOMAIN = b"loom-source-worker-pkce-v1\0"
@@ -100,6 +100,16 @@ class AuthorizationStore(Protocol):
 
     async def mark_revoked(self, connection_id: UUID) -> bool: ...
 
+    async def read_binding(self, connection_id: UUID) -> CredentialRecord | None: ...
+
+    async def delete_token(self, connection_id: UUID) -> None: ...
+
+
+def _same_account(stored: ConnectionBinding, granted: ConnectionBinding) -> bool:
+    """Whether a record's binding names the worker, organization, owner, connection and
+    profile a grant names. The generation is not compared: Loom sends its stored one."""
+    return stored.model_copy(update={"generation": granted.generation}) == granted
+
 
 def _base64url(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
@@ -107,7 +117,7 @@ def _base64url(value: bytes) -> str:
 
 class AuthorizationService:
     """Start and finish a person's authorization of an account of a reviewed profile,
-    and refresh the token it stored.
+    refresh the token it stored, and revoke it.
 
     The worker keeps nothing between the two calls: the code verifier is derived from
     the grant's nonce under the state key, so any replica that holds the key and the
@@ -270,6 +280,56 @@ class AuthorizationService:
             # The code is spent and nothing is stored for it.
             await self._store.mark_revoked(connection_id)
             raise ReadFailure("denied")
+        # A revocation between the two writes found no token to delete: the binding is
+        # read again, and a token under a record that is no longer active is removed.
+        record = await self._store.read_binding(connection_id)
+        if record is None or record.state != "active":
+            await self._store.delete_token(connection_id)
+            raise ReadFailure("denied")
+
+    async def revoke(self, grant: AuthorizationGrant) -> dict[str, str]:
+        """End the grant's connection on this worker: mark its binding record revoked,
+        then delete every version of its token record. `kept` for a record an operator
+        wrote and for one of another binding, which are left as they are. It needs no
+        state key and no client secret, and calls no endpoint."""
+        try:
+            async with asyncio.timeout(grant.expires_at - time.time()):
+                return {"status": "ok", "credential": await self._revoked(grant.binding)}
+        except TimeoutError:
+            raise ReadFailure("timeout") from None
+
+    async def _revoked(self, binding: EnrollmentBinding) -> str:
+        granted = binding.connection()
+        connection_id = granted.connection_id
+        for _attempt in range(2):
+            record = await self._store.read_binding(connection_id)
+            if record is not None:
+                if record.auth != "oauth" or not _same_account(record.binding, granted):
+                    return "kept"
+                # The binding first: a read loads it before the token and refuses a
+                # revoked one, and a refresh in flight writes with a check-and-set on a
+                # version the delete removes.
+                await self._store.mark_revoked(connection_id)
+                break
+            # No record: a finish may still be on its way. The record it would create is
+            # written here and revoked, so that finish redeems nothing.
+            try:
+                block, audience = self._reviewed(binding)
+            except ReadFailure:
+                break
+            created = CredentialRecord(
+                binding=granted.model_copy(update={"generation": 1}),
+                state="active",
+                auth="oauth",
+                audience=audience,
+                resource_realm=block.resource_realm,
+            )
+            if await self._store.create_binding(created):
+                await self._store.mark_revoked(connection_id)
+                break
+            # The path holds a record after all: read it.
+        await self._store.delete_token(connection_id)
+        return "deleted"
 
     async def _store_token(self, connection_id: UUID, token: TokenRecord) -> bool:
         """Write the connection's first token record. A path that keeps a deleted or

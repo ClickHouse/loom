@@ -8,6 +8,29 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `curator.opinions_request`
+
+Ask the deployment's model whether each named pending proposal fits the namespace's guide, for a namespace admin.
+
+`POST /v1/curator.opinions_request` · MCP `loom_curator_opinions_request` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_ids` | `list[str]` | required | The proposals to ask about, 1 to 20, by the id `memory.proposals` lists each under. |
+| `dry_run` | `bool` | `True` | True (the default) answers the plan and the estimated cost and stores nothing; false files the request. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `dry_run` | `bool` | As sent. |
+| `asked` | `list[CuratorAsked]` | The proposals the request asks about, in the order sent, each id once. |
+| `passed_over` | `list[CuratorPassedOver]` | The ids it does not ask about, each with why. |
+| `estimate` | `CuratorEstimate` | What the calls for the proposals asked about are estimated to cost: `calls`, `usd` (null for a model with no listed price) and `priced`. |
+| `starts_within_s` | `int` | The longest the request waits before the curator's worker reads it, in seconds. |
+| `request_id` | `str` | The id of the request filed, which `curator.status` reports under `opinions.request`; "" for a plan and when nothing was asked. |
+| `state` | `str` | `queued` when the request was filed; `nothing_to_ask` when every id was passed over, which files nothing; "" for a plan. |
+
 ## `curator.status`
 
 Report what in a namespace needs a person and what its sessions start with.
@@ -32,7 +55,7 @@ Report what in a namespace needs a person and what its sessions start with.
 | `setup` | `list[CuratorSetup]` | What the curator needs before it runs in the namespace, each with whether it is met and who can change it; empty from a build that does not state it. |
 | `proposals` | `CuratorProposals \| None` | The proposal queue in counts: how many wait, how long the oldest has waited, and how many were filed and decided in the last 7 days. |
 | `flagged` | `CuratorFindings \| None` | Accepted facts with a harm report, most reports first, then those that runs graded `fail` relied on, most failed runs first. |
-| `stale` | `CuratorFindings \| None` | Served facts with a stale code link, newest check first, then those tagged `source-changed`, newest write first. |
+| `stale` | `CuratorFindings \| None` | Served facts with a stale code link, newest check first, then those tagged `source-changed`, newest write first, then those whose cited document changed or is gone, newest write first. |
 | `primer` | `CuratorPrimer \| None` | The tokens the guide and the pinned facts spend of the startup context's budgets. |
 | `pin` | `CuratorFindings \| None` | Served facts that are not pinned and were served on at least 3 of the last 7 days, or to at least 3 readers in them: most days first, then most readers. |
 | `unpin` | `CuratorFindings \| None` | Pinned facts with no `used` label in 30 days, then, while the other pins are over the budget, the least used of them first. |

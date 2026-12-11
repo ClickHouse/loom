@@ -111,6 +111,7 @@ DEFAULTS: dict[str, Any] = {
     "deployment_id": "",
     "bucket": "",
     "bucket_prefix": "",
+    "org_host_suffix": "",
 }
 
 MODES = ("recording", "enforced")
@@ -225,6 +226,8 @@ def fingerprint_for(config: Settings, deployment_id: str, code_orgs: set[str]) -
         "bucket": bucket,
         # Without a bucket the prefix stores nothing and takes part in no check.
         "bucket_prefix": config.document_s3_prefix if bucket else "",
+        # The router sends this cell its orgs' hosts once it carries the router's suffix.
+        "org_host_suffix": normalise_host(config.org_host_suffix) if config.org_host_suffix else "",
     }
 
 

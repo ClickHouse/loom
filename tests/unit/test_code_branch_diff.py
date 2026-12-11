@@ -71,8 +71,6 @@ class FakeRepo:
         self.row_writes: dict[str, list[tuple[str, str, int, bool]]] = {}
         # the newest row of a deleted path is a tombstone, holding the blob it retired
         self.deleted: dict[str, dict[str, tuple[str, str]]] = {}
-        # the paths a publish has retired the definitions of while its file row is still live
-        self.retired: dict[str, set[str]] = {}
         # the commit each path's newest row names; the files of a fixture sit at the head
         self.row_commit: dict[str, dict[str, str]] = {
             ns: {path: H[ns] for path in rows} for ns, rows in files.items() if ns in H
@@ -106,21 +104,27 @@ class FakeRepo:
         else:
             self.state.setdefault(ns, {})[key] = value
 
-    def retire_definitions(self, ns: str, path: str) -> None:
-        """A publish between its tombstones and its file row: the path's chunks and symbols
-        are tombstones, the file row is still live at the head's blob. Written by a worker
-        whose clock trails the head's, so it adds no row version and the version count cannot
-        see it, as `tombstone_file` writes it (chunks, symbols, then the file row)."""
+    def retire_definitions(self, ns: str, path: str, name: str = "", start: int = 1) -> None:
+        """A publish between its tombstones and its file row: the path's symbol rows are
+        tombstones and its definitions are gone from the live set `definition_capture`
+        digests, while the file row is still live. Written by a worker whose clock trails the
+        head's, so it adds no row version and the version count cannot see it, as
+        `tombstone_file` writes it (chunks, symbols, then the file row). `name`, when given, is
+        the definition the publication's own chunk carries instead."""
         self.symbols.setdefault(ns, {}).pop(path, None)
         for key in [k for k in self.fps.get(ns, {}) if k[0] == path]:
             self.fps[ns].pop(key)
-        self.retired.setdefault(ns, set()).add(path)
+        if name:
+            self.symbols.setdefault(ns, {})[path] = [sym(path, name, start, start)]
 
-    async def paths_with_retired_definitions(self, org, ns, paths, model=""):
-        self.reads.append(f"retired:{ns}")
-        live = self.files.get(ns, {})
-        gone = self.retired.get(ns, set())
-        return {p for p in paths if p in gone and p in live}
+    def publish_constant(self, ns: str, path: str, name: str) -> None:
+        """The publication that replaced a path's last function with a short exported
+        constant, every row of it written: the function's chunk is a tombstone, the
+        replacement's chunk carries no definition tag (so no fingerprint), the symbol row is
+        the constant's alone, and the file row names the publication that wrote it."""
+        self.symbols.setdefault(ns, {})[path] = [sym(path, name, 1, 1, kind="constant")]
+        for key in [k for k in self.fps.get(ns, {}) if k[0] == path]:
+            self.fps[ns].pop(key)
 
     async def rows_after_head(self, org, ns, head, prefix, embedding_model):
         self.reads.append(f"rows:{ns}")
@@ -130,6 +134,9 @@ class FakeRepo:
             and at > self.head_set_at.get(ns, 0)
             for path, commit, at, tombstone in self.row_writes.get(ns, [])
         )
+
+    async def has_retired_file_chunks(self, org, ns, paths, embedding_model):
+        return False
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         assert key == "git_head"
@@ -752,17 +759,41 @@ async def test_a_head_the_mirror_has_not_fetched_leaves_the_leg_out(world, monke
 
 
 @pytest.mark.asyncio
-async def test_a_publish_that_retired_a_live_paths_definitions_is_not_settled(world) -> None:
-    """A publish tombstones a path's chunks and symbols before its file row: between the two
-    the path is still live in the manifest at the head's blob, its definitions are already
-    tombstones, and a writer whose clock trails the head's leaves no version for the count to
-    see. The rows the capture read are equal either side of the read, so only the retirement
-    itself says the pair is mid-publish."""
+async def test_a_retirement_that_lands_under_the_read_is_not_settled(world) -> None:
+    """A publish tombstones a path's chunks and symbols before its file row. Caught while the
+    read runs, the path holds definitions when the diff reads them and none when the fence
+    reads them again — the whole of what a retirement leaves, decided at the path, with no
+    commit placed in a history and no clock compared."""
     fake, _ = world
-    fake.retire_definitions(FEATURE, "lib.py")
+    original = fake.rows_after_head
+    retired = False
+
+    async def retire(*args, **kwargs):
+        nonlocal retired
+        if not retired:
+            retired = True
+            fake.retire_definitions(FEATURE, "lib.py")
+        return await original(*args, **kwargs)
+
+    fake.rows_after_head = retire
     out = await branch_diff.handle_code_branch_diff(call())
+    assert retired
     assert out.head.git_head == H[FEATURE] and "lib.py" in out.files_changed
     assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_settled_file_whose_last_function_became_a_constant_reads_stable(world) -> None:
+    """The reviewer's case: the publication that replaced a file's last function with a short
+    exported constant wrote its own rows — the function's chunk is a tombstone, the
+    replacement's chunk carries no definition tag, and the symbol row is the constant's alone.
+    One symbol and no live tagged chunk, so neither count settles it; the capture holds the
+    same row either side of the read, and that is the answer."""
+    fake, _ = world
+    fake.publish_constant(FEATURE, "lib.py", "VERSION")
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.head.git_head == H[FEATURE] and "lib.py" in out.files_changed
+    assert out.heads_stable
 
 
 @pytest.mark.asyncio
@@ -823,27 +854,16 @@ async def test_the_check_after_the_read_asks_the_three_reads_the_diff_was_built_
 
 
 @pytest.mark.asyncio
-async def test_the_retirement_read_is_bounded_by_the_paths_the_read_judged(world) -> None:
-    """A retirement at a path the diff does not report cannot change the answer, so the read is
-    put to the paths the definitions were read for, not to every path a manifest holds; one at
-    a path that is in the read makes the pair unstable."""
+async def test_a_retirement_at_a_path_the_diff_does_not_report_cannot_change_the_answer(
+    world,
+) -> None:
+    """The fence is put to the paths the definitions were read for, not to every path a
+    manifest holds: a path live on both sides and absent from the diff can retire without
+    changing a definition the answer lists: the pair still held."""
     fake, _ = world
-    asked: list[list[str]] = []
-    original = fake.paths_with_retired_definitions
-
-    async def record(org, ns, paths, model=""):
-        asked.append(sorted(paths))
-        return await original(org, ns, paths, model)
-
-    fake.paths_with_retired_definitions = record
     fake.retire_definitions(FEATURE, "same.py")  # live on both sides, absent from the diff
     out = await branch_diff.handle_code_branch_diff(call())
     assert out.heads_stable
-    assert all("same.py" not in paths for paths in asked)
-    assert any("lib.py" in paths for paths in asked)
-    fake.retire_definitions(FEATURE, "lib.py")
-    out = await branch_diff.handle_code_branch_diff(call())
-    assert not out.heads_stable
 
 
 @pytest.mark.asyncio

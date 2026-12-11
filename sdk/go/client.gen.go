@@ -992,6 +992,9 @@ type CostSummaryRow = wire.CostSummaryRow
 // Coverage is a model used by Loom operations.
 type Coverage = wire.Coverage
 
+// CuratorAsked is a model used by Loom operations.
+type CuratorAsked = wire.CuratorAsked
+
 // CuratorBudget is a model used by Loom operations.
 type CuratorBudget = wire.CuratorBudget
 
@@ -1006,6 +1009,9 @@ type CuratorDraftEvidence = wire.CuratorDraftEvidence
 
 // CuratorDrafts is a model used by Loom operations.
 type CuratorDrafts = wire.CuratorDrafts
+
+// CuratorEstimate is a model used by Loom operations.
+type CuratorEstimate = wire.CuratorEstimate
 
 // CuratorFinding is a model used by Loom operations.
 type CuratorFinding = wire.CuratorFinding
@@ -1024,6 +1030,15 @@ type CuratorOpinion = wire.CuratorOpinion
 
 // CuratorOpinions is a model used by Loom operations.
 type CuratorOpinions = wire.CuratorOpinions
+
+// CuratorOpinionsRequestInput is the request to curator.opinions_request.
+type CuratorOpinionsRequestInput = wire.CuratorOpinionsRequestInput
+
+// CuratorOpinionsRequestOutput is the response from curator.opinions_request.
+type CuratorOpinionsRequestOutput = wire.CuratorOpinionsRequestOutput
+
+// CuratorPassedOver is a model used by Loom operations.
+type CuratorPassedOver = wire.CuratorPassedOver
 
 // CuratorPrimer is a model used by Loom operations.
 type CuratorPrimer = wire.CuratorPrimer
@@ -1969,6 +1984,12 @@ type KnowledgeSourceWorkerCommitOutput = wire.KnowledgeSourceWorkerCommitOutput
 
 // KnowledgeSourceWorkerCounts is a model used by Loom operations.
 type KnowledgeSourceWorkerCounts = wire.KnowledgeSourceWorkerCounts
+
+// KnowledgeSourceWorkerDisconnectInput is the request to knowledge.source.worker_disconnect.
+type KnowledgeSourceWorkerDisconnectInput = wire.KnowledgeSourceWorkerDisconnectInput
+
+// KnowledgeSourceWorkerDisconnectOutput is the response from knowledge.source.worker_disconnect.
+type KnowledgeSourceWorkerDisconnectOutput = wire.KnowledgeSourceWorkerDisconnectOutput
 
 // KnowledgeSourceWorkerEnrollInput is the request to knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollInput = wire.KnowledgeSourceWorkerEnrollInput
@@ -3149,11 +3170,23 @@ type OrgModelCallsInput = wire.OrgModelCallsInput
 // OrgModelCallsOutput is the response from org.model_calls.
 type OrgModelCallsOutput = wire.OrgModelCallsOutput
 
+// OrgRetentionInput is the request to org.retention.
+type OrgRetentionInput = wire.OrgRetentionInput
+
+// OrgRetentionOutput is the response from org.retention.
+type OrgRetentionOutput = wire.OrgRetentionOutput
+
 // OrgSetModelCallsInput is the request to org.set_model_calls.
 type OrgSetModelCallsInput = wire.OrgSetModelCallsInput
 
 // OrgSetModelCallsOutput is the response from org.set_model_calls.
 type OrgSetModelCallsOutput = wire.OrgSetModelCallsOutput
+
+// OrgSetRetentionInput is the request to org.set_retention.
+type OrgSetRetentionInput = wire.OrgSetRetentionInput
+
+// OrgSetRetentionOutput is the response from org.set_retention.
+type OrgSetRetentionOutput = wire.OrgSetRetentionOutput
 
 // OrgUpdateInput is the request to org.update.
 type OrgUpdateInput = wire.OrgUpdateInput
@@ -3533,11 +3566,20 @@ type RunRelianceInput = wire.RunRelianceInput
 // RunRelianceItem is a model used by Loom operations.
 type RunRelianceItem = wire.RunRelianceItem
 
+// RunRelianceNow is a model used by Loom operations.
+type RunRelianceNow = wire.RunRelianceNow
+
 // RunRelianceOutput is the response from run.reliance.
 type RunRelianceOutput = wire.RunRelianceOutput
 
+// RunReliancePassage is a model used by Loom operations.
+type RunReliancePassage = wire.RunReliancePassage
+
 // RunRelianceRevision is a model used by Loom operations.
 type RunRelianceRevision = wire.RunRelianceRevision
+
+// RunRelianceServed is a model used by Loom operations.
+type RunRelianceServed = wire.RunRelianceServed
 
 // RunRetractCreditInput is the request to run.retract_credit.
 type RunRetractCreditInput = wire.RunRetractCreditInput
@@ -3556,6 +3598,12 @@ type RunRevisionRunsListedRun = wire.RunRevisionRunsListedRun
 
 // RunRevisionRunsOutput is the response from run.revision_runs.
 type RunRevisionRunsOutput = wire.RunRevisionRunsOutput
+
+// RunRevisionRunsReport is a model used by Loom operations.
+type RunRevisionRunsReport = wire.RunRevisionRunsReport
+
+// RunRevisionRunsReports is a model used by Loom operations.
+type RunRevisionRunsReports = wire.RunRevisionRunsReports
 
 // RunRevisionRunsRevision is a model used by Loom operations.
 type RunRevisionRunsRevision = wire.RunRevisionRunsRevision
@@ -3709,6 +3757,9 @@ type SkillDeleteOutput = wire.SkillDeleteOutput
 
 // SkillEvidence is a model used by Loom operations.
 type SkillEvidence = wire.SkillEvidence
+
+// SkillEvidenceEntry is a model used by Loom operations.
+type SkillEvidenceEntry = wire.SkillEvidenceEntry
 
 // SkillFetchSubject is a model used by Loom operations.
 type SkillFetchSubject = wire.SkillFetchSubject
@@ -4264,6 +4315,12 @@ type WorkerApproveInput = wire.WorkerApproveInput
 
 // WorkerApproveOutput is a model used by Loom operations.
 type WorkerApproveOutput = wire.WorkerApproveOutput
+
+// WorkerDisconnectInput is a model used by Loom operations.
+type WorkerDisconnectInput = wire.WorkerDisconnectInput
+
+// WorkerDisconnectOutput is a model used by Loom operations.
+type WorkerDisconnectOutput = wire.WorkerDisconnectOutput
 
 // WorkerEnrollInput is a model used by Loom operations.
 type WorkerEnrollInput = wire.WorkerEnrollInput
@@ -6107,6 +6164,17 @@ func (s CostService) Summary(ctx context.Context, in CostSummaryInput) (*CostSum
 	return callOperation[CostSummaryOutput](s.client, ctx, "cost.summary", in)
 }
 
+// OpinionsRequest calls curator.opinions_request.
+func (s CuratorService) OpinionsRequest(ctx context.Context, in CuratorOpinionsRequestInput) (*CuratorOpinionsRequestOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CuratorOpinionsRequestOutput](s.client, ctx, "curator.opinions_request", in)
+}
+
 // Status calls curator.status.
 // Use WithInput to supply additional request fields.
 func (s CuratorService) Status(ctx context.Context, opts ...Option[CuratorStatusInput]) (*CuratorStatusOutput, error) {
@@ -7440,6 +7508,17 @@ func (s KnowledgeService) SourceWorkerAssign(ctx context.Context, in KnowledgeSo
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerAssignOutput](s.client, ctx, "knowledge.source.worker_assign", in)
+}
+
+// SourceWorkerDisconnect calls knowledge.source.worker_disconnect.
+func (s KnowledgeService) SourceWorkerDisconnect(ctx context.Context, in KnowledgeSourceWorkerDisconnectInput) (*KnowledgeSourceWorkerDisconnectOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerDisconnectOutput](s.client, ctx, "knowledge.source.worker_disconnect", in)
 }
 
 // SourceWorkerEnroll calls knowledge.source.worker_enroll.
@@ -9561,6 +9640,16 @@ func (s OrgService) ModelCalls(ctx context.Context, opts ...Option[OrgModelCalls
 	return callOperation[OrgModelCallsOutput](s.client, ctx, "org.model_calls", in)
 }
 
+// Retention calls org.retention.
+// Use WithInput to supply additional request fields.
+func (s OrgService) Retention(ctx context.Context, opts ...Option[OrgRetentionInput]) (*OrgRetentionOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgRetentionOutput](s.client, ctx, "org.retention", in)
+}
+
 // SetModelCalls calls org.set_model_calls.
 // Use WithInput to supply additional request fields.
 func (s OrgService) SetModelCalls(ctx context.Context, enabled bool, opts ...Option[OrgSetModelCallsInput]) (*OrgSetModelCallsOutput, error) {
@@ -9570,6 +9659,17 @@ func (s OrgService) SetModelCalls(ctx context.Context, enabled bool, opts ...Opt
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[OrgSetModelCallsOutput](s.client, ctx, "org.set_model_calls", in)
+}
+
+// SetRetention calls org.set_retention.
+// Use WithInput to supply additional request fields.
+func (s OrgService) SetRetention(ctx context.Context, retentionDays int64, opts ...Option[OrgSetRetentionInput]) (*OrgSetRetentionOutput, error) {
+	in := applyOptions(opts)
+	in.RetentionDays = retentionDays
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgSetRetentionOutput](s.client, ctx, "org.set_retention", in)
 }
 
 // Update calls org.update.
@@ -9972,9 +10072,8 @@ func (s RunService) List(ctx context.Context, opts ...Option[RunListInput]) (*Ru
 
 // Reliance calls run.reliance.
 // Use WithInput to supply additional request fields.
-func (s RunService) Reliance(ctx context.Context, runID string, opts ...Option[RunRelianceInput]) (*RunRelianceOutput, error) {
+func (s RunService) Reliance(ctx context.Context, opts ...Option[RunRelianceInput]) (*RunRelianceOutput, error) {
 	in := applyOptions(opts)
-	in.RunID = runID
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -9999,9 +10098,8 @@ func (s RunService) RetractCredit(ctx context.Context, opts ...Option[RunRetract
 
 // RevisionRuns calls run.revision_runs.
 // Use WithInput to supply additional request fields.
-func (s RunService) RevisionRuns(ctx context.Context, key string, opts ...Option[RunRevisionRunsInput]) (*RunRevisionRunsOutput, error) {
+func (s RunService) RevisionRuns(ctx context.Context, opts ...Option[RunRevisionRunsInput]) (*RunRevisionRunsOutput, error) {
 	in := applyOptions(opts)
-	in.Key = key
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -11077,6 +11175,7 @@ var operationPolicies = map[string]operationPolicy{
 	"cost.budget_status":                 {idempotent: true, readOnly: true},
 	"cost.record_turns":                  {idempotent: true, readOnly: false},
 	"cost.summary":                       {idempotent: true, readOnly: true},
+	"curator.opinions_request":           {idempotent: true, readOnly: false},
 	"curator.status":                     {idempotent: true, readOnly: false},
 	"decision.chain":                     {idempotent: true, readOnly: true},
 	"decision.outcome":                   {idempotent: false, readOnly: false},
@@ -11184,6 +11283,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.worker_accounts":   {idempotent: true, readOnly: true},
 	"knowledge.source.worker_approve":    {idempotent: false, readOnly: false},
 	"knowledge.source.worker_assign":     {idempotent: false, readOnly: false},
+	"knowledge.source.worker_disconnect": {idempotent: true, readOnly: false},
 	"knowledge.source.worker_enroll":     {idempotent: false, readOnly: false},
 	"knowledge.source.worker_link":       {idempotent: false, readOnly: false},
 	"knowledge.source.worker_preview":    {idempotent: false, readOnly: false},
@@ -11342,7 +11442,9 @@ var operationPolicies = map[string]operationPolicy{
 	"org.get":                            {idempotent: true, readOnly: false},
 	"org.list":                           {idempotent: true, readOnly: false},
 	"org.model_calls":                    {idempotent: true, readOnly: false},
+	"org.retention":                      {idempotent: true, readOnly: false},
 	"org.set_model_calls":                {idempotent: true, readOnly: false},
+	"org.set_retention":                  {idempotent: true, readOnly: false},
 	"org.update":                         {idempotent: true, readOnly: false},
 	"policy.check":                       {idempotent: true, readOnly: true},
 	"policy.decisions":                   {idempotent: true, readOnly: true},

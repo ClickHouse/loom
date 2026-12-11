@@ -53,7 +53,7 @@ org), and `loom doctor` names a session that lost it. Scripts and bulk loaders n
 No role is granted `SET` or `ALTER SYSTEM` on `session_replication_role`, `ALTER SYSTEM`
 on `loom.tenancy_checked`, or membership in `pg_write_server_files` or
 `pg_execute_server_program` on a cell: `loom cell attach` refuses such a role, and
-`loom doctor` warns on one ([attaching the first cell](cell-attach.md)).
+`loom doctor` warns on one ([attaching a cell](cell-attach.md)).
 
 Every replica of the deployment, and its worker process, sets the same values. The full
 list, with the admission and delivery settings, is in the
@@ -210,6 +210,49 @@ Limits of the check:
   `kubectl rollout status` returns and no pod of the release is terminating.
 - A cell whose workers alone exceed the budget needs a larger Postgres or another cell
   ([attaching a cell](cell-attach.md)).
+
+### When a cell nears its budget
+
+A cell's web Deployment fits at most
+
+```text
+pods = (budget - workers - jobs - operator reserve - 2 x workers child)
+       / (2 x webWorkers x web process)
+```
+
+where `workers child` is one workers process with `workers.enabled` false, else 0: the web
+term counts it, and the render's check doubles it.
+
+Past that, or with the cell's Postgres near its storage or write rate, the cell takes no
+more load, and what to do depends on which cell it is:
+
+- **A later cell** places only its own configured, JIT and end-user orgs. Close it with
+  `loom cell limit --cell <cell> --closed`, or bound it with `--placements-max` at its
+  placed count: its issuers' new orgs then answer 503, the intended stop, and the next
+  later cell takes new issuers ([attaching a cell](cell-attach.md#a-later-cell)).
+- **The first cell, signing in with passwords, with later cells that do too or none yet**:
+  created orgs (`org.create`, self-service sign-up) go to the open cell with the most room
+  ([where new orgs go](../architecture/cells.md#where-new-orgs-go)). Attach a later cell
+  that signs in with passwords if none is open, then close the first cell or bound it with
+  `--placements-max`: created orgs go to the open later cells, and the first cell's own JIT
+  and end-user new orgs answer 503.
+- **The first cell, signing in through an IdP (`oauth_login_provider='oidc'`), or beside
+  later cells that all do**: created orgs have no later cell to go to, since a later
+  cell's IdP application admits only the people assigned to it. Closing the first
+  cell makes every `org.create` and every verified sign-up answer 409 `CELL_FULL`, and its
+  own JIT and end-user new orgs 503. So never close it: limit it with headroom,
+  `--placements-max` above its placed count by the created and JIT orgs it must still take,
+  and attach later cells for the orgs they place themselves. This deployment has no close
+  step for the first cell.
+
+Attaching a cell does not move load: the orgs a cell holds, and their growth, stay on it,
+since a placement never changes and this release has no move of an org between cells. An
+open cell below its `placements_max` also keeps its share of created orgs by room: a cell
+at 30,000 of 50,000 beside a new one at 0 of 50,000 takes them again once the ratios meet.
+
+This applies under the Postgres authority with a router. A ClickHouse-only deployment
+has no cells and no Postgres budget; its limits are in
+[failure and recovery](../architecture/failure-and-recovery.md#capacity).
 
 ## ClickHouse Managed Postgres
 

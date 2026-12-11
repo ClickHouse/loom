@@ -1061,7 +1061,8 @@ carries its credential's expiry and is swept once it passes. Starting a sign-in 
 nothing on the server, so every key is created by a credential (an authenticated callback, a
 device sign-in start, a code) or by a sign-out, and expires with it. Sign-in starts are
 limited per address (an IPv6 /64 counts as one), and the table's key limit is the backstop:
-past it new sign-ins answer 503 and `/v1/health` reports `oauth_signin_state_full`. When
+past it new sign-ins answer 503 and `/v1/health` reports `oauth_signin_state_full` ([the
+limit per cell](../operations/sso.md#sign-in-state-in-clickhouse-keeper)). When
 Keeper fails mid-change, the change is undone before the client is told to retry, so its
 retry is not taken for a replay; a session's end is kept, since another request may already
 have acted on it. A refresh token without a family is refused, so its owner signs in again.
@@ -1442,9 +1443,11 @@ downloads everything else, PDF and SVG included.
 
 ## Rate limiting
 
-`server/core/ratelimit.py` keeps token buckets per (namespace, op class) and per (org, op
-class), plus an optional per-actor tier (`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket
-refuses, none is decremented.
+`server/core/ratelimit.py` keeps token buckets per (namespace, op class), per (org, op
+class) and per (org, credential, op class), plus an optional per-actor tier
+(`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket refuses, none is decremented. The org and
+credential buckets are drawn from the verified token before authorization reads anything,
+so a caller that earns only refusals still spends its own credential's budget.
 
 | Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                                                                                                                                       |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

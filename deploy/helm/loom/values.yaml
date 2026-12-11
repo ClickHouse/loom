@@ -234,6 +234,14 @@ ingress:
   #    paths: [{ path: /, pathType: Prefix }]
   tls: []
 
+# Org hosts (LOOM_ORG_HOST_SUFFIX): with `suffix` set (`orgs.example.com`), a request to
+# `<org>.orgs.example.com` acts in that org alone, and the ingress routes `*.<suffix>` to
+# the server. `tlsSecret` names the Secret of a wildcard certificate for `*.<suffix>`.
+# Roll the build out to every pod before setting the suffix, then add the wildcard DNS name.
+orgHost:
+  suffix: ""
+  tlsSecret: ""
+
 serviceAccount:
   create: true
   name: ""
@@ -281,12 +289,20 @@ securityContext:
 # A web pod's cache at /app/var: git mirrors, the Go module cache and lock files. Every pod
 # rebuilds it (mirrors are cloned again), so it is lost with the pod. emptyDir counts
 # against node storage and evicts the pod past sizeLimit; ephemeral gives each pod its own
-# volume from a StorageClass. Size it for full clones of every indexed repository plus the
-# Go module cache; the pod that runs an instance transfer holds its bundle twice. The
-# workers pods keep theirs on `workers.claim`.
+# volume from a StorageClass; existingClaim mounts a PersistentVolumeClaim you created
+# (`cache.existingClaim`), so the mirrors survive a pod roll. A ReadWriteOnce claim is held
+# by one pod at a time: the Deployment then uses the Recreate strategy (the old pod stops
+# before the new one starts), and the chart refuses more than one replica for it, any
+# autoscaling, and one claim for both roles. Size it for full clones of every indexed
+# repository plus the Go module cache; the pod that runs an instance transfer holds its
+# bundle twice. The workers pods keep theirs on `workers.claim`, or on the claim
+# `workers.claim.existingClaim` names.
 cache:
   volume: emptyDir
   sizeLimit: 20Gi
+  # The claim's name, with volume: existingClaim. The claim is created outside the chart.
+  existingClaim: ""
+
   # false: the web pods clone no git mirror, at boot or on a read, and only the workers
   # pods do, on claims that outlive a rollout. Needs `workers.enabled`. A web pod's
   # history read then answers without a mirror unless `ephemeral.dataSourceRef` brought
@@ -360,8 +376,12 @@ workers:
   # PVC (cache-<release>-workers-<n>) on a StorageClass with allowVolumeExpansion
   # (docs/operations/kubernetes.md#the-workers-claims).
   claim:
+    # A claim you created, mounted at /app/var instead of a claim per pod: one pod holds it, so
+    # the chart refuses more than one replicaCount, and it outlives the release. Empty: a claim
+    # per pod, made from storageClassName and size below.
+    existingClaim: ""
     # "" = the cluster's default StorageClass: without one the claims stay Pending and no
-    # workers pod starts.
+    # workers pod starts. Unused with existingClaim.
     storageClassName: ""
     size: 100Gi
   # Postgres sizes of each workers process: a workers pod, or with `enabled` false

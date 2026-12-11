@@ -23,6 +23,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
+from server.knowledge.domain import citation_pointer
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.api.models_learnings import (
     LearningsListInput,
@@ -63,7 +64,7 @@ POINTER = {
     "key": "handbook/returns",
     "version": 3,
     "sha256": "a" * 64,
-    "recheck": ["handbook/returns"],
+    "recheck": [f"0:24:{'b' * 64}"],
     "run_id": "cur-0000000001",
     "redraft_of": "",
 }
@@ -310,9 +311,11 @@ async def test_reject_needs_admin_only(
     assert row["version"] > 10**19
 
 
-async def test_the_promoted_row_is_the_reviewers_fact(review: dict[str, Any]) -> None:
-    """Fails when the write lacks `absent`, `derived`, the pointer or the curator agent,
-    or when the row or the decision is stamped with another actor."""
+async def test_an_accepted_draft_is_a_cited_row(review: dict[str, Any]) -> None:
+    """Fails when the write lacks `absent`, `derived` or the curator agent, when the row
+    or the decision is stamped with another actor, when `fact()` writes another grade
+    than `cited`, or an `evidence` that `citation_pointer.parse` does not read back as
+    the draft's reference."""
     await decide(ALICE, approved_sha256=SHA, approver="forged")
     (fact,) = review["writes"]
     assert (fact.org, fact.namespace, fact.agent, fact.user_id, fact.session_id) == (
@@ -330,7 +333,22 @@ async def test_the_promoted_row_is_the_reviewers_fact(review: dict[str, Any]) ->
     )
     assert (fact.if_match_sha256, fact.source_class) == ("absent", "derived")
     assert (fact.source_trace, fact.source_resource_id) == (f"curator:{CID}", POINTER["key"])
-    assert (fact._grounding, fact._evidence) == ("verbatim", json.dumps(POINTER))
+    # A draft made before a pointer held the document's hash: the reference names the
+    # candidate's namespace, counts nothing missed and holds no document hash, so no
+    # read compares the document with it. The pass stays on the candidate.
+    reference = {
+        "kind": "document",
+        "namespace": NAMESPACE,
+        "key": POINTER["key"],
+        "version": 3,
+        "sha256": "a" * 64,
+        "doc_sha256": "",
+        "recheck": POINTER["recheck"],
+        "missed": 0,
+    }
+    assert fact._grounding == "cited"
+    assert citation_pointer.parse(fact._grounding, fact._evidence, NAMESPACE) == [reference]
+    assert "run_id" not in fact._evidence and "redraft_of" not in fact._evidence
     assert review["decisions"][0]["decided_by"] == "human:Alice"
 
     state = write._SetWrite(
@@ -346,7 +364,13 @@ async def test_the_promoted_row_is_the_reviewers_fact(review: dict[str, Any]) ->
         write._set_build_memory_row(state)
     row = state.memory_row
     assert (row["actor"], row["source_class"]) == ("human:Alice", "derived")
-    assert (row["grounding"], row["evidence"]) == ("verbatim", json.dumps(POINTER))
+    assert (row["grounding"], row["evidence"]) == ("cited", fact._evidence)
+
+    # A pointer with the document's hash and another namespace keeps both.
+    hashed = {**POINTER, "namespace": "handbooks", "doc_sha256": "c" * 64, "missed": 0}
+    kept = curator_draft_review.fact(ORG, NAMESPACE, draft(evidence=json.dumps(hashed)))
+    (stored,) = citation_pointer.parse(kept._grounding, kept._evidence, NAMESPACE)
+    assert stored == {**reference, "namespace": "handbooks", "doc_sha256": "c" * 64}
 
 
 async def test_a_draft_that_cites_no_document_is_not_promoted(review: dict[str, Any]) -> None:

@@ -711,6 +711,122 @@ async def test_a_previous_build_deletion_is_not_stable_whatever_the_clocks_say(
     assert (await handle_code_branch_diff(ask)).heads_stable
 
 
+@pytest.mark.parametrize("mirror", [True, False], ids=["with-mirror", "without-mirror"])
+async def test_a_previous_build_delete_is_unstable_before_its_file_row(
+    ch_client, tmp_path, monkeypatch, mirror: bool
+) -> None:
+    """The request starts while a slower N-1 writer is paused before its file row."""
+    import time
+
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import handle_code_branch_diff
+    from server.code.app.index import mirrors
+    from server.code.app.index.ingest import tombstone_file
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+    from server.core.datetimes import naive_utc_now
+    from server.embedding.embedder import get_embedder
+
+    await get_client().connect()
+    root, commits = await _two_branches(
+        tmp_path, "paused-delete", "\n\ndef later():\n    return 8\n"
+    )
+    ns = await _index_branches(monkeypatch, root, "paused-delete", commits)
+    _all_readable(monkeypatch)
+    ask = CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+    model = get_embedder().model_name
+    writer = CodeRepo()
+    await get_client().insert(
+        "loom.code_index_state",
+        [
+            {
+                "org": ORG,
+                "namespace": ns["main"],
+                "state_key": "git_head",
+                "state_value": commits["main"],
+                "detail": "",
+                "updated_at": naive_utc_now(),
+                "version": time.time_ns() + 120 * 10**9,
+            }
+        ],
+    )
+    assert (await handle_code_branch_diff(ask)).heads_stable
+    _git(root, "checkout", "-q", "main")
+    deleting = _commit(root, {"src/lib.py": None})
+
+    async def no_mirror(_cfg):
+        return None
+
+    if not mirror:
+        monkeypatch.setattr(mirrors, "present_dir", no_mirror)
+    insert_rows = writer.insert_rows
+    reached: list[str] = []
+
+    async def pause_before_write(table, rows):
+        if table in {"code_symbols", "code_files"}:
+            assert not await writer.rows_after_head(ORG, ns["main"], commits["main"], "", model)
+            out = await handle_code_branch_diff(ask)
+            assert out.base.git_head == commits["main"] and "src/lib.py" in out.files_changed
+            assert not out.heads_stable
+            reached.append(table)
+        await insert_rows(table, rows)
+
+    monkeypatch.setattr(writer, "insert_rows", pause_before_write)
+    await tombstone_file(writer, ORG, ns["main"], path="src/lib.py", embedding_model=model)
+    assert reached == ["code_symbols", "code_files"]
+    await writer.set_state(ORG, ns["main"], "git_head", deleting)
+    out = await handle_code_branch_diff(ask)
+    assert out.base.git_head == deleting and "src/lib.py" in out.files_added
+    assert out.heads_stable
+
+
+async def test_a_settled_constant_keeps_its_untagged_chunk(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import handle_code_branch_diff
+    from server.code.app.index.ingest import ingest_file
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+    from server.embedding.embedder import get_embedder
+
+    await get_client().connect()
+    root = tmp_path / "settled-constant"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "it@example.com")
+    _git(root, "config", "user.name", "it")
+    path = "src/version.ts"
+    main = _commit(root, {path: "export function version(): number { return 1; }\n"})
+    _git(root, "checkout", "-q", "-b", "feature")
+    feature = _commit(root, {path: "export function version(): number { return 2; }\n"})
+    ns = await _index_branches(monkeypatch, root, "constant", {"main": main, "feature": feature})
+    _all_readable(monkeypatch)
+    _git(root, "checkout", "-q", "main")
+    constant = (
+        "// The module exposes the version for reporting.\nexport const RELEASE_VERSION = 1;\n"
+    )
+    head = _commit(root, {path: constant})
+    repo = CodeRepo()
+    model = get_embedder().model_name
+    await ingest_file(
+        repo,
+        ORG,
+        ns["main"],
+        path=path,
+        source=constant.encode(),
+        commit_sha=head,
+        embedding_model=model,
+    )
+    await repo.set_state(ORG, ns["main"], "git_head", head)
+    chunks = await repo.live_chunks_for_path(ORG, ns["main"], path, model)
+    symbols = await repo.live_symbols_for_path(ORG, ns["main"], path, "treesitter")
+    assert len(chunks) == 1 and not chunks[0]["symbol_ids"]
+    assert [row["name"] for row in symbols] == ["RELEASE_VERSION"]
+    ask = CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+    assert (await handle_code_branch_diff(ask)).heads_stable
+
+
 async def test_a_deletion_the_head_names_stays_stable(ch_client, tmp_path, monkeypatch) -> None:
     """The head is the commit that deletes `src/lib.py`: the worker tombstones the file and
     then moves `git_head` to that commit. The head's tree does not hold the file, so the

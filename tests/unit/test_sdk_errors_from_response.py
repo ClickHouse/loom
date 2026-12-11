@@ -183,6 +183,9 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ORG_EXISTS": PreconditionFailed,
     "CELL_FULL": PreconditionFailed,
     "OWNER_CLAIM_SPENT": PreconditionFailed,
+    # An org at its limit on what it holds: 409s with no SDK class, mapped by status.
+    "QUOTA_EXCEEDED": PreconditionFailed,
+    "REPO_QUOTA": PreconditionFailed,
     "DIRECTORY_RECONCILING": PreconditionFailed,  # its Retry-After says when to ask again
     "ORG_REGISTRY_UNAVAILABLE": BackendUnavailable,  # no directory here: never retried
     "TENANCY_REFUSED": BackendUnavailable,  # a 503 with no SDK class, never retried
@@ -202,12 +205,16 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ANALYSIS_UNAVAILABLE": BackendUnavailable,  # a 503 with no SDK class, never retried
     "ASSISTANT_UNAVAILABLE": BackendUnavailable,  # a 503 with no SDK class, never retried
     "ASSISTANT_UPSTREAM_FAILED": BackendUnavailable,  # a 503 with no SDK class
+    # The process admission's refusals: a 429 is always RateLimited, a 413 has no class.
+    "SERVER_BUSY": RateLimited,
+    "PAYLOAD_TOO_LARGE": LoomError,
 }
 
 
 def test_every_server_error_maps_to_its_documented_sdk_class() -> None:
     import server.auth.keyring  # defines NO_SIGNING_KEY
     import server.code.app.ingest  # defines ENTRY_LEASE_NOT_HELD
+    import server.core.admission  # defines SERVER_BUSY and PAYLOAD_TOO_LARGE
     import server.core.runtime_overrides  # defines OVERRIDE_NOT_STORED
     import server.identity.app.policy_gate  # defines POLICY_FORBIDDEN
     import server.memory.app.pg_admission  # noqa: F401 — defines ADMISSION_CONTENDED

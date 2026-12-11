@@ -2957,6 +2957,112 @@ async def test_search_never_serves_a_hit_the_authority_moved_past(
     assert after["stale_dropped"] == 1
 
 
+@pytest.mark.usefixtures("process_ch")
+async def test_a_review_withdrawn_at_the_head_and_not_yet_projected_is_not_served(
+    call: Any,
+    pg_conn: Any,
+    org: str,
+    ch_client: Any,
+    mint_test_token: Any,
+    control_plane_url: str,
+) -> None:
+    """A person's review is withdrawn in the authority and its revision is not published,
+    so ClickHouse still holds the row as attested. While the revision's writer holds its
+    lease, a `reviewed_only` search waits for it and answers 503 PROJECTION_BEHIND. Once
+    the delivery is parked, which no search waits for, the search is served, and the
+    review check judges the head in Postgres: the row is dropped before the cut and the
+    other reviewed row is served."""
+    from server.core import pg
+    from server.memory.store import inserts, pg_memory, rows
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    reviewer = mint_test_token(
+        org=org, namespaces=[ns], subject="ada@loom.test", is_service_account=False
+    )
+    facts = {
+        "deploy": "deploys run on tuesday mornings",
+        "freeze": "deploys stop during the release freeze",
+    }
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as person:
+        for key, value in facts.items():
+            wrote = await call("memory.set", _set(ns, key, value))
+            assert wrote.status_code == 200, wrote.text
+            attested = await person.post(
+                "/v1/memory.verify",
+                json={"org": org, "memory_id": wrote.json()["memory_id"]},
+                headers={"Authorization": f"Bearer {reviewer}"},
+            )
+            assert attested.status_code == 200 and attested.json()["changed"], attested.text
+    await _published(pg_conn, org)
+    query = {
+        "namespace": ns,
+        "agent": "a",
+        "query": "when do deploys run",
+        "top_k": 5,
+        "reviewed_only": True,
+    }
+
+    async def both_served() -> bool:
+        out = (await call("memory.search", query)).json()
+        return {h["memory_key"] for h in out["results"]} == set(facts)
+
+    await eventually(both_served, description="the search copies carry the attestation")
+
+    # The revoke as memory.verify commits it, left unpublished.
+    stored = await pg_conn.fetchval(
+        "SELECT row FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+        "AND memory_key = 'deploy'",
+        org,
+        ns,
+    )
+    head = rows._hydrate(pg_memory.decode_row(stored))
+    assert head.verified_by.startswith("human:"), head.verified_by
+    revoked = rows.build_memory_version_row(
+        head,
+        version=rows.version_over(head),
+        verified_by="",
+        verified_at=None,
+        verified_sha256="",
+    )
+    try:
+        await inserts.insert_memory_versions([revoked], publish_now=False)
+    finally:
+        await pg.close_pool()
+    lease = (
+        "UPDATE loom.memory_deliveries SET {} WHERE org = $1 AND namespace = $2 "
+        "AND NOT settled AND seq = (SELECT max(seq) FROM loom.memory_revisions "
+        "WHERE org = $1 AND namespace = $2) RETURNING seq"
+    )
+    # A writer still publishing: the search waits for it, no longer than its bound.
+    held = await pg_conn.fetchval(
+        lease.format("lease_until = now() + interval '60 seconds'"), org, ns
+    )
+    assert held is not None, "the revoke's delivery was published before its lease was held"
+    behind = await call("memory.search", query)
+    assert behind.status_code == 503, behind.text
+    assert behind.json()["detail"]["code"] == "PROJECTION_BEHIND", behind.text
+
+    # Parked: no search waits for it, and ClickHouse keeps the attested row.
+    parked = await pg_conn.fetchval(
+        lease.format("lease_until = 'infinity', fenced_until = now()"), org, ns
+    )
+    assert parked == held
+    projected = ch_client.query(
+        "SELECT verified_by FROM loom.memory FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND memory_key = 'deploy'",
+        parameters={"org": org, "ns": ns},
+        settings=_SEQUENTIAL,
+    ).result_rows
+    assert [row[0] for row in projected] == [head.verified_by], projected
+    served = await call("memory.search", query)
+    assert served.status_code == 200, served.text
+    out = served.json()
+    assert [h["memory_key"] for h in out["results"]] == ["freeze"], out
+    # The review check dropped it on the head it read, before the stale check saw the page.
+    assert out["retrieval_work"]["review_filter_dropped"] == 1, out["retrieval_work"]
+    assert out["stale_dropped"] == 0, out
+
+
 async def test_a_search_sees_through_its_barrier(call: Any, pg_conn: Any, org: str) -> None:
     """A revision committed before the search and left unpublished by its writer: the
     search publishes it before it retrieves, and serves the new version."""
@@ -5329,13 +5435,13 @@ def _served_documents(ch_client: Any, org: str, ns: str) -> list[tuple[int, int,
 
 
 def _scan_everything_at_any_age(monkeypatch: Any) -> None:
-    """This process's embedding worker judges a head of any age, on a full scan: the
+    """This process's embedding worker judges a head of any age, on a new walk: the
     late revision reads as one whose writer drew its version longer ago than the grace."""
-    from server.memory.workers import embedding
+    from server.memory.workers import embedding, repair_walk
     from server.settings import settings
 
     monkeypatch.setattr(settings, "orphan_vector_reconcile_grace_seconds", 0)
-    monkeypatch.setattr(embedding, "_last_full_orphan_scan", 0.0)
+    monkeypatch.setattr(embedding, "_walk", repair_walk.Walk("embedding_worker"))
 
 
 @pytest.mark.parametrize("head", ["the revision", "a pin of it"])

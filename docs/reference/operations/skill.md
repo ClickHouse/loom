@@ -108,6 +108,7 @@ Copy another namespace's published skill into this namespace as its next draft.
 | `findings` | `list[SkillNote]` | What a reviewer may want to read; a finding refuses nothing. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the text names, as `skill.check` reports them. |
 | `current` | `SkillCurrent \| None` | On a conflict, the skill's latest revision; otherwise None. |
+| `no_publisher` | `str` | Why the draft this call stored may have nobody to publish it: `sign_in_off` (the server runs without sign-in, so no caller is a person) or `no_other_admin` (no admin grant on the namespace names someone other than the draft's contributors). |
 | `forked_from` | `SkillForkedFrom \| None` | The original's revision the call read, as `{namespace, name, revision, content_sha256}`, whether or not the call stored a revision. |
 
 ## `skill.get`
@@ -127,6 +128,7 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `revision` | `int` | `0` | The revision of a namespace's skill to read; 0 (the default) reads the published one. |
 | `history` | `bool` | `False` | Fill `history` with every act recorded on a namespace's skill; default false. |
 | `known_as_of` | `datetime \| None` | `None` | A record time: read the revision of a namespace's skill that was published at that time. |
+| `include_evidence` | `bool` | `False` | Answer `evidence`, `evidence_count` and `evidence_withheld` for the answered revision of a namespace's skill; default false reads none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -155,8 +157,12 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `contributors` | `list[str]` | Everyone who saved part of the answered revision's unpublished text: each saver's subject and the principal that created its token. |
 | `open_draft` | `SkillOpenDraft \| None` | The latest revision when no decision names it; None when the skill has no open draft, and for a caller who may not write to the namespace. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the answered revision named when it was saved, against this build's registry. |
+| `no_publisher` | `str` | Why the answered draft may have nobody to publish it: `sign_in_off` (the server runs without sign-in, so no caller is a person) or `no_other_admin` (no admin grant on the namespace names someone other than `contributors`). |
 | `forked` | `bool` | Whether the answered revision's text was copied from another namespace's skill by `skill.fork`, or was saved over such a copy; false for a built-in and when no revision is answered. |
 | `forked_from` | `SkillForkedFrom \| None` | The original of a forked revision, as `{namespace, name, revision, content_sha256}`; None unless `forked` is true and the caller may read the original's namespace. |
+| `evidence_count` | `int` | With `include_evidence`: how many runs and memories the answered revision names as what it was built from; 0 without the flag and for a built-in. |
+| `evidence` | `list[SkillEvidenceEntry]` | With `include_evidence`: the entries in namespaces the caller may read, in the stored order, each as `{position, kind, namespace, id, available}`. |
+| `evidence_withheld` | `bool` | With `include_evidence`: true when an entry was left out of `evidence` because the caller may not read its namespace. |
 | `history` | `list[SkillHistoryEntry]` | With `history`, every act recorded on the skill, oldest first, each decision with its note; empty for a caller who may not write to the namespace. |
 | `recorded_at` | `datetime \| None` | With `known_as_of`: when the answered revision became the published one. |
 | `since` | `Literal['', 'current', 'changed', 'deleted']` | With `known_as_of`: `current` when the revision published then is the published one now, `changed` when it is not, and `deleted` with `found=false` when it was deleted since and its text is gone. |
@@ -220,6 +226,7 @@ Save a skill folder as the next draft revision of the namespace's skill.
 | `findings` | `list[SkillNote]` | What a reviewer may want to read; a finding refuses nothing. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the text names, as `skill.check` reports them. |
 | `current` | `SkillCurrent \| None` | On a conflict, the skill's latest revision; otherwise None. |
+| `no_publisher` | `str` | Why the draft this call stored may have nobody to publish it: `sign_in_off` (the server runs without sign-in, so no caller is a person) or `no_other_admin` (no admin grant on the namespace names someone other than the draft's contributors). |
 
 ## `skill.usage`
 
@@ -238,7 +245,7 @@ Report which revisions of a namespace's skills were fetched, and which skills ar
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `window_days` | `int` | The days the counts cover: `days`, or the days the request ledger is kept when that is fewer. |
-| `statement` | `str` | What every count means and what the report cannot see: the counts are lower bounds, which sessions were shown a listing is not recorded, how many of the namespace's skills a listing can carry and in what order, and whether the window or… |
+| `statement` | `str` | What every count means and what the report cannot see: the counts are lower bounds, which sessions were shown a listing is not recorded, how many of the namespace's skills a listing can carry and in what order, whether the window or the… |
 | `skills` | `list[SkillUsage]` | The namespace's skills the caller can list, by name; with `name`, that skill alone, and none when the caller cannot list it. |
 
 <!-- prettier-ignore-end -->

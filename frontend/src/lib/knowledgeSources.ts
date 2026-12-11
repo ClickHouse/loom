@@ -53,6 +53,8 @@ export interface KnowledgeSourceSync {
   skipped: number;
   /** Why the turn failed, or what a turn that did not fail noted; "" when neither. */
   error: string;
+  /** Which bound cut the last turn short; empty or absent when none did. */
+  cut_reason?: string;
 }
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
@@ -533,9 +535,32 @@ export interface SyncBadge {
   tip: string;
 }
 
-/** A note that says the turn stopped short: the server puts these marks first, and only
- *  they start with `listing:` on a turn that did not fail. */
-const CUT_SHORT = ["pass bound reached", "listing:"];
+/** What stopped a turn short, by the server's `cut_reason`. */
+const CUT_LINE: Record<string, string> = {
+  documents: "Stopped at the per-pass document limit",
+  time: "Stopped at the per-pass time limit",
+  rate_limited: "Stopped by the source's rate limit",
+  reader_bound: "Stopped at the reader's own limit before the end of the listing",
+};
+
+/** What stopped the last turn short and when it goes on; "" when nothing did. A later
+ *  server may send a word this dashboard does not know, which is shown as it is. Only a
+ *  rate limit has a time to wait for, the end of its back-off: a source cut any other
+ *  way is due at once, and the server then answers the time of the list call as its
+ *  `next_due_at`. So an assigned source goes on at its worker's next turn, and every
+ *  other source at the next sync pass. */
+export function cutLine(sync: KnowledgeSourceSync, credentialMode?: string): string {
+  const word = sync.cut_reason;
+  if (!word) return "";
+  const what = CUT_LINE[word] ?? `Stopped early (${word})`;
+  const next = word === "rate_limited" ? listTimeTitle(sync.next_due_at) : "";
+  const then = next
+    ? `continues at ${next}`
+    : credentialMode === "worker"
+      ? "continues at its worker's next turn"
+      : "continues at the next sync pass";
+  return `${what}; ${then}.`;
+}
 
 /** Why an assigned source is `blocked`, by the reason its worker subject reported. */
 const BLOCKED_LINE: Record<string, string> = {
@@ -591,9 +616,10 @@ export function copiesWithheld(sync: KnowledgeSourceSync, createdAt: string, now
   return `${withheld}: not verified since ${since}. Deleted on ${deleted} unless the worker verifies them.`;
 }
 
-/** The last sync as one badge. A turn that ended `ok` with an `error` left a note: cut
- *  short (the pass bound, an incomplete listing) it reads "Incomplete"; any other note (an
- *  item or a file it could not read) reads "Synced with a note". The next pass goes on. An
+/** The last sync as one badge. A turn that ended `ok` with a `cut_reason` reads
+ *  "Incomplete", with what stopped it and when it goes on (`cutLine`); one with an
+ *  `error` and no reason left a note and reads "Synced with a note", whatever the text
+ *  says. An
  *  assigned source's status says who acts next: nobody (`importing`, `failed`), or a
  *  person where the account was connected or the source was assigned. `withheld` is an
  *  assigned source's `copiesWithheld` line: over a status that waits for nobody (`ok`,
@@ -607,11 +633,12 @@ export function syncBadge(
 ): SyncBadge {
   if (withheld && ["", "ok", "importing"].includes(sync.status))
     return { text: "Copies withheld", tone: "warn", tip: withheld };
+  const cut = cutLine(sync, credentialMode);
   switch (sync.status) {
     case "":
       return { text: "Never synced", tone: "muted", tip: "Loom has not synced this source yet." };
     case "importing":
-      return { text: "Importing", tone: "muted", tip: "First import in progress." };
+      return { text: "Importing", tone: "muted", tip: cut || "First import in progress." };
     case "needs_reconnect":
       return { text: "Needs reconnecting", tone: "warn", tip: "Reconnect the account where it was connected." };
     case "blocked":
@@ -625,14 +652,8 @@ export function syncBadge(
     case "ok": {
       const limits = notImported(sync, maxDocuments);
       if (limits.length) return { text: "Synced with a note", tone: "warn", tip: limits.join(" ") };
+      if (cut) return { text: "Incomplete", tone: "warn", tip: cut };
       if (!sync.error) return { text: "Synced", tone: "ok", tip: "The last sync read every changed document." };
-      if (CUT_SHORT.some((marker) => sync.error.startsWith(marker))) {
-        return {
-          text: "Incomplete",
-          tone: "warn",
-          tip: `The last sync stopped early (${sync.error}); the next one goes on.`,
-        };
-      }
       return { text: "Synced with a note", tone: "warn", tip: `The last sync noted: ${sync.error}.` };
     }
     case "provider_removed":
@@ -642,7 +663,11 @@ export function syncBadge(
         tip: "Add a Google Drive source for Meet transcripts and notes. Existing documents stay unless you ask to delete them.",
       };
     case "rate_limited":
-      return { text: "Rate limited", tone: "warn", tip: "The source limited the last sync; the next one retries." };
+      return {
+        text: "Rate limited",
+        tone: "warn",
+        tip: cutLine({ ...sync, cut_reason: "rate_limited", next_due_at: "" }),
+      };
     case "credential_invalid":
       return {
         text: "Credential refused",
@@ -658,7 +683,13 @@ export function syncBadge(
       // An assigned source's failure carries its reason, and its worker subject retries it.
       if (sync.reason) {
         const next = listTimeTitle(sync.next_due_at);
-        return { text: "Sync failed", tone: "danger", tip: `Retried by itself${next ? `, next at ${next}` : ""}.` };
+        // Only a rate limit is a cut: a turn that failed for another cause keeps its tip.
+        const limited = sync.reason === "rate_limited" ? cut : "";
+        return {
+          text: "Sync failed",
+          tone: "danger",
+          tip: limited || `Retried by itself${next ? `, next at ${next}` : ""}.`,
+        };
       }
       return {
         text: "Sync failed",
