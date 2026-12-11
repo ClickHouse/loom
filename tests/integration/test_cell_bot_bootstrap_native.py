@@ -28,10 +28,14 @@ from tests.integration.test_cell_attach import (
     cell_clickhouse_databases as cell_clickhouse_databases,
 )
 
-# Its refresh writes an empty watermark row every minute even on an empty store, and
-# merges drop them, so its count never holds still. It folds only request rows of
-# loom.agent_events, which the counts require to stay empty.
-_UNCOUNTED = "loom_telemetry.sli_minute"
+# Each of these refreshes writes a mark row every minute even on an empty store (a
+# migration seeds the cost rollup's first two), and merges fold the marks, so their count
+# never holds still. Keyed by the column and value of a mark; every other row counts.
+_MARKS = {
+    "loom.agent_cost_rollup_daily": ("org", ""),
+    "loom.agent_spend_hourly": ("scope", "w"),
+    "loom_telemetry.sli_minute": ("slo_class", ""),
+}
 
 
 async def _catalog(ch, conn):
@@ -46,12 +50,12 @@ async def _catalog(ch, conn):
     counts = {}
     for row in tables:
         name = ch_names.logical(row["database"]) + "." + row["name"]
-        if name == _UNCOUNTED:
-            continue
-        count = await ch.query_one(
-            "SELECT count() AS n FROM {db:Identifier}.{table:Identifier}",
-            {"db": row["database"], "table": row["name"]},
-        )
+        query = "SELECT count() AS n FROM {db:Identifier}.{table:Identifier}"
+        params = {"db": row["database"], "table": row["name"]}
+        if name in _MARKS:
+            query += " WHERE {column:Identifier} != {mark:String}"
+            params["column"], params["mark"] = _MARKS[name]
+        count = await ch.query_one(query, params)
         counts[name] = int(count["n"])
     relations = await conn.fetch(
         "SELECT n.nspname, c.relname FROM pg_class c "
