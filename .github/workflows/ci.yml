@@ -1318,8 +1318,8 @@ jobs:
     name: pytest integration (Postgres ${{ matrix.postgres }}, ${{ matrix.profile == 'storage' && format('storage part {0} of 4', matrix.part) || matrix.profile }})
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # The isolation profile takes about half of it. A storage part's files weigh about a
-    # quarter of it in tests/shard_weights_postgres.json, before the setup, the reconcile
+    # The isolation profile takes about half of it. A storage part's files weigh about
+    # 27 minutes in tests/shard_weights_postgres.json, before the setup, the reconcile
     # drills and, in part 1, the durability drills.
     timeout-minutes: 90
     strategy:

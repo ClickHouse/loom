@@ -262,8 +262,8 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   seconds of a file no report names (so a merge without a part's report keeps that part's
   files' weights), and no entry for a file that no longer exists. The job runs after a failed part and
   does not run in a cancelled run. To refresh the weights, download the `shard-weights`
-  artifact of a run on `main` in which every part finished and commit its files under
-  `tests/`.
+  artifact of a run on `main`, or on the branch that adds the files, in which every part
+  finished and commit its files under `tests/`.
 - **Failure diagnostics.** A failing test's report carries its last 25 Loom requests
   (method, URL, status, `X-Request-Id`, latency) with JWTs, bearer tokens and secrets
   redacted, so the matching server log line can be found by request id.
