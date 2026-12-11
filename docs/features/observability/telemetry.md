@@ -473,8 +473,9 @@ are in [alerts](../../operations/alerts.md).
 A workload trust registered with `--agent-claim` makes a namespace for each agent on its
 first exchange, up to `--max-agents` ([bots and CI](../../operations/sso.md#bots-and-ci)).
 The trust gauges are deployment totals, computed by the workers-lease holder every five
-minutes; the drill-down query in [monitoring](../../operations/monitoring.md#alerts)
-names the trusts behind them.
+minutes; the drill-down query in
+[monitoring](../../operations/monitoring.md#agent-trusts-surging) names the trusts behind
+them.
 
 | Metric                         | Type    | Meaning                                                                                                                                                                         |
 | ------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -681,7 +682,7 @@ since only its passes count lags on a schedule. A failing tier run from cron or 
 | `loom.tracker.sections`, `loom.tracker.section_ms`                     | counter, histogram | `tracker.answer` sections by template and status; read time                                                                                                                       |
 
 See [code index freshness](../code-index/freshness.md) for what a lag means to a caller,
-and [monitoring](../../operations/monitoring.md#alerts) for the alert rules over these
+and [monitoring](../../operations/monitoring.md#what-to-alert-on) for the alert rules over these
 counts.
 
 ### Suggested alerts
