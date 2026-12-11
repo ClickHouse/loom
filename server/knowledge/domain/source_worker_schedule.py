@@ -349,7 +349,8 @@ def ended(
         # A full request made while the turn ran waits from here on, stamped after the
         # claim as any request made during a turn is: the next turn starts with it, and
         # after an error it starts that turn as a request made then would.
-        if after.pop("full_again", None) is not None and state.full_again:
+        after.pop("full_again", None)
+        if state.full_again:
             after.update(requested_at=now.isoformat(timespec="microseconds"), full=True)
     return after
 
