@@ -18,10 +18,10 @@ read by every process and stamped by the ClickHouse server's clock:
   insert into `loom.memory` of a row that holds no edge (deleted, retired, rejected,
   proposed, expired, ended) reaches `observe_insert`; a write that leaves a holder with
   another value or makes a row a holder again calls `note_rows` where it writes. A
-  write that retires nothing and changes no value records nothing, so remembered walks
-  stay. A row that expires, whose validity ends or that passes the retention window
-  does so with no write: a remembered walk can serve its pairs until the walk's own
-  lifetime ends.
+  write over a live row that retires nothing and changes no value records nothing, so
+  remembered walks stay. A row that expires, whose validity ends or that passes the
+  retention window does so with no write: a remembered walk can serve its pairs until
+  the walk's own lifetime ends.
 
 A walk takes its stamp from the server's clock in its first read, before it reads the
 graph, so no two hosts' clocks are compared. A write of this process not recorded yet

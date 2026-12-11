@@ -203,9 +203,10 @@ every open triple.
 arguments, and dropped when the namespace's graph is written. An insert into a graph table records a write. So does
 a memory write that changes what a row holds: a delete or any other retirement, a rejection, a proposal, a revision
 of the value or of a row that held no pair (an expired one made live again), a touch that extends an expired row, a
-restore, a rollback, a demotion by the expiry sweep and an accepted proposal. A memory write that retires nothing and
-changes no value records none, so the remembered walks stay. A row that expires, whose validity ends or that passes
-the retention window does so with no write: a remembered walk can serve its pairs until the walk's own lifetime ends.
+restore, a rollback, a demotion by the expiry sweep and an accepted proposal. A memory write over a live row that
+retires nothing and changes no value records none, so the remembered walks stay. A row that expires, whose validity
+ends or that passes the retention window does so with no write: a remembered walk can serve its pairs until the walk's
+own lifetime ends.
 
 **Hubs.** Generic entities ("user", "pr") co-occur with everything. A hub is reported (`hub: true`, listed in `hubs`)
 but not expanded. The seed always expands, so seed from a hub to see its neighbourhood. `hub_share` is the default

@@ -706,8 +706,9 @@ async def test_a_touch_records_a_graph_write_only_over_a_head_that_held_no_edge(
 ) -> None:
     # Fails when a touch that makes an expired row live again leaves the walks
     # remembered while the row held no pair (the new row holds its pairs, so the insert
-    # observer passes over it, and a touch writes no edge), or when a touch of a live
-    # row retires them.
+    # observer passes over it, and a touch writes no edge), when a touch of a live row
+    # retires them, or when the write is recorded only by a call that returns.
+    import server.memory.store as memory_repo
     from server.memory.api.models_crud import MemoryTouchInput
     from server.memory.app import handlers
     from server.memory.store.rows import identity_key
@@ -726,29 +727,53 @@ async def test_a_touch_records_a_graph_write_only_over_a_head_that_held_no_edge(
     async def head_of(ident: Any, key: str, **_: Any) -> Any:
         return heads.get(key)
 
+    async def heads_of(ident: Any, keys: list[str], **_: Any) -> list[Any]:
+        return [heads[key] for key in keys if key in heads]
+
     async def no_vector(items: list[Any], **_: Any) -> int:
         return 0
 
     monkeypatch.setattr(handlers, "get_client", lambda: ch)
     monkeypatch.setattr("server.memory.store.get_by_key", head_of)
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", heads_of)
     monkeypatch.setattr("server.memory.store.reemit_embedding_rows_for_keys", no_vector)
 
-    async def touched(key: str) -> set[tuple[str, str]]:
-        """The namespaces a touch of `key` left a graph write for."""
-        head = heads[key]
-        out = await handlers.handle_memory_touch(
-            MemoryTouchInput(
-                org=head.org,
-                namespace=head.namespace,
-                agent=head.agent,
-                memory_key=key,
-                ttl_seconds=3600,
+    async def touched(*keys: str) -> set[tuple[str, str]]:
+        """The namespaces a touch of `keys` left a graph write for."""
+        head = heads[keys[0]]
+        target = {"memory_key": keys[0]} if len(keys) == 1 else {"memory_keys": list(keys)}
+        try:
+            out = await handlers.handle_memory_touch(
+                MemoryTouchInput(
+                    org=head.org,
+                    namespace=head.namespace,
+                    agent=head.agent,
+                    ttl_seconds=3600,
+                    **target,
+                )
             )
-        )
-        assert out.touched and ch.inserts[-1][1][0]["memory_key"] == key
-        noted = set(gwm._unrecorded)
-        await gwm.drain(timeout_s=2.0)
+            assert out.touched
+        finally:
+            assert [row["memory_key"] for row in ch.inserts[-1][1]] == list(keys)
+            noted = set(gwm._unrecorded)
+            await gwm.drain(timeout_s=2.0)
         return noted
 
     assert await touched("live") == set() and server.log == []
     assert await touched("lapsed") == {("test", "personal")} and server.log == ["write"]
+    # Many keys of one namespace: one write.
+    assert await touched("live", "lapsed") == {("test", "personal")}
+    assert server.log == ["write", "write"]
+
+    # A touch that raises once its rows are in (a holder cleanup that is cancelled, a
+    # publication that fails) has recorded the write.
+    insert = memory_repo.insert_versions_over_heads
+
+    async def raises_once_its_rows_are_in(rows: Any, read: Any, **kw: Any) -> int:
+        await insert(rows, read, **kw)
+        raise ConnectionError("publication failed")
+
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", raises_once_its_rows_are_in)
+    with pytest.raises(ConnectionError, match="publication failed"):
+        await touched("lapsed")
+    assert server.log == ["write", "write", "write"]
