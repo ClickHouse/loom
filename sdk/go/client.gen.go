@@ -1886,6 +1886,15 @@ type KnowledgeSourceDocument = wire.KnowledgeSourceDocument
 // KnowledgeSourceEntry is a model used by Loom operations.
 type KnowledgeSourceEntry = wire.KnowledgeSourceEntry
 
+// KnowledgeSourceExcludeInput is the request to knowledge.source.exclude.
+type KnowledgeSourceExcludeInput = wire.KnowledgeSourceExcludeInput
+
+// KnowledgeSourceExcludeOutput is the response from knowledge.source.exclude.
+type KnowledgeSourceExcludeOutput = wire.KnowledgeSourceExcludeOutput
+
+// KnowledgeSourceExclusion is a model used by Loom operations.
+type KnowledgeSourceExclusion = wire.KnowledgeSourceExclusion
+
 // KnowledgeSourceInspectInput is the request to knowledge.source.inspect.
 type KnowledgeSourceInspectInput = wire.KnowledgeSourceInspectInput
 
@@ -3548,6 +3557,9 @@ type RunBeginInput = wire.RunBeginInput
 // RunBeginOutput is the response from run.begin.
 type RunBeginOutput = wire.RunBeginOutput
 
+// RunCompareRevisionsCost is a model used by Loom operations.
+type RunCompareRevisionsCost = wire.RunCompareRevisionsCost
+
 // RunCompareRevisionsInput is the request to run.compare_revisions.
 type RunCompareRevisionsInput = wire.RunCompareRevisionsInput
 
@@ -3562,6 +3574,12 @@ type RunCompareRevisionsSide = wire.RunCompareRevisionsSide
 
 // RunCompareRevisionsSideValues is a model used by Loom operations.
 type RunCompareRevisionsSideValues = wire.RunCompareRevisionsSideValues
+
+// RunCompareRevisionsSuite is a model used by Loom operations.
+type RunCompareRevisionsSuite = wire.RunCompareRevisionsSuite
+
+// RunCompareRevisionsSuiteCounts is a model used by Loom operations.
+type RunCompareRevisionsSuiteCounts = wire.RunCompareRevisionsSuiteCounts
 
 // RunCompareRevisionsTaskSet is a model used by Loom operations.
 type RunCompareRevisionsTaskSet = wire.RunCompareRevisionsTaskSet
@@ -7347,6 +7365,20 @@ func (s KnowledgeService) SourceCheck(ctx context.Context, name string, opts ...
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceCheckOutput](s.client, ctx, "knowledge.source.check", in)
+}
+
+// SourceExclude calls knowledge.source.exclude.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceExclude(ctx context.Context, name string, opts ...Option[KnowledgeSourceExcludeInput]) (*KnowledgeSourceExcludeOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceExcludeOutput](s.client, ctx, "knowledge.source.exclude", in)
 }
 
 // SourceInspect calls knowledge.source.inspect.
@@ -11333,6 +11365,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.search":                   {idempotent: true, readOnly: true},
 	"knowledge.source.add":               {idempotent: false, readOnly: false},
 	"knowledge.source.check":             {idempotent: true, readOnly: false},
+	"knowledge.source.exclude":           {idempotent: false, readOnly: false},
 	"knowledge.source.inspect":           {idempotent: true, readOnly: true},
 	"knowledge.source.list":              {idempotent: true, readOnly: true},
 	"knowledge.source.live":              {idempotent: true, readOnly: true},

@@ -362,8 +362,8 @@ The same condition holds for every write, at the commit boundary of both storage
 authorities. Each commit function (`checked_write` under ClickHouse, `commit_versions`
 under the Postgres memory authority) admits its rows through one function,
 `server/memory/domain/admission.py::admit`, which runs the checks in a fixed order: the
-pending-content permit first, the required suite last. A row both refuse answers the
-permit's 403.
+pending-content permit first, the namespace's review rule next, the required suite last.
+A row more than one of them refuses answers the earliest one's refusal.
 
 - **What is held.** New served content under a covered key. For each identity key of a
   batch the check looks at the batch's newest row. The row is a candidate when it would

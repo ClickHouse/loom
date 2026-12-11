@@ -395,13 +395,13 @@ tags: `knowledge.list` and `knowledge.search` filter by them as by any tag. A co
 keeps the tags of the upload that wrote it, so an upload answered `unchanged` changes
 none. The answer's `status` says what happened:
 
-| `status`      | Meaning                                                                                        |
-| ------------- | ---------------------------------------------------------------------------------------------- |
-| `stored`      | The copy is written; `source_uri` is its address.                                              |
-| `unchanged`   | A searchable copy of this revision and this text is already there; nothing is written.         |
-| `too_large`   | The text is over the bound; nothing is written.                                                |
-| `over_cap`    | The document is new and the source holds `max_documents` live copies; nothing is written.      |
-| `over_budget` | The model gateway refused the embedding call for the namespace's identity; nothing is written. |
+| `status`      | Meaning                                                                                                                                                                |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stored`      | The copy is written; `source_uri` is its address.                                                                                                                      |
+| `unchanged`   | A searchable copy of this revision and this text is already there, or the document is on the source's [exclusion list](#a-sources-exclusion-list); nothing is written. |
+| `too_large`   | The text is over the bound; nothing is written.                                                                                                                        |
+| `over_cap`    | The document is new and the source holds `max_documents` live copies; nothing is written.                                                                              |
+| `over_budget` | The model gateway refused the embedding call for the namespace's identity; nothing is written.                                                                         |
 
 Loom decides `unchanged` from the stored row: the same revision, the hash the row
 builder would write, and a copy that has live chunks. A copy whose chunks never landed
@@ -611,6 +611,71 @@ bound plus one retirement pass: `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` pl
 retirement worker that found its queue empty sleeps its idle interval before its next
 pass, so the bound is that interval when it is the longer one:
 `LOOM_KNOWLEDGE_SOURCE_SYNC_IDLE_INTERVAL_SECONDS`, 1800 s at its default.
+
+### A source's exclusion list
+
+A source reads whole folders, spaces or tables, so a deleted copy returns with the next
+turn. `knowledge.source.exclude` records the refusal instead: the documents a source
+must not hold. It serves a source whose copies live in the namespace itself, one
+assigned to a worker subject and one shown to every reader of its namespace; a mirrored
+source has no list, since each reader's own access decides what its mirror shows.
+
+**The row.** The list is one row of `loom.code_index_state` in the source's namespace,
+keyed `knowledge_source_exclusions:<source name>`. `state_value` is the id of the source
+the list was written for and `detail` a JSON list of `{source_uri, document_id, title}`:
+the address of the source's copy, the upstream's id from the copy's metadata (the
+address where the copy names none) and the copy's title. It holds at most 1,000 entries
+and 256 KiB; a call that would pass either bound is refused with 422 and writes
+nothing. A read is one statement on the table's sort key. A list stored under another
+source's id is read as no list, so a source assigned again under a removed one's name
+starts with none, and removing a source, or retiring it with its namespace, writes its
+row empty. The namespace's erasure deletes the row with the namespace's other state
+(`code_index.purge`); the residue census counts no row of that table, so the step's
+own delete is what removes the titles.
+
+**The op.** The caller names documents by the address of the copy, never an upstream
+id. Under the namespace's sources lease the op reads the source, applies the gate of
+`knowledge.source.remove`, reads the live copies at the addresses in `add` by one
+statement (`source_uri IN` the addresses, inside the source's key range for an assigned
+source and by its `source:<name>` tag otherwise, under the sync worker's actor), and
+refuses with 422 an address that is neither such a copy nor on the list. It then writes
+the list and retires the copies it found through the retirement path, one
+`knowledge.bulk_delete` and one `knowledge.delete` audit row with the reason
+`excluded`. The list is written before the copies are retired, so an upload that reads
+the list from then on stores nothing. An entry taken off the list with `remove` records
+a full sync request, which stores the document again. The request is recorded before
+the list is written: a call that fails between the two writes still finds the entry
+when it is sent again, and so asks for the turn. An assigned source's request is
+stamped when it is made, so a turn already running does not take it as its own. When
+that turn started with a request that still waits, the stamp it claimed with is kept,
+since its commits read from it whether the turn is full, and the state records
+`full_again` beside it: the turn's last commit clears its own request and writes the
+other as a full request stamped then, which the next turn answers. The op's own audit
+row carries the source and the counts, never an address, an upstream id or a title. A
+caller without the writer role on the namespace is refused by the namespace gate
+(403), whether or not the source exists.
+
+**The turn ops.** `knowledge.source.worker.put` reads the list after it has proved the
+turn and checked the upload: for a listed address it writes nothing and answers
+`unchanged`, a status every worker already handles. `knowledge.source.worker.claim`
+reads the list under the turn lease before it answers a turn and retires every live
+copy at a listed address in the source's key range. The op does not take the turn
+lease, so an upload that passed its check before the document was listed can still
+write its copy; the claim of the next turn retires it. The same claim retires a copy
+written through a replica that does not read the list.
+
+**A list that does not decode.** A row whose `detail` is not the list the encoder
+writes (not JSON, not a list, an entry without exactly the three text fields, a
+repeated or empty address, more than the bounds, or a list with no source id) is never
+read as empty. `claim` skips the source and names it in `attention` with `blocked` and
+`exclusions_unreadable`; a `put` in a running turn releases the turn's lease and
+answers `CLAIM_LOST`; `knowledge.source.list` and `knowledge.source.inspect` show the
+same status and reason. A call of `knowledge.source.exclude` writes the row again from
+the documents it names, which ends the state.
+
+**What the sync worker's own sources get.** For a source shown to every reader of its
+namespace the op keeps the list and retires the copy. The sync worker's pass does not
+read the list, so a pass that reads the document stores it again.
 
 ### Copies of a connection nobody verified
 
@@ -2641,6 +2706,11 @@ statements and census keys against these, and its tests pin each one:
   its pass writes `cut` alone.
 - **Erasure.** N-1's erasure misses the mirror and the new tables (rule 14): run again
   with N every erasure completed while an N-1 replica served.
+- **Exclusion lists.** The list is a row of a table both builds have, so it needs no
+  migration. A build that does not read the row stores an excluded document a worker
+  uploads through it; the next `knowledge.source.worker.claim` a build that reads the
+  row answers retires that copy before the turn starts
+  ([a source's exclusion list](#a-sources-exclusion-list)).
 
 Each implementing pull request adds its rule to [rolling upgrades](rolling-upgrades.md),
 and pins this section's N-1 behaviour with a test that runs today's `check`, `rotate`,
@@ -2738,6 +2808,10 @@ The redirect URI to register with each store is
   `server/knowledge/domain/source_worker_observations.py`: a worker subject's turn on an
   assigned source, when one is due, and the rules for an upload's payload and a
   commit's observations.
+- `server/knowledge/app/source_exclusions.py`,
+  `server/knowledge/domain/source_exclusions.py` and
+  `server/knowledge/store/source_exclusions.py`: a source's exclusion list, its op, its
+  row and what the turn ops ask of it.
 - `server/knowledge/app/source_access.py`: the permission check and the mirror legs.
 - `server/knowledge/app/connection_routes.py`: the browser consent routes.
 - `server/clients/gdrive.py`, `notion.py`, `linear.py`, `recording.py`: the stores.
@@ -3026,6 +3100,16 @@ Each implementing pull request lists its own; these pin the model:
   characters are refused and write nothing; a source date outside 1970 to 2100 is left
   out and the copy is written; eight uploads of one document sent at once leave one
   live version whose tags are one upload's.
+- Unit and integration: `tests/unit/test_source_exclusions.py` and
+  `tests/integration/test_source_exclusions.py`: an excluded document's copy is retired
+  and its upload answers `unchanged` and writes nothing; a claim retires a held copy of
+  a listed document; an exclude before, after and during an upload leaves no copy; a
+  removed entry requests a full turn; an address that is no copy of the source, and a
+  list past either bound, are refused and write nothing; a row that does not decode
+  blocks the source and never reads as empty; removing the source, or retiring it with
+  its namespace, removes its list; a `remove` made while a turn that a request started
+  runs leaves that turn full and starts a full turn of its own; a caller without the
+  writer role is refused by the namespace gate whether or not the source exists.
 
 ## Related
 

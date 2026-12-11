@@ -283,6 +283,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "read through the API, the command line and the SDKs; no dashboard page calls "
             "it until the Served revisions section's compare control"
         ),
+        "knowledge.source.exclude": (
+            "read and changed through the API, the command line and the SDKs; the Sources "
+            "page lists each source and its documents and has no exclusion control"
+        ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),

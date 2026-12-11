@@ -4076,7 +4076,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `retention_lowered_at` DateTime64(3) DEFAULT 0,
     `retention_lengthened_at` DateTime64(3) DEFAULT 0,
     `captured_conflict_policy` LowCardinality(String) DEFAULT 'manual_review',
-    `captured_conflict_confidence` Float64 DEFAULT 0.98
+    `captured_conflict_confidence` Float64 DEFAULT 0.98,
+    `review_policy` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
