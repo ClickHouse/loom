@@ -132,15 +132,8 @@ async def save(run: Any, name: str, number: int, text: str) -> str:
     written = got.get("written") is True or stored(got)
     codes = [str(found.get("code")) for found in got.get("refusals") or []]
     detail = ", ".join(codes) or ("conflict" if got.get("conflict") else "")
-    saved = (
-        written
-        and not codes
-        and (got.get("revision"), got.get("revision_state"))
-        == (
-            number,
-            DRAFT,
-        )
-    )
+    drafted = (got.get("revision"), got.get("revision_state")) == (number, DRAFT)
+    saved = written and not codes and drafted
     check = "skill_draft_saved" if number == 1 else f"skill_draft_{number}_saved"
     if not run.check(check, saved, detail, answer.request_id):
         why = f": {detail}" if detail else ""

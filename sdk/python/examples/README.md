@@ -90,7 +90,10 @@ the published definition before and after the allow.
 `run --stage NAME` adds an opt-in stage after the stages of the default loop, each in a
 module of its own. `run --stage stewardship` runs `knowledge_factory_stage_stewardship.py`:
 the corrected definition gets a steward and a dated review that names the hash of the
-text that was read.
+text that was read. `run --stage skill` runs `knowledge_factory_stage_skill.py` with the
+skill of `knowledge_factory_fixture/stage-skill/`: a draft is served to no fetch, a run
+that fetches the published skill holds a read receipt of its revision, and a second
+revision is served only after its own publication.
 
 ## software_factory_memory.py
 

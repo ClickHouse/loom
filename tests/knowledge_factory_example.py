@@ -55,6 +55,10 @@ VOLATILE = {
     "dispute": (RUN - {"doc_id"})
     | {"version", "sha256", "run_id", "promotion_event", "allowed_by"},
 }
+# What differs between two runs inside the entry of one opt-in stage, by the stage: the
+# usage report of the skill stage counts principals as a lower bound and holds the time
+# of the last fetch. Outside that entry the names are compared as they are.
+STAGE_VOLATILE = {"skill": frozenset({"subjects", "last_at"})}
 # A list of names or ids, compared by its length.
 COUNTED = frozenset({"promotion_events", "collections", "correction_ids"})
 # The file under the fixture folder that holds each case's expected result.
@@ -108,12 +112,6 @@ def load_example(file_name: str = EXAMPLE.name) -> ModuleType:
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
-
-
-# What differs between two runs inside the entry of one opt-in stage, by the stage: the
-# usage report of the skill stage counts principals as a lower bound and holds the time
-# of the last fetch. Outside that entry the names are compared as they are.
-STAGE_VOLATILE = {"skill": frozenset({"subjects", "last_at"})}
 
 
 def comparable(value: Any, case: str = "correction", stage: str = "") -> Any:

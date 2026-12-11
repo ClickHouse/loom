@@ -462,7 +462,7 @@ the names whose definitions differ with their state, and records an allow.
 A case can have stages that a run makes only when asked. `run --stage NAME` adds one
 after the case's own stages, and the flag may be repeated: a name given twice runs
 once. `run --help` lists each case's opt-in stages under the case. The default case has
-`stewardship`, and the cases `two-source` and `dispute` have none.
+`stewardship` and `skill`, and the cases `two-source` and `dispute` have none.
 
 ```sh
 python sdk/python/examples/knowledge_factory.py run --stage stewardship \
@@ -575,6 +575,114 @@ The example makes these calls over HTTP with the Python SDK's `call_with_meta`. 
 MCP each stewardship op and `memory.get` is reached by name through `loom_op`. A review
 needs a person's token on every surface. In the dashboard the Review queue's
 Stewardship tab shows the item, its steward, its state and its last and next review.
+
+### Skill
+
+`--stage skill` publishes a [packaged skill](../features/skills.md) of the team
+namespace, shows the [read receipt](../architecture/read-receipts.md) of a run that
+fetched it, and shows that an update is served only after its own publication. The
+skill is `weekly-report-checks`, the checks to make before the weekly report is sent.
+The fixture holds its name in `stage-skill/skill.json` and the whole `SKILL.md` of its
+two revisions in `stage-skill/revision-1.md` and `stage-skill/revision-2.md`.
+
+```sh
+python sdk/python/examples/knowledge_factory.py run --stage skill \
+  --result kf-result.json
+```
+
+1. The curator saves the first text with `skill.save` and `expected_revision: 0`. The
+   save stores revision 1 as a draft.
+2. The reporter's `skill.get` without a revision answers `found: true`, revision 0 and
+   no text, and its `context.pack` with `only_sections: ["skills"]` holds no block that
+   cites the skill. A draft is served to no fetch and listed in no context.
+3. The curator's `skill.decide` with `decision: "publish"`, by the hash its save
+   answered, is refused for its role, 403 `AUTH_INSUFFICIENT`.
+4. The reviewer, a person with `admin` on the team namespace who saved no part of the
+   draft, reads the draft with `skill.get` and `revision: 1`. It publishes the draft
+   with `skill.decide`, sending the `content_sha256` of that read as `approved_sha256`.
+5. The reporter's `context.pack` lists the skill by the `listing_line` its own
+   `skill.get` answers.
+6. The reporter opens a run with `run.begin`, fetches the skill with one `skill.get`
+   labelled with the run, and closes the run with `run.complete`. The fetch is served
+   revision 1 with the first text. `run.reliance` for the run lists one item of kind
+   `skill`, which names the skill and the revision `1`.
+7. The curator saves the second text with `expected_revision: 1`: revision 2, a draft.
+   The reporter's `skill.get` is still served revision 1 with the first text.
+8. The reviewer reads the draft of revision 2 and publishes it by its hash. A second
+   run of the reporter is served revision 2 with the second text, and its receipt names
+   the revision `2`.
+9. The reporter's `skill.usage` for the skill lists a fetch of revision 1 and of
+   revision 2, each by at least one principal and with the time of its last fetch.
+
+A read that must show a save, a publication, a receipt or a fetch is repeated for up to
+10 s. The stage prints one line for each run's receipt:
+
+```text
+  skill: returned skill weekly-report-checks: 1
+  skill: returned skill weekly-report-checks: 2
+```
+
+Its entry of `stages` holds:
+
+| Field      | Holds                                                                                                          |
+| ---------- | -------------------------------------------------------------------------------------------------------------- |
+| `skill`    | `namespace` and `name` of the skill                                                                            |
+| `receipts` | For each fetching run, `run_id`, `kind`, `key`, the `revision` its receipt names and the `read` that listed it |
+| `usage`    | For each fetched revision, `revision`, `subjects` and `last_at`, as `skill.usage` answered them                |
+
+A run whose `run.reliance` lists no skill item reads `not_recorded` in `receipts` and
+fails its receipt check: no revision is taken from the fetch or from another read.
+
+The stage fails on a draft that a fetch is served or a context lists, a publish the
+curator is admitted to, a published skill the context does not list, a run that is
+served another revision or text than the published one, a receipt that names another
+revision, a run with no receipt or with more than one, and a usage report that lacks a
+fetched revision. A save or a publish that gets no usable answer is not sent again: the
+stage reads the revision by its number, and fails when that read does not show the
+write. The reviewer publishes nothing when the draft it read is not the text the
+curator saved.
+
+The stage has three limits:
+
+- It needs read receipts. While `read_receipts_enabled` is off no fetch writes one, and
+  the two receipt checks fail with `not_recorded`
+  ([what gets none](../architecture/read-receipts.md#what-gets-none)).
+- The counts of `skill.usage` are lower bounds. The report is read from the server's
+  record of answered requests, which can drop a row, so the stage checks that each
+  revision has at least one fetch and compares no count
+  ([which revisions were fetched](../features/skills.md#see-which-revisions-were-fetched)).
+- A fetch counts from the second after its revision was published. Each run therefore
+  opens 1.1 s after its publish answered, and the stage takes about 2 s longer than its
+  calls.
+
+`cleanup` is the one of the default case. The skill, its revisions and the two runs are
+rows of the team namespace and are erased with it.
+
+`tests/unit/test_sdk_example_knowledge_factory_stage_skill.py` runs the stage against a
+scripted server, and `tests/integration/test_sdk_example_knowledge_factory_stages.py`
+against a live one, where it also compares the result with the fixture's
+`stage-skill/expected.json` and has ten labelled runs fetch the skill at once.
+
+On each surface:
+
+| Operation                                                             | MCP                       | SDK                              | CLI                                  | Dashboard                 |
+| --------------------------------------------------------------------- | ------------------------- | -------------------------------- | ------------------------------------ | ------------------------- |
+| `skill.save` with `files`, `expected_revision`, `note`                | `loom_op`                 | `agent.client.skill.save(...)`   | `loom skill save <dir>`              | Skills (`/skills`)        |
+| `skill.get` with `name`, `revision`                                   | `loom_op`                 | `agent.client.skill.get(...)`    | `loom skill show`, `loom skill pull` | Skills (`/skills`)        |
+| `skill.decide` with `name`, `decision`, `revision`, `approved_sha256` | none: not served over MCP | `agent.client.skill.decide(...)` | `loom skill publish`                 | Skills (`/skills`)        |
+| `skill.usage` with `name`                                             | `loom_op`                 | `agent.client.skill.usage(...)`  | `loom skill usage <namespace>`       | Skills (`/skills`)        |
+| `context.pack` with `only_sections`                                   | `loom_context_pack`       | `agent.client.context.pack(...)` | `loom call context.pack`             | none: an agent's own step |
+| `run.begin` with `goal`                                               | `loom_op`                 | `agent.client.run.begin(...)`    | `loom call run.begin`                | none: an agent's own step |
+| `run.complete` with `run_id`, `status`, `outcome`                     | `loom_op`                 | `agent.client.run.complete(...)` | `loom call run.complete`             | none: an agent's own step |
+| `run.reliance` with `run_id`                                          | `loom_op`                 | `agent.client.run.reliance(...)` | `loom call run.reliance`             | Runs (`/runs`)            |
+
+The example makes these calls over HTTP with the Python SDK's `call_with_meta`, and the
+labelled fetch with `transport.post_with_meta`, which sends the run's id in the
+`X-Loom-Run-Id` header. Over MCP a save, a read and the usage report are reached by
+name through `loom_op`, and a publication is not served: a person publishes from the
+command line, the SDK or the dashboard. In the dashboard a skill's page on the Skills
+page shows the draft, its review and the **Fetches** tab, and the Runs page shows what a
+run was served.
 
 ## Related
 

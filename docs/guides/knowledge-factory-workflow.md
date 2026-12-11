@@ -21,7 +21,8 @@ The run does not exercise the following, and its result lists each under `covera
 - the MCP transport, which `run --transport mcp` exercises with the stage `mcp_run`
   ([Over MCP](#over-mcp))
 - the seven extensions the [Coverage](#coverage) table names, none of which gates;
-  `run --stage stewardship` exercises the extension `stewardship`
+  `run --stage stewardship` exercises the extension `stewardship` and
+  `run --stage skill` the extension `skills`
 - a report from two collections, which `run --case two-source` exercises with the
   extension `audience`
 - two definitions of one name that disagree, which `run --case dispute` exercises with
@@ -76,7 +77,8 @@ A case can take flags of its own, which `run --help` lists under it:
 it is a usage error.
 
 `run --stage NAME` adds an opt-in stage of the case after its own stages and may be
-repeated; `run --help` lists them under each case. The default case has `stewardship`.
+repeated; `run --help` lists them under each case. The default case has `stewardship`
+and `skill`.
 [Opt-in stages](knowledge-factory-cases.md#opt-in-stages) gives their order and what
 each does.
 
@@ -135,6 +137,7 @@ Three things to know before running:
 | `evidence`      | reporter           | `run.get` for both runs, the reflection, `memory.provenance`, which names the source document's address, the resolved report (`knowledge.reports.get`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `mcp_run`       | reporter, reviewer | Only with `--transport mcp`: the fresh run repeated in one MCP session, `run.reliance` for it, the first report filed again, and the reviewer's `knowledge.reports.list` ([Over MCP](#over-mcp))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `stewardship`   | all three          | Only with `--stage stewardship`: the curator's refused `stewardship.assign`, the reviewer's own, `stewardship.list`, a confirmed `stewardship.review` with the hash of the text read, `stewardship.get`, and the reporter's `memory.search` and `memory.get` of the definition ([Stewardship](knowledge-factory-cases.md#stewardship))                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `skill`         | all three          | Only with `--stage skill`: the curator's `skill.save` of a draft, its refused `skill.decide`, the reviewer's publish by the hash of the draft it read, the reporter's `context.pack`, a run that fetches the skill with a labelled `skill.get` and its `run.reliance`, the same for a second revision, and `skill.usage` ([Skill](knowledge-factory-cases.md#skill))                                                                                                                                                                                                                                                                                                                                                                                 |
 
 The numbers come from the fixture's numbers source on every run and are never saved as
 knowledge: no request of the example holds one of them.
@@ -477,7 +480,7 @@ means that it holds no count, not zero
 | `stale_source_refusal`, `duplicate_publication_guard`                                                | `--case correction`   |                                                                                                                                                                       |
 | `real_agent_run`                                                                                     | nothing yet           | `agent_runner`: an agent runner; does not gate                                                                                                                        |
 | `mcp_path`                                                                                           | `--transport mcp`     | does not gate                                                                                                                                                         |
-| `skills`                                                                                             | nothing yet           | `skill_stage`: a stage that uses [packaged skills](../features/skills.md); does not gate                                                                              |
+| `skills`                                                                                             | `--stage skill`       | does not gate                                                                                                                                                         |
 | `stewardship`                                                                                        | `--stage stewardship` | does not gate                                                                                                                                                         |
 | `source_schema_check`                                                                                | nothing yet           | `registered_database_source`: a check of data-access guidance against a registered database source ([schema checks](../architecture/schema-checks.md)); does not gate |
 | `required_suite`                                                                                     | nothing yet           | `required_suite_stage`: a stage with a [regression suite](../features/regression-suites.md) required for the namespace; does not gate                                 |
@@ -487,10 +490,10 @@ means that it holds no count, not zero
 
 An entry reads exercised in a run that ran its checks. In any other run its `needs`
 names the flag that runs it, such as `--case correction` in a run of another case and
-`--transport mcp` or `--stage stewardship` in a default run without it, or
-the word for what is not built, the first word of the table's `Needs` cell. The example
-does not register a database source, so `source_schema_check` names one. Only the
-entries of the case `correction` gate `qualified`.
+`--transport mcp`, `--stage stewardship` or `--stage skill` in a default run without
+it, or the word for what is not built, the first word of the table's `Needs` cell. The
+example does not register a database source, so `source_schema_check` names one. Only
+the entries of the case `correction` gate `qualified`.
 
 `curation_pass` is the investigation as a recorded correction, and
 `interrupted_pass_retry` the open of the same inputs by a new client after the
@@ -507,6 +510,12 @@ another reply when the audience holds the third collection. The
 `stewardship` is a steward and a dated review of the corrected definition
 ([stewardship](../features/memory/history-and-provenance.md#stewardship)). The opt-in
 stage [`stewardship`](knowledge-factory-cases.md#stewardship) runs it.
+
+`skills` is a [packaged skill](../features/skills.md) of the team namespace that is
+saved, published and updated: a draft is served to no fetch, a run that fetches the
+skill holds a read receipt of the revision it was served, and an update is served only
+after its own publication. The opt-in stage
+[`skill`](knowledge-factory-cases.md#skill) runs it.
 
 `disputes` is a name that two definitions hold with different texts
 ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)):
@@ -678,7 +687,7 @@ On each surface:
   A reviewer signed in through an identity provider, and a token pinned to one user,
   are not covered by the example's tests.
 - **Preview ops.** The example calls these ops that the [status page](../reference/status.md) lists as preview:
-  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.history`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.list`, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`, `knowledge.corrections.close`, `knowledge.corrections.get`, `knowledge.corrections.list`, `knowledge.corrections.cancel`, `knowledge.corrections.apply`, `run.reliance`, `run.grade`, `search.query`, `audit.list`, `erasure.status`, `erasure.list`, in the case `two-source` `collection.create`, `collection.list`, `collection.delete`, in the case `dispute` `memory.definitions.disputes`, and with `--stage stewardship` `stewardship.assign`, `stewardship.list`, `stewardship.review`, `stewardship.get`
+  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.history`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.list`, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`, `knowledge.corrections.close`, `knowledge.corrections.get`, `knowledge.corrections.list`, `knowledge.corrections.cancel`, `knowledge.corrections.apply`, `run.reliance`, `run.grade`, `search.query`, `audit.list`, `erasure.status`, `erasure.list`, in the case `two-source` `collection.create`, `collection.list`, `collection.delete`, in the case `dispute` `memory.definitions.disputes`, with `--stage stewardship` `stewardship.assign`, `stewardship.list`, `stewardship.review`, `stewardship.get`, and with `--stage skill` `skill.save`, `skill.get`, `skill.decide`, `skill.usage`
 
 ## Related
 
