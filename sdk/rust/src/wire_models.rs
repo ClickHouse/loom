@@ -70491,6 +70491,22 @@ pub struct SkillOperation {
     pub line: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SkillDraftEvidenceKind {
+    #[serde(rename = "memory")]
+    Memory,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillDraftEvidence {
+    #[serde(default = "default_skill_draft_evidence_kind")]
+    pub kind: SkillDraftEvidenceKind,
+    pub namespace: String,
+    pub id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SkillCheckOutput {
@@ -70513,6 +70529,10 @@ pub struct SkillCheckOutput {
     pub file_count: Integer,
     #[serde(default = "default_skill_check_output_operations")]
     pub operations: Vec<SkillOperation>,
+    #[serde(default = "default_skill_check_output_draft")]
+    pub draft: String,
+    #[serde(default = "default_skill_check_output_evidence")]
+    pub evidence: Vec<SkillDraftEvidence>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70526,6 +70546,21 @@ impl SkillFile {
         Self {
             path: path.into(),
             text: text.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SkillMemoryRef {
+    pub namespace: String,
+    pub key: String,
+}
+impl SkillMemoryRef {
+    pub fn new(namespace: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            namespace: namespace.into(),
+            key: key.into(),
         }
     }
 }
@@ -70546,6 +70581,24 @@ pub struct SkillCheckInput {
     )]
     pub namespace: Option<String>,
     pub files: Vec<SkillFile>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub from_memories: Option<Vec<SkillMemoryRef>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub description: Option<String>,
 }
 impl SkillCheckInput {
     pub fn new(files: Vec<SkillFile>) -> Self {
@@ -70553,6 +70606,9 @@ impl SkillCheckInput {
             org: None,
             namespace: None,
             files,
+            from_memories: None,
+            name: None,
+            description: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -70561,6 +70617,18 @@ impl SkillCheckInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn from_memories(mut self, from_memories: Vec<SkillMemoryRef>) -> Self {
+        self.from_memories = Some(from_memories);
+        self
+    }
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
         self
     }
     pub async fn send(
@@ -87346,6 +87414,15 @@ fn default_skill_operation_toolsets() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_skill_check_output_operations() -> Vec<SkillOperation> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_check_output_draft() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_draft_evidence_kind() -> SkillDraftEvidenceKind {
+    serde_json::from_str("\"memory\"").expect("schema default")
+}
+fn default_skill_check_output_evidence() -> Vec<SkillDraftEvidence> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_skill_decide_output_revision() -> Integer {

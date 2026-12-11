@@ -25874,11 +25874,21 @@ class SkillCheckInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     files: Required[list["SkillFile"]]
+    from_memories: NotRequired[list["SkillMemoryRef"]]
+    name: NotRequired[str]
+    description: NotRequired[str]
 
 
 class SkillFile(TypedDict, total=False):
     path: Required[str]
     text: Required[str]
+
+
+class SkillMemoryRef(TypedDict, total=False):
+    "One memory a draft is built from, named by its namespace and key."
+
+    namespace: Required[str]
+    key: Required[str]
 
 
 class SkillCheckBody(TypedDict, total=False):
@@ -25887,6 +25897,9 @@ class SkillCheckBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     files: Required[list["SkillFile"]]
+    from_memories: NotRequired[list["SkillMemoryRef"]]
+    name: NotRequired[str]
+    description: NotRequired[str]
 
 
 class SkillCheckOutput(TypedDict, total=False):
@@ -25900,6 +25913,8 @@ class SkillCheckOutput(TypedDict, total=False):
     bytes: NotRequired[int]
     file_count: NotRequired[int]
     operations: NotRequired[list["SkillOperation"]]
+    draft: NotRequired[str]
+    evidence: NotRequired[list["SkillDraftEvidence"]]
 
 
 class SkillNote(TypedDict, total=False):
@@ -25918,6 +25933,14 @@ class SkillOperation(TypedDict, total=False):
     toolsets: NotRequired[list[str]]
     path: Required[str]
     line: Required[int]
+
+
+class SkillDraftEvidence(TypedDict, total=False):
+    "One memory a built draft copies, shaped as an entry of `evidence` on"
+
+    kind: NotRequired[Literal["memory"]]
+    namespace: Required[str]
+    id: Required[str]
 
 
 class SkillDecideInput(TypedDict, total=False):
