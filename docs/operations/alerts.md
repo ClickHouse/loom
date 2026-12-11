@@ -29,6 +29,11 @@ read, and [monitoring](monitoring.md#what-to-alert-on) the signals no rule cover
 - **Readings every process exports alike** (fleet counts, backlogs, sweep and database
   readings) are read with `max`, never `sum`; per-process readings (pools, descriptors)
   are read by `instance`, the process's `service.instance.id` (`host:pid`).
+- **A booting release stays quiet.** The startup probe's budget
+  (`probes.startup.periodSeconds` times `failureThreshold`, 15 minutes by default) is the
+  boot hold. LoomTelemetryAbsent waits it out, and a rule that fires on a missing reading
+  fires only while the release exports `loom.process.open_fds` and did one budget ago, so
+  a release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `clickhouse`, `process`, `workers`, `code-tiers`, `retention`,
   `org-usage` and `meter` always render; `postgres` and `delivery` render with
   `postgres.host`, under the Postgres memory authority. The thresholds are starting
@@ -85,11 +90,11 @@ hold the slots; otherwise the traffic is past the pool, and more web replicas sp
 
 ## LoomTelemetryAbsent
 
-No process of this release has exported `loom.process.open_fds` for 10 minutes, held for
-15 minutes. Every process exports it each period whatever its traffic, so the release is
-down, its OTLP export fails, or its pods export under another `service.name` than the
-rules select. The hold is the startup probe's budget: a new release, or one whose job
-changed with `otelServiceName`, exports nothing while its pods boot.
+No process of this release has exported `loom.process.open_fds` for 10 minutes, and the
+rule holds for the startup probe's budget. Every process exports it each period whatever
+its traffic, so the release is down, its OTLP export fails, or its pods export under
+another `service.name` than the rules select. A new release, or one whose job changed
+with `otelServiceName`, exports nothing while its pods boot.
 
 First step: the pods' state, then a pod's log for the OTLP exporter's errors and its
 `LOOM_OTEL_EXPORTER_OTLP_ENDPOINT`, and the job the receiver shows for its series.
@@ -235,17 +240,16 @@ First step: `rescans_failed` and the noted failures on the worker's passes in
 ## LoomSweepReadingsStopped
 
 No process has read a table's sweep backlog in twice `LOOM_PG_SWEEP_RESCAN_SECONDS`, or
-none exports the reading at all, held for 15 minutes so a release that boots does not
-fire: the backlog reads fail, or no retention pass runs.
+none exports the reading while the release exports its telemetry: the backlog reads
+fail, or no retention pass runs.
 
 First step: the `backlog of ... not read` warning in the `pg_retention_sweep` and
 `knowledge_pg_retention_sweep` workers' logs, then their status.
 
 ## LoomPostgresStatsReadingsStopped
 
-No process has read the vacuum statistics for 5 minutes, or none exports the reading,
-held for 15 minutes so a release that boots does not fire: the read fails, or no
-retention pass starts.
+No process has read the vacuum statistics for 5 minutes, or none exports the reading
+while the release exports its telemetry: the read fails, or no retention pass starts.
 
 First step: the `vacuum statistics not read` warning in the retention workers' logs, then
 their status.
@@ -309,9 +313,8 @@ First step: the delivery's `last_error`, which says which
 ## LoomBacklogNotRead
 
 No process has exported a delivery backlog reading for `backlogNotReadSeconds`, three
-export periods, held for 15 minutes so a release that boots does not fire: the backlog
-read fails, no delivery pass starts, or two passes start further apart than two export
-periods.
+export periods, while the release exports its telemetry: the backlog read fails, no
+delivery pass starts, or two passes start further apart than two export periods.
 
 First step: the `backlog not read` warning in the `pg_delivery` and
 `knowledge_pg_delivery` workers' logs.

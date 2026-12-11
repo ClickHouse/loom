@@ -312,7 +312,7 @@ def test_no_expression_names_a_tenant_label(instruments: dict[str, tuple[str, st
 def test_the_rules_take_only_the_chart_values_as_placeholders() -> None:
     values = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))
     keys = set(values["alerts"]["prometheusRule"]) - {"enabled", "labels"}
-    allowed = {"__JOB__"} | {
+    allowed = {"__JOB__", "__STARTUP_SECONDS__"} | {
         "__" + re.sub(r"(?<!^)(?=[A-Z])", "_", key).upper() + "__" for key in keys
     }
     used = {p for path in RULES.glob("*.rules.yaml") for p in PLACEHOLDER.findall(path.read_text())}

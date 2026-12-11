@@ -218,7 +218,9 @@ async def test_supervisor_publishes_consecutive_failures() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_stopped_supervisor_exports_no_streak(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_stopped_supervisor_exports_a_zero_streak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A process that lost the lease runs no more passes: its streak would stay at 3
     while the new holder passes."""
     from server.workers import supervisor as sv

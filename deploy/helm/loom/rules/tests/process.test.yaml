@@ -24,7 +24,7 @@ tests:
               severity: high
               job: loom/loom.loom
             exp_annotations:
-              summary: No process of this release has exported metrics for 25 minutes
+              summary: No process of this release exports metrics
               description: "Prometheus received no loom.process.open_fds point under this release's job: the pods are down, their OTLP export fails, or they export under another service name."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomtelemetryabsent
   - name: a release that has not exported yet, still booting
@@ -46,7 +46,7 @@ tests:
               severity: high
               job: loom/loom.loom
             exp_annotations:
-              summary: No process of this release has exported metrics for 25 minutes
+              summary: No process of this release exports metrics
               description: "Prometheus received no loom.process.open_fds point under this release's job: the pods are down, their OTLP export fails, or they export under another service name."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomtelemetryabsent
   - name: one instance of this release still exports
