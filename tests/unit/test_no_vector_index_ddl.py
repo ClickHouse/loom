@@ -2,9 +2,9 @@
 
 That search adds no index: it ranks the stored vectors by brute force over the as-of
 set and reads the words of each version's text. An index added to, dropped from or
-changed on `loom.memory_embeddings` or `loom.memory_versions` changes what those
-statements cost, so it fails here until the cost of a search at another time is
-measured again.
+changed on `loom.memory_embeddings` or `loom.memory_versions` can change what
+those statements cost. This test requires the exact index definitions so that
+each index change prompts another measurement.
 """
 
 from __future__ import annotations
