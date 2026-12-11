@@ -983,8 +983,8 @@ class ClickHouseSettings(BaseModel):
     # is replaced.
     boot_migrate_lease_ttl_s: int = 300
     # Seconds a contender waits for the holder before boot fails (exit 1, the
-    # container restarts); also how long a booting process waits for the
-    # provider configuration lock (a sibling's rebuild step may hold it).
+    # container restarts); also how long a booting process or `loom migrate`
+    # waits for the provider configuration lock (a rebuild step may hold it).
     boot_migrate_lease_wait_s: float = 900.0
     # Seconds a migration file waits for the mutations it started (MATERIALIZE,
     # UPDATE, a column type change) to finish on every replica; past it the

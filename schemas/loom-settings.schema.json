@@ -282,7 +282,7 @@
         "boot_migrate_lease_wait_s": {
           "default": 900.0,
           "type": "number",
-          "description": "Seconds a contender waits for the holder before boot fails (exit 1, the container restarts); also how long a booting process waits for the provider configuration lock (a sibling's rebuild step may hold it)."
+          "description": "Seconds a contender waits for the holder before boot fails (exit 1, the container restarts); also how long a booting process or `loom migrate` waits for the provider configuration lock (a rebuild step may hold it)."
         },
         "boot_warmup_timeout_s": {
           "default": 30.0,

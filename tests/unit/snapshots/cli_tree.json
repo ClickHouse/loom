@@ -13070,7 +13070,8 @@
         "dry_run",
         "strict",
         "target",
-        "migrations_dir"
+        "migrations_dir",
+        "discard_failed_model_change"
        ]
       }
      ],
@@ -13165,6 +13166,21 @@
        "type": null,
        "required": false,
        "help": "Directory containing NNN_*.sql files",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--discard-failed-model-change"
+       ],
+       "dest": "discard_failed_model_change",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Apply the files beside a model change that failed before publication, then discard it",
        "metavar": null
       }
      ]
