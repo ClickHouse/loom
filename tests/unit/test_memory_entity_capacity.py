@@ -11,6 +11,11 @@ from server.memory.app.entity_resolution import lookup_canonical_entities
 from tests.unit.ch_fake import RecordingCH
 
 
+def _ch() -> RecordingCH:
+    """A client that answers the read of the rows with none unless a case routes it."""
+    return RecordingCH(strict=False)
+
+
 @pytest.mark.parametrize(
     "model", [MemorySearchInput, MemorySearchTraceInput], ids=["search", "trace"]
 )
@@ -52,7 +57,7 @@ def _alias_reads(ch: RecordingCH) -> list:
 
 
 async def test_empty_entity_lookup_does_not_read() -> None:
-    ch = RecordingCH()
+    ch = _ch()
 
     async with asyncio.timeout(5):
         result = await lookup_canonical_entities(ch, org="o", namespaces=["n"], entity_texts=[])
@@ -62,7 +67,7 @@ async def test_empty_entity_lookup_does_not_read() -> None:
 
 
 async def test_alias_lookup_keeps_cited_order_scope_and_sorted_new_aliases() -> None:
-    ch = RecordingCH().on(
+    ch = _ch().on(
         "FROM loom.entity_canonical_map",
         [
             {"canonical_text": "zoey"},
@@ -98,7 +103,7 @@ async def test_alias_lookup_keeps_cited_order_scope_and_sorted_new_aliases() -> 
 
 async def test_alias_union_accepts_exactly256_and_preserves_order() -> None:
     aliases = [f"commit:alias{i:03d}" for i in range(255)]
-    ch = RecordingCH().on(
+    ch = _ch().on(
         "FROM loom.entity_canonical_map",
         [{"canonical_text": value} for value in reversed(aliases)],
     )
@@ -115,7 +120,7 @@ async def test_alias_union_accepts_exactly256_and_preserves_order() -> None:
 
 async def test_alias_rows256_are_allowed_when_union_stays256() -> None:
     aliases = [f"commit:alias{i:03d}" for i in range(255)]
-    ch = RecordingCH().on(
+    ch = _ch().on(
         "FROM loom.entity_canonical_map",
         [{"canonical_text": value} for value in ["noah", *aliases]],
     )
@@ -132,7 +137,7 @@ async def test_alias_rows256_are_allowed_when_union_stays256() -> None:
 
 async def test_alias_union257_refuses_instead_of_truncating_or_returning_raw() -> None:
     aliases = [f"commit:alias{i:03d}" for i in range(256)]
-    ch = RecordingCH().on(
+    ch = _ch().on(
         "FROM loom.entity_canonical_map",
         [{"canonical_text": value} for value in aliases],
     )
@@ -150,7 +155,7 @@ async def test_alias_rows257_refuse_even_if_normalization_would_fit() -> None:
     # Distinct database strings can normalize to the same entity. A full sentinel
     # page cannot prove that omitted aliases would fit the effective bound.
     aliases = ["same", " Same ", "SAME", *[f"commit:alias{i:03d}" for i in range(254)]]
-    ch = RecordingCH().on(
+    ch = _ch().on(
         "FROM loom.entity_canonical_map",
         [{"canonical_text": value} for value in aliases],
     )
@@ -166,7 +171,7 @@ async def test_alias_rows257_refuse_even_if_normalization_would_fit() -> None:
 
 
 async def test_alias_read_requests_distinct_rows_and_the257_sentinel() -> None:
-    ch = RecordingCH().on("FROM loom.entity_canonical_map", [])
+    ch = _ch().on("FROM loom.entity_canonical_map", [])
 
     async with asyncio.timeout(5):
         result = await lookup_canonical_entities(
@@ -185,7 +190,7 @@ async def test_ordinary_alias_backend_failure_retains_existing_raw_order() -> No
     def unavailable(sql: str, params: dict) -> list[dict]:
         raise RuntimeError("alias reader unavailable")
 
-    ch = RecordingCH().on("FROM loom.entity_canonical_map", unavailable)
+    ch = _ch().on("FROM loom.entity_canonical_map", unavailable)
 
     async with asyncio.timeout(5):
         result = await lookup_canonical_entities(
@@ -205,7 +210,7 @@ async def test_a_spelling_the_namespace_holds_joins_the_filter_after_the_given_n
     def canonical_of(sql: str, params: dict) -> list[dict]:
         return [{"canonical_text": held[m]} for m in params["mentions"] if m in held]
 
-    ch = RecordingCH().on("FROM loom.entity_canonical_map", canonical_of)
+    ch = _ch().on("FROM loom.entity_canonical_map", canonical_of)
     for given, effective in (
         (["repos"], ["repos", "repo"]),
         (["Repo"], ["repo", "repos"]),
@@ -220,7 +225,7 @@ async def test_a_spelling_the_namespace_holds_joins_the_filter_after_the_given_n
     maps = _alias_reads(ch)
     assert maps[2].params["mentions"] == ["toma", "tomas", "zed"]  # "zed" is a noun
     assert len(maps) == 6, "one alias read per lookup"
-    # Only a spelling the map does not hold is looked for on the rows.
+    # A spelling that is no canonical text of the map is looked for on the rows.
     rows = [c.params["spellings"] for c in ch.calls if "memory_embeddings" in c.sql]
     assert rows == [["noahs"], ["barts"]]
 
@@ -229,7 +234,7 @@ async def test_a_spelling_only_a_searchable_row_holds_joins_the_filter() -> None
     # The extraction worker sets `entities` on a row without mapping them: the map is
     # empty and the row says "toma".
     ch = (
-        RecordingCH()
+        _ch()
         .on("FROM loom.entity_canonical_map", [])
         .on(
             "FROM loom.memory_embeddings",
@@ -241,7 +246,13 @@ async def test_a_spelling_only_a_searchable_row_holds_joins_the_filter() -> None
             ch, org="o", namespaces=["n"], entity_texts=["Tomas", "repos"]
         )
     assert out == ["tomas", "repos", "toma"]
-    assert ch.calls[1].params == {"org": "o", "namespaces": ["n"], "spellings": ["toma", "repo"]}
+    assert ch.calls[1].params == {
+        "org": "o",
+        "namespaces": ["n"],
+        "spellings": ["toma", "repo"],
+        "n": 2,
+    }
+    assert "LIMIT {n:UInt32}" in ch.calls[1].sql
 
 
 async def test_a_failed_read_of_the_rows_keeps_the_mapped_entities() -> None:
@@ -249,7 +260,7 @@ async def test_a_failed_read_of_the_rows_keeps_the_mapped_entities() -> None:
         raise RuntimeError("down")
 
     ch = (
-        RecordingCH()
+        _ch()
         .on("FROM loom.entity_canonical_map", [{"canonical_text": "repo"}])
         .on("FROM loom.memory_embeddings", refuse)
     )
@@ -263,7 +274,7 @@ async def test_a_failed_read_of_the_rows_keeps_the_mapped_entities() -> None:
 @pytest.mark.parametrize(("aliases", "fits"), [(254, True), (255, False)])
 async def test_a_held_spelling_counts_toward_the_effective_bound(aliases: int, fits: bool) -> None:
     names = [f"commit:alias{i:03d}" for i in range(aliases)]
-    ch = RecordingCH().on(
+    ch = _ch().on(
         "FROM loom.entity_canonical_map",
         [{"canonical_text": value} for value in ["repo", *names]],
     )
@@ -283,7 +294,27 @@ async def test_a_failed_alias_read_keeps_the_given_names_without_other_spellings
     def unavailable(sql: str, params: dict) -> list[dict]:
         raise RuntimeError("alias reader unavailable")
 
-    ch = RecordingCH().on("FROM loom.entity_canonical_map", unavailable)
+    ch = _ch().on("FROM loom.entity_canonical_map", unavailable)
     async with asyncio.timeout(5):
         out = await lookup_canonical_entities(ch, org="o", namespaces=["n"], entity_texts=["repos"])
     assert out == ["repos"]
+
+
+async def test_the_aggregate_term_takes_no_spelling_of_itself_as_an_alias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from server.memory.app.search import computed
+
+    held = {"repos": ["repos", "repo"], "bike": ["bike", "bike gear"]}
+    ch = _ch().on(
+        "FROM loom.entity_canonical_map",
+        lambda sql, params: [
+            {"canonical_text": c} for m in params["mentions"] for c in held.get(m, [])
+        ],
+    )
+    monkeypatch.setattr(computed, "get_client", lambda: ch)
+    scope = SimpleNamespace(org="o", namespace="n")
+    assert await computed._canonical_terms(scope, "repos") == ["repos"]
+    assert await computed._canonical_terms(scope, "bike") == ["bike", "bike gear"]

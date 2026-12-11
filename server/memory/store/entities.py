@@ -392,8 +392,13 @@ async def held_entity_spellings(
         WHERE org = {org:String}
           AND namespace IN {namespaces:Array(String)}
           AND hasAny(entities, {spellings:Array(String)})
-        LIMIT 16
+        LIMIT {n:UInt32}
         """,
-        params={"org": org, "namespaces": sorted(set(namespaces)), "spellings": list(spellings)},
+        params={
+            "org": org,
+            "namespaces": sorted(set(namespaces)),
+            "spellings": list(spellings),
+            "n": len(spellings),
+        },
     )
     return {str(r["entity"]) for r in rows}

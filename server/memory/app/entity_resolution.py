@@ -629,8 +629,8 @@ async def lookup_canonical_entities(
     # for "repos", a stored "toma" for "Tomas") are looked up as mentions in the same
     # read: a write that resolves its entities maps each one, so a spelling the namespace
     # holds comes back as its own canonical text (or its alias) and joins the filter
-    # right after the given names. One that no row holds stays out, so it neither
-    # dilutes the entity boost nor costs an entity read.
+    # right after the given names. One that no row holds stays out, so it does not
+    # dilute the entity boost.
     mentions = sorted({*ordered, *others})
     out = set(ordered)
     try:
@@ -663,8 +663,10 @@ async def lookup_canonical_entities(
         if canon:
             out.add(canon)
     # The extraction worker sets a row's entities without mapping them, so a spelling
-    # the map does not hold is looked for on the searchable rows themselves.
-    if unmapped := [s for s in dict.fromkeys(others) if s not in out]:
+    # that is no canonical text of the map is looked for on the searchable rows: one
+    # more read, skipped when the map alone already exceeds the bound.
+    unmapped = [s for s in dict.fromkeys(others) if s not in out]
+    if unmapped and len(out) <= _MAX_EFFECTIVE_ENTITY_FILTER:
         try:
             out |= await held_entity_spellings(
                 ch, org=org, namespaces=namespaces, spellings=unmapped

@@ -50,12 +50,16 @@ async def _canonical_terms(input: Any, term: str | None) -> list[str] | None:
     if not term:
         return None
     from server.memory.app.entity_resolution import lookup_canonical_entities
+    from server.memory.domain.graph_quality import entity_spellings
 
     try:
         out = await lookup_canonical_entities(
             get_client(), org=input.org, namespaces=[input.namespace], entity_texts=[term]
         )
-        return out or None
+        # Another spelling of the term itself is no alias: counted as one, it would turn
+        # the aggregate's substring match on the object into an exact one.
+        own = entity_spellings(term)[1:]
+        return [e for e in out if e not in own] or None
     except VectorInputTooLargeError:
         raise
     except Exception as e:  # noqa: BLE001 — the term counts unexpanded
