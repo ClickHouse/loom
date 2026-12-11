@@ -79,8 +79,14 @@ async def skill(run: Any) -> None:
     await listed(run, name)
     await fetching_run(run, name, 1, texts[0], answered)
     await save(run, name, 2, texts[1])
-    held = await run.call(READER, GET, name=name)
-    still = (held.get("revision"), held.get("content")) == (1, texts[0])
+    # The reader's answer names the second draft before it is judged: a read that does
+    # not hold the save yet is served revision 1 whatever the server does with a draft.
+    held = await run.shown(
+        lambda: run.call(READER, GET, name=name),
+        lambda got: (got.get("open_draft") or {}).get("revision") == 2,
+    )
+    drafted = (held.get("open_draft") or {}).get("revision") == 2
+    still = drafted and (held.get("revision"), held.get("content")) == (1, texts[0])
     run.check("skill_revision_2_not_served_before_publication", still)
     answered = await publish(run, name, 2, texts[1])
     await run.shown(lambda: run.call(READER, GET, name=name), lambda got: serves(got, 2))
@@ -177,7 +183,8 @@ async def own_publish_refused(run: Any, name: str, sha256: str) -> None:
 async def publish(run: Any, name: str, number: int, text: str) -> float:
     """The reviewer reads the draft `number`, and publishes it by the hash that read
     answered when its text is `text`: never by a hash a save or a refusal answered.
-    Returns the time the publish answered."""
+    Returns the time the publish answered, or the time the read showed a publish that
+    got no usable answer."""
     named = {"name": name, "revision": number}
 
     def drafted(got: dict[str, Any]) -> bool:
@@ -190,7 +197,6 @@ async def publish(run: Any, name: str, number: int, text: str) -> float:
         raise run.Stop("failed", f"revision {number} is not the draft the curator saved")
     sha256 = str(read.get("content_sha256") or "")
     answer = await run.send(REVIEWER, DECIDE, decision="publish", approved_sha256=sha256, **named)
-    answered = time.monotonic()
 
     def decided(got: dict[str, Any]) -> bool:
         held = (got.get("revision_state"), got.get("content_sha256"))
@@ -199,6 +205,7 @@ async def publish(run: Any, name: str, number: int, text: str) -> float:
     got = await settled(
         run, REVIEWER, DECIDE, answer, lambda: run.call(REVIEWER, GET, **named), decided
     )
+    answered = time.monotonic()
     # A settled publish is read as the revision, which holds its number as `revision`.
     served = got.get("published_revision", got.get("revision"))
     done = (got.get("state"), served, got.get("content_sha256")) == (PUBLISHED, number, sha256)

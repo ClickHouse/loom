@@ -180,8 +180,9 @@ async def test_ten_labelled_runs_fetching_at_once_leave_ten_receipts_of_one_revi
     for run_id in run_ids:
 
         async def receipt(run_id: str = run_id) -> dict[str, Any] | None:
-            read = lambda: published.send("reporter", "run.reliance", run_id=run_id)  # noqa: E731
-            got = await past_rate_limit(read)
+            got = await past_rate_limit(
+                lambda: published.send("reporter", "run.reliance", run_id=run_id)
+            )
             assert got.status_code == 200, got.text
             return got.json() if skill_items(got.json()) else None
 

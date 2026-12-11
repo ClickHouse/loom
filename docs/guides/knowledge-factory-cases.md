@@ -607,7 +607,8 @@ python sdk/python/examples/knowledge_factory.py run --stage skill \
    revision 1 with the first text. `run.reliance` for the run lists one item of kind
    `skill`, which names the skill and the revision `1`.
 7. The curator saves the second text with `expected_revision: 1`: revision 2, a draft.
-   The reporter's `skill.get` is still served revision 1 with the first text.
+   The reporter's `skill.get` names revision 2 as its `open_draft` and is still served
+   revision 1 with the first text.
 8. The reviewer reads the draft of revision 2 and publishes it by its hash. A second
    run of the reporter is served revision 2 with the second text, and its receipt names
    the revision `2`.

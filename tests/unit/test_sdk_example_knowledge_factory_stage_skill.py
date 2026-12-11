@@ -13,7 +13,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import httpx
@@ -53,6 +53,7 @@ from tests.knowledge_factory_scripted import (
     stage,
     tokens,
 )
+from tests.unit.clock_fake import ManualClock
 
 MODULE = "knowledge_factory_stage_skill.py"
 STAGE = "skill"
@@ -92,21 +93,6 @@ OWN_READS = frozenset({GET, USAGE, PACK})
 IDENTITY = {"org", "namespace", "agent", "user_id", "session_id"}
 NAME = "weekly-report-checks"
 Fault = Callable[[ScriptedLoom], Any]
-
-
-class Clock:
-    """The clock of the stage, scripted: it moves only when the stage sleeps."""
-
-    def __init__(self) -> None:
-        self.now = 0.0
-        self.slept: list[float] = []
-
-    def monotonic(self) -> float:
-        return self.now
-
-    async def sleep(self, seconds: float) -> None:
-        self.slept.append(seconds)
-        self.now += seconds
 
 
 def frontmatter(text: str) -> dict[str, str]:
@@ -184,14 +170,21 @@ class SkillLoom(ScriptedLoom):
         held["published_at"][number] = self.seconds()
 
     def on_skill_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
-        """A writer of the namespace reads every revision, any other reader what was
-        published. Text is under `content` for the served revision alone."""
+        """A writer of the namespace reads every revision and the draft that waits, any
+        other reader what was published. Text is under `content` for the served
+        revision alone."""
         held = self.held(body)
         writer = self.role(who, body["namespace"]) >= RANK["writer"]
         if held is None or not (writer or held["served"]):
             return 200, {"found": False}
         names = {"found": True, "namespace": body["namespace"], "name": body["name"]}
         names["state"] = "published" if held["served"] else "unpublished"
+        latest = held["revisions"][-1]
+        if writer and latest["state"] == "draft":
+            names["open_draft"] = {
+                "revision": len(held["revisions"]),
+                "content_sha256": latest["sha256"],
+            }
         number = body.get("revision") or held["served"]
         leaked = not number and "a draft is served" in self.wrong
         number = number or (len(held["revisions"]) if leaked else 0)
@@ -325,15 +318,15 @@ def module(kf: ModuleType) -> ModuleType:
 
 
 @pytest.fixture
-def clock(module: ModuleType, monkeypatch: pytest.MonkeyPatch) -> Clock:
-    """The stage reads the time and sleeps through a scripted clock: no test waits."""
-    held = Clock()
-    monkeypatch.setattr(module, "time", held)
-    monkeypatch.setattr(module, "asyncio", held)
+def clock(module: ModuleType, monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """The stage reads the time and sleeps through a manual clock: no test waits."""
+    held = ManualClock()
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=held.monotonic))
+    monkeypatch.setattr(module, "asyncio", SimpleNamespace(sleep=held.async_sleep))
     return held
 
 
-def fresh(kf: ModuleType, patch: pytest.MonkeyPatch, clock: Clock) -> SkillLoom:
+def fresh(kf: ModuleType, patch: pytest.MonkeyPatch, clock: ManualClock) -> SkillLoom:
     loom = scripted_server(patch, SkillLoom)
     assert isinstance(loom, SkillLoom)
     loom.seconds = clock.monotonic
@@ -342,7 +335,7 @@ def fresh(kf: ModuleType, patch: pytest.MonkeyPatch, clock: Clock) -> SkillLoom:
 
 
 @pytest.fixture
-def server(kf: ModuleType, clock: Clock, monkeypatch: pytest.MonkeyPatch) -> SkillLoom:
+def server(kf: ModuleType, clock: ManualClock, monkeypatch: pytest.MonkeyPatch) -> SkillLoom:
     return fresh(kf, monkeypatch, clock)
 
 
@@ -390,7 +383,7 @@ def texts(kf: ModuleType) -> list[str]:
 
 async def test_the_skill_stage_passes_and_its_entry_reads_exercised(
     kf: ModuleType,
-    clock: Clock,
+    clock: ManualClock,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -587,11 +580,16 @@ async def test_a_run_that_holds_receipts_of_two_revisions_fails_its_receipt_chec
     assert stage(result, STAGE)["receipts"][1]["revision"] == "2, 1"
 
 
+@pytest.mark.parametrize("lags", [False, True], ids=["read at once", "after a lagging read"])
 async def test_the_second_revision_is_served_only_after_its_publication(
-    kf: ModuleType, server: SkillLoom, tmp_path: Path
+    kf: ModuleType, server: SkillLoom, tmp_path: Path, lags: bool
 ) -> None:
     # From the first run on, the server serves a revision from its save.
     server.script[(STAGE, COMPLETE, 1)] = wrong("a save is served")
+    if lags:
+        # The reader's first read after the second save reaches a replica without it,
+        # which serves revision 1: the check is not judged on that read.
+        server.script[(STAGE, SAVE, 2)] = lambda loom: loom.lag(REPORTER, GET, 1)
     code, result = await run_stage(kf, tmp_path / "result.json")
     entry = stage(result, STAGE)
     assert code == 1 and entry["status"] == "failed"
@@ -620,7 +618,7 @@ async def test_a_usage_read_without_a_subject_for_a_fetched_revision_fails_the_s
 async def test_the_labelled_fetch_waits_a_second_after_the_publication(
     kf: ModuleType,
     module: ModuleType,
-    clock: Clock,
+    clock: ManualClock,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -640,7 +638,7 @@ async def test_the_labelled_fetch_waits_a_second_after_the_publication(
         code, _ = await run_stage(kf, tmp_path / "result.json")
         assert code == 0 and module.PUBLICATION_WAIT_S == 1.1
         assert gaps(server) == [pytest.approx(1.1)] * 2
-        assert clock.slept == [pytest.approx(1.1)] * 2
+        assert clock.sleeps == [pytest.approx(1.1)] * 2
 
     # Without the wait a fetch is in the second of its publication: the usage report
     # counts neither, and the stage fails.
@@ -655,17 +653,41 @@ async def test_the_labelled_fetch_waits_a_second_after_the_publication(
 
 
 async def test_the_wait_counts_from_the_answer_of_the_publish(
-    kf: ModuleType, module: ModuleType, clock: Clock, server: SkillLoom, tmp_path: Path
+    kf: ModuleType, module: ModuleType, clock: ManualClock, server: SkillLoom, tmp_path: Path
 ) -> None:
     def half_a_second(loom: SkillLoom) -> None:
         # The reads between the first publication and its run took half a second.
-        clock.now += 0.5
+        clock.advance(0.5)
 
     server.script[(STAGE, PACK, 2)] = half_a_second
     code, _ = await run_stage(kf, tmp_path / "result.json")
     assert code == 0
     # The stage sleeps what is left of the wait, and the whole wait after the second.
-    assert clock.slept == [pytest.approx(0.6), pytest.approx(1.1)]
+    assert clock.sleeps == [pytest.approx(0.6), pytest.approx(1.1)]
+
+
+async def test_the_wait_counts_from_the_read_that_shows_a_publish_with_no_usable_answer(
+    kf: ModuleType, clock: ManualClock, server: SkillLoom, tmp_path: Path
+) -> None:
+    def recorded_later(loom: SkillLoom) -> None:
+        # The server records the publication two seconds after the publish got no
+        # response: the read that settles the publish shows it on its second try.
+        clock.advance(2.0)
+        loom.serve(loom.state["skills"][f"{TEAM}|{NAME}"], 2)
+
+    server.script[(STAGE, DECIDE, 3)] = httpx.ReadError("the publish got no response")
+    server.script[(STAGE, GET, 7)] = recorded_later
+    code, result = await run_stage(kf, tmp_path / "result.json")
+    assert code == 0 and result["status"] == "passed"
+    assert len(staged(server, DECIDE)) == 3
+    # The second run opens the whole wait after the read that showed the publication,
+    # so its fetch is in a second the usage report counts.
+    assert clock.sleeps == [pytest.approx(1.1)] * 2
+    published = server.state["skills"][f"{TEAM}|{NAME}"]["published_at"][2]
+    counted = math.floor(published) + 1
+    fetched = [row["at"] for row in server.ledger if row["revision"] == 2]
+    assert [at for at in fetched if at >= counted] == [pytest.approx(published + 1.1)]
+    assert [found["revision"] for found in stage(result, STAGE)["usage"]] == [1, 2]
 
 
 @pytest.mark.parametrize(
@@ -1014,7 +1036,7 @@ async def test_stage_skill_passes_when_the_first_read_after_each_write_lags(
     assert server.lagging[(REPORTER, PACK)][1] == 1 and server.ledger_late == 0
     counts = {op: len(staged(server, op)) for op in module_ops()}
     passing = {op: sum(1 for found, _ in CALLS if found == op) for op in module_ops()}
-    assert counts == {**passing, GET: passing[GET] + 5, PACK: 3, RELIANCE: 4, USAGE: 2}
+    assert counts == {**passing, GET: passing[GET] + 6, PACK: 3, RELIANCE: 4, USAGE: 2}
     # A fetch a run labels is sent once, after a read without a label showed the
     # publication: no run holds a receipt of the revision served before.
     assert len([call for call in staged(server, GET) if call["run"]]) == 2
@@ -1081,7 +1103,7 @@ async def test_stage_skill_never_resends_a_write_that_got_no_usable_answer(
 
 
 async def test_a_failure_at_each_call_of_stage_skill_leaves_a_result_cleanup_can_finish(
-    kf: ModuleType, clock: Clock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    kf: ModuleType, clock: ManualClock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with monkeypatch.context() as patch:
         passing = fresh(kf, patch, clock)
