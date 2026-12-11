@@ -169,10 +169,9 @@ class Store:
         self.settle_s = 0.0
 
     def token_for(self, subject: str, **claims: Any) -> str:
-        """An hour-long token: the reads start one settle window after the writes.
-        Minted with `server.auth.jwt.mint_token`, since the `mint_test_token` fixture is
-        function-scoped and its tokens last ten minutes, and a module fixture builds
-        the store."""
+        """An hour-long token: the reads start one settle window after the writes. A
+        module fixture builds the store, so the function-scoped `mint_test_token` is out
+        of reach."""
         claims.setdefault("namespaces", ["*"])
         claims.setdefault("roles", ["org_admin", "admin", "writer"])
         from server.auth.jwt import mint_token
@@ -292,8 +291,10 @@ class Store:
         *,
         memory_id: str = "",
     ) -> dict[str, Any]:
-        """The answer of `memory.get`, once `memory.get_by_id`, `memory.bulk_get` and
-        `memory.list` gave the same verdict, text and version for the same instants."""
+        """The answer of `memory.get`, once `memory.get_by_id` and `memory.bulk_get` gave
+        the same verdict, text and version for the same instants and `memory.list` agreed:
+        it lists the key once with that verdict, text, version and status when the read
+        by key finds a version, and leaves the key out when it finds none."""
         when = self.instants(as_of, known_as_of)
         scope = self.scope(place)
         got = await self.get(place, key, as_of, known_as_of)
@@ -307,11 +308,13 @@ class Store:
             assert {name: by_id.get(name) for name in CORE} == core, (by_id, got)
         listed = await self.ok("memory.list", **scope, prefix=key, **when)
         covered(listed)
-        entries = [e for e in listed["entries"] if e["memory_key"] == key]
-        if got["verdict"] == "value":
-            assert [{name: e.get(name) for name in CORE} for e in entries] == [core], (listed, got)
-        else:
-            assert all(e.get("value") is None for e in entries), (listed, got)
+        served = [
+            {name: e.get(name) for name in (*CORE, "status")}
+            for e in listed["entries"]
+            if e["memory_key"] == key
+        ]
+        held = [{**core, "status": got.get("status")}] if got["found"] else []
+        assert served == held, (listed, got)
         return got
 
     # ------------------------------------------------------------------ search and ask
