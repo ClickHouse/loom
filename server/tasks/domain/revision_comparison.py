@@ -10,10 +10,10 @@ sentences. It states an association and names no better side.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
-from typing import NamedTuple
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any, NamedTuple
 
-from server.memory.domain.read_receipts import MEMORY, ComparedRuns
+from server.memory.domain.read_receipts import MEMORY, ComparedRuns, RunsCost
 from server.tasks.domain.revision_outcomes import (
     Entry,
     ambiguous_sentence,
@@ -41,6 +41,20 @@ NOTE = (
 )
 ONE_REVISION = (
     "baseline and compared name two versions of one content; a comparison needs two revisions"
+)
+# What a refused read of the sides' cost says narrows it: it reads the turns of the
+# sessions of the sides' runs, which the task set chooses.
+COST_NARROW = "a shorter window or a narrower task set"
+# The work a side's cost leaves out: the figure is what the agents' turns cost.
+COST_NOT_INCLUDED = ("capture", "extraction", "curation", "embedding", "indexing", "serving")
+# Work done once for both revisions is charged to neither.
+SHARED_PREPARATION = "not attributed"
+# The suite revisions one answer lists.
+# not a setting: the shape of one answer
+SUITES_LISTED = 50
+SUITES_NOTE = (
+    "Result sets are matched by the content hash the read record stored, so a set"
+    " recorded under another hash of the same value is not shown."
 )
 
 
@@ -86,6 +100,81 @@ def named_revisions(entries: Sequence[Entry], baseline: int, compared: int) -> N
     return Named(sides[0], sides[1])
 
 
+def stored_hash(revision: NamedRevision) -> str:
+    """The content hash the record stored for the revision, empty when it stored none:
+    every pair of a revision holds its one hash or no hash."""
+    return next((sha256 for _, sha256 in revision.pairs if sha256), "")
+
+
+class Cost(NamedTuple):
+    """What a side's runs cost in agent execution. `runs_with_cost` and
+    `runs_cost_unknown` sum to the side's runs; `turns` and `agent_execution_usd` cover
+    the runs with a known cost, and the amount is None, never 0, when none has one."""
+
+    agent_execution_usd: float | None
+    turns: int
+    runs_with_cost: int
+    runs_cost_unknown: int
+
+
+class SuiteCounts(NamedTuple):
+    """The result sets one suite revision holds for one content: how many, and the
+    newest set's cases by outcome."""
+
+    sets: int
+    passed: int
+    failed: int
+    unavailable: int
+
+
+class SuiteSets(NamedTuple):
+    """One suite revision with the result sets it holds for each side's content, None
+    for a side it holds none for."""
+
+    suite: str
+    revision: int
+    baseline: SuiteCounts | None
+    compared: SuiteCounts | None
+
+
+class Suites(NamedTuple):
+    """The suite revisions that hold a result set for either compared content: the
+    first `SUITES_LISTED` by suite name, then newest revision first, whether more
+    exist, and the distinct suites among all of them."""
+
+    listed: tuple[SuiteSets, ...]
+    truncated: bool
+    suites: int
+
+
+def suite_sets(rows: Iterable[Mapping[str, Any]], hashes: tuple[str, str]) -> Suites:
+    """The answer's `suites` from the result-set groups of the item's key (`rows`, as
+    `newest_counts` returns them) and the stored content hashes of the baseline and the
+    compared revision, in that order. A side whose hash is empty takes no group."""
+    found: dict[tuple[str, int], list[SuiteCounts | None]] = {}
+    for row in rows:
+        for place, sha256 in enumerate(hashes):
+            if sha256 and row["content_sha256"] == sha256:
+                # Newest revision first inside a suite: the key sorts ascending.
+                group = (str(row["suite"]), -int(row["suite_revision"]))
+                sides = found.setdefault(group, [None, None])
+                sides[place] = SuiteCounts(
+                    int(row["sets"]),
+                    int(row["passed"]),
+                    int(row["failed"]),
+                    int(row["unavailable"]),
+                )
+    entries = [
+        SuiteSets(suite, -revision, sides[0], sides[1])
+        for (suite, revision), sides in sorted(found.items())
+    ]
+    return Suites(
+        tuple(entries[:SUITES_LISTED]),
+        len(entries) > SUITES_LISTED,
+        len({entry.suite for entry in entries}),
+    )
+
+
 class Side(NamedTuple):
     """One side of a comparison, as the answer prints it. The grades sum to `runs`, and
     for a memory so do the three reliance counts, which are None for a document and a
@@ -111,10 +200,12 @@ class Side(NamedTuple):
     runs_elsewhere: int
     runs_ambiguous: int
     session_runs: int
+    cost: Cost
 
 
 class Comparison(NamedTuple):
-    """The answer for two revisions the record holds."""
+    """The answer for two revisions the record holds. `suites` is None where the
+    answer says nothing of result sets."""
 
     baseline: Side
     compared: Side
@@ -122,6 +213,7 @@ class Comparison(NamedTuple):
     outside_task_set: int
     differs: tuple[str, ...]
     statement: str
+    suites: Suites | None = None
 
 
 # A set no label was served: the read returns no row for it.
@@ -133,7 +225,23 @@ _NO_RUNS = ComparedRuns(
 )
 
 
-def _side(kind: str, versions: tuple[int, ...], row: ComparedRuns, session_runs: int) -> Side:
+def _cost(runs: int, known: RunsCost | None) -> Cost:
+    """A side's cost from its `runs` and the cost read's row for it, None when no run
+    of the side has a known cost or the row holds more runs than the side."""
+    # The two reads are two statements: a row of more runs than the side holds a run
+    # that entered between them, so its turns and amount are not the side's.
+    if known is None or not 0 < known.runs <= runs:
+        return Cost(None, 0, 0, runs)
+    return Cost(round(known.cost, 6), known.turns, known.runs, runs - known.runs)
+
+
+def _side(
+    kind: str,
+    versions: tuple[int, ...],
+    row: ComparedRuns,
+    session_runs: int,
+    known: RunsCost | None,
+) -> Side:
     graded = row.passed + row.failed
     timed = row.runs > row.untimed
     memory = kind == MEMORY
@@ -156,6 +264,7 @@ def _side(kind: str, versions: tuple[int, ...], row: ComparedRuns, session_runs:
         runs_elsewhere=row.elsewhere,
         runs_ambiguous=row.ambiguous,
         session_runs=session_runs,
+        cost=_cost(row.runs, known),
     )
 
 
@@ -195,21 +304,69 @@ def _listed(names: Sequence[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+def _cost_sentences(sides: Sequence[tuple[str, Side]]) -> list[str]:
+    """What each side's runs cost, or that it is unknown, then what the figure leaves
+    out. A side with no run says nothing, and with no run on either side neither does
+    the answer."""
+    parts = []
+    for name, side in sides:
+        cost = side.cost
+        if not side.runs:
+            continue
+        if cost.agent_execution_usd is None:
+            parts.append(
+                f"{name}: the agent execution cost of its {counted(side.runs, 'run')} is unknown."
+            )
+            continue
+        # Six places at most, with no exponent and no trailing zero.
+        amount = f"{cost.agent_execution_usd:.6f}".rstrip("0").rstrip(".")
+        unknown = (
+            f"; the cost of {counted(cost.runs_cost_unknown, 'run')} is unknown"
+            if cost.runs_cost_unknown
+            else ""
+        )
+        parts.append(
+            f"{name}: agent execution cost {amount} USD over {counted(cost.turns, 'turn')}"
+            f" of {counted(cost.runs_with_cost, 'run')}{unknown}."
+        )
+    if parts:
+        parts.append(
+            f"Cost is agent execution only: {_listed(COST_NOT_INCLUDED)} are not included,"
+            " and no shared preparation work is attributed to a revision."
+        )
+    return parts
+
+
+def _suites_sentence(suites: Suites) -> str:
+    if not suites.suites:
+        return "No regression suite holds a result set for either content's stored hash."
+    holds = "suite holds" if suites.suites == 1 else "suites hold"
+    return f"{suites.suites} regression {holds} result sets for at least one of the two contents."
+
+
 def comparison(
     kind: str,
     versions: tuple[tuple[int, ...], tuple[int, ...]],
     rows: Iterable[ComparedRuns],
     session_runs: tuple[int, int],
     cut: bool = False,
+    *,
+    costs: Iterable[RunsCost] = (),
+    suites: Suites | None = None,
 ) -> Comparison:
     """The whole answer for the baseline and the compared revision, whose `versions`
     and `session_runs` are given in that order, from `rows`, the read's counts of the
     labels served the baseline alone (set 1), the compared revision alone (set 2) and
     both (set 3). A set with no label has no row. `cut` says the item's oldest served
-    pairs were left out of the read."""
+    pairs were left out of the read. `costs` holds the cost read's row for each side
+    that has a run of known cost, and `suites` the result sets of the two contents
+    where the answer shows them."""
     by_set = {row.served: row for row in rows}
     alone = [by_set.get(1, _NO_RUNS), by_set.get(2, _NO_RUNS)]
-    baseline, compared = (_side(kind, versions[n], alone[n], session_runs[n]) for n in range(2))
+    known = {row.served: row for row in costs}
+    baseline, compared = (
+        _side(kind, versions[n], alone[n], session_runs[n], known.get(n + 1)) for n in range(2)
+    )
     # A run served both revisions is evidence for neither, whatever its row says.
     served_both = by_set[3].labels if 3 in by_set else 0
     outside = alone[0].outside + alone[1].outside
@@ -227,12 +384,15 @@ def comparison(
     parts += _unknown_sentences("Baseline", baseline) + _unknown_sentences("Compared", compared)
     if differs:
         parts.append(f"The two sides differ in {_listed(differs)}.")
+    parts += _cost_sentences((("Baseline", baseline), ("Compared", compared)))
+    if suites is not None:
+        parts.append(_suites_sentence(suites))
     if cut:
         parts.append(
             "The oldest served versions in this window were cut from the read; a run"
             " served only those is in no side."
         )
-    return Comparison(baseline, compared, served_both, outside, differs, " ".join(parts))
+    return Comparison(baseline, compared, served_both, outside, differs, " ".join(parts), suites)
 
 
 def missing_statement(versions: Sequence[int], cut: bool) -> str:

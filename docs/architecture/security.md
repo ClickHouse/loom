@@ -747,6 +747,42 @@ can be switched off.
 | `LOOM_RESTRICTED_SERVE`        | `true`  | `false` refuses every restricted read while ingest continues.     |
 | `LOOM_RESTRICTED_AUDIT_INLINE` | `true`  | `false` writes the audit row beside the answer (a kill loses it). |
 
+### The review rule
+
+A namespace's `review_policy` (`loom.namespaces.review_policy`: `''` is off, `independent`
+is on, and any other stored value reads as on) refuses new shared memory from a writer
+who is not a person. It is enforced in one place, the admission every memory commit
+passes (`server/memory/domain/admission.py::admit`, called by `checked_write` under
+ClickHouse and by `commit_versions` under the Postgres memory authority), so a write
+operation added later is covered without being listed.
+
+- **The writer** is the request's (`provenance.writer_actor`): the token's actor, else
+  the actor of the running job. Only an actor that begins `human:` is a person; a
+  service account, a pipeline, a command, a call with no identity and a process whose
+  writer seam is not wired are not. No body field and no stored column is read.
+- **The check** (`review_policy.enforce_policy`) judges each row the whole namespace
+  would be served. It passes a row that serves what its key's head serves, compared by
+  the hash of the served value, and a row the review handler granted its exact permit;
+  it refuses every other with 403 `AUTH_INSUFFICIENT`, `reason: "review_required"`, and
+  nothing of the batch is stored.
+- **Fail closed.** The commit function reads the rule before its commit section
+  (`server/memory/store/review_gate.py`), with sequential consistency and no cache. A
+  read that fails, and a row whose namespace the read did not answer, refuse the write
+  with 503 `OVERLOADED`, in a namespace with the rule on or off.
+- **The cost** is one point read of `loom.namespaces` on its key `(org, namespace)` for
+  every namespace-wide write by a writer who is not a person, in every namespace. A
+  person's write sends the statements it sent before.
+- **The restore permit.** `loom instance import` restores rows that were served in the
+  instance they came from, and writes them inside `review_policy.restoring()`; nothing
+  else enters it.
+
+Only a person who administers the namespace changes the rule, and it turns on only on a
+server that requires sign-in, once every live replica runs the migration that adds the
+column ([rolling-upgrade rule 191](rolling-upgrades.md#the-rules)). The change is
+inserted with `wait_for_async_insert`, leaves an audit row `namespace.review_policy`,
+and moves the organisation's grant watermark and, under the Postgres memory authority,
+its policy generation.
+
 ### History policy
 
 `LOOM_POLICY_MODE` (`off` by default, `shadow`, `enforce`) turns on rules written with

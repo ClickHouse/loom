@@ -118,10 +118,10 @@ def test_admit_refuses_what_enforce_review_refuses(
         with pytest.raises(PermissionError):
             enforce_review([row], heads)
         with pytest.raises(PermissionError, match="independent human administrator"):
-            admit([row], heads, suite=answer)
+            admit([row], heads, writer="human:test", rules={}, suite=answer)
     else:
         enforce_review([row], heads)
-        admit([row], heads, suite=answer)
+        admit([row], heads, writer="human:test", rules={}, suite=answer)
 
 
 def test_admit_passes_a_permitted_reviewed_change() -> None:
@@ -132,14 +132,14 @@ def test_admit_passes_a_permitted_reviewed_change() -> None:
     )
     heads = {identity_key(head): head}
     with pytest.raises(PermissionError):
-        admit([accepted], heads, suite=_uncovered(accepted))
+        admit([accepted], heads, writer="human:test", rules={}, suite=_uncovered(accepted))
     with reviewed_changes([head], [accepted]):
         enforce_review([accepted], heads)
-        admit([accepted], heads, suite=_uncovered(accepted))
+        admit([accepted], heads, writer="human:test", rules={}, suite=_uncovered(accepted))
 
 
 def test_an_empty_batch_is_admitted() -> None:
-    admit([], {}, suite=SuiteAnswer())
+    admit([], {}, writer="human:test", rules={}, suite=SuiteAnswer())
 
 
 def test_the_docstring_states_the_order() -> None:

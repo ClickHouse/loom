@@ -1064,6 +1064,26 @@ Probe a registered document source with its stored credential or its owner's con
 | `summary` | `str` | One line: what was found, or why it failed. |
 | `checked_at` | `str` | When the probe ran, ISO UTC. |
 
+## `knowledge.source.exclude`
+
+Keep documents of one source out of it, or let them back in.
+
+`POST /v1/knowledge.source.exclude` · MCP `loom_knowledge_source_exclude` · role `writer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace the source's documents live in. |
+| `name` | `str` | required | The source name. |
+| `add` | `list[str]` | *(computed)* | Addresses (`source_uri`) of the source's copies to exclude; default none. |
+| `remove` | `list[str]` | *(computed)* | Addresses of excluded documents to let back in; default none. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The source the list belongs to. |
+| `excluded` | `int` | How many documents the list holds now. |
+| `retired` | `list[str]` | The addresses of the copies this call retired. |
+
 ## `knowledge.source.inspect`
 
 One document source: its items, sync state, documents and who reads its copies.
@@ -1103,6 +1123,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `mine_decisions` | `bool` | Whether the sync worker mines the source's documents for decisions; false for a shared source with mining turned off, and for a mirrored source and one assigned to a worker subject, which are never mined. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 | `assignment` | `KnowledgeSourceAssignment \| None` | The assignment of a source assigned to a worker subject, as the subject that assigned it wrote it; None for any other caller and every other source. |
+| `exclusions` | `list[KnowledgeSourceExclusion]` | The documents the source's exclusion list keeps out of it, in the order they were excluded, at most 1,000; [] for a list that cannot be read. |
 
 ## `knowledge.source.list`
 
