@@ -5,6 +5,7 @@ its own namespace by calling it."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -799,6 +800,19 @@ async def _link_keys(ch: Any, org: str, table: str, *, merged: bool = True) -> l
     )
 
 
+async def _stored_copies(ch: Any, org: str, table: str) -> list[tuple]:
+    """Each stored copy of the namespace's links of `table` (`_link_keys`) once a merge
+    left one copy a link. A merge is asked for until then: `OPTIMIZE` does nothing while
+    another merge holds the parts."""
+    for _ in range(80):
+        await ch.execute(f"OPTIMIZE TABLE loom.{table} FINAL")
+        copies = await _link_keys(ch, org, table, merged=False)
+        if len(copies) == len(await _link_keys(ch, org, table)):
+            break
+        await asyncio.sleep(0.25)
+    return copies
+
+
 def _keyed(row: dict[str, Any], fact: str) -> tuple:
     """The link of `row` to `fact` as `_link_keys` reads it once it names the row."""
     return (str(row["memory_id"]), fact, "bot", USER, row["session_id"], row["memory_key"])
@@ -854,8 +868,7 @@ async def test_a_link_written_without_a_key_gets_its_rows_key(ch, org) -> None:
     for table, fact in facts.items():
         assert await _link_keys(ch, org, table) == [_keyed(row, fact)]  # as this build writes
         await _written_without_a_key(ch, org, table)
-        await ch.execute(f"OPTIMIZE TABLE loom.{table} FINAL")
-        assert await _link_keys(ch, org, table, merged=False) == [_unkeyed(row, fact)]
+        assert await _stored_copies(ch, org, table) == [_unkeyed(row, fact)]
     before = (await _triple_links(ch, org), await _pair_links(ch, org))
 
     done = await _pass(ch, org)
@@ -864,8 +877,7 @@ async def test_a_link_written_without_a_key_gets_its_rows_key(ch, org) -> None:
     assert (await _triple_links(ch, org), await _pair_links(ch, org)) == before
     for table, fact in facts.items():
         assert await _link_keys(ch, org, table) == [_keyed(row, fact)]
-        await ch.execute(f"OPTIMIZE TABLE loom.{table} FINAL")
-        assert await _link_keys(ch, org, table, merged=False) == [_keyed(row, fact)]
+        assert await _stored_copies(ch, org, table) == [_keyed(row, fact)]
 
 
 async def test_a_link_written_again_without_a_key_is_keyed_by_the_next_sweep(ch, org) -> None:
