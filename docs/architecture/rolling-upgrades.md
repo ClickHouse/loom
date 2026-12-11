@@ -3604,10 +3604,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      while the fleet cannot be read. A publish that omits both fields, or sends both
      empty, is not held by this gate. After a rollback N-1 serves no document selection
      and reads a suite of documents only as covering nothing; the stored selection
-     applies again once N serves. `target_kind` is `'memory'` on every row: no build
-     writes another value or reads the column. `tests/unit/test_knowledge_suites.py`
-     checks the gate, the constant against the migration's file name and the read of a
-     row N-1 wrote, and the mixed-version gate does not check this rule
+     applies again once N serves. N stores a result set about a document with the
+     document's address in `memory_key` and `target_kind = 'document'`, names
+     `target_kind` on every insert, and filters both reads of the table on it. N-1
+     names its own columns when it inserts a set, so every set it stores holds the
+     default `'memory'`, and it requires `memory_key`: `knowledge.suites.submit_results`
+     and `knowledge.suites.results` with `source_uri` alone answer 422 there. So
+     `knowledge.suites.submit_results` with `source_uri` answers 503 `OVERLOADED` with
+     `retry_after_s: 30` on the same gate (`DOCUMENTS_MIGRATION`) and while the fleet
+     cannot be read; a set about a memory key waits only on rule 91's gate, and
+     `knowledge.suites.results` is not held. After a rollback N-1 reads a document's
+     sets only when asked for a memory key whose text equals the address, since its
+     reads do not filter on the kind. `tests/unit/test_knowledge_suites.py` checks the
+     publish gate, the constant against the migration's file name and the read of a row
+     N-1 wrote, `tests/unit/test_suite_results.py` the gate of a document's result set
+     and the kind each read names, and the mixed-version gate does not check this rule
      ([regression suites](regression-suites.md#rolling-upgrades)).
 
 193. **A held retirement of an assigned source** (setting

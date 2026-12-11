@@ -944,6 +944,16 @@ An answered submit exits 0 whatever the state, so a job checks `.state`, as the 
 command does. In Python the calls are `.suites_submit_results({...})` and
 `.suites_results({...})`.
 
+For a document the suite covers, the job reads the revision's hash with `knowledge.get`
+and names the document by its address, `source_uri`, in place of `memory_key`
+([read the results of a document](../features/regression-suites.md#read-the-results-of-a-document)):
+
+```console
+$ loom call knowledge.get source_uri=https://docs.example.com/policies/refunds | jq -r .content_sha256
+$ loom call knowledge.suites.submit_results --data @document-results.json | jq -e '.state == "satisfied"'
+$ loom call knowledge.suites.results source_uri=https://docs.example.com/policies/refunds content_sha256=<hash>
+```
+
 A writer files a draft case for the suite that covers a memory key, and an administrator
 dismisses the drafts not worth keeping
 ([draft cases](../features/regression-suites.md#file-a-draft-case-from-an-agent)):
