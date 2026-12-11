@@ -61,7 +61,7 @@ finding    builtin_name             SKILL.md: This name is a built-in skill's, s
 finding    builtin_text             SKILL.md: 45 of the 46 lines of the built-in skill `loom-memory` are repeated here. The built-in changes with the server: keep the team's own rules and tell the session to load the built-in first.
 ```
 
-`loom skill check` reports neither finding for the skill above: it names the built-in and repeats none of its text. A line counts when it has 20 characters or more after trimming and is not a heading, so shared section names and a quoted paragraph are not a copy.
+`loom skill check` reports neither finding for the skill above: it names the built-in and repeats none of its text. A line counts when it has 20 characters or more after trimming and is not a heading, so shared section names do not count, and a quoted paragraph of under 10 lines is not a copy.
 
 Neither finding refuses anything: the folder is still a package Loom accepts, and a save stores it. `loom skill check`, the plan of `loom skill save` and `loom skill save --apply` each print them, and the dashboard lists them under **Worth a look** with a link to this section. [Skill packages](../architecture/skills.md#findings) gives the rule for a repeated line.
 

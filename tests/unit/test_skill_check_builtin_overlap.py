@@ -268,7 +268,7 @@ def test_overlap_of_the_largest_package_is_one_pass() -> None:
     held = "\n".join(own) + "\n"
     count = (sf.FILE_BYTES_MAX - len(held.encode())) // 21
     text = held + "\n".join(f"{n:020d}" for n in range(count))
-    assert sf.FILE_BYTES_MAX - 21 < len(text.encode()) <= sf.FILE_BYTES_MAX
+    assert sf.FILE_BYTES_MAX - 21 <= len(text.encode()) <= sf.FILE_BYTES_MAX
     assert len(body_lines(text)) == count + len(own) > 4_000
     start = time.perf_counter()
     found = builtin_findings("deploy-notes", text, builtins)
