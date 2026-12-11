@@ -895,16 +895,19 @@ jobs:
   # tests, the tenant-isolation gates against an auth-on server, the usage meter's
   # cases against a server enforcing the history policy, and the analyzer corpus.
   integration:
-    name: pytest integration ${{ matrix.part == 'isolation' && 'isolation gates' || format('part {0} of 6', matrix.part) }}
+    name: pytest integration ${{ matrix.part == 'isolation' && 'isolation gates' || format('part {0} of 8', matrix.part) }}
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
+    # A numbered part's files weigh about 30 minutes in tests/shard_weights.json, before
+    # the setup and, in part 1, the native client steps; a slow runner takes up to a
+    # tenth longer.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # The part count, 6, is also in this job's name, its LOOM_TEST_SHARD, the docs
+        # The part count, 8, is also in this job's name, its LOOM_TEST_SHARD, the docs
         # bullet on parts (docs/development/testing.md) and the loom-investigate-ci row.
-        part: ["1", "2", "3", "4", "5", "6", isolation]
+        part: ["1", "2", "3", "4", "5", "6", "7", "8", isolation]
     env:
       LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
       LOOM_CH_HOST: localhost
@@ -1069,7 +1072,7 @@ jobs:
         if: matrix.part != 'isolation'
         env:
           SHARD_PART: ${{ matrix.part }}
-          LOOM_TEST_SHARD: ${{ matrix.part }}/6
+          LOOM_TEST_SHARD: ${{ matrix.part }}/8
         run: >-
           pytest tests/integration -q --durations=20
           --ignore=tests/integration/test_mirror_checked_search_http.py
