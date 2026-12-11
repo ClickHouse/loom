@@ -266,6 +266,22 @@ describe("login", () => {
     await expect(done).rejects.toThrow(/has no sign-in/);
   });
 
+  it("names the host to sign in at when an org host hands sign-in off", async () => {
+    const srv = fakeServer();
+    const handed = { error: "sign_in_elsewhere", authorization_server: "https://loom.example" };
+    srv.queue("/.well-known/oauth-authorization-server", { status: 404, body: handed });
+    await expect(login(SERVER, { fetch: srv.fetch, echo: () => undefined })).rejects.toThrow(
+      `sign in at https://loom.example: ${SERVER} hands sign-in to it`,
+    );
+    // A session signed in there keeps refreshing and logging out at the org host itself.
+    store("default", { expires_at: now() - 1 });
+    srv.queue("/.well-known/oauth-authorization-server", { status: 404, body: handed });
+    expect(await accessToken(undefined, { fetch: srv.fetch })).toBe("a1");
+    srv.queue("/.well-known/oauth-authorization-server", { status: 404, body: handed });
+    expect(await logout(undefined, { fetch: srv.fetch })).toBe(true);
+    expect(srv.sent.slice(-1)[0].url).toBe(`${SERVER}/oauth/revoke`);
+  });
+
   it("takes a credentials file whose profiles are not an object as empty", async () => {
     mkdirSync(join(home, ".loom"), { recursive: true });
     writeFileSync(credentialsPath(), JSON.stringify({ profiles: [] }));
@@ -1124,6 +1140,23 @@ describe("the credential a client picks", () => {
     vi.stubGlobal("document", {});
     expect(readEnv({ baseUrl: SERVER }).tokenProvider).toBeUndefined();
     expect(() => readEnv({ profile: "default" })).toThrow(/needs Node/);
+  });
+
+  it("reads no stored login and refuses to sign in where process.getBuiltinModule is missing", async () => {
+    store("default");
+    writeToken("file-token");
+    const original = Object.getOwnPropertyDescriptor(process, "getBuiltinModule");
+    Object.defineProperty(process, "getBuiltinModule", { value: undefined, configurable: true });
+    try {
+      const srv = fakeServer();
+      expect(() => readEnv({ profile: "default" })).toThrow(/needs Node/);
+      await expect(login(SERVER, { fetch: srv.fetch, openBrowser: false })).rejects.toThrow(/needs Node/);
+      const t = new Transport({ ...readEnv({ baseUrl: SERVER, fetch: srv.fetch }), fetch: srv.fetch });
+      await t.post("memory.get", {});
+      expect(srv.sent.map((c) => c.auth)).toEqual([null]);
+    } finally {
+      if (original) Object.defineProperty(process, "getBuiltinModule", original);
+    }
   });
 
   it("with `profile`, uses that session on its own server and refuses a second credential", async () => {

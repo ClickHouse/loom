@@ -47,6 +47,7 @@ const ROOT_EXPORTS = [
   "NotFound",
   "OPS",
   "OP_BY_NAME",
+  "PastTimeNotAnswered",
   "PreconditionFailed",
   "ROLE_RANK",
   "RateLimited",

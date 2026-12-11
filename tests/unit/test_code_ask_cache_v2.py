@@ -204,7 +204,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             retrieval_confidence=0.5,
         )
 
-    async def _mem(q: str) -> ca.MemoryContext:
+    async def _mem(q: str, org: str) -> ca.MemoryContext:
         return ca.MemoryContext()
 
     async def _no_erasure(org: str, since_s: int, margin_s: int, **kw: Any) -> list[dict[str, Any]]:
@@ -336,7 +336,7 @@ def test_a_narrowed_memory_reader_neither_reads_nor_writes_the_cache(
 
     canary = "CANARY-u2-memory"
 
-    async def _mem(q: str) -> ca.MemoryContext:
+    async def _mem(q: str, org: str) -> ca.MemoryContext:
         return _memory(("u2/decision", canary))
 
     async def _public(org: str, memory: ca.MemoryContext) -> bool:
@@ -384,7 +384,7 @@ def _memory(*items: tuple[str, str], org: str = ORG) -> ca.MemoryContext:
 def quoted(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The ask quotes two excerpts of the public memory namespace `decisions`."""
 
-    async def _mem(q: str) -> ca.MemoryContext:
+    async def _mem(q: str, org: str) -> ca.MemoryContext:
         return _memory(("alice/decision", "chose B"), ("bob/decision", "kept the guard"))
 
     async def _public(org: str, namespaces: list[str]) -> dict[str, str]:
@@ -415,7 +415,7 @@ def test_an_entry_drawn_from_the_code_index_names_no_memory(env: dict[str, Any])
 def test_an_excerpt_with_no_key_is_never_memoized(
     quoted: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def _mem(q: str) -> ca.MemoryContext:
+    async def _mem(q: str, org: str) -> ca.MemoryContext:
         return _memory(("alice/decision", "chose B"), ("", "an excerpt no erasure can find"))
 
     monkeypatch.setattr(ca, "_inject_memory_context", _mem)
@@ -426,7 +426,7 @@ def test_an_excerpt_with_no_key_is_never_memoized(
 def test_memory_of_another_org_is_never_memoized(
     quoted: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def _mem(q: str) -> ca.MemoryContext:
+    async def _mem(q: str, org: str) -> ca.MemoryContext:
         return _memory(("alice/decision", "chose B"), org="other-org")
 
     monkeypatch.setattr(ca, "_inject_memory_context", _mem)
@@ -521,6 +521,57 @@ def test_an_answer_without_memory_context_whose_grant_was_unread_is_not_cached(
     out, notes = asyncio.run(ask())
     assert out.source == "synthesized" and not repo.inserts
     assert notes == ["identity: memory_context_unverified"]
+
+
+def test_an_answer_whose_memory_scan_was_refused_is_served_and_not_cached(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The asking org's vector-scan share is in use: the enrichment is dropped, the ask
+    answers without it, says so, and is not kept, since the next ask may get the
+    excerpts."""
+    import server.auth.authz as authz
+    from server.core import tenant_slots
+    from server.observability import degradations
+
+    async def _allowed(*a: Any, **k: Any) -> bool:
+        return True
+
+    searched: list[Any] = []
+
+    async def _search(inp: Any) -> Any:
+        searched.append(inp)
+        return SimpleNamespace(abstain=True, results=[])
+
+    monkeypatch.setattr(settings, "code_ask_memory_namespace", "decisions")
+    monkeypatch.setattr(settings, "code_ask_memory_org", "bound")
+    monkeypatch.setattr(settings, "memory_search_org_vector_slots", 1)
+    monkeypatch.setattr(settings, "replica_count", 1)
+    monkeypatch.setattr(settings, "web_workers", 1)
+    monkeypatch.setattr(ca, "_inject_memory_context", _REAL_INJECT)
+    monkeypatch.setattr(authz, "row_reach", _allowed)
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+    tenant_slots._VECTOR_SCANS[ORG] = 1  # another request of the asking org holds its share
+    repo = env["repo"]
+
+    async def ask() -> tuple[Any, list[str]]:
+        degradations.begin()
+        with tenant_slots.hold(ORG):
+            out = await ca.ask(
+                repo,
+                ORG,
+                NS,
+                question="why is the guard there?",
+                embedder=_Embedder(),
+                llm=_LLM(),
+                search_kwargs={"top_k": 10, "token_budget": 4000},
+                index_head=HEAD,
+            )
+        return out, degradations.current()
+
+    out, notes = asyncio.run(ask())
+    assert searched == []  # refused before the search
+    assert out.source == "synthesized" and not repo.inserts
+    assert len(notes) == 1 and notes[0].startswith("memory: ask_context_dropped")
 
 
 @pytest.mark.parametrize("pending", [True, None])
@@ -1082,7 +1133,10 @@ def test_a_branch_miss_reuses_the_trunk_entry_when_its_files_agree(branch: dict[
 def test_a_branch_copy_names_the_memory_its_trunk_entry_quoted(
     branch: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def _mem(q: str) -> ca.MemoryContext:
+    asked_in: list[str] = []
+
+    async def _mem(q: str, org: str) -> ca.MemoryContext:
+        asked_in.append(org)
         return _memory(("alice/decision", "chose B"))
 
     monkeypatch.setattr(settings, "code_ask_memory_namespace", "decisions")
@@ -1090,6 +1144,8 @@ def test_a_branch_copy_names_the_memory_its_trunk_entry_quoted(
     branch["vis"]["decisions"] = "public"
     repo = branch["repo"]
     _ask(repo, "why is the guard there?")  # the trunk entry
+    # with auth off the enrichment is charged to the org the ask targets
+    assert asked_in == [ORG]
     out = _ask(repo, "why is the guard there?", ns=BRANCH)
     assert out.cache == f"reused_from:{NS}"
     copy = repo.inserts[-1]
@@ -1097,12 +1153,36 @@ def test_a_branch_copy_names_the_memory_its_trunk_entry_quoted(
     assert (copy["memory_namespace"], copy["memory_keys"]) == ("decisions", ["alice/decision"])
 
 
+def test_the_memory_enrichment_is_charged_to_the_callers_org(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every caller's ask targets the deployment's code org, which by default is also the
+    bound memory org: the enrichment takes the verified caller's org's slot, so other orgs'
+    asks never fill the bound org's share."""
+    from tests.unit.principals import acting_as, principal
+
+    asked_in: list[str] = []
+
+    async def _mem(q: str, org: str) -> ca.MemoryContext:
+        asked_in.append(org)
+        return ca.MemoryContext()
+
+    monkeypatch.setattr(settings, "code_ask_memory_namespace", "decisions")
+    monkeypatch.setattr(settings, "code_ask_memory_org", "")
+    monkeypatch.setattr(settings, "code_org", ORG)
+    monkeypatch.setattr(ca, "_inject_memory_context", _mem)
+    for caller, charged in (("tenant", "tenant"), ("*", ORG), ("-", ORG), (" ", ORG)):
+        with acting_as(principal("viewer", org=caller)):
+            _ask(env["repo"], f"why is the guard there for {caller}?", no_cache=True)
+        assert asked_in[-1] == charged
+
+
 def test_a_branch_copy_stored_as_a_redact_ran_is_deleted_again(
     branch: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import server.memory.store as memory_repo
 
-    async def _mem(q: str) -> ca.MemoryContext:
+    async def _mem(q: str, org: str) -> ca.MemoryContext:
         return _memory(("alice/decision", "chose B"))
 
     monkeypatch.setattr(settings, "code_ask_memory_namespace", "decisions")
@@ -1140,7 +1220,7 @@ def test_a_failed_branch_copy_write_still_serves_the_trunk_entry(
 def test_a_branch_copy_of_an_entry_quoting_a_redacted_key_is_not_made(
     branch: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def _mem(q: str) -> ca.MemoryContext:
+    async def _mem(q: str, org: str) -> ca.MemoryContext:
         return _memory(("alice/decision", "chose B"))
 
     monkeypatch.setattr(settings, "code_ask_memory_namespace", "decisions")
@@ -1449,9 +1529,7 @@ def test_output_and_labels() -> None:
     assert cache_outcome_label(f"reused_from:{NS}") == "reused"
     for label in ("hit", "miss", "stale", "guarded", "key_mismatch", "negative", "bypassed"):
         assert cache_outcome_label(label) == label
-        record_code_ask_cache(
-            cache=label, namespace=NS, saved_ms=5, saved_usd=0.001
-        )  # never raises
+        record_code_ask_cache(cache=label, saved_ms=5, saved_usd=0.001)  # never raises
 
 
 # ---- 9. access control and the unresolved namespace ------------------------------

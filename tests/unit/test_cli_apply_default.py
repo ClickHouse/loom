@@ -22,6 +22,8 @@ GATED: list[list[str]] = [
     ["sensitivity-sweep", "--org", "o"],
     ["demote-activity-narration", "--org", "o", "--namespace", "n"],
     ["namespaces-adopt", "--org", "o", "--owner", "u"],
+    ["instance", "import", "--bundle", "b"],
+    ["restore-cleanup"],
 ]
 
 

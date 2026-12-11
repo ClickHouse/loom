@@ -7,6 +7,11 @@
             "type": "command",
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-session-start.mjs", "SessionStart"]
+          },
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-review-notice.mjs", "SessionStart"]
           }
         ]
       }
@@ -41,6 +46,12 @@
             "if": "Bash(gh *)",
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-code-shunt.mjs", "PreToolUse"]
+          },
+          {
+            "type": "command",
+            "if": "Bash(*pytest*)",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/loom-test-limit.mjs", "PreToolUse"]
           }
         ]
       },

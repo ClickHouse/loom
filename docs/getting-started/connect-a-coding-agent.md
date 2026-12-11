@@ -9,8 +9,11 @@ Loom gives Claude Code, Codex and Cursor shared long-term memory through plugins
 tools connected to the same self-hosted server. Invite each teammate to the team's
 namespace: **Invite people to this namespace** in the namespace picker, with that namespace
 picked, or **Invite** on Namespaces in your org. Each teammate makes their own token, and
-their agents find the facts others save. A teammate without a dashboard account gets a token
-from an operator (`loom mint-token`). Install the plugin or MCP entry below; the next
+their agents find the facts others save. A teammate without an account is invited by email
+and accepts once signed up; where sign-in is single sign-on only, the email is granted and
+reaches them at their first sign-in. Self sign-up makes accounts in `LOOM_SELF_SIGNUP_ORG`
+only, so for a namespace of another org, or where nobody can sign up, an operator makes
+their token (`loom mint-token`). Install the plugin or MCP entry below; the next
 session can recall what an agent saved. What the Claude Code and Codex plugins send to
 Loom is in [data handling](../features/integrations/claude-code.md#data-handling). Conversation recording
 is off by default; the namespace owner turns it on with the **Record conversations**
@@ -49,7 +52,8 @@ to the first prompt, and gives the agent tools to save and search facts.
 
 ```bash
 claude plugin marketplace add ClickHouse/loom
-claude plugin install loom@loom \
+claude plugin marketplace update loom
+claude plugin install clickhouse-loom@loom \
   --config "server_url=https://loom.example.com/mcp?toolset=coding&schema_profile=plugin" \
   --config token=<writer JWT>
 ```
@@ -64,7 +68,7 @@ session. Loom's session primer arrives at the top, and from then on:
 - `loom_search`, `loom_memory_set` and the code tools are available as MCP tools.
 
 Then set Loom up in each repository you work in: in a session there, run
-`/loom:loom-setup`. Where prompts get no code pointers it writes a short block into the
+`/clickhouse-loom:loom-setup`. Where prompts get no code pointers it writes a short block into the
 repository's `CLAUDE.md` that says when Loom's code search is worth a call; without that
 block the agent rarely searches the index
 ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
@@ -73,7 +77,7 @@ you connect to indexes the checkout's own repository, the code index's pointers 
 prompt. The pointers of a search answer say when to search, so setup writes no block
 there once its index is ready. In any other
 checkout the plugin sends no prompt text to the code index.
-`--config prompt_pack=off` stops the pointers, `/loom:loom-status` says why they do or
+`--config prompt_pack=off` stops the pointers, `/clickhouse-loom:loom-status` says why they do or
 do not arrive, and
 `--config prompt_context=false` stops everything it adds to a prompt
 ([what a prompt gets](../features/integrations/claude-code.md#what-a-prompt-gets)).
@@ -244,7 +248,7 @@ revoked credentials and by-ID reads, before relying on a team deployment.
 
 ## Check that it works
 
-1. In Claude Code, run `/loom:loom-status`. It reports the server the plugin calls, whether
+1. In Claude Code, run `/clickhouse-loom:loom-status`. It reports the server the plugin calls, whether
    the token is accepted and can write the namespace, and any captured batches that never
    reached the server.
 2. Tell the agent something durable, for example "our deploy window is Tuesday and
@@ -349,4 +353,4 @@ self-signup leaves the session without a token, and the primer says how to get o
   mistakes to avoid.
 - [Code index](../features/code-index/overview.md): ask Loom about a repository the server
   indexes.
-- [Troubleshooting](../operations/troubleshooting.md), starting from `/loom:loom-status`.
+- [Troubleshooting](../operations/troubleshooting.md), starting from `/clickhouse-loom:loom-status`.

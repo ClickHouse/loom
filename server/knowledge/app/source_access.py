@@ -97,6 +97,14 @@ class ReadPlan:
         """The request's fixed discovery scope, unaffected by conditional checks."""
         return {(mirror, source): original for mirror, source, original in self._bindings}
 
+    def serves(self, namespace: str, source: str) -> bool:
+        """Whether the plan holds a current listing for the source registered on
+        `namespace`: the namespace a caller names, never its mirror."""
+        return any(
+            held == source and original == namespace
+            for (_mirror, held), original in self.sources.items()
+        )
+
     def listing_current(self, namespace: str, source: str, *, at: datetime | None = None) -> bool:
         return fresh(
             self.listing_starts.get((namespace, source)),

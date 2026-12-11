@@ -47,6 +47,11 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
     from server.memory.app.retrieval import SearchQuery
 
     input = ctx.input
+    # Under `reviewed_only` a record or a chunk is never served, and one in the read's
+    # window would take the place of a row the review check has yet to judge: the plan
+    # holds no record plane (`_plan_retrieval`), and chunk hits leave before the cut
+    # (`cap_chunk_share` at zero), after a long row's own chunks folded onto it.
+    reviewed_only = bool(getattr(input, "reviewed_only", False))
     return SearchQuery(
         org=input.org,
         namespace=ns,
@@ -80,7 +85,7 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
         reinforcement_half_life_days=_reinforcement_half_life(input),
         reinforcement_half_life_use_scale=_reinforcement_half_life_use_scale(input),
         recency_pool_weight=_recency_pool_weight(input),
-        chunk_max_share=getattr(input, "chunk_max_share", None),
+        chunk_max_share=0.0 if reviewed_only else getattr(input, "chunk_max_share", None),
     )
 
 
@@ -89,6 +94,8 @@ def _leg_wanted(input: Any, leg: str) -> bool:
     field) means every leg. A caller that cannot show a session digest (the Memories page)
     leaves the session-summary leg out, which saves most of that request's read (~24 of 63 MB
     and 800 ms in one measured keystroke)."""
+    if leg == "sessions" and getattr(input, "reviewed_only", False):
+        return False  # a session digest is no memory row: the review check serves none
     legs = getattr(input, "legs", None)
     return legs is None or leg in legs
 
@@ -299,6 +306,8 @@ def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
         _stamp_row_tags(wire_hit, getattr(leg_hit, "tags", None))
     if (identity := getattr(leg_hit, "identity", None)) is not None:
         wire_hit._row_identity = identity  # type: ignore[attr-defined]
+    if digest := getattr(leg_hit, "content_sha256", ""):
+        wire_hit._row_content_sha256 = digest  # type: ignore[attr-defined]
     if (chunk := getattr(leg_hit, "chunk", None)) is not None:
         wire_hit._row_chunk = chunk  # type: ignore[attr-defined]
     if "folded_from_chunk" in (getattr(leg_hit, "score_components", None) or {}):

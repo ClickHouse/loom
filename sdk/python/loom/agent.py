@@ -43,6 +43,7 @@ from loom.erasure import ErasureClient
 from loom.errors import AuthInvalid
 from loom.facts import FactsClient
 from loom.grants import GrantsClient
+from loom.instance import InstanceClient
 from loom.knowledge import KnowledgeClient
 from loom.learnings import LearningsClient
 from loom.machine import MachineLogin, machine_login
@@ -127,7 +128,7 @@ class Agent:
         *,
         base_url: str | None = None,
         api_key: str | None = None,
-        timeout_s: float = 60.0,
+        timeout_s: float | None = None,
         pacing: bool = True,
         coalesce_sets: bool = True,
         ratelimit_max_wait_s: float | None = None,
@@ -137,6 +138,7 @@ class Agent:
         mentor_brief: bool | None = None,
         profile: str | None = None,
         session_protection: SessionProtection | None = None,
+        declare_session_protection: bool = False,
     ) -> None:
         """The options are described in docs/reference/python-sdk.md ("Construction").
         `auto_run` (None reads `LOOM_AUTO_RUN`) is off by default because a
@@ -149,7 +151,7 @@ class Agent:
         # An agent that names itself "", "-" or "*" is every
         # other unnamed caller to the ledger, the mentor and the cost views;
         # one not given at all is named after the script without a warning.
-        self.agent = default_agent_name(agent)
+        self.agent: str = default_agent_name(agent)
         if agent is not None and self.agent != agent:
             logger.warning(
                 "loom: agent name %r is anonymous; using %r — pass a real agent name so the "
@@ -166,10 +168,10 @@ class Agent:
                 "true",
                 "yes",
             )
-        self.mentor_brief = bool(mentor_brief)
+        self.mentor_brief: bool = bool(mentor_brief)
         self._mentor_brief_started = False
         self._mentor_brief_task: asyncio.Task[None] | None = None
-        self.coalesce_sets = bool(coalesce_sets)
+        self.coalesce_sets: bool = bool(coalesce_sets)
         if auto_run is None:
             auto_run = str(os.environ.get("LOOM_AUTO_RUN", "")).strip().lower() in (
                 "1",
@@ -177,11 +179,11 @@ class Agent:
                 "on",
                 "yes",
             )
-        self.auto_run = bool(auto_run)
+        self.auto_run: bool = bool(auto_run)
 
         base_url, api_key, auth = _credentials(base_url, api_key, profile)
 
-        self.transport = Transport(
+        self.transport: Transport = Transport(
             base_url=base_url,
             api_key=api_key,
             timeout_s=timeout_s,
@@ -191,6 +193,7 @@ class Agent:
             consumer=consumer,
             auth=auth,
             session_protection=session_protection,
+            declare_session_protection=declare_session_protection,
         )
         #: The consumer label as the transport stamps it ('' = none).
         self.consumer: str = self.transport.consumer
@@ -208,39 +211,41 @@ class Agent:
         # Every served op as a generated method (`a.client.tracker.source_add`),
         # the same surface as the TypeScript `LoomClient`; the clients below are
         # the hand-written high-level layer.
-        self.client = OpsClient(self)
-        self.account = AccountClient(self)
-        self.deployment = DeploymentClient(self)
-        self.memory = MemoryClient(self)
-        self.working_memory = WorkingMemoryClient(self)
+        self.client: OpsClient = OpsClient(self)
+        self.account: AccountClient = AccountClient(self)
+        self.deployment: DeploymentClient = DeploymentClient(self)
+        self.memory: MemoryClient = MemoryClient(self)
+        self.working_memory: WorkingMemoryClient = WorkingMemoryClient(self)
         # Session briefs: a.briefs.save / get / list / delete.
-        self.briefs = BriefsClient(self)
-        self.knowledge = KnowledgeClient(self)
+        self.briefs: BriefsClient = BriefsClient(self)
+        self.knowledge: KnowledgeClient = KnowledgeClient(self)
         # The Loom assistant, asked as this agent: a.assistant.stream / ask.
-        self.assistant = AssistantClient(self)
-        self.conversations = ConversationsClient(self)
-        self.learnings = LearningsClient(self)
-        self.conflicts = ConflictsClient(self)
-        self.blacklist = BlacklistClient(self)
-        self.profile = ProfileClient(self)
-        self.grants = GrantsClient(self)
-        self.erasure = ErasureClient(self)
-        self.cost = CostClient(self)
-        self.audit = AuditClient(self)
-        self.facts = FactsClient(self)
+        self.assistant: AssistantClient = AssistantClient(self)
+        self.conversations: ConversationsClient = ConversationsClient(self)
+        self.learnings: LearningsClient = LearningsClient(self)
+        self.conflicts: ConflictsClient = ConflictsClient(self)
+        self.blacklist: BlacklistClient = BlacklistClient(self)
+        self.profile: ProfileClient = ProfileClient(self)
+        self.grants: GrantsClient = GrantsClient(self)
+        self.erasure: ErasureClient = ErasureClient(self)
+        # A platform admin's transfers of whole orgs: a.instance.upload / download / wait.
+        self.instance: InstanceClient = InstanceClient(self)
+        self.cost: CostClient = CostClient(self)
+        self.audit: AuditClient = AuditClient(self)
+        self.facts: FactsClient = FactsClient(self)
         # `namespaces` (plural) is the registry client; `namespace` (singular)
         # remains this Agent's bound namespace string.
-        self.namespaces = NamespaceClient(self)
-        self.procedure = ProcedureClient(self)
-        self.run = RunClient(self)
+        self.namespaces: NamespaceClient = NamespaceClient(self)
+        self.procedure: ProcedureClient = ProcedureClient(self)
+        self.run: RunClient = RunClient(self)
         # The task inbox plane: a.tasks.pull / create / complete …
-        self.tasks = TasksClient(self)
-        self.policy = PolicyClient(self)
-        self.decision = DecisionClient(self)
-        self.calibration = CalibrationClient(self)
-        self.code = CodeClient(self)
-        self.tracker = TrackerClient(self)
-        self.context = ContextClient(self)
+        self.tasks: TasksClient = TasksClient(self)
+        self.policy: PolicyClient = PolicyClient(self)
+        self.decision: DecisionClient = DecisionClient(self)
+        self.calibration: CalibrationClient = CalibrationClient(self)
+        self.code: CodeClient = CodeClient(self)
+        self.tracker: TrackerClient = TrackerClient(self)
+        self.context: ContextClient = ContextClient(self)
 
     @property
     def ambient_run_id(self) -> str:
@@ -251,8 +256,8 @@ class Agent:
     def run_scope(self, **begin_kwargs: Any) -> Any:
         """One agent execution as an `async with` block:
         begins a run, credits the memories the block's recalls cited on
-        exit, stamps the run_id on the writes inside and labels the reads with
-        it. See loom.run.RunScope."""
+        exit, stamps the run_id on the writes inside and labels every call
+        with it. See loom.run.RunScope."""
         return self.run.scope(**begin_kwargs)
 
     async def __aenter__(self) -> Agent:

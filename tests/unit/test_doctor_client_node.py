@@ -234,6 +234,36 @@ def test_a_cache_left_after_uninstalling_or_disabling_gets_no_line(home: Path) -
     assert _checks(home) == {}
 
 
+def test_the_renamed_claude_plugin_is_the_install(home: Path) -> None:
+    launcher = _install(home, ".claude", "1.2.228")
+    record = home / ".claude" / "plugins" / "installed_plugins.json"
+    record.write_text(record.read_text().replace('"loom@loom"', '"clickhouse-loom@loom"'))
+    assert dc._claude_plugin_record(home) == ("clickhouse-loom@loom", launcher.parent.parent)
+
+
+def test_a_renamed_install_is_told_its_own_commands(home: Path) -> None:
+    launcher = _install(home, ".claude", "1.2.20")
+    install = launcher.parent.parent
+    record = home / ".claude" / "plugins" / "installed_plugins.json"
+    record.write_text(record.read_text().replace('"loom@loom"', '"clickhouse-loom@loom"'))
+    old = _node(home / "old", "v16.20.2")
+    grade, line = _checks(home, PATH=str(old.parent))["client:claude-code:node"]
+    assert grade == dc.FAIL and line.endswith("Fix: /clickhouse-loom:loom-status.")
+    hook = {"type": "command", "command": 'sh "${CLAUDE_PLUGIN_ROOT}/bin/loom-node" x.mjs Stop'}
+    (install / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"Stop": [{"hooks": [hook]}]}})
+    )
+    assert _checks(home)["client:claude-code:node"][1].endswith(
+        "Fix: `claude plugin update clickhouse-loom@loom`."
+    )
+    shutil.rmtree(install)
+    assert _checks(home)["client:claude-code:node"][1].endswith(
+        "Fix: `claude plugin marketplace update loom && claude plugin uninstall "
+        "clickhouse-loom@loom && claude plugin install clickhouse-loom@loom "
+        '--config "server_url=<endpoint>"`.'
+    )
+
+
 def test_a_disabled_claude_code_plugin_gets_no_line(home: Path) -> None:
     _install(home, ".claude", "1.3.0")
     (home / ".claude" / "settings.json").write_text(
@@ -248,7 +278,7 @@ def test_the_installed_version_is_checked_not_the_newest_cached(home: Path) -> N
     kept = record.read_text()
     _install(home, ".claude", "9.9.9")  # a newer cache with a real launcher
     record.write_text(kept)
-    assert dc.claude_plugin_install(home) == installed.parent.parent
+    assert dc._claude_plugin_record(home) == ("loom@loom", installed.parent.parent)
 
 
 def test_only_the_user_scope_install_is_checked(home: Path) -> None:
@@ -264,9 +294,9 @@ def test_only_the_user_scope_install_is_checked(home: Path) -> None:
     record = home / ".claude" / "plugins" / "installed_plugins.json"
     record.parent.mkdir(parents=True)
     record.write_text(json.dumps({"version": 2, "plugins": {"loom@loom": installs}}))
-    assert dc.claude_plugin_install(home) == cache / "1.2.6"
+    assert dc._claude_plugin_record(home) == ("loom@loom", cache / "1.2.6")
     record.write_text(json.dumps({"version": 2, "plugins": {"loom@loom": installs[:1]}}))
-    assert dc.claude_plugin_install(home) is None
+    assert dc._claude_plugin_record(home) is None
 
 
 @pytest.mark.parametrize("installs", [[{"scope": "user"}], {"scope": "user"}, [], "loom"], ids=str)
@@ -299,7 +329,9 @@ def test_a_plugin_with_the_launcher_wiring_is_named(home: Path) -> None:
     assert _checks(home)["client:claude-code:node"] == (
         dc.WARN,
         f"the installed plugin at {install} starts its hooks through an older wiring this "
-        "check does not judge. Fix: `claude plugin update loom@loom`.",
+        "check does not judge. Fix: `claude plugin marketplace update loom && "
+        "claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom "
+        '--config "server_url=<endpoint>"`.',
     )
 
 
@@ -309,7 +341,9 @@ def test_an_install_that_is_not_on_disk_is_named(home: Path) -> None:
     assert _checks(home)["client:claude-code:node"] == (
         dc.WARN,
         f"the installed plugin at {launcher.parent.parent} is not on disk. Fix: "
-        "`claude plugin uninstall loom@loom && claude plugin install loom@loom`.",
+        "`claude plugin marketplace update loom && claude plugin uninstall loom@loom && "
+        "claude plugin install clickhouse-loom@loom "
+        '--config "server_url=<endpoint>"`.',
     )
 
 

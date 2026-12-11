@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryDetail, MemoryListEntry, MemoryListResponse, MyNamespaceEntry, WhoAmI } from "../api";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
+import { readPlace, rememberPlace, restorePlace } from "../lib/place";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { Recent } from "./Recent";
 import { ToastViewport } from "../components/Toast";
@@ -18,11 +19,14 @@ const entry = (memory_key: string, over: Partial<MemoryListEntry> = {}): MemoryL
   memory_type: "semantic",
   confidence: 1,
   version: 1,
+  version_text: "1",
   created_at: "2026-09-18T09:00:00Z",
   expires_at: null,
   pinned: false,
   tags: [],
   agent: "claude-desktop",
+  user_id: "alice",
+  session_id: "s1",
   value: `value of ${memory_key}`,
   ...over,
 });
@@ -41,13 +45,26 @@ vi.mock("../api", async (importOriginal) => {
     listMemories: vi.fn(),
     getMemory: vi.fn(),
     pinMemory: vi.fn(async () => ({ version: 2, pinned: true })),
+    // The review's preview: no live row under the writer asked for.
+    applyMemories: vi.fn(async () => ({
+      dry_run: true,
+      matched: 0,
+      applied: 0,
+      would_apply: 0,
+      refused: 0,
+      noop: 0,
+      failed: 0,
+      truncated: false,
+      rows: [],
+    })),
+    storedToken: vi.fn(() => null),
     bulkGetMemories: vi.fn(async () => ({ results: {}, missing: [] })),
     conflictKeys: vi.fn(async (): Promise<string[]> => ["c/conflicted"]),
     listMine: vi.fn(async () => []),
     isAuthDisabled: () => false,
   };
 });
-import { conflictKeys, getMemory, listMemories, pinMemory } from "../api";
+import { applyMemories, conflictKeys, getMemory, listMemories, pinMemory, storedToken } from "../api";
 
 const owner: WhoAmI = {
   authenticated: true,
@@ -455,11 +472,14 @@ describe("Memories list chrome", () => {
       memory_type: "semantic",
       confidence: 0.8,
       version: 1,
+      version_text: "1",
       pinned: false,
       created_at: "2026-09-18T09:00:00Z",
       tags: ["infra"],
       source_trace: "conversation:t1",
       agent: "claude-desktop",
+      user_id: "alice",
+      session_id: "s1",
     };
     vi.mocked(getMemory).mockResolvedValue(detail);
     vi.mocked(listMemories).mockResolvedValue({
@@ -480,14 +500,219 @@ describe("Memories list chrome", () => {
       "d/plain",
     ]);
     expect(vi.mocked(pinMemory).mock.calls[0]).toEqual([
-      { org: "dev", namespace: "team", agent: "claude-desktop" },
+      { org: "dev", namespace: "team", agent: "claude-desktop", user_id: "alice", session_id: "s1" },
       "d/plain",
       detail,
     ]);
   });
 
+  it("pins a namespace-wide definition stored with the placeholder writer", async () => {
+    const detail = {
+      found: true,
+      value: "v",
+      version: 1,
+      version_text: "1",
+      pinned: false,
+      agent: "-",
+      user_id: "-",
+      session_id: "-",
+    } as MemoryDetail;
+    vi.mocked(getMemory).mockResolvedValue(detail);
+    vi.mocked(listMemories).mockResolvedValue({
+      entries: [entry("d/plain", { agent: "-", user_id: "-", session_id: "-" })],
+      total: 1,
+      today: 0,
+      truncated: false,
+    });
+    render(<Recent />);
+    await screen.findByText("d/plain");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("checkbox", { name: "Select d/plain" }));
+    await user.click(within(toolbar()).getByRole("button", { name: "Pin" }));
+    await waitFor(() => expect(pinMemory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(pinMemory).mock.calls[0]![0]).toMatchObject({ agent: "-", user_id: "-", session_id: "-" });
+  });
+
+  describe("two rows of one key", () => {
+    const two = (over: Partial<MemoryListEntry> = {}) => [
+      entry("d/plain", { user_id: "alice", session_id: "s1", ...over }),
+      entry("d/plain", { user_id: "alice", session_id: "s2", ...over }),
+    ];
+    const show = async (entries: MemoryListEntry[]) => {
+      vi.mocked(getMemory).mockResolvedValue({
+        found: true,
+        value: "v",
+        version: 1,
+        version_text: "1",
+        pinned: false,
+        agent: "claude-desktop",
+        user_id: "alice",
+        session_id: "s2",
+      } as MemoryDetail);
+      vi.mocked(listMemories).mockResolvedValue({ entries, total: entries.length, today: 0, truncated: false });
+      render(<Recent />);
+      await screen.findAllByText("d/plain");
+      return screen.getAllByRole("checkbox", { name: "Select d/plain" });
+    };
+
+    it("selects, and pins, only the row that was ticked", async () => {
+      const boxes = await show(two());
+      const user = userEvent.setup();
+      await user.click(boxes[1]!);
+      expect(boxes[0]).toHaveAttribute("aria-checked", "false");
+      expect(boxes[1]).toHaveAttribute("aria-checked", "true");
+      await user.click(within(toolbar()).getByRole("button", { name: "Pin" }));
+      await waitFor(() => expect(pinMemory).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(getMemory).mock.calls[0]![0]).toMatchObject({ user_id: "alice", session_id: "s2" });
+      expect(vi.mocked(pinMemory).mock.calls[0]![0]).toMatchObject({ user_id: "alice", session_id: "s2" });
+    });
+
+    it("refuses to pin a namesake returned after the selected row disappears", async () => {
+      const boxes = await show(two());
+      const user = userEvent.setup();
+      await user.click(boxes[0]!);
+      await user.click(within(toolbar()).getByRole("button", { name: "Pin" }));
+      await waitFor(() => expect(toolbar()).not.toHaveTextContent("1 selected"));
+      expect(getMemory).toHaveBeenCalledWith(expect.objectContaining({ session_id: "s1" }), "d/plain");
+      expect(pinMemory).not.toHaveBeenCalled();
+    });
+
+    // Fails when the review is given the namesake, or reads the row under another writer.
+    it("reviews a delete of only the selected writer's row", async () => {
+      const boxes = await show(two());
+      const user = userEvent.setup();
+      await user.click(boxes[0]!);
+      await user.click(within(toolbar()).getByRole("button", { name: "Delete…" }));
+      const dialog = await screen.findByRole("dialog", { name: "Delete 1 memory" }, { timeout: 5000 });
+      fireEvent.change(within(dialog).getByLabelText("Reason"), { target: { value: "stale" } });
+      await user.click(within(dialog).getByRole("button", { name: "Preview" }));
+      await within(dialog).findByText("No row matches.");
+      expect(applyMemories).toHaveBeenCalledExactlyOnceWith(
+        { org: "dev", namespace: "team" },
+        {
+          agent: "claude-desktop",
+          user_id: "alice",
+          session_id: "s1",
+          action: "delete",
+          reason: "stale",
+          target: { keys: ["d/plain"] },
+          dry_run: true,
+        },
+      );
+      // Nothing was written: the row stays ticked when the review closes.
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(toolbar()).toHaveTextContent("1 selected");
+    });
+
+    // Fails when the review is not given the version the page listed: a row written since
+    // the list was read would be deleted at a version the page never showed.
+    it("holds a reviewed delete to the version the page listed", async () => {
+      vi.mocked(applyMemories).mockResolvedValueOnce({
+        dry_run: true,
+        matched: 1,
+        applied: 0,
+        would_apply: 1,
+        refused: 0,
+        noop: 0,
+        failed: 0,
+        truncated: false,
+        rows: [{ memory_key: "d/plain", status: "would_apply", version_text: "2", detail: "" }],
+      });
+      const boxes = await show(two());
+      const user = userEvent.setup();
+      await user.click(boxes[0]!);
+      await user.click(within(toolbar()).getByRole("button", { name: "Delete…" }));
+      const dialog = await screen.findByRole("dialog", { name: "Delete 1 memory" }, { timeout: 5000 });
+      fireEvent.change(within(dialog).getByLabelText("Reason"), { target: { value: "stale" } });
+      await user.click(within(dialog).getByRole("button", { name: "Preview" }));
+      expect(
+        await within(dialog).findByText(
+          "Refused: Changed since it was listed. Close the review, read it and tick it again.",
+        ),
+      ).toBeInTheDocument();
+      const write = within(dialog).getByRole("button", { name: "Delete 0 memories" });
+      expect(write).toHaveAttribute("aria-disabled", "true");
+      await user.click(write);
+      expect(applyMemories).toHaveBeenCalledTimes(1);
+    });
+
+    // The server refuses `memory.apply` to a token narrowed to one user or session.
+    it("shows a narrowed token Expire and Delete unavailable with why, sends nothing, and still pins", async () => {
+      const claims = { read_scope: "own_user", read_user_id: "alice" };
+      vi.mocked(storedToken).mockReturnValue(`h.${btoa(JSON.stringify(claims))}.s`);
+      try {
+        const boxes = await show(two());
+        const user = userEvent.setup();
+        await user.click(boxes[1]!);
+        const del = within(toolbar()).getByRole("button", { name: "Delete…" });
+        expect(del).toHaveAttribute("aria-disabled", "true");
+        expect(del).toHaveAccessibleDescription(
+          "This token is narrowed to one user or session, and Delete here needs one that reads the whole namespace. Open the memory to delete it.",
+        );
+        await user.click(del);
+        const expire = within(toolbar()).getByRole("button", { name: "Expire…" });
+        expect(expire).toHaveAttribute("aria-disabled", "true");
+        expect(expire).toHaveAccessibleDescription(
+          "This token is narrowed to one user or session, and Expire here needs one that reads the whole namespace. Open the memory to change its expiry.",
+        );
+        await user.click(expire);
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(applyMemories).not.toHaveBeenCalled();
+        expect(toolbar()).toHaveTextContent("1 selected");
+        await user.click(within(toolbar()).getByRole("button", { name: "Pin" }));
+        await waitFor(() => expect(pinMemory).toHaveBeenCalledTimes(1));
+      } finally {
+        vi.mocked(storedToken).mockReturnValue(null);
+      }
+    });
+
+    it("does not guess between rows that name no writer: the pin is refused, not sent to either", async () => {
+      const boxes = await show(two({ user_id: undefined, session_id: undefined }));
+      const user = userEvent.setup();
+      await user.click(boxes[0]!);
+      await user.click(within(toolbar()).getByRole("button", { name: "Pin" }));
+      await waitFor(() => expect(toolbar()).not.toHaveTextContent("1 selected"));
+      expect(getMemory).not.toHaveBeenCalled();
+      expect(pinMemory).not.toHaveBeenCalled();
+    });
+
+    it("marks as open only the row the inspector holds", async () => {
+      useStore.setState({
+        inspectedMemoryKey: "d/plain",
+        inspectedAgent: "claude-desktop",
+        inspectedOwner: { user_id: "alice", session_id: "s2" },
+      });
+      const boxes = await show(two());
+      const open = document.querySelectorAll("[data-active]");
+      expect(open).toHaveLength(1);
+      expect(open[0]!.contains(boxes[1]!)).toBe(true);
+      useStore.setState({ inspectedMemoryKey: null, inspectedAgent: "", inspectedOwner: null });
+    });
+
+    it("restores focus to the same writer when returning to the list", async () => {
+      const boxes = await show(two());
+      const [first, second] = boxes.map(
+        (box) => box.closest(".list-row")!.querySelector<HTMLElement>("[data-row-open]")!,
+      );
+      second!.focus();
+      rememberPlace({ key: null, agent: "" });
+      first!.focus();
+      restorePlace(readPlace(history.state), false);
+      await waitFor(() => expect(second).toHaveFocus());
+    });
+  });
+
   it("counts a pin that committed with lists behind as pinned, and says a failure apart", async () => {
-    vi.mocked(getMemory).mockResolvedValue({ found: true, value: "v", version: 1, pinned: false } as MemoryDetail);
+    vi.mocked(getMemory).mockResolvedValue({
+      found: true,
+      value: "v",
+      version: 1,
+      version_text: "1",
+      pinned: false,
+      agent: "claude-desktop",
+      user_id: "alice",
+      session_id: "s1",
+    } as MemoryDetail);
     vi.mocked(listMemories).mockResolvedValue({
       entries: [entry("d/one"), entry("d/two")],
       total: 2,

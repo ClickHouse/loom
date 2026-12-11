@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from server.auth import authz
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core.errors import PreconditionFailedError
+from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import sha256_value_json
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.app import after_write
@@ -26,6 +26,7 @@ from server.memory.app import verify as mv
 from server.memory.domain import trust
 from server.memory.store import MEMORY_PERSISTED_COLS, MemoryRow
 from server.operations.base import Role
+from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 
 _NOW = datetime(2026, 9, 11, 12, 0, 0)
 
@@ -549,12 +550,14 @@ async def test_verify_answers_before_the_embeddings_mirror_runs(
     set_current_auth(_token("alice"))
     started = asyncio.Event()
     release = asyncio.Event()
-    mirrored: list[tuple[str, bool]] = []
+    mirrored: list[tuple[str, bool, int, str]] = []
 
-    async def slow_mirror(r: MemoryRow, *, verified: bool) -> None:
+    async def slow_mirror(
+        r: MemoryRow, *, verified: bool, version: int, content_sha256: str
+    ) -> None:
         started.set()
         await release.wait()
-        mirrored.append((r.memory_key, verified))
+        mirrored.append((r.memory_key, verified, version, content_sha256))
 
     monkeypatch.setattr(mv, "_mirror_verified_to_embeddings", slow_mirror)
     out = await mv.handle_memory_verify(
@@ -568,7 +571,7 @@ async def test_verify_answers_before_the_embeddings_mirror_runs(
     assert mirrored == []  # …and has not finished: the answer did not wait for it
     release.set()
     await after_write.drain()
-    assert mirrored == [("deploy_window", True)]
+    assert mirrored == [("deploy_window", True, out.version, out.content_sha256)]
 
 
 @pytest.mark.asyncio
@@ -577,7 +580,7 @@ async def test_a_failing_mirror_never_fails_the_verify(monkeypatch: pytest.Monke
     ch = _wire(monkeypatch, row)
     set_current_auth(_token("alice"))
 
-    async def boom(r: MemoryRow, *, verified: bool) -> None:
+    async def boom(r: MemoryRow, *, verified: bool, version: int, content_sha256: str) -> None:
         raise RuntimeError("embeddings unavailable")
 
     monkeypatch.setattr(mv, "_mirror_verified_to_embeddings", boom)
@@ -593,9 +596,15 @@ async def test_the_mirror_re_emits_every_live_row_of_the_key(
 ) -> None:
     """One private row per embedding model is re-emitted whole with `verified` set,
     keeping the columns the verify input never carried (reinforcement, mention times)."""
-    from server.memory.store import EMBEDDING_PERSISTED_COLS, build_memory_version_row
+    from server.memory.store import (
+        EMBEDDING_PERSISTED_COLS,
+        build_memory_version_row,
+        reemit_embedding_rows_for_keys,
+    )
+    from server.memory.store.rows import identity_key
 
-    row = _row()
+    expiry = _NOW + timedelta(hours=2)
+    row = _row(expires_at=expiry)
     stored = [
         {
             **{c: v for c, v in EMBEDDING_PERSISTED_COLS.items()},
@@ -612,6 +621,7 @@ async def test_the_mirror_re_emits_every_live_row_of_the_key(
             "embedding": [0.5, 0.5],
             "last_reinforced_at": datetime(2026, 1, 2),
             "mentioned_at": datetime(2026, 1, 3),
+            "expires_at": _NOW,
             "version": 7,
         }
         for scope, model in (("private", "m1"), ("private", "m2"))
@@ -630,12 +640,149 @@ async def test_the_mirror_re_emits_every_live_row_of_the_key(
         async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
             assert table == "loom.memory_embeddings"
             inserted.extend(rows)
+            stored[:] = rows
 
-    monkeypatch.setattr(mv, "get_client", lambda: _CH())
-    await mv._mirror_verified_to_embeddings(row, verified=True)
+    ch = _CH()
+    monkeypatch.setattr(mv, "get_client", lambda: ch)
+    await mv._mirror_verified_to_embeddings(
+        row, verified=True, version=123, content_sha256=_sha(row.value)
+    )
+    # Touch committed before verification, but its older mirror resumes afterward.
+    key = identity_key(row)
+    await reemit_embedding_rows_for_keys(
+        [(key, {"expires_at": expiry, "version": 122})],
+        ch=ch,
+        of_content={key: _sha(row.value)},
+    )
     assert [(r["scope"], r["embedding_model"]) for r in inserted] == [
         ("private", "m1"),
         ("private", "m2"),
     ]
-    assert all(r["verified"] == 1 and r["version"] > 7 for r in inserted)
+    assert all(r["verified"] == 1 and r["version"] == 123 for r in inserted)
+    assert all(r["expires_at"] == expiry for r in inserted)
     assert all(r["mentioned_at"] == datetime(2026, 1, 3) for r in inserted)
+
+
+async def test_verify_mirror_does_not_attest_concurrently_edited_embedding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.store import EMBEDDING_PERSISTED_COLS
+
+    row = _row()
+    stored = {
+        **EMBEDDING_PERSISTED_COLS,
+        **{
+            name: getattr(row, name)
+            for name in ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+        },
+        "content_sha256": _sha("concurrent edit"),
+        "version": 101,
+    }
+    inserted: list[Any] = []
+
+    class CH:
+        async def query_all(self, sql: str, **kwargs: Any) -> list[dict[str, Any]]:
+            return [stored]
+
+        async def insert(self, table: str, rows: list[dict[str, Any]], **kwargs: Any) -> None:
+            inserted.extend(rows)
+
+    monkeypatch.setattr(mv, "get_client", lambda: CH())
+    await mv._mirror_verified_to_embeddings(
+        row, verified=True, version=123, content_sha256=_sha(row.value)
+    )
+    assert inserted == []
+
+
+@pytest.mark.asyncio
+async def test_the_local_single_user_attests_as_you(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the dashboard's verify (no actor, no token) on a single-user server only
+    this machine reaches answers 422 instead of attesting as `human:you`, when the user
+    can attest as another person (`human:dev`), or when `human:you` or a `process:`
+    actor named explicitly no longer attests."""
+    row = _row()
+    ch = _wire(monkeypatch, row)
+    set_current_auth(None)
+    serve(monkeypatch)
+    with from_peer():
+        out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
+        assert out.verified_by == "human:you" and out.verification == "human"
+        written = len(ch.inserted)
+        with pytest.raises(AuthInsufficientError):
+            await mv.handle_memory_verify(
+                MemoryVerifyInput(org="o", memory_id=row.memory_id, actor="human:dev")
+            )
+        assert len(ch.inserted) == written
+        for actor in ("human:you", "process:ci"):
+            out = await mv.handle_memory_verify(
+                MemoryVerifyInput(org="o", memory_id=row.memory_id, actor=actor)
+            )
+            assert out.verified_by == actor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("peer", ["172.18.0.1", "", "127.0.0.1"])
+async def test_the_container_stack_verifies_as_plain_auth_off(
+    monkeypatch: pytest.MonkeyPatch, peer: str
+) -> None:
+    """Fails when the compose stack (port published on a loopback LOOM_BIND_HOST, uvicorn
+    listening on LOOM_LISTEN_HOST 0.0.0.0) refuses a `human:` actor the host's CLI names,
+    which reaches it through the Docker gateway: no single user exists there, and the
+    body's actor attests as with auth off on any server."""
+    row = _row()
+    _wire(monkeypatch, row)
+    set_current_auth(None)
+    serve(monkeypatch, bind_host="127.0.0.1")
+    monkeypatch.setenv("LOOM_LISTEN_HOST", "0.0.0.0")
+    with from_peer(peer):
+        out = await mv.handle_memory_verify(
+            MemoryVerifyInput(org="o", memory_id=row.memory_id, actor="human:dev")
+        )
+        assert out.verified_by == "human:dev"
+        with pytest.raises(HTTPException) as ei:
+            await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
+        assert ei.value.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("posture", "peer"),
+    [*((p, "127.0.0.1") for p in NOT_LOCAL), *(("local", h) for h in NOT_THE_USER.values())],
+)
+async def test_no_single_user_attestation_elsewhere(
+    monkeypatch: pytest.MonkeyPatch, posture: str, peer: str
+) -> None:
+    """Fails when a verify without a token or an actor attests on a server others can
+    reach or with sign-in on, or from another host or the MCP transport of a local one."""
+    row = _row()
+    ch = _wire(monkeypatch, row)
+    set_current_auth(None)
+    serve(monkeypatch, **NOT_LOCAL.get(posture, {}))
+    with from_peer(peer), pytest.raises(HTTPException) as ei:
+        await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
+    assert ei.value.status_code == 422 and ch.inserted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("peer", NOT_THE_USER.values())
+async def test_a_named_person_attests_on_a_local_server_only_from_the_http_peer(
+    monkeypatch: pytest.MonkeyPatch, peer: str
+) -> None:
+    """Fails when a call without a token from the MCP transport or another host of a local
+    single-user server attests as a person by naming a `human:` actor, which would let an
+    agent's tool connection verify what agents wrote. A `process:` actor still attests."""
+    row = _row()
+    ch = _wire(monkeypatch, row)
+    set_current_auth(None)
+    serve(monkeypatch)
+    with from_peer(peer):
+        for actor in ("human:you", "human:dev"):
+            with pytest.raises(AuthInsufficientError):
+                await mv.handle_memory_verify(
+                    MemoryVerifyInput(org="o", memory_id=row.memory_id, actor=actor)
+                )
+        assert ch.inserted == []
+        out = await mv.handle_memory_verify(
+            MemoryVerifyInput(org="o", memory_id=row.memory_id, actor="process:ci")
+        )
+    assert out.verified_by == "process:ci" and out.verification == "process"

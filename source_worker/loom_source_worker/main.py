@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import logging
 import os
-import re
 import socket
 import ssl
 import stat
 import sys
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -30,17 +31,20 @@ from cryptography.hazmat.primitives.serialization import (
     load_pem_private_key,
     load_pem_public_key,
 )
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import Field, SecretStr
 from starlette.applications import Starlette
 
-from ._syntax import MAX_TOKEN_CHARS, https_origin, visible_ascii
+from ._startup import StartupError, Strict, read_file, read_token, tls_roots, unique_pairs
+from ._syntax import https_origin, visible_ascii
+from .authorization import AuthorizationService
 from .credential_store import VaultCredentialStore
-from .direct_backend import ApprovedProfile, DirectBackend
+from .direct_backend import ApprovedProfile, Authorization, DirectBackend
 from .enrollment import ENROLLMENT_CONCURRENT, EnrollmentService
 from .http_service import create_app
 from .mcp_client import (
     MCPDataPolicy,
     MCPLimits,
+    MCPSearchMapping,
     MCPSourceConfig,
     MCPSourceError,
     MCPToolMapping,
@@ -53,29 +57,25 @@ _VERIFIER = Path("/etc/loom-source-worker/grant-verifier.pem")
 _VAULT_CA = Path("/etc/loom-source-worker/vault-ca.pem")
 _VAULT_TOKEN = Path("/run/loom-source-worker/credentials/vault-token")
 _ENROLLMENT_KEY = Path("/run/loom-source-worker/credentials/enrollment-key.pem")
+# The key every replica shares for a person's authorization. A profile's client secret
+# is a file beside it.
+_STATE_KEY = Path("/run/loom-source-worker/credentials/state-key")
+_STATE_KEY_MIN_BYTES = 32
+_STATE_KEY_MAX_BYTES = 4096
 _SOCKET = Path("/run/loom-source-worker/socket/worker.sock")
 _CONFIG_BYTES = 2 * 1024 * 1024
 _MAX_ADMITTED_WIRE_BYTES = 16 * 1024 * 1024
 _BACKLOG = 64
-_CERTIFICATE = rb"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----"
 
 
-class StartupError(Exception):
-    """A startup refusal whose message contains no configuration values."""
-
-
-class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True, strict=True)
-
-
-class _Vault(_Strict):
+class _Vault(Strict):
     origin: str
     mount: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,62}$")]
     timeout_seconds: Annotated[float, Field(gt=0, le=10, allow_inf_nan=False)] = 3
     custom_ca: bool = False
 
 
-class _Settings(_Strict):
+class _Settings(Strict):
     transport: Literal["tls_proxy_unix"]
     worker_id: UUID
     issuer: Annotated[str, Field(min_length=1, max_length=255)]
@@ -83,15 +83,6 @@ class _Settings(_Strict):
     read_limits: ReadLimits
     enrollment: bool = False
     profiles: Annotated[tuple[ApprovedProfile, ...], Field(min_length=1, max_length=4096)]
-
-
-def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for name, value in pairs:
-        if name in result:
-            raise ValueError("duplicate configuration field")
-        result[name] = value
-    return result
 
 
 def _known_fields(value: Any, model: Any) -> None:
@@ -109,7 +100,7 @@ def _parse_settings(raw: bytes) -> _Settings:
     try:
         if not 0 < len(raw) <= _CONFIG_BYTES:
             raise ValueError("configuration size")
-        document = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs)
+        document = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
         if not isinstance(document, dict):
             raise ValueError("configuration object")
         profiles = document.get("profiles")
@@ -123,8 +114,11 @@ def _parse_settings(raw: bytes) -> _Settings:
             for name, model in (("limits", MCPLimits), ("data_policy", MCPDataPolicy)):
                 if name in source:
                     _known_fields(source[name], model)
-            if source.get("read") is not None:
-                _known_fields(source["read"], MCPToolMapping)
+            for name, mapping in (("read", MCPToolMapping), ("search", MCPSearchMapping)):
+                if source.get(name) is not None:
+                    _known_fields(source[name], mapping)
+            if "authorization" in profile:
+                _known_fields(profile["authorization"], Authorization)
         settings = _Settings.model_validate_json(json.dumps(document, allow_nan=False))
         if (
             settings.worker_id.int == 0
@@ -132,6 +126,10 @@ def _parse_settings(raw: bytes) -> _Settings:
             or not https_origin(settings.vault.origin)
         ):
             raise ValueError("invalid worker identity or Vault origin")
+        # Loom links a connection the worker wrote through the enrollment route.
+        blocks = any(profile.authorization is not None for profile in settings.profiles)
+        if blocks and not settings.enrollment:
+            raise ValueError("an authorization block needs enrollment")
         digests = set()
         for profile in settings.profiles:
             if (
@@ -149,34 +147,9 @@ def _parse_settings(raw: bytes) -> _Settings:
         raise StartupError("invalid worker configuration") from None
 
 
-def _read_file(path: Path, maximum: int, *, secret: bool = False) -> bytes:
-    with open(path, "rb", opener=_open_nonblocking) as source:
-        info = os.fstat(source.fileno())
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_size > maximum
-            or (
-                secret
-                and (
-                    info.st_uid not in {0, os.geteuid()}
-                    or stat.S_IMODE(info.st_mode) not in {0o400, 0o440}
-                )
-            )
-        ):
-            raise OSError("invalid worker file")
-        value = source.read(maximum + 1)
-    if not 0 < len(value) <= maximum:
-        raise OSError("invalid worker file size")
-    return value
-
-
-def _open_nonblocking(path: str, flags: int) -> int:
-    return os.open(path, flags | os.O_NONBLOCK | os.O_CLOEXEC)
-
-
 def _read_verifier(path: Path) -> Ed25519PublicKey:
     try:
-        pem = _read_file(path, 4096).replace(b"\r\n", b"\n").removesuffix(b"\n")
+        pem = read_file(path, 4096).replace(b"\r\n", b"\n").removesuffix(b"\n")
         key = load_pem_public_key(pem)
         if not isinstance(key, Ed25519PublicKey) or pem != key.public_bytes(
             Encoding.PEM, PublicFormat.SubjectPublicKeyInfo
@@ -189,7 +162,7 @@ def _read_verifier(path: Path) -> Ed25519PublicKey:
 
 def _read_enrollment_key(path: Path) -> Ed25519PrivateKey:
     try:
-        pem = _read_file(path, 4096, secret=True).replace(b"\r\n", b"\n").removesuffix(b"\n")
+        pem = read_file(path, 4096, secret=True).replace(b"\r\n", b"\n").removesuffix(b"\n")
         key = load_pem_private_key(pem, password=None)
         if not isinstance(key, Ed25519PrivateKey) or pem != key.private_bytes(
             Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
@@ -202,26 +175,51 @@ def _read_enrollment_key(path: Path) -> Ed25519PrivateKey:
 
 def _read_vault_token(path: Path) -> SecretStr:
     try:
-        token = (
-            _read_file(path, MAX_TOKEN_CHARS + 1, secret=True).removesuffix(b"\n").decode("ascii")
-        )
-        if not visible_ascii(token, MAX_TOKEN_CHARS):
-            raise ValueError("invalid token format")
-        return SecretStr(token)
-    except (OSError, ValueError):
+        return SecretStr(read_token(path))
+    except OSError:
         raise OSError("invalid Vault token file") from None
 
 
 def _vault_tls(path: Path) -> ssl.SSLContext:
     try:
-        pem = _read_file(path, 65_536)
-        if not re.fullmatch(rb"\s*(?:" + _CERTIFICATE + rb"\s*)+", pem):
-            raise ValueError("invalid CA encoding")
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.load_verify_locations(cadata=pem.decode("ascii"))
-        return context
+        return tls_roots(path)
     except (OSError, ValueError):
         raise StartupError("invalid Vault CA file") from None
+
+
+@dataclass(frozen=True, repr=False)
+class AuthorizationSecrets:
+    """What the profiles' authorization blocks need from the credentials directory."""
+
+    state_key: bytes
+    # The first 16 hexadecimal characters of the key's SHA-256.
+    key_id: str
+    # Each named client secret, by its file name.
+    client_secrets: Mapping[str, SecretStr]
+
+
+def _authorization_secrets(settings: _Settings) -> AuthorizationSecrets | None:
+    """The state key and every client secret a profile names, each read once; None, with
+    no file read, when no profile has an authorization block."""
+    blocks = [p.authorization for p in settings.profiles if p.authorization is not None]
+    if not blocks:
+        return None
+    try:
+        state_key = read_file(_STATE_KEY, _STATE_KEY_MAX_BYTES, secret=True)
+    except OSError:
+        raise StartupError("invalid state key file") from None
+    if len(state_key) < _STATE_KEY_MIN_BYTES:
+        raise StartupError("invalid state key file")
+    names = sorted({b.client_secret_file for b in blocks if b.client_secret_file is not None})
+    try:
+        client_secrets = {name: SecretStr(read_token(_STATE_KEY.parent / name)) for name in names}
+    except OSError:
+        raise StartupError("invalid client secret file") from None
+    return AuthorizationSecrets(
+        state_key=state_key,
+        key_id=hashlib.sha256(state_key).hexdigest()[:16],
+        client_secrets=MappingProxyType(client_secrets),
+    )
 
 
 def _application(settings: _Settings) -> Starlette:
@@ -234,6 +232,8 @@ def _application(settings: _Settings) -> Starlette:
     signer = _read_enrollment_key(_ENROLLMENT_KEY) if settings.enrollment else None
     if signer is not None and signer.public_key().public_bytes_raw() == verifier.public_bytes_raw():
         raise StartupError("the enrollment key must not be the grant key")
+    # Before the store: a worker whose block lacks its key or client secret serves nothing.
+    secrets = _authorization_secrets(settings)
     store = VaultCredentialStore(
         origin=settings.vault.origin,
         mount=settings.vault.mount,
@@ -261,13 +261,33 @@ def _application(settings: _Settings) -> Starlette:
         if signer is not None
         else None
     )
-    app = create_app(service, enrollment)
+    # A block needs enrollment, so a worker with one has the slots its routes share.
+    authorization = (
+        AuthorizationService(
+            worker_id=settings.worker_id,
+            issuer=settings.issuer,
+            verifier=verifier,
+            profiles=settings.profiles,
+            store=store,
+            state_key=secrets.state_key,
+            key_id=secrets.key_id,
+            client_secrets=secrets.client_secrets,
+            slot=enrollment.slot,
+        )
+        if secrets is not None and enrollment is not None
+        else None
+    )
+    if authorization is not None:
+        backend.refresh_with(authorization.refresh)
+    app = create_app(service, enrollment, authorization)
 
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         try:
             yield
         finally:
+            if authorization is not None:
+                await authorization.aclose()
             await store.aclose()
 
     app.router.lifespan_context = lifespan
@@ -333,7 +353,7 @@ def main() -> None:
         if len(sys.argv) != 1:
             raise StartupError("no arguments are accepted")
         try:
-            raw = _read_file(_CONFIG, _CONFIG_BYTES)
+            raw = read_file(_CONFIG, _CONFIG_BYTES)
         except OSError:
             raise StartupError("invalid worker configuration file") from None
         settings = _parse_settings(raw)

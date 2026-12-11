@@ -20,17 +20,19 @@ from server.core.hashing import sha256_value as _content_sha256
 from server.core.pg_lease import PublicationPending
 from server.memory.api.models_bulk import (
     BLACKLISTED,
+    CHECKS_REQUIRED,
     LOCKED,
     PINNED,
     UNCHECKED,
     MemoryBulkSetInput,
     _BulkSetResult,
 )
+from server.memory.api.models_common import ChecksHeld
 from server.memory.app.bulk_verdicts import NOT_LANDING, BulkVerdictPlan, verdict_target
 from server.memory.app.projections import (
     resolved_entity_list,
 )
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import capture_origin, revision_capture_origin, writer_actor
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, set_next
 from server.memory.domain import lock as _lock
@@ -61,7 +63,7 @@ def _with_sensitivity_tag(tags: list[str], level: str) -> list[str]:
         return list(tags)
 
 
-def _with_attribute_tags(tags: Any, value: str, namespace: str) -> list[str]:
+def _with_attribute_tags(tags: Any, value: str) -> list[str]:
     """Append `attribute:<class>` labels to a batch row's tags; counts each label. Never
     raises: a label must not fail a write."""
     base = [str(t) for t in (tags or [])]
@@ -69,7 +71,7 @@ def _with_attribute_tags(tags: Any, value: str, namespace: str) -> list[str]:
         from server.memory.domain.sensitivity import attribute_tags
 
         extra = attribute_tags(value, base)
-        count_attribute_tags(namespace, extra)
+        count_attribute_tags(extra)
         return [*base, *extra]
     except Exception:  # noqa: BLE001 — tagging is optional; base tags
         return base
@@ -170,6 +172,9 @@ class _BulkWriteState:
     generations: dict[tuple[str, str], int] = field(default_factory=dict)
     # Each memory type's (conflict threshold, reach), read once per call.
     floors: dict[str, tuple[float, float]] = field(default_factory=dict)
+    # The namespace's write-time conflict columns, read once by the verdicts; None when not
+    # read or the read failed (each step then reads its own).
+    namespace_row: dict[str, Any] | None = None
     # A commit whose publication is left to the delivery worker: raised once the batch's
     # follow-ups ran.
     unpublished: PublicationPending | None = None
@@ -209,6 +214,10 @@ class _BulkWriteState:
     retyped: list[str] = field(default_factory=list)
     skipped_pinned: list[str] = field(default_factory=list)
     skipped_locked: list[str] = field(default_factory=list)
+    # (key, content hash) of each entry a required regression suite holds, read once
+    # before the entry loop, and the entries the skip gate left out for it, in order.
+    checks_held: dict[tuple[str, str], ChecksHeld] = field(default_factory=dict)
+    skipped_checks_required: list[ChecksHeld] = field(default_factory=list)
     # Write outcomes for `loom.memory.writes`: created / updated.
     n_created: int = 0
     n_updated: int = 0
@@ -296,8 +305,14 @@ def _full_version_row(
 
     live = state.existing_rows.get(str(memory_row["memory_key"]))
     if live is not None:
-        return memory_repo.build_revision_row(live, memory_row)
-    return memory_repo.build_first_version_row(memory_row, now=now)
+        return memory_repo.build_revision_row(
+            live,
+            memory_row,
+            capture_origin=revision_capture_origin(
+                str(live.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
+            ),
+        )
+    return memory_repo.build_first_version_row(memory_row, now=now, capture_origin=capture_origin())
 
 
 def _bulk_locked(state: _BulkWriteState, memory_key: str, action: _lock.LockAction) -> bool:
@@ -336,6 +351,19 @@ def _refuse_entry(state: _BulkWriteState, memory_key: str, verdict: str) -> None
         state.unchecked_keys.add(memory_key)
 
 
+def _refuse_checks_required(state: _BulkWriteState, memory_key: str, entry_sha: str) -> bool:
+    """Whether a required regression suite holds the entry's text, which then writes
+    nothing, as memory.set's 409 does: it is listed with its suite and hash."""
+    held = state.checks_held.get((memory_key, entry_sha))
+    if held is None:
+        return False
+    state.skipped_checks_required.append(held)
+    state.results.append(
+        _BulkSetResult(memory_key=memory_key, version=0, conflict_verdict=CHECKS_REQUIRED)
+    )
+    return True
+
+
 def _bulk_skip_gate(
     entry: Any,
     entry_sha: str,
@@ -343,8 +371,10 @@ def _bulk_skip_gate(
     identity_dupes: dict[str, tuple[str, str]],
 ) -> bool:
     """Phase 4a, per entry: True when the entry writes nothing — an unchanged
-    restatement, an identity duplicate, a value-locked or a pinned target. Each still gets a
-    version-0 result row so the response shape is unchanged."""
+    restatement, an identity duplicate, a value-locked or a pinned target, or, last, a
+    text a required regression suite holds, so an entry is reported under the first
+    refusal a point write would give it. Each still gets a version-0 result row so the
+    response shape is unchanged."""
     # Repeating an earlier entry exactly is unchanged only if that entry lands:
     # `settle_steps` gives it the earlier entry's outcome after the verdicts. An entry
     # that repeats the value with other labels builds its own row.
@@ -400,7 +430,8 @@ def _bulk_skip_gate(
     # key; a batch skips just that entry, surfaced in `skipped_locked`.
     # Only the stored pin and lock refuse here; the batch's own are settled in `settle_steps`.
     if restated:
-        return False
+        # The stored hash again over a row its key does not serve is new served text.
+        return _refuse_checks_required(state, entry.memory_key, entry_sha)
     if _bulk_locked(state, entry.memory_key, "value"):
         _refuse_locked(state, entry.memory_key)
         return True
@@ -416,7 +447,7 @@ def _bulk_skip_gate(
             )
         )
         return True
-    return False
+    return _refuse_checks_required(state, entry.memory_key, entry_sha)
 
 
 def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
@@ -809,7 +840,7 @@ async def _bulk_build_rows(
         entry_entities = resolved_entity_list(entry.entities or [], entity_resolution)
         # The protected-attribute and sensitivity labels ride the row's tags, and the
         # embedding row's: the ranking reads them there.
-        base_tags = _with_attribute_tags(entry_tags, decoded_value, input.namespace)
+        base_tags = _with_attribute_tags(entry_tags, decoded_value)
         row_tags = _with_sensitivity_tag(base_tags, entry_sensitivity)
         state.entry_metas.append((entry, serialized_value, row_tags, entry_entities, expires_at))
         memory_row = {

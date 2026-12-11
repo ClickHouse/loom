@@ -62,6 +62,8 @@ class Setup:
     keys: dict[str, str] = field(default_factory=dict)
     code: int = -1
     result: dict[str, Any] = field(default_factory=dict)
+    # The case `run` names with `--case`; '' runs the default one.
+    case: str = ""
 
     def __post_init__(self) -> None:
         self.org = self.org or unique_org("kf")
@@ -80,7 +82,8 @@ class Setup:
 
     async def run(self, example: ModuleType) -> Setup:
         names = ["--org", self.org, "--team-namespace", TEAM, "--reporter-namespace", OWN]
-        self.code = await example.main(["run", *self.flags(*SUBJECTS), *names])
+        chosen = ["--case", self.case] if self.case else []
+        self.code = await example.main(["run", *self.flags(*SUBJECTS), *names, *chosen])
         self.result = read(self.path)
         return self
 
@@ -180,6 +183,13 @@ async def test_the_example_passes_against_a_live_server(
     # Nothing unreviewed was served as governed.
     assert passed["window_no_hit_governed"] and passed["window_reporter_blocked"]
     assert result["observations"]["approved_definition_served_during_review"] is False
+    # The report stage and the repeated report ran, and their checks passed.
+    exercised = [result["coverage"][name]["exercised"] for name in ("report", "repeated_report")]
+    assert exercised == [True, True] and result["stages"][3]["status"] == "passed"
+    assert passed["second_submit_returns_the_same_report"]
+    assert passed["resolve_before_publication_refused"]
+    # The corrected row resolved nothing until its promotion.
+    assert passed["resolve_of_unpromoted_correction_refused"]
     # One request id per call the stages sent.
     for entry in result["stages"]:
         if entry["status"] == "passed":
@@ -233,6 +243,162 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     ]
     passed = (await first.call("reporter", "run.get", run_id=runs["run_2"]["run_id"]))["run"]
     assert (passed["grade"], passed["memories_used"]) == ("pass", used)
+
+
+async def test_the_report_names_the_revision_read_and_the_revision_that_resolved_it(
+    example: ModuleType, first: Setup
+) -> None:
+    """The report as Loom holds it once the run ended, read by the reviewer and by its
+    reporter: the revision it was filed against, its evidence, who took it and the
+    published revision that resolved it. The queue holds it once."""
+    result = first.result
+    assert first.code == 0, [check for check in result["checks"] if not check["passed"]]
+    stages = {entry["stage"]: entry for entry in result["stages"]}
+    report_id = result["ids"]["report_id"]
+    run_1 = result["runs"]["run_1"]["run_id"]
+    published = stages["publication"]["revision"]["version"]
+    for who in ("reviewer", "reporter"):
+        got = (await first.call(who, "knowledge.reports.get", report_id=report_id))["report"]
+        assert (got["kind"], got["target_kind"]) == ("outdated", "memory"), who
+        assert got["target_key"] == example.DEFINITION_KEY, who
+        # The revision the reporter read: revision 1, as `memory.get` served its source row.
+        assert got["target_version_text"] == stages["report"]["revision"]["version"], who
+        assert got["target_version_text"] == stages["setup"]["revision"]["version"], who
+        assert got["problem"] == example.PROBLEM and got["run_id"] == run_1, who
+        assert got["evidence"] == [f"run:{run_1}", f"reflection:{run_1}"], who
+        assert (got["reporter"], got["assignee"]) == (SUBJECTS["reporter"], SUBJECTS["reviewer"])
+        # Resolved with the revision the correction's promotion published, which is not
+        # the reported one: the target changed.
+        assert (got["state"], got["resolution_revision"]) == ("resolved", published), who
+        assert got["target_changed"] is True and got["target_readable"] is True, who
+        # Filed, taken and resolved: the repeat and the refused resolution wrote no version.
+        assert got["version"] == 3, who
+    assert stages["report"]["handoff"] == {
+        "report_id": report_id,
+        "target": {
+            "kind": "memory",
+            "namespace": TEAM,
+            "key": example.DEFINITION_KEY,
+            "version": stages["report"]["revision"]["version"],
+        },
+    }
+    # The second submit filed no second report about the definition.
+    about = {"target_kind": "memory", "target_key": example.DEFINITION_KEY}
+    queue = (await first.call("reviewer", "knowledge.reports.list", **about))["reports"]
+    assert [(r["report_id"], r["state"]) for r in queue] == [(report_id, "resolved")]
+    # Only its reporter and an administrator read a report, and only an administrator
+    # changes one. The curator holds `writer` and filed none: its queue is empty.
+    hidden = await first.call("curator", "knowledge.reports.get", report_id=report_id)
+    assert hidden["found"] is False
+    own = await first.call("curator", "knowledge.reports.list")
+    assert (own["reports"], own["truncated"]) == ([], False)
+    reopen = {"report_id": report_id, "action": "reopen", "reason": "Not an administrator."}
+    refused = await first.send("curator", "knowledge.reports.update", **reopen)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    after = (await first.call("reviewer", "knowledge.reports.get", report_id=report_id))["report"]
+    assert (after["state"], after["version"]) == ("resolved", 3)
+
+
+async def test_a_resolution_names_a_revision_newer_than_the_reported_one(first: Setup) -> None:
+    """What `knowledge.reports.update` checks for `resolve`, on a row of its own: the
+    reason the example reads while the row is unchanged, and that a row that was never
+    promoted needs no shared copy, so its newer revision resolves the report."""
+    key = "note/a-reported-note"
+    row = {"agent": "-", "memory_key": key}
+    await first.call("reviewer", "memory.set", **row, value={"note": "The first text."})
+    read = await first.call("reporter", "memory.get", **row)
+    reported = read["version_text"]
+    filing = {"kind": "incorrect", "target_kind": "memory", "target_key": key}
+    filing.update(target_version=reported, target_sha256=read["content_sha256"])
+    filed = await first.call(
+        "reporter", "knowledge.reports.submit", agent="-", problem="The note is wrong.", **filing
+    )
+    resolve = {"report_id": filed["report_id"], "action": "resolve"}
+
+    async def refusal(revision: str) -> tuple[str, str]:
+        got = await first.send(
+            "reviewer", "knowledge.reports.update", **resolve, resolution_revision=revision
+        )
+        assert got.status_code == 422, got.text
+        detail = got.json()["detail"]
+        assert detail["code"] == "VALIDATION_FAILED"
+        return str(detail["reason"]), str(detail["message"])
+
+    said = f"the target has no revision newer than reported revision {reported}"
+    assert await refusal(reported) == ("not_newer", said)
+    unchanged = await first.call("reviewer", "knowledge.reports.get", report_id=filed["report_id"])
+    assert (unchanged["report"]["state"], unchanged["report"]["version"]) == ("open", 1)
+
+    # A writer's edit of a row that has no shared copy is the revision readers are
+    # served: a resolution must name it, and one that does is accepted.
+    await first.call("curator", "memory.set", **row, value={"note": "The second text."})
+    edited = (await first.call("reviewer", "memory.get", **row))["version_text"]
+    assert int(edited) > int(reported)
+    said = f"readers are served revision {edited}, not {reported}"
+    assert await refusal(reported) == ("not_served_revision", said)
+    done = await first.call(
+        "reviewer", "knowledge.reports.update", **resolve, resolution_revision=edited
+    )
+    assert (done["state"], done["version"]) == ("resolved", 2)
+
+
+async def test_the_fresh_run_is_served_the_published_revision(
+    example: ModuleType, first: Setup, ch_client: Any
+) -> None:
+    """Each run stage names the version `run.reliance` answers for the run's governed
+    hit, and it is the version of the shared copy the last promotion before the run
+    wrote, which the reviewer's search of the shared scope answered. The store's row is
+    the independent check that run 2's is the copy of the correction."""
+    result = first.result
+    assert first.code == 0, [check for check in result["checks"] if not check["passed"]]
+    assert result["coverage"]["revision_receipts"]["exercised"] is True
+    passed = first.checks()
+    assert passed["run_1_revision_recorded"] and passed["run_2_revision_recorded"]
+    assert passed["run_1_served_the_published_copy"] and passed["run_2_served_the_published_copy"]
+
+    stages = {entry["stage"]: entry for entry in result["stages"]}
+    served = {name: stages[name]["revision"] for name in ("run_1", "run_2")}
+    # The copy each promotion wrote, as the search with the term leg off answered it.
+    copies = {"run_1": stages["setup"]["copy"], "run_2": stages["publication"]["copy"]}
+    for name, promoted in copies.items():
+        assert promoted["read"] == example.COPY_READ
+        assert promoted["version"] == served[name]["version"], name
+    # The source row each run's copy was promoted from, as `memory.get` answered it.
+    source = {"run_1": stages["setup"]["revision"], "run_2": stages["publication"]["revision"]}
+    for name, revision in served.items():
+        run_id = result["runs"][name]["run_id"]
+        report = await first.call("reporter", "run.reliance", run_id=run_id)
+        items = {item["key"]: item for item in report["items"] if item["kind"] == "memory"}
+        definition = items[example.DEFINITION_KEY]
+        assert definition["state"] == "reported", name
+        assert items[example.PROCEDURE_KEY]["state"] == "reported", name
+        # One content. Its newest version is the copy the governed hit was served from.
+        # A search that answered before the term leg served the copy returns the source
+        # row as an ordinary hit: the same content, at the row's older version.
+        [content] = definition["revisions"]
+        assert content["versions"][-1] == revision["version"], name
+        assert set(content["versions"][:-1]) <= {source[name]["version"]}, name
+
+    rows = ch_client.query(
+        "SELECT toString(version), value FROM loom.shared FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND memory_key = {key:String} AND tombstoned_at IS NULL",
+        parameters={"org": first.org, "ns": TEAM, "key": example.DEFINITION_KEY},
+    ).result_rows
+    [(published, value)] = rows
+    assert json.loads(value) == example.load_fixture()[0]["curation.json"]["amended"]
+    assert served["run_2"]["version"] == copies["run_2"]["version"] == published
+    assert int(served["run_1"]["version"]) < int(published)
+    # The same search, sent again, answers the copy's text at its search document's
+    # version, which the promotion wrote at the copy's.
+    search = {**example.COPY, "query": example.QUESTION}
+    found = await first.call("reviewer", "memory.search", **search)
+    assert found["term_leg"] == "off"
+    assert example.copy_version(found, json.loads(value)) == published
+    # The copy has a version of its own: `memory.get` answers the source row's.
+    written = {revision["version"] for revision in source.values()}
+    assert not written & {served["run_1"]["version"], served["run_2"]["version"]}
 
 
 async def test_two_runs_in_two_orgs_give_the_same_result(first: Setup, second: Setup) -> None:
@@ -340,9 +506,10 @@ async def test_the_role_alone_refuses_the_rejection_the_curator_sends(first: Set
     key = "note/a-proposal-to-reject"
     note = {"note": "A note nobody accepts."}
     wrote = await first.call("curator", "memory.set", memory_key=key, value=note, proposed=True)
+    read = {key: wrote["content_sha256"]}
     reject = {"memory_keys": [key], "decision": "reject", "reason": "Not needed."}
-    accept = {"memory_keys": [key], "decision": "accept"}
-    accept["approved_sha256"] = {key: wrote["content_sha256"]}
+    reject["approved_sha256"] = read
+    accept = {"memory_keys": [key], "decision": "accept", "approved_sha256": read}
     first.keys["admin"] = token(first.org, "sa:kf-admin", [TEAM], "admin")
 
     for who, decision in (("curator", reject), ("admin", accept)):
@@ -354,15 +521,17 @@ async def test_the_role_alone_refuses_the_rejection_the_curator_sends(first: Set
     assert (decided["decided"], kept) == (1, [(True, "rejected")])
 
 
-async def test_returned_lists_labelled_reads_when_the_trace_log_is_on(
-    example: ModuleType, first: Setup, traced: Setup, expected: dict[str, Any]
-) -> None:
-    # The suite's server answers one branch, and the example reports that branch.
+async def test_returned_reports_the_suite_servers_branch(example: ModuleType, first: Setup) -> None:
     run_1 = first.result["runs"]["run_1"]
     got = await first.call("reviewer", "run.get", run_id=run_1["run_id"])
     assert run_1["returned"] == example.evidence_of(got, None)["returned"]
 
-    # With the trace log on, `run.get` holds the search each run labelled.
+
+@pytest.mark.lite_zero_server_uuid  # `traced` starts a second server with the trace log on
+async def test_returned_lists_labelled_reads_when_the_trace_log_is_on(
+    example: ModuleType, traced: Setup, expected: dict[str, Any]
+) -> None:
+    """With the trace log on, `run.get` holds the search each run labelled."""
     assert traced.code == 0, [c for c in traced.result["checks"] if not c["passed"]]
     recorded = copy.deepcopy(traced.result)
     for run in recorded["runs"].values():

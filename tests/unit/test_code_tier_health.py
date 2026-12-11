@@ -238,10 +238,12 @@ class _StateRepo:
 
 
 @pytest.mark.asyncio
-async def test_record_writes_a_failure_clears_it_once_and_then_writes_nothing() -> None:
+async def test_record_writes_each_change_of_state_once() -> None:
     repo = _StateRepo()
-    assert await recorder.record(repo, "o", "ns", "clang") is None  # healthy: no write
-    assert repo.writes == []
+    first = await recorder.record(repo, "o", "ns", "clang")  # the record counts the entry
+    assert first is not None and first.state == "ok"
+    assert await recorder.record(repo, "o", "ns", "clang") is None
+    assert len(repo.writes) == 1
     await recorder.record(repo, "o", "ns", "clang", recorder.ToolOutputError(SUBMODULE_NO_TOKEN))
     await recorder.record(repo, "o", "ns", "clang", recorder.ToolOutputError(SUBMODULE_NO_TOKEN))
     stored = json.loads(repo.state["tier_health:clang"])
@@ -253,7 +255,30 @@ async def test_record_writes_a_failure_clears_it_once_and_then_writes_nothing() 
     cleared = await recorder.record(repo, "o", "ns", "clang")
     assert cleared is not None and cleared.state == "ok"
     assert await recorder.record(repo, "o", "ns", "clang") is None
-    assert len(repo.writes) == 3
+    assert len(repo.writes) == 4
+
+
+@pytest.mark.asyncio
+async def test_a_disk_reserve_refusal_is_recorded_as_disk_with_the_setting() -> None:
+    from server.code.app.index.disk_reserve import DiskReserveReached
+
+    repo = _StateRepo()
+    refusal = DiskReserveReached(
+        "4.0 GiB free at /cache/checkout, at or below the 5 GiB reserve "
+        "(LOOM_CODE_MIN_FREE_DISK_GB)"
+    )
+    record = await recorder.record(repo, "o", "ns", "clang_full", refusal)
+    assert record is not None and record.kind == "disk"
+    assert "/cache/checkout" in record.error and "harness" not in record.error
+    assert "LOOM_CODE_MIN_FREE_DISK_GB" in record.fix
+    unreadable = DiskReserveReached("cannot read the free space at /cache/checkout", kind="unknown")
+    record = await recorder.record(repo, "o", "ns", "clang_full", unreadable)
+    assert record is not None and record.kind == "unknown"
+    assert "readable by the user the workers run as" in record.fix
+    full = recorder.ToolOutputError("write delta.json: No space left on device")
+    record = await recorder.record(repo, "o", "ns", "scip_py_delta", full)
+    assert record is not None and record.kind == "disk"
+    assert "LOOM_CODE_MIN_FREE_DISK_GB" not in record.fix
 
 
 @pytest.mark.asyncio
@@ -407,6 +432,38 @@ def test_status_rows_carry_each_recorded_tier_with_its_own_lag() -> None:
     assert rows["ingest"].state == "ok" and rows["ingest"].lag_commits == 0
 
 
+@pytest.mark.parametrize(
+    ("storage", "shown"), [("chdb", ["clang"]), ("clickhouse", ["clang", "python"])]
+)
+def test_lite_status_and_as_of_leave_out_a_tier_it_switched_off(
+    monkeypatch: pytest.MonkeyPatch, storage: str, shown: list[str]
+) -> None:
+    from server.code.app.common import failing_tiers
+    from server.code.app.index_status import tier_health_rows
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", storage)
+    monkeypatch.setattr(settings, "code_scip_py_delta_enabled", False)
+    state = _state(
+        **{
+            f"tier_health:{tier}": tier_health.failed(None, tier, "harness exit 1: x", T0).to_json()
+            for tier in ("python", "clang")
+        }
+    )
+    assert sorted(r["tier"] for r in failing_tiers(state, None)) == shown
+    assert sorted(r.tier for r in tier_health_rows(state, {})) == shown
+
+
+def test_each_compiler_tier_is_written_by_a_switched_worker() -> None:
+    """`switched_off_tiers` hides a compiler tier's records by its writer's switch, so
+    each compiler tier's writer is one of the switches Lite and the chart turn off."""
+    from server.observability.problems import COMPILER_TIER_SWITCHES
+
+    tiers = (*tier_health.COMPILER_TIERS, "clang_full")
+    switches = {f"{recorder.RECORDED_BY[tier]}_enabled" for tier in tiers}
+    assert switches == set(COMPILER_TIER_SWITCHES)
+
+
 def test_a_fix_names_the_repository_url_over_a_bare_host() -> None:
     text = (
         "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"
@@ -489,7 +546,7 @@ async def test_a_checkout_the_worker_cannot_search_is_not_the_tiers_failure(
             result = await _run_tier("server.code.workers.scip_full", repo, not_due)
     finally:
         checkout.chmod(0o700)
-    assert "tier_health:clang_full" not in repo.state
+    assert tier_health.parse("clang_full", repo.state["tier_health:clang_full"]).state == "ok"
     assert result.errors == []
 
 
@@ -575,7 +632,7 @@ async def test_the_ingest_pass_writes_its_outcomes_at_its_end(
     with patch("server.code.store.index.CodeRepo", return_value=repo):
         await ingest_pass.run_pass()
     assert tier_health.parse("fetch", repo.state["tier_health:fetch"]).kind == "network"
-    assert "tier_health:ingest" not in repo.state  # ok over no record: nothing to write
+    assert tier_health.parse("ingest", repo.state["tier_health:ingest"]).state == "ok"
 
 
 def test_as_of_counts_a_compiler_tiers_lag_from_the_published_status() -> None:
@@ -709,12 +766,13 @@ class _FullArgs:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["harness", "error", "lease_lost", "ok"])
+@pytest.mark.parametrize("outcome", ["harness", "disk", "error", "lease_lost", "ok"])
 async def test_scip_full_records_the_full_run(
-    outcome: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    outcome: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
     from server.cli import code_scip
     from server.code.app.index import compiler_tier, scip_full
+    from server.code.app.index.disk_reserve import DiskReserveReached
     from server.code.app.index.entry_lock import EntryLockLost
 
     for d in ("checkout", "repo.git"):
@@ -730,6 +788,9 @@ async def test_scip_full_records_the_full_run(
     monkeypatch.setattr(compiler_tier, "unsandboxed_skip", lambda *_a, **_k: "")
     raised = {
         "harness": scip_full.FullIndexFailed(1, "cmake failed"),
+        "disk": DiskReserveReached(
+            "4.0 GiB free at /cache, at or below the 5 GiB reserve (LOOM_CODE_MIN_FREE_DISK_GB)"
+        ),
         "error": recorder.ToolOutputError("git submodule failed: Could not resolve host: h"),
         "lease_lost": EntryLockLost("entry lease lost"),
     }.get(outcome)
@@ -740,13 +801,19 @@ async def test_scip_full_records_the_full_run(
         return type("Stats", (), {"model_dump": lambda self: {}})(), ""
 
     monkeypatch.setattr(scip_full, "full_index", full_index)
+    notes: dict[str, Any] = {}
+    monkeypatch.setattr(code_scip, "_note", lambda **kw: notes.update(kw))
     repo = _StateRepo({"git_head": "b" * 40, "tier_health:clang_full": FAILING_FULL})
     with patch("server.code.store.index.CodeRepo", return_value=repo):
         if outcome in ("error", "lease_lost"):
             with pytest.raises(type(raised)):
                 await code_scip._scip_full_locked(_FullArgs(), "o", "ns", _Cfg())
         else:
-            await code_scip._scip_full_locked(_FullArgs(), "o", "ns", _Cfg())
+            code = await code_scip._scip_full_locked(_FullArgs(), "o", "ns", _Cfg())
+            assert code == (0 if outcome == "ok" else 1)
+    if outcome == "disk":
+        assert "stopped: 4.0 GiB free at /cache" in capsys.readouterr().err
+        assert notes["stopped"] == "disk"
     health = tier_health.parse("clang_full", repo.state["tier_health:clang_full"])
     assert health is not None
     if outcome == "lease_lost":
@@ -755,7 +822,7 @@ async def test_scip_full_records_the_full_run(
         assert not health.failing
     else:
         assert health.failed_passes == 2
-        assert health.kind == {"harness": "harness", "error": "network"}[outcome]
+        assert health.kind == {"harness": "harness", "disk": "disk", "error": "network"}[outcome]
 
 
 @pytest.mark.parametrize(
@@ -837,7 +904,7 @@ async def test_apply_delta_records_the_apply_not_the_callers_input(
     if outcome != "missing":
         path.write_text("{" if outcome == "bad" else json.dumps({"commit": "a" * 40}))
 
-    async def apply(*_: Any) -> Any:
+    async def apply(*_: Any, **__: Any) -> Any:
         if outcome == "boom":
             raise RuntimeError("clickhouse down")
         return scip_delta.ScipApplyStats()

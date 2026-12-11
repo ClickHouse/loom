@@ -119,11 +119,13 @@ _UNREAD = {"loom.audit_log", "loom.memory_projection_failures"}
 
 
 def _unwrap(column_type: str) -> str:
-    """The value type inside Nullable(...) or SimpleAggregateFunction(fn, ...)."""
-    if column_type.startswith("SimpleAggregateFunction("):
-        column_type = column_type.split(", ", 1)[1][:-1]
-    if column_type.startswith("Nullable("):
-        column_type = column_type.removeprefix("Nullable(")[:-1]
+    """The value type inside Nullable(...) or SimpleAggregateFunction(fn, ...), either
+    around the other."""
+    while column_type.startswith(("SimpleAggregateFunction(", "Nullable(")):
+        if column_type.startswith("Nullable("):
+            column_type = column_type.removeprefix("Nullable(")[:-1]
+        else:
+            column_type = column_type.split(", ", 1)[1][:-1]
     return column_type
 
 
@@ -199,3 +201,8 @@ class KeptCH:
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         rows = await self.query_all(sql, params)
         return rows[0] if rows else None
+
+    def rows_read(self, sql: str, params: dict[str, Any] | None = None) -> int:
+        """The rows ClickHouse read to answer `sql`, subqueries included."""
+        lines = _output([], sql, params, path=self.path, fmt="JSONEachRowWithProgress")
+        return int([line for line in lines if "progress" in line][-1]["progress"]["read_rows"])

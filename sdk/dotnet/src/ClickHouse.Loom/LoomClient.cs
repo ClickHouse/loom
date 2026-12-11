@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -12,11 +13,40 @@ namespace ClickHouse.Loom;
 /// <remarks>
 /// Every op is <c>POST {BaseUrl}/v1/{op}</c> with a JSON body and, when a token is set,
 /// <c>Authorization: Bearer {token}</c>. The identity (org, namespace, agent) is bound once and
-/// stamped on every call. A non-2xx answer throws <see cref="LoomException"/>.
+/// stamped on every call. A non-2xx answer throws <see cref="LoomException"/>. Any other op is
+/// reached through <see cref="CallAsync"/>.
 /// </remarks>
 public sealed class LoomClient : IDisposable
 {
+    /// <summary>The <see cref="LoomException.Code"/> of an answer for another time that carries no coverage.</summary>
+    public const string PastTimeNotAnswered = "PAST_TIME_NOT_ANSWERED";
+
     internal const string UserAgent = "loom-dotnet/0.1.0";
+
+    // Each op whose answer carries the coverage block, with the request fields that ask it for another time.
+    // The block is `coverage`, and `history_coverage` on knowledge.get, whose `coverage` says how much of
+    // the text was returned.
+    private static readonly Dictionary<string, string[]> PastTimeOps = new()
+    {
+        ["memory.get"] = new[] { "known_as_of", "as_of", "version" },
+        ["memory.get_by_id"] = new[] { "known_as_of", "as_of" },
+        ["memory.bulk_get"] = new[] { "known_as_of", "as_of" },
+        ["memory.list"] = new[] { "known_as_of", "as_of" },
+        ["memory.search"] = new[] { "known_as_of", "as_of" },
+        ["memory.ask"] = new[] { "known_as_of", "as_of" },
+        ["search.query"] = new[] { "known_as_of", "as_of" },
+        ["namespace.history_coverage"] = new[] { "known_as_of", "as_of" },
+        ["namespace.guide_get"] = new[] { "known_as_of" },
+        ["skill.get"] = new[] { "known_as_of" },
+        ["knowledge.get"] = new[] { "known_as_of", "revision" },
+        ["knowledge.search"] = new[] { "known_as_of" },
+        ["memory.record.query"] = new[] { "known_as_of", "as_of" },
+        ["memory.definitions.list"] = new[] { "known_as_of" },
+        ["facts.list"] = new[] { "as_of" },
+        ["facts.related"] = new[] { "as_of" },
+        ["facts.traverse"] = new[] { "as_of" },
+        ["facts.path"] = new[] { "as_of" },
+    };
 
     private readonly string _baseUrl;
     private readonly string? _token;
@@ -26,6 +56,22 @@ public sealed class LoomClient : IDisposable
     private readonly TimeSpan _timeout;
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
+    // Sent as X-Loom-Run-Id on every call; null sends no header.
+    private readonly string? _runLabel;
+
+    private LoomClient(LoomClient parent, string? runLabel)
+    {
+        _baseUrl = parent._baseUrl;
+        _token = parent._token;
+        _org = parent._org;
+        _namespace = parent._namespace;
+        _agent = parent._agent;
+        _timeout = parent._timeout;
+        _http = parent._http;
+        // The HttpClient stays its owner's: disposing a bound client leaves the connections open.
+        _ownsHttp = false;
+        _runLabel = runLabel;
+    }
 
     /// <param name="options">The server, the token and the identity.</param>
     /// <param name="httpClient">
@@ -65,6 +111,29 @@ public sealed class LoomClient : IDisposable
     public static LoomClient FromEnvironment(string org, string @namespace, string agent) =>
         new(new LoomClientOptions { Org = org, Namespace = @namespace, Agent = agent });
 
+    /// <summary>
+    /// A client that labels every call it makes with a run: each request carries
+    /// <c>X-Loom-Run-Id</c>, and the server lists the call under that run.
+    /// </summary>
+    /// <remarks>
+    /// The label adds nothing to a call's body, so a read is not filtered by it. The returned client
+    /// shares this client's <see cref="HttpClient"/> and settings and does not own the
+    /// <see cref="HttpClient"/>: disposing it closes nothing, and it sends until that
+    /// <see cref="HttpClient"/> is disposed. This client stays unlabelled.
+    /// </remarks>
+    /// <param name="runId">
+    /// The run, trimmed with <see cref="string.Trim()"/>. An id that is then empty, or that holds a
+    /// character outside printable ASCII, cannot be a header value: the returned client sends no
+    /// header and its calls are made unlabelled.
+    /// </param>
+    public LoomClient WithRun(string? runId) => new(this, RunLabel(runId));
+
+    private static string? RunLabel(string? runId)
+    {
+        var label = (runId ?? "").Trim();
+        return label.Length > 0 && label.All(c => c is >= ' ' and <= '~') ? label : null;
+    }
+
     /// <summary>Save a fact under <paramref name="memoryKey"/>; a key that holds a row gains a new version.</summary>
     /// <param name="memoryKey">The key.</param>
     /// <param name="value">Text, or anything System.Text.Json serializes.</param>
@@ -81,7 +150,7 @@ public sealed class LoomClient : IDisposable
         var body = Body(extra);
         body["memory_key"] = memoryKey;
         body["value"] = JsonSerializer.SerializeToNode(value);
-        return SetResult.From(await CallAsync("memory.set", body, cancellationToken).ConfigureAwait(false));
+        return SetResult.From(await PostAsync("memory.set", body, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>Read one memory by its exact key; a key that holds nothing answers <c>Found</c> false.</summary>
@@ -93,7 +162,54 @@ public sealed class LoomClient : IDisposable
         ArgumentNullException.ThrowIfNull(memoryKey);
         var body = Body(extra);
         body["memory_key"] = memoryKey;
-        return GetResult.From(await CallAsync("memory.get", body, cancellationToken).ConfigureAwait(false));
+        return GetResult.From(await PostAsync("memory.get", body, cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// Read what <paramref name="memoryKey"/> held at another time. The answer's <c>Raw</c> carries the
+    /// <c>verdict</c> and the <c>coverage</c> block. An answer without the block throws
+    /// <see cref="LoomException"/> with code <see cref="PastTimeNotAnswered"/>: that server served today's state.
+    /// </summary>
+    /// <param name="memoryKey">The key.</param>
+    /// <param name="knownAsOf">The record time: what a read at that instant would have returned.</param>
+    /// <param name="asOf">The world time: what held on that date. One of the two is required.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    public Task<GetResult> GetAsync(
+        string memoryKey,
+        DateTimeOffset? knownAsOf,
+        DateTimeOffset? asOf,
+        CancellationToken cancellationToken = default)
+    {
+        if (knownAsOf is null && asOf is null)
+        {
+            throw new ArgumentException("knownAsOf or asOf is required", nameof(knownAsOf));
+        }
+        var extra = new Dictionary<string, object?>();
+        if (knownAsOf is not null)
+        {
+            extra["known_as_of"] = Instant(knownAsOf.Value);
+        }
+        if (asOf is not null)
+        {
+            extra["as_of"] = Instant(asOf.Value);
+        }
+        return GetAsync(memoryKey, extra, cancellationToken);
+    }
+
+    /// <summary>
+    /// Call any op by name over the bound identity; the answer is the op's JSON object. This is how to
+    /// reach an op this client has no typed method for.
+    /// </summary>
+    /// <param name="op">The op's name, for example <c>memory.list</c>.</param>
+    /// <param name="input">The op's input fields, named as its page under docs/reference/operations/ names them.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    public Task<JsonElement> CallAsync(
+        string op,
+        IReadOnlyDictionary<string, object?>? input = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(op);
+        return PostAsync(op, Body(input), cancellationToken);
     }
 
     /// <summary>Semantic search over the namespace's memories; at most <paramref name="topK"/> hits.</summary>
@@ -107,7 +223,7 @@ public sealed class LoomClient : IDisposable
         var body = Body(extra);
         body["query"] = query;
         body["top_k"] = topK;
-        return SearchResult.From(await CallAsync("memory.search", body, cancellationToken).ConfigureAwait(false));
+        return SearchResult.From(await PostAsync("memory.search", body, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>Tombstone a memory by key (recoverable from the dashboard for 14 days).</summary>
@@ -119,7 +235,7 @@ public sealed class LoomClient : IDisposable
         ArgumentNullException.ThrowIfNull(memoryKey);
         var body = Body(extra);
         body["memory_key"] = memoryKey;
-        return DeleteResult.From(await CallAsync("memory.delete", body, cancellationToken).ConfigureAwait(false));
+        return DeleteResult.From(await PostAsync("memory.delete", body, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>Disposes the <see cref="HttpClient"/> this client made; one passed in stays the caller's.</summary>
@@ -141,7 +257,7 @@ public sealed class LoomClient : IDisposable
         return body;
     }
 
-    private async Task<JsonElement> CallAsync(string op, JsonObject body, CancellationToken cancellationToken)
+    private async Task<JsonElement> PostAsync(string op, JsonObject body, CancellationToken cancellationToken)
     {
         var requestId = Guid.NewGuid().ToString();
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/v1/{op}")
@@ -154,6 +270,10 @@ public sealed class LoomClient : IDisposable
         if (_token is not null)
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+        }
+        if (_runLabel is not null)
+        {
+            request.Headers.Add("X-Loom-Run-Id", _runLabel);
         }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -196,8 +316,34 @@ public sealed class LoomClient : IDisposable
                 op, status, "BAD_RESPONSE", $"{op}: the answer is not a JSON object", "internal", false, null,
                 requestIdEchoed, null, null);
         }
+        RequireCoverage(op, body, answer, requestIdEchoed);
         return answer;
     }
+
+    // Throws when the request asked the op for another time and the answer has no coverage block: a
+    // server that did not read the time field served today's state.
+    private static void RequireCoverage(string op, JsonObject body, JsonElement answer, string requestId)
+    {
+        if (!PastTimeOps.TryGetValue(op, out var fields))
+        {
+            return;
+        }
+        var sent = fields.Where(field => body[field] is not null).ToList();
+        var covered = op == "knowledge.get"
+            ? answer.TryGetProperty("history_coverage", out var history) && history.ValueKind != JsonValueKind.Null
+            : answer.TryGetProperty("coverage", out var block) && block.ValueKind != JsonValueKind.Null;
+        if (sent.Count == 0 || covered)
+        {
+            return;
+        }
+        var message = $"{op} was sent {string.Join(", ", sent)} and its answer carries no coverage: the server "
+            + "that answered did not read the time field and served today's state. Send the request again; "
+            + "during a rolling upgrade an older build answers this way.";
+        throw new LoomException(op, 200, PastTimeNotAnswered, message, "dependency", true, null, requestId, null, null);
+    }
+
+    private static string Instant(DateTimeOffset at) =>
+        at.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);
 
     private static LoomException NoAnswer(string op, string code, string message, string requestId, Exception inner) =>
         new(op, 0, code, $"{op}: {message}", "dependency", true, null, requestId, null, inner);

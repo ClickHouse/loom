@@ -5,7 +5,11 @@ or redacted after it comes back (docs/operations/backup-and-recovery.md).
 Run it with every server and worker stopped: nothing it does waits for one, and a live
 delivery worker would publish what it holds back before the erasures it predates. It
 refuses while a worker reported a pass within two workers-lease terms
-(`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default), unless `--allow-live`."""
+(`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default), unless `--allow-live`.
+
+`loom restore-cleanup`: after a restore of a ClickHouse-only deployment or of a Loom Lite
+directory, end the connected-account and crawl-source authority the restored copy
+brought back. `loom reconcile` runs the same cleanup under the Postgres authority."""
 
 from __future__ import annotations
 
@@ -44,10 +48,54 @@ def _add_reconcile_parser(sub: Any) -> None:
         "--allow-live",
         action="store_true",
         help="run although a worker reported a pass within two workers-lease terms "
-        "(LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default)",
+        "(LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused on a cell (LOOM_CELL), "
+        "where the org stop wait does not cover this command's publishes",
     )
     add_apply_flags(p, writes="run the erasures and redactions again and publish")
     p.set_defaults(func=_cmd_reconcile)
+
+
+def _add_restore_cleanup_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "restore-cleanup",
+        help="After a restore of a ClickHouse-only deployment or a Loom Lite directory, end "
+        "the connected-account and crawl-source authority the restored copy brought back. "
+        "Stop every server and worker first. Dry run by default.",
+    )
+    add_apply_flags(
+        p, writes="stop and purge this deployment's connected accounts and crawl sources"
+    )
+    p.set_defaults(func=_cmd_restore_cleanup)
+
+
+def _cmd_restore_cleanup(args: argparse.Namespace) -> int:
+    async def _go(ch: Any) -> int:
+        await _restore_private_sources(ch, apply=not args.dry_run)
+        if not args.dry_run:
+            print(
+                "connected-account and crawl restore cleanup completed; connections and "
+                "crawl sources must be registered again"
+            )
+        return 0
+
+    try:
+        return run_connected(_go, org_free=_restore_cleanup_org_free(args))
+    except Exception as e:  # noqa: BLE001 — maintenance errors must not print credentials or stored metadata
+        from server.knowledge.app.connected_restore import failure_text
+
+        step = "check" if args.dry_run else "cleanup"
+        print(
+            f"connected-account or crawl restore {step} failed: {failure_text(e)}; "
+            "keep the deployment stopped",
+            file=sys.stderr,
+        )
+        return 1
+
+
+def _restore_cleanup_org_free(args: argparse.Namespace) -> OrgFree:
+    if args.dry_run:
+        return reads("plans this deployment's connection and crawl restore cleanup")
+    return writes("purges this deployment's restored connection and crawl authority")
 
 
 def _parse_point(raw: str) -> datetime:
@@ -108,6 +156,12 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
             f"the restore point {point.isoformat()} is older than the erasure ledger keeps "
             f"(LOOM_ERASURE_LEDGER_DAYS, back to {oldest.isoformat()}): erasures before then "
             "cannot be run again"
+        )
+    if live and settings.cell:
+        return (
+            "--allow-live on a cell: the org stop wait does not cover this command's "
+            "publishes, so stop every worker and wait two workers-lease terms "
+            "(LOOM_SUPERVISOR_LEASE_TTL_S) instead"
         )
     if not live:
         from server.knowledge.app.connected_restore import offline_refusal

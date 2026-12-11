@@ -135,9 +135,23 @@ def test_every_sealing_purpose_is_resealed() -> None:
 # a Keeper claim with a TTL): nothing stored to reseal. Each with its reason.
 SHORT_LIVED: dict[str, str] = {
     "oidc sign-in in flight": "the state cookie of an SSO round trip, refused after ten minutes",
+    "org_signup_link": (
+        "the link an org sign-up mails, which only its recipient holds and which is refused "
+        "after 24 hours: nothing is stored to reseal"
+    ),
     "knowledge_sources.worker_setup_evidence": (
         "a worker setup preview's evidence, which the caller holds and registration refuses "
         "after the 300-second evidence age"
+    ),
+    "memory.list position": (
+        "the position inside a memory.list cursor, which only the caller holds: nothing is "
+        "stored to reseal, and a cursor sealed under a root no longer configured is refused "
+        "with VALIDATION_FAILED, so the list is started again"
+    ),
+    "memory.changes position": (
+        "the position inside a memory.changes cursor, which only the caller holds: nothing "
+        "is stored to reseal, and a cursor sealed under a root no longer configured is "
+        "refused with VALIDATION_FAILED, so the change list is started again"
     ),
 }
 
@@ -159,7 +173,7 @@ async def test_reseal_rewrites_only_what_the_previous_root_opens(
         rebuilding: list = []
 
         async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
-            if "state IN" in sql:
+            if "ORDER BY version DESC" in sql:
                 return self.rebuilding
             if "qa_sources" not in sql:
                 return []
@@ -253,7 +267,10 @@ async def test_reseal_push_registry_uses_the_supplied_client(
     async def source_lease(name: str, *, ttl_s: float, wait_s: float, ch=None, settle_writes: bool):
         assert ch is client and name == "knowledge-source:o:docs"
         assert settle_writes is True
-        assert ttl_s == 60.0 and wait_s == 5.0
+        # The process queue comes first and the lease store gets the rest of the caller's
+        # 5 s wait: never more, and more than half of it with nobody queued, a floor that
+        # leaves room for a stalled runner.
+        assert ttl_s == 60.0 and 2.5 < wait_s <= 5.0
         calls.append("lease")
         yield True
 
@@ -307,10 +324,10 @@ async def test_reseal_reaches_a_rebuild_recipe_and_waits_out_a_running_rebuild(
 
     class Ch:
         inserted: list = []
-        rebuilding: list = [{"config_id": "c"}]
+        rebuilding: list = [{"config_id": "c", "state": "rebuilding"}]
 
         async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
-            if "state IN" in sql:
+            if "ORDER BY version DESC" in sql:
                 return self.rebuilding
             if "provider_configuration" in sql and "progress" in sql:
                 return [{"config_id": "c", "envelope": "", "progress": progress, "version": 1}]
@@ -323,7 +340,7 @@ async def test_reseal_reaches_a_rebuild_recipe_and_waits_out_a_running_rebuild(
             return None
 
     ch = Ch()
-    with pytest.raises(RuntimeError, match="rebuild is under way"):
+    with pytest.raises(RuntimeError, match="reseal once it has finished"):
         await cli.reseal_all(ch, dry_run=False)
     ch.rebuilding = []
     await cli.reseal_all(ch, dry_run=False)
@@ -537,3 +554,39 @@ async def test_reseal_leaves_a_source_erased_since_its_scan_and_reseals_the_rest
         monkeypatch.setattr(settings, "jwt_secret_previous", "")
         for written in inserted:
             assert unseal("knowledge_sources.secret", written["secret_enc"]) == "source-credential"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["queued", "rebuilding", "validating", "failed"])
+async def test_reseal_refuses_while_a_model_change_is_pending_read_in_order(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """A failed change counts: a retry or discard would write back the envelope it
+    read before the reseal. The read is sequential, so a replica that has not yet
+    seen the pending row cannot let the reseal through."""
+    from server.cli import secrets as cli
+    from server.core.ch import sequential_reads_active
+
+    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
+    reads: list[bool] = []
+
+    class Ch:
+        inserted: list = []
+
+        async def query_all(self, sql: str, params: dict | None = None) -> list[dict]:
+            if "ORDER BY version DESC" in sql:
+                reads.append(sequential_reads_active())
+                return [{"config_id": "c", "state": state, "progress": "{}"}]
+            return []
+
+        async def insert(self, table: str, rows: list[dict], settings: dict) -> None:
+            self.inserted.append((table, rows))
+
+        async def query_one(self, sql: str) -> dict | None:
+            return None
+
+    ch = Ch()
+    message = "retry or discard it" if state == "failed" else "reseal once it has finished"
+    with pytest.raises(RuntimeError, match=message):
+        await cli.reseal_all(ch, dry_run=False)
+    assert reads == [True] and ch.inserted == []

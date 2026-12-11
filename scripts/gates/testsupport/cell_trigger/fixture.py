@@ -56,7 +56,7 @@ BUDGET_BYTES = 512
 HERE = Path(__file__).resolve().parent
 FILES = ("fixture.py", "native.py", "tls_proxy.py", "capture.py", "owned_children.py")
 PROTOCOL = "protocol.json"
-PROTOCOL_SHA = "bc7f195305c54d2488275442f72408248cbc01e55ca75cd8c9bd2b88befea758"
+PROTOCOL_SHA = "8782755162d3aaeecd57969a5fa93d6f0dda5436a855c628ecbed94843cbf168"
 SPEC_FIELDS = {
     "schema",
     "fixture_id",
@@ -88,7 +88,7 @@ CODEC_FILES = (
     "lib/python3.12/site-packages/asyncpg/protocol/protocol.cpython-312-aarch64-linux-gnu.so",
     "lib/python3.12/site-packages/asyncpg/protocol/record.cpython-312-aarch64-linux-gnu.so",
 )
-CODEC_VERSIONS = {"clickhouse-connect": "1.9.0", "asyncpg": "0.32.0"}
+CODEC_VERSIONS = {"clickhouse-connect": "1.14.0", "asyncpg": "0.32.0"}
 
 
 class Refused(RuntimeError):

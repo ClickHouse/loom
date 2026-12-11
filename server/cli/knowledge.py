@@ -3,7 +3,11 @@ sources and the decisions mined from them, in-process with no token (operator on
 knowledge_source_sync worker runs (server/knowledge/app/source_sync.py). `loom knowledge
 migrate-originals`: the originals held in ClickHouse moved to the document bucket
 (server/knowledge/app/originals.py). `loom knowledge source`: the sources over a running
-server (server/cli/knowledge_source.py)."""
+server (server/cli/knowledge_source.py). `loom knowledge vector-search`: a namespace's
+document vector search method over a running server
+(server/cli/knowledge_vector_search.py). `loom knowledge schema-checks`: a namespace's
+schema checks listed and run over a running server
+(server/cli/knowledge_schema_checks.py)."""
 
 from __future__ import annotations
 
@@ -13,14 +17,18 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import dry_run_orgs, run_connected
+from server.cli.knowledge_schema_checks import register_knowledge_schema_checks_cli
 from server.cli.knowledge_source import register_knowledge_source_cli
+from server.cli.knowledge_vector_search import register_knowledge_vector_search_cli
 
 if TYPE_CHECKING:
     from server.knowledge.app.originals import Migrated
 
 
 def register_knowledge_cli(sub: Any) -> None:
-    p = sub.add_parser("knowledge", help="Knowledge documents and their sources.")
+    p = sub.add_parser(
+        "knowledge", help="Knowledge documents, their sources and their schema checks."
+    )
     ksub = p.add_subparsers(dest="subcommand", required=True)
     p_sync = ksub.add_parser(
         "sync",
@@ -45,6 +53,8 @@ def register_knowledge_cli(sub: Any) -> None:
     )
     p_sync.set_defaults(func=_cmd_sync)
     register_knowledge_source_cli(ksub)
+    register_knowledge_vector_search_cli(ksub)
+    register_knowledge_schema_checks_cli(ksub)
     p_move = ksub.add_parser(
         "migrate-originals",
         help="Move the document originals still held in ClickHouse, that a document, upload "
@@ -69,7 +79,7 @@ def register_knowledge_cli(sub: Any) -> None:
 def _cmd_sync(args: argparse.Namespace) -> int:
     from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
     from server.knowledge.app.source_sync import run_sync
-    from server.knowledge.domain.sources import normalize_name
+    from server.knowledge.domain.sources import CUT_DOCUMENTS, normalize_name
     from server.settings import settings
 
     async def _run(_ch: Any) -> int:
@@ -82,12 +92,13 @@ def _cmd_sync(args: argparse.Namespace) -> int:
                 only=normalize_name(args.source),
                 full=bool(args.full),
             )
+        limit = "document" if result.cut_reason == CUT_DOCUMENTS else "time"
         print(
             f"{args.namespace}: {result.synced} of {result.sources} source(s) synced, "
             f"{result.changed} written, {result.removed + result.retired} retired, "
             f"{result.unconverted} unconverted, {result.skipped} skipped, "
             f"{result.extracted} mined for decisions"
-            + ("; stopped at the pass bound, run again to go on" if result.cut else "")
+            + (f"; stopped at the per-pass {limit} limit, run again to go on" if result.cut else "")
         )
         for line in result.errors:
             print(f"error: {line}", file=sys.stderr)

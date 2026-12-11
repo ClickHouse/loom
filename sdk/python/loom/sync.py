@@ -57,6 +57,7 @@ _CLIENT_ATTRS: tuple[str, ...] = (
     "profile",
     "grants",
     "erasure",
+    "instance",
     "cost",
     "audit",
     "facts",
@@ -225,6 +226,7 @@ class SyncAgent:
     profile: _SyncClientProxy
     grants: _SyncClientProxy
     erasure: _SyncClientProxy
+    instance: _SyncClientProxy
     cost: _SyncClientProxy
     audit: _SyncClientProxy
     facts: _SyncClientProxy
@@ -247,7 +249,7 @@ class SyncAgent:
         *,
         base_url: str | None = None,
         api_key: str | None = None,
-        timeout_s: float = 60.0,
+        timeout_s: float | None = None,
         pacing: bool = True,
         coalesce_sets: bool = True,
         ratelimit_max_wait_s: float | None = None,
@@ -258,6 +260,7 @@ class SyncAgent:
         mentor_brief: bool | None = None,
         profile: str | None = None,
         session_protection: SessionProtection | None = None,
+        declare_session_protection: bool = False,
     ) -> None:
         self._closed = False
         self._close_lock = threading.Lock()
@@ -288,6 +291,7 @@ class SyncAgent:
                     mentor_brief=mentor_brief,
                     profile=profile,
                     session_protection=session_protection,
+                    declare_session_protection=declare_session_protection,
                 )
 
             self._agent: Agent = self._submit(_build()).result(_CLOSE_TIMEOUT_S)

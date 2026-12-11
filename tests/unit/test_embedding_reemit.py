@@ -17,6 +17,7 @@ import pytest
 
 from server.core.hashing import sha256_value
 from server.memory import store as M
+from tests.unit.memory_store import heads_from
 
 
 @pytest.fixture(autouse=True)
@@ -113,7 +114,10 @@ _LIVE = {
     "version": 11,
     "reinforcement_count": 4,
     "status": "active",
-    "content_excerpt_lc": "text",  # MATERIALIZED: dropped
+    # MATERIALIZED: dropped
+    "content_excerpt_lc": "text",
+    "content_excerpt_cased": "",
+    "content_excerpt_plain": "text",
 }
 
 
@@ -132,7 +136,10 @@ async def test_reemit_carries_every_persisted_column_and_applies_the_overrides()
     assert settings == {"async_insert": 0, "wait_for_async_insert": 1}
     for row in rows:
         assert set(row) >= set(M.EMBEDDING_PERSISTED_COLS)
-        assert "content_excerpt_lc" not in row  # MATERIALIZED columns are the server's
+        # MATERIALIZED columns are the server's
+        assert not {"content_excerpt_lc", "content_excerpt_cased", "content_excerpt_plain"} & set(
+            row
+        )
         assert row["embedding"] == [0.1, 0.2, 0.3] and row["memory_key_embedding"] == [
             0.4,
             0.5,
@@ -412,8 +419,8 @@ def _native_admission(monkeypatch, ch):
     async def fetch(*args, **kwargs):
         return []
 
-    async def fetchval(*args, **kwargs):
-        return None
+    async def fetchval(sql, *args, **kwargs):
+        return True if "pg_try_advisory" in sql else None
 
     @asynccontextmanager
     async def transaction():
@@ -863,7 +870,7 @@ def _patch_memory_io(mp: pytest.MonkeyPatch, ch: Any, row: Any) -> None:
             on_inserted()
         return None
 
-    mp.setattr("server.memory.store.lifecycle.get_by_id", get_by_id)
+    mp.setattr("server.memory.store.lifecycle.heads_by_ids", heads_from(get_by_id))
     mp.setattr("server.memory.store.lifecycle.insert_memory_versions", no_insert)
     mp.setattr("server.memory.store.insert_memory_versions", no_insert)
     mp.setattr("server.memory.store.insert_versions_over_heads", no_insert)
@@ -1517,11 +1524,14 @@ async def test_a_merge_retires_only_the_rows_still_holding_the_text_it_read(monk
 
 
 @pytest.mark.asyncio
-async def test_a_copy_of_one_content_leaves_another_versions_vectors_alone() -> None:
+@pytest.mark.parametrize("as_bytes", [False, True])
+async def test_a_copy_of_one_content_leaves_another_versions_vectors_alone(as_bytes: bool) -> None:
     """`of_content` copies only the rows of the head's hash: a row of another version's
     text, which a redaction may be purging, is not carried forward."""
     ch = _SiteCH()
-    ch.emb.append({**_LIVE, "content_sha256": sha256_value("text"), "version": 10})
+    digest = sha256_value("text")
+    raw_digest = digest.encode() if as_bytes else digest
+    ch.emb.append({**_LIVE, "content_sha256": raw_digest, "version": 10})
     ch.emb.append(
         {**_LIVE, "embedding_model": "m2", "content_sha256": sha256_value("old"), "version": 10}
     )
@@ -1529,8 +1539,8 @@ async def test_a_copy_of_one_content_leaves_another_versions_vectors_alone() -> 
     n = await M.reemit_embedding_rows_for_keys(
         [(_KEY, {"status": "conflicted", "version": 20})],
         ch=ch,
-        of_content={_KEY: sha256_value("text")},
+        of_content={_KEY: digest},
     )
     assert n == 1
     copied = [r for r in ch.emb if r["version"] == 20]
-    assert [r["content_sha256"] for r in copied] == [sha256_value("text")]
+    assert [r["content_sha256"] for r in copied] == [raw_digest]

@@ -467,6 +467,12 @@ test("pointers: an index the caller may not read warns with the server's reason,
       /is not a reader of it \(a request to join is pending\)/,
     ],
     [
+      // `code.repos` lists a closed repository to a flat admin, who may adopt it.
+      { unreadable_reason: "not_member", join_policy: "closed", my_status: "none" },
+      "not_member",
+      /is not a reader of it \(the namespace is closed: a maintainer adds readers\): prompts here get no code pointers/,
+    ],
+    [
       { unreadable_reason: "token_scope" },
       "token_scope",
       /^x\/y is indexed here as code-x, and this session's token does not name that namespace: /,
@@ -481,6 +487,14 @@ test("pointers: an index the caller may not read warns with the server's reason,
     assert.deepEqual([section.own_remote_indexed, section.read_access, section.namespace], [false, reason, "code-x"]);
     assert.deepEqual(ops(), ["code.repos"], reason);
   }
+  // A token created from an account is refused by that account's grants, and the line names it.
+  const jwt = `h.${Buffer.from(JSON.stringify({ sub: "sa:t", creator: "ann" })).toString("base64url")}.s`;
+  const row = { unreadable_reason: "not_member", join_policy: "approval", my_status: "pending" };
+  const { check } = await pointersFixture(t, { repos: refused(row) });
+  assert.match(
+    (await check({ token: jwt })).detail,
+    /and the account that created this session's token is not a reader of it \(a maintainer approves readers\): /,
+  );
 });
 
 test("pointers: an index still being built, or stopped, warns with its stage and the test search", async (t) => {
@@ -737,13 +751,13 @@ test("as a process the instructions check reads the lookup the hooks cached and 
   assert.equal(await instructions(plugin), undefined);
   // The same index while it is being built: the block is one to write.
   const building = await instructions(plugin, { ...ready, stage: "embedding", searchable: false });
-  assert.match(building.detail, /CLAUDE\.md has no Loom instruction block.*`\/loom:loom-setup` writes it$/);
+  assert.match(building.detail, /CLAUDE\.md has no Loom instruction block.*`\/clickhouse-loom:loom-setup` writes it$/);
   // A block under `on`, which searches another repository's index too: one setup removes.
   fs.writeFileSync(path.join(root, "CLAUDE.md"), `${instructionBlock()}\n`);
   const on = { ...plugin, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "true" };
   const held = await instructions(on, { ...ready, own: false });
   assert.equal(held.grade, "WARN");
-  assert.match(held.detail, /CLAUDE\.md holds a Loom instruction block.*`\/loom:loom-setup` removes it$/);
+  assert.match(held.detail, /CLAUDE\.md holds a Loom instruction block.*`\/clickhouse-loom:loom-setup` removes it$/);
 });
 
 for (const [kind, configUrl, secret] of [

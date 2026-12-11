@@ -14,6 +14,7 @@ from unittest.mock import patch
 from server.code.domain.extract import extractor_stamp as es
 from server.code.domain.extract.extractor_stamp import (
     EXTRACTOR_MODULES,
+    LANGUAGE_FAMILIES,
     STAGE_INPUTS,
     STAGE_MODULES,
     STAGES,
@@ -55,7 +56,7 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
     ),
     "lang_text.py": "text-fallback language table, chunk-only; no extractor stage reads it",
     "lang_code_islands.py": (
-        "the island contract with the grammar as data — Go and Java client "
+        "the island contract with the grammar as data — Go, Java and Ruby client "
         "calls, annotations, format templates and literals; dispatched from ingest.py"
     ),
     "lang_go.py": (
@@ -92,6 +93,11 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
     "lang_jsonnet.py": (
         "jsonnet bindings, members and imports — a lane module outside the "
         "stamp like lang_proto.py; rows arrive by a targeted backfill"
+    ),
+    "lang_ruby.py": (
+        "ruby classes, modules, methods, mixins, call sites, require candidates and SQL "
+        "islands — a lane module outside the stamp like lang_go.py; rows arrive by a "
+        "targeted backfill"
     ),
     "lang_lua.py": (
         "lua functions, call sites and require candidates — a lane module outside the "
@@ -610,15 +616,18 @@ def test_a_namespace_at_the_combined_stamp_without_stage_keys_heals_every_stage(
     assert batches == [] and repo.writes == []
 
 
-def test_a_migration_without_stage_keys_continues_at_its_cursor_with_every_stage() -> None:
-    """A re-chunk mid-way with no stage keys is not restarted and not
-    narrowed: nothing recorded says which stage moved."""
+def test_a_migration_without_stage_keys_heals_every_stage() -> None:
+    """A re-chunk mid-way with no stage keys is not narrowed: nothing recorded says which
+    stage moved. Its progress names no last path, so it goes on from the first one."""
     repo = _Repo(
         ["src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp"],
         _state("s0", {"target": "s1", "cursor": 2, "total": 4}),
     )
-    batches, _ = _run(repo, stamp="s1", per_pass=2)
-    assert batches == [(["src/c.cpp", "src/d.cpp"], frozenset(STAGES))]
+    batches, _ = _run(repo, stamp="s1", per_pass=2, passes=2)
+    assert batches == [
+        (["src/a.cpp", "src/b.cpp"], frozenset(STAGES)),
+        (["src/c.cpp", "src/d.cpp"], frozenset(STAGES)),
+    ]
     assert repo.state["extractor_stamp"]["value"] == "s1"
     assert repo.stage_values() == CUR, "completion records the stage keys"
 
@@ -653,7 +662,9 @@ def test_a_chunker_only_move_heals_the_chunk_stage_only() -> None:
         "cursor": 2,
         "total": 5,
         "stages": ["chunk"],
+        "languages": sorted(LANGUAGE_FAMILIES),
         "identical": 1,
+        "through": "src/b.cpp",
     }
     last = repo.stamp_writes()[-1][2]
     assert last["completed"] is True and last["from"] == "s1" and last["stages"] == ["chunk"]
@@ -663,6 +674,47 @@ def test_a_chunker_only_move_heals_the_chunk_stage_only() -> None:
     assert stage_writes and all(w[2].get("completed") for w in stage_writes), (
         "stage keys are rewritten at completion, never while the cursor is moving"
     )
+
+
+def test_a_heal_goes_on_after_the_last_path_it_healed() -> None:
+    """A file deleted before the heal's place moves no path past it unhealed: each pass
+    starts after the path the last one healed through, which code.impact places the lines
+    of a file up to; a progress record that names no such path starts over."""
+    repo = _Repo(
+        ["src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp", "src/e.cpp"],
+        _state("s1", stages={"chunk": "c0", "symbol": "s1", "edge": "e1", "guard": "g1"}),
+    )
+    batches, _ = _run(repo, stamp="s2", per_pass=2)
+    assert repo.stamp_writes()[-1][2]["through"] == "src/b.cpp"
+    repo.paths = ["src/b.cpp", "src/c.cpp", "src/d.cpp", "src/e.cpp"]
+    batches, _ = _run(repo, stamp="s2", per_pass=2)
+    assert batches == [(["src/c.cpp", "src/d.cpp"], frozenset({"chunk"}))]
+    assert repo.stamp_writes()[-1][2]["through"] == "src/d.cpp"
+    # a detail an older build wrote names no path, and its index may have skipped one
+    # (here `src/b.cpp`, after a deletion): the heal starts again at the first path, so
+    # the path it records covers no file it did not heal
+    repo.paths = ["src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp", "src/e.cpp"]
+    repo.state["extractor_stamp"]["detail"] = json.dumps(
+        {"target": "s2", "cursor": 2, "total": 5, "stages": ["chunk"], "identical": 9}
+    )
+    batches, _ = _run(repo, stamp="s2", per_pass=2)
+    assert batches == [(["src/a.cpp", "src/b.cpp"], frozenset({"chunk"}))]
+    last = repo.stamp_writes()[-1][2]
+    assert (last["through"], last["cursor"], last["identical"]) == ("src/b.cpp", 2, 1)
+    # a heal of one family resumes among that family's paths, and keeps its families
+    repo.paths = ["a.py", "src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp", "z.py"]
+    repo.state["extractor_stamp"]["detail"] = json.dumps(
+        {"target": "s2", "stages": ["chunk"], "languages": ["cpp"], "through": "src/a.cpp"}
+    )
+    batches, _ = _run(repo, stamp="s2", per_pass=2)
+    assert batches == [(["src/b.cpp", "src/c.cpp"], frozenset({"chunk"}))]
+    last = repo.stamp_writes()[-1][2]
+    assert (last["through"], last["languages"]) == ("src/c.cpp", ["cpp"])
+    # a pass the budget cuts before its first round keeps the path it had
+    repo.state["extractor_stamp"]["detail"] = json.dumps(last)
+    with patch("server.code.app.index.ingest_pass._rechunk_batch", return_value=(0, 0)):
+        _run(repo, stamp="s2", per_pass=2)
+    assert repo.stamp_writes()[-1][2]["through"] == "src/c.cpp"
 
 
 def test_an_edge_move_heals_chunk_edge_and_guard_and_a_parse_move_heals_everything() -> None:
@@ -860,3 +912,11 @@ def test_the_crossref_pass_is_outside_the_stamp(tmp_path: pathlib.Path) -> None:
     recorded = compute_stage_stamps(tmp_path, {})
     (tmp_path / "crossref.py").write_bytes(b"NAME = 'crossref v2'\n")
     assert moved_stages(recorded, compute_stage_stamps(tmp_path, {})) == set()
+
+
+def test_heal_stages_reads_only_a_list_of_known_stages() -> None:
+    """The ingest and `code.impact` read a re-extraction's stages with this one rule: no
+    known name, or a value that is no list, re-runs every stage."""
+    assert es.heal_stages({"stages": ["symbol", "x"]}) == {"symbol"}
+    for detail in ({}, {"stages": []}, {"stages": ["x"]}, {"stages": 3}, {"stages": {"chunk": 1}}):
+        assert es.heal_stages(detail) == set(es.STAGES)

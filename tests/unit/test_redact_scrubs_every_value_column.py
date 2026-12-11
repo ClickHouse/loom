@@ -4,7 +4,8 @@ The version row carries its text in `value`, `value_json` (which the FINAL
 projection renders when it is populated), `evidence`, `entities` and
 `concepts`, on loom.memory and on the memory_versions mirror. The key's
 embedding and chunk rows carry the text once more, per key, and a shared copy's
-`value` is rewritten with the same placeholder. The columns are listed in
+`value` is rewritten with the same placeholder. A decision's typed record holds
+the version's fields in the four record tables. The columns are listed in
 `memory_repo.redaction`. These tests read the statements a redaction issues
 from a stub client, apply their assignments to real rows, and check that no
 copy of the text survives, including the row that namespace.rollback would
@@ -271,6 +272,22 @@ async def test_the_search_row_purge_judges_by_real_hash_version_bound_and_fence(
         ("an uppercase digest", 20),
         ("the redacted value", 20),
     ]
+
+
+def test_the_record_purge_reaches_every_table_that_holds_a_record() -> None:
+    """A table with a record id column holds a decision record's fields or a copy of
+    them. Each one is purged, by a lightweight delete bounded by org and namespace: a
+    record table added without its purge fails here."""
+    from tests.unit.schema_ddl import columns, tables
+
+    holding = {f"loom.{t}" for t in tables() if any("record_id" in c for c in columns(t))}
+    scrubs = redaction.decision_record_scrubs("acme", "shop", "customer", [_MID])
+    assert {s.table for s in scrubs} == holding
+    assert len(scrubs) == len(holding) == 4
+    for s in scrubs:
+        assert s.update == f"DELETE FROM {s.table}"
+        assert s.where.startswith("org = {org:String} AND namespace = {ns:String} ")
+        assert s.update_sql().endswith("SETTINGS lightweight_deletes_sync = 2")
 
 
 def test_every_scrub_writes_the_one_placeholder() -> None:

@@ -357,7 +357,11 @@ def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
 # walk and user erasure of document originals, and a knowledge delete's read after a
 # restore (under the Postgres authority also the read that drops a head ClickHouse no
 # longer holds, an erasure's read of the document ids it refuses afterwards and the
-# originals sweep's ClickHouse read after its read of the unpublished commits).
+# originals sweep's ClickHouse read after its read of the unpublished commits), a
+# skill save's compare-and-set and per-namespace bounds, the archive gate of a
+# skill fetch (an archive another replica acknowledged stops the fetch serving), and
+# the order of a namespace's vector index resets and the state read of a write an
+# erasure overtook.
 _SEQUENTIAL_TABLES = (
     "auth_attempts",
     "signing_keys",
@@ -366,6 +370,9 @@ _SEQUENTIAL_TABLES = (
     "document_blobs",
     "blob_uploads",
     "documents",
+    "skills",
+    "chunk_vector_state",
+    "audit_log",
 )
 
 
@@ -376,9 +383,10 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     which Loom's async inserts cannot use, so a recount, a retire, a task.create
     retry, a ready-event check, the document bucket's walk or user erasure, a
     knowledge delete's read after a restore, a knowledge head's check, an erasure's
-    evidence read, or the originals sweep's read on one replica can miss another's
-    write.
-    SharedMergeTree and one server are exact."""
+    evidence read, the originals sweep's read, a skill save's compare-and-set and
+    per-namespace bounds, a skill fetch's archive gate, a vector index reset, the
+    state read of a write an erasure overtook or an audit verifier pass on one replica
+    can miss another's write. SharedMergeTree and one server are exact."""
     sql = (
         "SELECT table, total_replicas FROM system.replicas WHERE database = {db:String} "
         "AND table IN {tables:Array(String)} AND total_replicas > 1 AND table IN ("
@@ -400,8 +408,38 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
         f"{tables}: a sign-in limit, a signing-key retire, a task.create retry, a "
         "coverage ready event, the document bucket's walk or user erasure, a knowledge "
         "delete's read after a restore, a knowledge head's check, an erasure's evidence "
-        "read, or the originals sweep's read on one replica can miss another's write. "
-        "Send every Loom process to one replica.",
+        "read, the originals sweep's read, a skill save's compare-and-set and "
+        "per-namespace bounds, a skill fetch's archive gate, a vector index reset, the "
+        "state read of a write an erasure overtook or an audit verifier pass on one "
+        "replica can miss another's write. Send every Loom process to one replica.",
+    )
+
+
+def _doctor_block_columns_check(settings: Any) -> tuple[str, str, str]:
+    """The `block_number_columns` doctor line: WARN naming each table a migration set
+    the block-number columns on that exists without them. Either a migration is pending,
+    or a ClickHouse that sets them only at creation refused the migration's ALTER on a
+    table that held rows (`server/core/schema/block_columns.py`)."""
+    from server.core.schema import block_columns
+
+    try:
+        rows = _doctor_ch_query(
+            settings,
+            block_columns.LACKING_SQL + " FORMAT JSONEachRow",
+            {"db": database(), "tables": block_columns.declared_tables()},
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("block_number_columns", WARN, f"could not read system.tables: {e}")
+    if not rows:
+        return ("block_number_columns", PASS, "every table a migration sets them on carries them")
+    tables = ", ".join(f"loom.{r['name']}" for r in rows)
+    return (
+        "block_number_columns",
+        WARN,
+        f"{tables}: without the block-number columns. `loom migrate` sets them where a "
+        "migration is pending. On a ClickHouse that sets them only at creation, a table "
+        "that held rows keeps its layout: a retention restamp of it runs as an ALTER UPDATE "
+        "mutation, as on a server without lightweight updates, and no action is needed.",
     )
 
 
@@ -417,6 +455,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                 "trusted_proxies",
                 "keeper",
                 "replica_consistency",
+                "block_number_columns",
             )
         ]
     return [
@@ -425,6 +464,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_trusted_proxies_check(settings),
         _doctor_keeper_check(settings),
         _doctor_replica_consistency_check(settings),
+        _doctor_block_columns_check(settings),
     ]
 
 

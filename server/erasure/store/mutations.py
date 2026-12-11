@@ -144,14 +144,16 @@ def mutation_tag(
     return f"erasure:{saga}:{digest}"
 
 
-def _mutation_sql(*, pending_only: bool) -> str:
-    """The system.mutations read for the command carrying a tag, newest first."""
+def _mutation_sql(*, pending_only: bool, since: bool = False) -> str:
+    """The system.mutations read for the command carrying a tag, newest first; with
+    `since`, only one created at or after the bound `{since:DateTime}`."""
     pending = "AND is_done = 0 " if pending_only else ""
+    after = "AND create_time >= {since:DateTime} " if since else ""
     return f"""
-        SELECT mutation_id, is_done, parts_to_do, latest_fail_reason
+        SELECT mutation_id, is_done, parts_to_do, latest_fail_reason, create_time
         FROM system.mutations
         WHERE database = {{db:String}} AND table = {{t:String}}
-          {pending}AND command LIKE {{pat:String}}
+          {pending}{after}AND command LIKE {{pat:String}}
         ORDER BY create_time DESC
         LIMIT 1
         """
@@ -160,6 +162,23 @@ def _mutation_sql(*, pending_only: bool) -> str:
 def _mutation_params(table: str, tag: str) -> dict[str, Any]:
     db, name = split_table(table)
     return {"db": db, "t": name, "pat": f"%{tag}%"}
+
+
+async def latest_mutation(
+    table: str, tag: str, *, since: datetime, ch: _CHClient | None = None
+) -> MutationRow | None:
+    """The newest mutation carrying `tag` on `table` created at or after `since`,
+    finished or not. A command that is the same on every run (a MATERIALIZE TTL has no
+    WHERE to carry a tag) is told from an earlier run's by `since`."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        _mutation_sql(pending_only=False, since=True),
+        params={
+            **_mutation_params(table, tag),
+            "since": to_naive_utc(since).replace(microsecond=0),
+        },
+    )
+    return cast("MutationRow", dict(rows[0])) if rows else None
 
 
 async def find_pending_mutation(
@@ -230,6 +249,40 @@ async def run_mutation(
     )
 
 
+async def submit_mutation(
+    table: str,
+    *,
+    mutation: str,
+    where: str,
+    params: dict[str, Any],
+    tag: str,
+    ch: _CHClient | None = None,
+) -> None:
+    """`ALTER TABLE {table} {mutation} WHERE {where}` carrying `tag`, submitted and not
+    waited for: the caller looks for it by tag at its next pass
+    (`find_pending_mutation`, `latest_mutation`)."""
+    await (ch or _default_client()).execute(
+        f"""
+        ALTER TABLE {table}
+        {mutation}
+        WHERE ({where})
+          AND ({{{_MUTATION_TAG_PARAM}:String}} = {{{_MUTATION_TAG_PARAM}:String}})
+        SETTINGS mutations_sync = 0
+        """,
+        params={**params, _MUTATION_TAG_PARAM: tag},
+    )
+
+
+async def kill_mutation(table: str, mutation_id: str, *, ch: _CHClient | None = None) -> None:
+    """Drop a failing mutation, which would hold back every later one on the table."""
+    db, name = split_table(table)
+    await (ch or _default_client()).execute(
+        "KILL MUTATION WHERE database = {db:String} AND table = {t:String}"
+        " AND mutation_id = {id:String}",
+        params={"db": db, "t": name, "id": mutation_id},
+    )
+
+
 # A purge of a WIDE table is a lightweight DELETE, not a part rewrite.
 # `ALTER TABLE … DELETE` rewrites every column of every part the predicate
 # touches and rebuilds its skip indexes (a minute per mutation on a large
@@ -254,6 +307,8 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.memory_evidence",
         "loom.conversation_embeddings",
         "loom.embedding_cache",
+        "loom.instance_transfer_parts",  # rows of up to 4 MiB of a bundle's tar
+        "loom.instance_transfers",  # a deleted transfer's older versions
     }
 )
 

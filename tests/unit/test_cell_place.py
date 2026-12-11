@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from starlette.testclient import TestClient
 
-from server.core import cell
+from server.core import cell, org_registry
 from server.router import app, directory
 from server.settings import settings
 from tests.unit.test_router import _row
@@ -175,12 +175,20 @@ def local(monkeypatch):
     monkeypatch.setattr(settings, "pg_dsn", "postgres://not-connected")
     monkeypatch.setattr(pg, "_expected", None)
     conn = LocalConnection()
-    state = {"first": "eu-1", "state": "enforced", "deployment": "dep-eu-1", "row": None}
+    state = {
+        "first": "eu-1",
+        "state": "enforced",
+        "deployment": "dep-eu-1",
+        "row": None,
+        "required": False,
+    }
 
     async def read_state(c):
         return state["state"], state["first"]
 
     async def fetchval(sql):
+        if sql == org_registry._REQUIRED:
+            return state["required"]
         return state["deployment"]
 
     async def fetchrow(sql):

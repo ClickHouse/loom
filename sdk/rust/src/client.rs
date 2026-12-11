@@ -4,7 +4,10 @@ use std::{
     future::Future,
     panic::{RefUnwindSafe, UnwindSafe},
     path::Path,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -73,6 +76,7 @@ pub struct Client {
     pub(crate) http: HttpClient,
     pub(crate) base_url: Url,
     pub(crate) auth: Arc<crate::auth::Auth>,
+    pub(crate) timeout: Duration,
     identity: Value,
     consumer: String,
     retry: RetryPolicy,
@@ -80,6 +84,8 @@ pub struct Client {
     pub(crate) ratelimit_max_wait: Duration,
     rate_state: Arc<Mutex<HashMap<String, Duration>>>,
     capabilities: Arc<Mutex<Option<(u64, Capabilities)>>>,
+    pub(crate) run_context: Option<Arc<crate::run::RunContext>>,
+    run_admission: Option<crate::run::RunPermit>,
 }
 
 /// Explicit endpoints and nonempty tokens override LOOM_BASE_URL and LOOM_API_KEY.
@@ -97,6 +103,78 @@ pub struct ClientBuilder {
 }
 
 impl Client {
+    pub(crate) fn run_permit(&self) -> Result<Option<crate::run::RunPermit>, CallFailure> {
+        if let Some(permit) = &self.run_admission {
+            return Ok(Some(permit.clone()));
+        }
+        self.run_context
+            .as_ref()
+            .map(|context| context.admit())
+            .transpose()
+    }
+
+    // Internal continuations reuse admission without changing identity.
+    pub(crate) fn admitted_client(&self) -> Result<Self, CallFailure> {
+        Ok(self.with_run_permit(self.run_permit()?))
+    }
+
+    pub(crate) fn with_run_permit(&self, permit: Option<crate::run::RunPermit>) -> Self {
+        Self {
+            run_admission: permit,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn lifecycle_client(&self, begin: &crate::RunBeginInput) -> Self {
+        let mut client = self.clone();
+        client.run_context = None;
+        client.run_admission = None;
+        client
+            .identity
+            .as_object_mut()
+            .expect("client identity")
+            .remove("run_id");
+        for (key, value) in [("org", &begin.org), ("namespace", &begin.namespace)] {
+            if client.identity.get(key).and_then(Value::as_str) == Some("") {
+                if let Some(value) = value {
+                    client.identity[key] = json!(value);
+                }
+            }
+        }
+        for (key, value) in [
+            ("user_id", &begin.user_id),
+            ("session_id", &begin.session_id),
+        ] {
+            if let Some(value) = value {
+                client.identity[key] = json!(value);
+            }
+        }
+        client
+    }
+
+    pub(crate) fn bind_run(&self, context: Arc<crate::run::RunContext>) -> Self {
+        Self {
+            run_context: Some(context),
+            run_admission: None,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn effective_identity(&self) -> &Value {
+        &self.identity
+    }
+
+    pub(crate) fn file_scope(&self) -> Result<(String, String), Error> {
+        let scope = |key: &str| {
+            self.identity
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| Error::Input(format!("file operations require an explicit {key}")))
+        };
+        Ok((scope("org")?, scope("namespace")?))
+    }
     typed_call!(
         health,
         health_with_options,
@@ -169,8 +247,9 @@ impl Client {
     /// A snapshot at most `max_age` old is reused; a zero age fetches again. A
     /// failed fetch is an error and is not cached.
     pub async fn permissions(&self, max_age: Duration) -> Result<Capabilities, Error> {
-        let token = self.auth.token().await?;
-        self.permissions_with_token(max_age, token).await
+        let client = self.admitted_client().map_err(|failure| failure.error)?;
+        let token = client.auth.token().await?;
+        client.permissions_with_token(max_age, token).await
     }
 
     async fn permissions_with_token(
@@ -206,12 +285,13 @@ impl Client {
     /// for `op` on this client's explicit org and namespace. `None` means the
     /// comparison is unavailable. The server checks live grants and policies.
     pub async fn can_call(&self, op: &str) -> Result<Option<bool>, Error> {
+        let client = self.admitted_client().map_err(|failure| failure.error)?;
         let org = self.identity["org"].as_str().unwrap_or_default().trim();
         let namespace = self.identity["namespace"]
             .as_str()
             .unwrap_or_default()
             .trim();
-        let token = self.auth.token().await?;
+        let token = client.auth.token().await?;
         let claims = crate::token::decode_token_claims(Some(&token));
         if claims.as_ref().and_then(|c| c.org.as_deref()) != Some(org)
             || crate::token::role_on(claims.as_ref(), Some(namespace)).is_none()
@@ -219,7 +299,7 @@ impl Client {
         {
             return Ok(None);
         }
-        let caps = self.permissions_with_token(CAPS_MAX_AGE, token).await?;
+        let caps = client.permissions_with_token(CAPS_MAX_AGE, token).await?;
         let Some(token_org) = caps
             .claims
             .as_ref()
@@ -384,6 +464,30 @@ impl Client {
         options: CallOptions,
         token: Option<String>,
     ) -> Result<(CallResult<T>, String), CallFailure> {
+        self.call_observed(op, request, options, token, None).await
+    }
+
+    pub(crate) async fn call_with_submission<T: DeserializeOwned>(
+        &self,
+        op: &str,
+        request: &impl Serialize,
+        options: CallOptions,
+        submission: Arc<AtomicBool>,
+    ) -> Result<CallResult<T>, CallFailure> {
+        self.call_observed(op, request, options, None, Some(submission))
+            .await
+            .map(|(result, _)| result)
+    }
+
+    async fn call_observed<T: DeserializeOwned>(
+        &self,
+        op: &str,
+        request: &impl Serialize,
+        options: CallOptions,
+        token: Option<String>,
+        submission: Option<Arc<AtomicBool>>,
+    ) -> Result<(CallResult<T>, String), CallFailure> {
+        let _permit = self.run_permit()?;
         if !valid_operation(op) {
             return Err(Error::Input("operation must be a dotted identifier".into()).into());
         }
@@ -420,6 +524,9 @@ impl Client {
         // Only declared identity fields are stamped; optional reader filters survive.
         let identity_fields = policy.map_or(&["org", "namespace"][..], |(_, _, _, keys, _)| *keys);
         for &key in identity_fields {
+            if key == "run_id" && self.run_context.is_some() {
+                continue;
+            }
             if let Some(value) = self.identity.get(key) {
                 if matches!(key, "org" | "namespace") && value == "" {
                     if key == "org" {
@@ -432,12 +539,27 @@ impl Client {
         }
         if let Some((_, _, _, _, defaults)) = policy {
             for key in *defaults {
+                if *key == "run_id" && self.run_context.is_some() {
+                    continue;
+                }
                 if let Some(value) = self.identity.get(*key) {
                     if *key == "namespace" && value == "" {
                         continue;
                     }
                     fields.entry(*key).or_insert_with(|| value.clone());
                 }
+            }
+        }
+        if let Some(context) = &self.run_context {
+            if !matches!(
+                op,
+                "memory.search" | "memory.search_trace" | "memory.ask" | "memory.list"
+            ) && policy.is_some_and(|(_, _, _, identity, defaults)| {
+                identity.contains(&"run_id") || defaults.contains(&"run_id")
+            }) {
+                fields
+                    .entry("run_id")
+                    .or_insert_with(|| json!(context.id()));
             }
         }
         // Missing namespaces get tokenless defaults or required-field validation.
@@ -502,25 +624,59 @@ impl Client {
             if let Some(key) = &idempotency_key {
                 request = request.header("idempotency-key", key);
             }
-            if let Some(run_id) = self.identity.get("run_id").and_then(Value::as_str) {
-                request = request.header("x-loom-run-id", run_id);
+            if self.run_context.is_none() {
+                if let Some(run_id) = self.identity.get("run_id").and_then(Value::as_str) {
+                    request = request.header("x-loom-run-id", run_id);
+                }
             }
             sent += 1;
             let mut metadata = CallMetadata::new(&request_id, sent);
             log::debug!(target: "clickhouse_loom", "{op} attempt={attempt} sent={sent} rid={request_id}");
+            let previously_submitted = submission
+                .as_ref()
+                .is_some_and(|submission| submission.load(Ordering::Acquire));
             let received = async {
+                if let Some(submission) = &submission {
+                    submission.store(true, Ordering::Release);
+                }
                 let (status, headers, response) = send(request, &mut metadata).await?;
+                // Completion admission refusals are known before reading the body.
+                if matches!(status.as_u16(), 401 | 408 | 429) {
+                    if let Some(submission) = &submission {
+                        submission.store(previously_submitted, Ordering::Release);
+                    }
+                }
                 let bytes = response.bytes().await?;
                 Ok::<_, reqwest::Error>((status, headers, bytes))
             }
             .await;
             let (error, allowed, hint) = match received {
                 Err(error) => {
+                    if error.is_connect() {
+                        if let Some(submission) = &submission {
+                            submission.store(previously_submitted, Ordering::Release);
+                        }
+                    }
                     let allowed = retry.retries_transport(&error, replayable)
                         && (error.is_connect() || idempotent);
                     (Error::Transport(error.without_url()), allowed, None)
                 }
                 Ok((status, headers, bytes)) => {
+                    let api_error = (!status.is_success())
+                        .then(|| ApiError::from_response(status.as_u16(), &headers, &bytes));
+                    if api_error.as_ref().is_some_and(|error| {
+                        error.handler_never_ran()
+                            || (op == "run.complete"
+                                && matches!(
+                                    (error.status, error.code.as_str()),
+                                    (400, "IDENTITY_INCOMPLETE")
+                                        | (403, "AUTH_INSUFFICIENT" | "POLICY_FORBIDDEN")
+                                ))
+                    }) {
+                        if let Some(submission) = &submission {
+                            submission.store(previously_submitted, Ordering::Release);
+                        }
+                    }
                     self.record_rate_state(op, &headers).await;
                     if status == StatusCode::UNAUTHORIZED && !refreshed {
                         refreshed = true;
@@ -548,6 +704,13 @@ impl Client {
                         }
                     }
                     if status.is_success() {
+                        if let Some(error) = past_time_not_answered(op, &body, &bytes) {
+                            log::error!(target: "clickhouse_loom", "{op} past_time_not_answered attempts={sent} rid={request_id}");
+                            return Err(CallFailure {
+                                error,
+                                metadata: Some(Box::new(metadata)),
+                            });
+                        }
                         let result =
                             serde_json::from_slice(&bytes).map_err(|source| Error::Protocol {
                                 status: status.as_u16(),
@@ -566,7 +729,7 @@ impl Client {
                             }),
                         };
                     }
-                    let mut error = ApiError::from_response(status.as_u16(), &headers, &bytes);
+                    let mut error = api_error.expect("non-success response");
                     error.request_id.get_or_insert_with(|| request_id.clone());
                     // The server answers a 429 before running any operation.
                     if status.as_u16() == 429 && self.pacing {
@@ -651,6 +814,23 @@ impl Client {
         timeout: Option<Duration>,
         token: &str,
     ) -> RequestBuilder {
+        self.identified_untimed(request, request_id, token)
+            .timeout(timeout.unwrap_or(self.timeout))
+    }
+
+    pub(crate) fn namespace(&self) -> &str {
+        self.identity
+            .get("namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    }
+
+    pub(crate) fn identified_untimed(
+        &self,
+        request: RequestBuilder,
+        request_id: &str,
+        token: &str,
+    ) -> RequestBuilder {
         let request = request
             .header("x-request-id", request_id)
             .header(
@@ -665,9 +845,10 @@ impl Client {
                 "x-loom-runtime",
                 format!("rust {} {}", env::consts::OS, env::consts::ARCH),
             );
-        let request = match timeout {
-            Some(timeout) => request.timeout(timeout),
-            None => request,
+        let request = if let Some(context) = &self.run_context {
+            request.header("x-loom-run-id", context.id())
+        } else {
+            request
         };
         match crate::auth::Auth::header(token).expect("credential was validated") {
             Some(authorization) => request.header(AUTHORIZATION, authorization),
@@ -867,13 +1048,13 @@ impl ClientBuilder {
         let http = HttpClient::builder()
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(self.timeout)
             .build()
             .map_err(|e| Error::Transport(e.without_url()))?;
         Ok(Client {
             http,
             base_url,
             auth,
+            timeout: self.timeout,
             identity,
             consumer: self.consumer,
             retry: self.retry,
@@ -881,6 +1062,8 @@ impl ClientBuilder {
             ratelimit_max_wait: self.ratelimit_max_wait,
             rate_state: Arc::new(Mutex::new(HashMap::new())),
             capabilities: Arc::new(Mutex::new(None)),
+            run_context: None,
+            run_admission: None,
         })
     }
 }
@@ -986,6 +1169,12 @@ fn env_value(name: &str) -> Option<String> {
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(context) = &self.run_context {
+            return f
+                .debug_struct("Client")
+                .field("run_id", &context.id())
+                .finish_non_exhaustive();
+        }
         f.debug_struct("Client")
             .field("base_url", &self.base_url)
             .field("identity", &self.identity)
@@ -1002,6 +1191,32 @@ impl fmt::Debug for ClientBuilder {
             .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
+}
+
+/// The error for a request that asked `op` for another time and got an answer with no
+/// coverage block: a server that did not read the time field served today's state.
+/// `None` for an operation whose answer never carries the block, a request with no
+/// time field, and an answer that carries the block.
+fn past_time_not_answered(op: &str, request: &Value, answer: &[u8]) -> Option<Error> {
+    let (_, fields, block) = crate::wire_models::PAST_TIME_OPS
+        .iter()
+        .find(|(name, _, _)| *name == op)?;
+    let sent: Vec<&str> = fields
+        .iter()
+        .copied()
+        .filter(|field| request.get(field).is_some_and(|value| !value.is_null()))
+        .collect();
+    if sent.is_empty() {
+        return None;
+    }
+    let answer: Value = serde_json::from_slice(answer).ok()?;
+    if answer.get(block).is_some_and(|value| !value.is_null()) {
+        return None;
+    }
+    Some(Error::PastTimeNotAnswered {
+        op: op.into(),
+        fields: sent.join(", "),
+    })
 }
 
 #[cfg(test)]

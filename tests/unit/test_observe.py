@@ -468,7 +468,9 @@ async def test_worker_scan_filters_ready_not_done(monkeypatch):
     ch = StubCH()
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     ch.query_all_returns.append([])
-    await observe_extract.find_ready_sessions(observe_extract.ObserveExtractConfig(), ch=ch)
+    await observe_extract.find_ready_sessions(
+        observe_extract.ObserveExtractConfig(), ch=ch, refused=()
+    )
     sql, _ = ch.query_all_calls[0]
     assert "memory_type = 'episodic'" in sql
     assert "has(tags, {ready_tag:String})" in sql

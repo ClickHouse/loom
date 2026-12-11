@@ -8,7 +8,9 @@ import json
 import sys
 from typing import Any
 
-from tests.knowledge_factory_example import EXAMPLE, VOLATILE, comparable, load_example
+import pytest
+
+from tests.knowledge_factory_example import EXAMPLE, EXPECTED, VOLATILE, comparable, load_example
 
 RESULT: dict[str, Any] = {
     "status": "passed",
@@ -22,7 +24,7 @@ RESULT: dict[str, Any] = {
         {
             "stage": "run_1",
             "served": {"waited_ms": 0, "governed": True},
-            "revision": "not_read",
+            "revision": "not_recorded",
         },
     ],
     "checks": [
@@ -45,7 +47,7 @@ def test_comparable_names_each_volatile_value_and_keeps_the_rest() -> None:
             {
                 "stage": "run_1",
                 "served": {"waited_ms": "<waited_ms>", "governed": True},
-                "revision": "not_read",
+                "revision": "not_recorded",
             },
         ],
         "checks": [
@@ -79,11 +81,25 @@ def test_two_results_compare_equal_when_only_volatile_values_differ() -> None:
         assert comparable(changed) != comparable(RESULT)
 
 
-def test_every_volatile_name_is_a_field_of_the_expected_result() -> None:
-    expected = json.loads((EXAMPLE.parent / "knowledge_factory_fixture/expected.json").read_text())
+@pytest.mark.parametrize("case", sorted(VOLATILE))
+def test_every_volatile_name_is_a_field_of_its_cases_expected_result(case: str) -> None:
+    assert set(VOLATILE) == set(EXPECTED) == set(load_example().CASES)
+    expected = json.loads(
+        (EXAMPLE.parent / "knowledge_factory_fixture" / EXPECTED[case]).read_text()
+    )
     text = json.dumps(expected["result"])
-    assert {name for name in VOLATILE if f'"{name}": ' in text} == VOLATILE
-    assert comparable(expected["result"]) == expected["result"]
+    assert {name for name in VOLATILE[case] if f'"{name}": ' in text} == VOLATILE[case]
+    assert comparable(expected["result"], case) == expected["result"]
+    assert expected["result"]["case"] == case
+
+
+def test_a_list_of_names_is_compared_by_its_length() -> None:
+    run = {"id": "0a1b2c3d", "collections": ["col-kf-0a1b2c3d-a", "col-kf-0a1b2c3d-b"]}
+    assert comparable({"run": run}, "two-source") == {
+        "run": {"id": "<id>", "collections": ["<collections>"] * 2}
+    }
+    # The default loop creates none, so the name is no volatile name of it.
+    assert comparable({"run": run})["run"]["collections"] == run["collections"]
 
 
 def test_the_example_loads_as_a_module_that_stays_registered() -> None:

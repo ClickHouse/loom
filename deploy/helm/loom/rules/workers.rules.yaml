@@ -1,0 +1,44 @@
+# Supervised background workers. A failure streak counts passes, not minutes, so an
+# hourly worker fires on its third failed pass as a frequent one does.
+groups:
+  - name: loom-workers
+    rules:
+      - alert: LoomWorkerFailing
+        expr: max by (worker) (loom_worker_consecutive_failures_ratio{job="__JOB__"}) >= 3
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "The {{ $labels.worker }} worker failed three passes in a row"
+          description: "The supervisor logs '{{ $labels.worker }}: DEGRADED' at this streak. /v1/admin/workers.status names its last pass, the process that ran it and its error."
+          runbook_url: __RUNBOOK_URL__#loomworkerfailing
+      # A frequent worker failing on and off, whose streak keeps resetting.
+      - alert: LoomWorkerFailingOften
+        expr: |
+          (
+            sum by (worker) (increase(loom_worker_passes_total{job="__JOB__",outcome="failure"}[30m])) >= 5
+            and
+            sum by (worker) (increase(loom_worker_passes_total{job="__JOB__",outcome="failure"}[30m]))
+              > 0.5 * sum by (worker) (increase(loom_worker_passes_total{job="__JOB__"}[30m]))
+          )
+          unless on (worker)
+          max by (worker) (loom_worker_consecutive_failures_ratio{job="__JOB__"}) >= 3
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "The {{ $labels.worker }} worker failed more than half its passes in 30 minutes"
+          description: "At least 5 failed passes in 30 minutes, without three in a row. /v1/admin/workers.status and the worker's log lines name the errors."
+          runbook_url: __RUNBOOK_URL__#loomworkerfailingoften
+      # Every process reports the lag from the verifier's durable progress row, so the
+      # series grows when the process running the verifier wedges or none runs it.
+      - alert: LoomAuditVerifyBehind
+        expr: max(loom_audit_verify_lag_seconds{job="__JOB__"}) > 14400
+        for: 30m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Audit rows older than four hours are not verified yet"
+          description: "The audit verifier has not verified the audit windows of the last {{ $value | humanizeDuration }}."
+          runbook_url: __RUNBOOK_URL__#loomauditverifybehind

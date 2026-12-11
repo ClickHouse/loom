@@ -11,7 +11,7 @@ import contextlib
 import dataclasses
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +32,9 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, convert
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.sources import (
+    CUT_DOCUMENTS,
+    CUT_REASONS,
+    CUT_TIME,
     MIRRORED_ACCESS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -1046,6 +1049,96 @@ def test_a_remove_during_the_turn_stops_it_before_the_next_write(
         "https://docs.example.com/document/d/doc1/edit"
     ]
     assert "decks" not in world.states
+
+
+def _as_the_turn_lease_is_taken(
+    world: _World, monkeypatch: pytest.MonkeyPatch, change: Callable[[], None]
+) -> None:
+    """Run `change` each time a turn's lease is taken: after the pass read every source
+    and state, before the turn starts."""
+
+    @contextlib.asynccontextmanager
+    async def _cluster(name: str, **kw: Any) -> AsyncIterator[Any]:
+        world.lease = SimpleNamespace(held=True)
+        change()
+        yield world.lease
+
+    monkeypatch.setattr(leases, "cluster_lease", _cluster)
+
+
+def test_a_poll_turn_keeps_a_wait_and_a_request_written_after_the_pass_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn starts from the state its pass read: the wait another copy's
+    turn recorded since starts over, or the request made since is overwritten."""
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    world.files.append(_file("bad1", DOCS, REV2))
+    world.file_answers["bad1"] = httpx.Response(503)
+    asked = "2026-11-01T00:00:00.000001+00:00"
+
+    def _meanwhile() -> None:
+        written = {"file_waits": {"bad1": [REV2, 1, "http_503"]}, "requested_at": asked}
+        detail = json.dumps({**_detail(world), **written})
+        world.states["decks"] = {**world.states["decks"], "detail": detail}
+
+    _as_the_turn_lease_is_taken(world, monkeypatch, _meanwhile)
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    # The file's second pass waiting, not its first again; the turn did not finish, so
+    # the request stays.
+    assert detail["file_waits"] == {"bad1": [REV2, 2, "http_503"]}
+    assert detail["requested_at"] == asked
+
+
+def test_a_busy_sources_lease_ends_the_turn_before_it_starts(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn runs, or its state row is written, after the wait for the
+    namespace's sources lease failed at the turn's start."""
+    from server.core.errors import OverloadedError
+
+    world.sources = [_source("aaa"), _source("bbb")]
+    world.files = [_file("doc1", DOCS, REV1)]
+    asked = json.dumps({"requested_at": "2026-11-01T00:00:00.000001+00:00"})
+    world.states["aaa"] = {"state_value": "", "detail": asked}
+    real = source_ops.sources_lease
+    taken: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def _busy_once(org: str, namespace: str, **kw: Any) -> AsyncIterator[None]:
+        taken.append(namespace)
+        if len(taken) == 1:  # the first turn's start
+            raise OverloadedError("another change to the document sources is running; retry")
+        async with real(org, namespace, **kw):
+            yield
+
+    monkeypatch.setattr(source_ops, "sources_lease", _busy_once)
+    result = asyncio.run(source_sync.run_sync())
+    # The second source's turn ran and recorded itself; the first listed and wrote
+    # nothing, and its request waits for the next pass.
+    assert _detail(world, "bbb")["status"] == "ok" and len(_listings(world)) == 1
+    assert [inp.tags[-1] for inp, _ in world.upserts] == ["source:bbb"]
+    assert world.states["aaa"] == {"state_value": "", "detail": asked}
+    assert (result.synced, result.failed) == (1, 1)
+    assert result.errors == [f"{ORG}/{NS}/aaa: OverloadedError"]
+
+
+def test_a_source_replaced_before_its_turn_starts_is_not_synced(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn lists or fetches with a registration that was removed and added
+    again after the pass read it."""
+    world.files = [_file("doc1", DOCS, REV1)]
+
+    def _replaced() -> None:
+        world.sources = [_source(source_id="id-added-again")]
+
+    _as_the_turn_lease_is_taken(world, monkeypatch, _replaced)
+    result = asyncio.run(source_sync.run_sync())
+    assert world.requests == [] and world.upserts == []
+    assert "decks" not in world.states
+    assert (result.synced, result.failed) == (0, 0)
 
 
 def test_a_synced_document_s_address_grounds_as_a_citation() -> None:
@@ -3268,10 +3361,18 @@ def test_a_cut_walk_still_retires_a_kind_the_source_dropped(
 
 
 def test_every_stop_short_mark_reads_as_incomplete_on_the_dashboard() -> None:
+    """Fails when a mark leaves a turn without a cut reason, or the dashboard has no
+    sentence for one of the reasons: the badge reads the reason, never the error text."""
     root = Path(__file__).resolve().parents[2]
     badge = (root / "frontend/src/lib/knowledgeSources.ts").read_text()
-    prefixes = re.findall(r'"([^"]+)"', re.search(r"CUT_SHORT = \[([^\]]*)\]", badge).group(1))
-    assert all(any(m.startswith(p) for p in prefixes) for m in source_sync.TurnMark)
+    lines = re.search(r"const CUT_LINE: Record<string, string> = \{(.*?)\n\};", badge, re.S)
+    assert lines is not None and "sync.error.startsWith" not in badge
+    worded = set(re.findall(r"^\s+(\w+): \"", lines.group(1), re.M))
+    assert worded == set(CUT_REASONS)
+    for mark in source_sync.TurnMark:
+        turn = source_sync.TurnResult()
+        turn.mark(mark, bound=CUT_TIME)
+        assert turn.cut_reason in worded
 
 
 # Out of time before the walk, or after the listing during the item check.
@@ -3303,7 +3404,7 @@ def test_a_turn_out_of_pass_time_reads_no_stored_copies(
 def test_the_pass_bound_mark_leads_an_earlier_mark() -> None:
     turn = source_sync.TurnResult()
     turn.mark(source_sync.TurnMark.INCOMPLETE_SEARCH)
-    turn.mark(source_sync.TurnMark.PASS_BOUND)
+    turn.mark(source_sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
     assert turn.cut
     assert turn.state_error == "pass bound reached; listing: incomplete search"
 
@@ -3322,7 +3423,7 @@ def test_a_source_out_of_time_before_any_file_starts_the_next_pass(
     async def _turn(src: KnowledgeSource, state: Any, run: Any) -> Any:
         turn = source_sync.TurnResult()
         if src.name == starved:
-            turn.mark(source_sync.TurnMark.PASS_BOUND)
+            turn.mark(source_sync.TurnMark.PASS_BOUND, bound=CUT_DOCUMENTS)
             run.left = 0
         return turn
 
@@ -3352,7 +3453,7 @@ def test_a_requested_source_out_of_time_leaves_the_rest_their_place(
     async def _turn(src: KnowledgeSource, state: Any, run: Any) -> Any:
         turn = source_sync.TurnResult()
         if src.name == "bbb":
-            turn.mark(source_sync.TurnMark.PASS_BOUND)
+            turn.mark(source_sync.TurnMark.PASS_BOUND, bound=CUT_DOCUMENTS)
             run.left = 0
         return turn
 
@@ -3382,7 +3483,7 @@ def test_a_slow_first_of_the_rest_does_not_hold_back_the_others_behind_a_request
         if src.name == "aaa":
             turn.mark(source_sync.TurnMark.INCOMPLETE_SEARCH)
         elif src.name == "bbb":
-            turn.mark(source_sync.TurnMark.PASS_BOUND)
+            turn.mark(source_sync.TurnMark.PASS_BOUND, bound=CUT_DOCUMENTS)
             run.left = 0
         return turn
 
@@ -3436,7 +3537,7 @@ def test_only_a_retired_meet_turn_is_not_a_pass_failure(
     )
     result = source_sync.PassResult()
     run = source_sync.Pass(source_sync._budget(), left=5)
-    turn = asyncio.run(source_sync._sync_turn(src, world.states[src.name], run, result))
+    turn = asyncio.run(source_sync._sync_turn(src, run, result))
     assert turn is not None and turn.status == status and not turn.complete
     assert result.failed == len(result.errors) == expected_failures
     # A refused credential is its org's to rotate: it is left out of the tally.
@@ -3485,3 +3586,120 @@ def test_drive_fetch_classifies_timed_transcripts_without_rewriting_the_export(
     assert fetched.original == b"" and fetched.coverage == {}
     assert calls == [("tok", "doc1")]
     assert not world.requests and not world.upserts and not world.audits
+
+
+def _request_worker(world: _World, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Any]:
+    """The request worker's pass over `world`, with no turn lease held elsewhere and no
+    erasure open."""
+    from server.erasure.app import ledger_reads
+    from server.knowledge.app import source_requests
+
+    async def _no_erasure(org: str, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def _free(name: str, **kw: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(ledger_reads, "open_namespace_erasures", _no_erasure)
+    monkeypatch.setattr(leases, "has_live_holder", _free)
+    monkeypatch.setattr(source_requests, "_PROCESS", source_requests._Process())
+    return lambda: asyncio.run(source_requests.run_once())
+
+
+def _ask(world: _World, markers: Any) -> None:
+    """A sync request for `decks` and its marker, as `sync_now` leaves them."""
+    asked = {**(_detail(world) if "decks" in world.states else {}), "requested_at": "r1"}
+    stamp = world.states.get("decks", {}).get("state_value", "")
+    world.states["decks"] = {"state_value": stamp, "detail": json.dumps(asked)}
+    markers.pending[(ORG, NS, "decks")] = True
+
+
+def test_a_prompt_turn_writes_what_a_poll_turn_writes(
+    world: _World, request_markers: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn the request worker starts writes a document, or a field of the
+    sync state, another way than the pass's turn: another actor, class, tag or stamp."""
+    prompt_pass = _request_worker(world, monkeypatch)
+    world.files = [
+        _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
+        _file("deck1", SLIDES, "2026-01-02T00:00:00.000Z"),
+    ]
+    # Read off the wall clock, so two turns a second apart differ in them.
+    times = {"last_synced_at", "full_listed_at", "cut_at"}
+
+    def _written() -> tuple[Any, ...]:
+        docs = [(inp.model_dump(), actor) for inp, actor in world.upserts]
+        detail = _detail(world)
+        # Either turn stamps its cut reason with the turn's own time (`sync_of`).
+        assert detail["cut_at"] == detail["last_synced_at"]
+        state = {k: v for k, v in detail.items() if k not in times}
+        audits = [{k: v for k, v in a.items() if k != "ts"} for a in world.audits]
+        return docs, state, world.states["decks"]["state_value"], audits
+
+    _ask(world, request_markers)
+    prompt = prompt_pass()
+    assert (prompt.synced, prompt.changed) == (1, 2)
+    docs, state, stamp, audits = _written()
+    assert [actor for _, actor in docs] == [SYNC_WORKER_ACTOR] * 2
+    assert "requested_at" not in state and not request_markers.pending[(ORG, NS, "decks")]
+    for kept in (world.docs, world.upserts, world.states, world.audits, world.requests):
+        kept.clear()
+    _ask(world, request_markers)
+
+    async def _no_mining(*a: Any) -> None:  # the pass's turn alone
+        return None
+
+    monkeypatch.setattr(source_sync, "_extract_pending", _no_mining)
+    poll = asyncio.run(source_sync.run_sync())
+    assert (poll.synced, poll.changed) == (1, 2)
+    assert _written() == (docs, state, stamp, audits)
+
+
+def test_a_request_is_served_by_the_poll_pass_when_the_request_worker_is_stopped(
+    world: _World, request_markers: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a request needs the request worker to be served, or when the worker,
+    started again, runs a second turn for a request the pass already served."""
+    prompt_pass = _request_worker(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
+    _ask(world, request_markers)
+    result = asyncio.run(source_sync.run_sync())
+    assert (result.synced, result.changed) == (1, 1)
+    assert "requested_at" not in _detail(world)
+    assert request_markers.writes == [(ORG, NS, "decks", False)]
+    listed = len(_listings(world))
+    again = prompt_pass()
+    assert again.synced == 0 and len(_listings(world)) == listed
+    assert len(request_markers.writes) == 1
+
+
+def test_a_document_written_by_a_prompt_turn_is_mined_by_the_next_poll_pass(
+    world: _World, request_markers: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document a prompt turn wrote is never mined, or is mined by the
+    request worker, outside the pass that accounts for the namespace's cap share."""
+    prompt_pass = _request_worker(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
+    _ask(world, request_markers)
+    prompt = prompt_pass()
+    assert (prompt.changed, prompt.extracted) == (1, 0) and world.mined == []
+    result = asyncio.run(source_sync.run_sync())
+    assert (result.changed, result.extracted) == (0, 1)
+    assert [uri for uri, _, _ in world.mined] == ["https://docs.example.com/document/d/doc1/edit"]
+
+
+def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _World) -> None:
+    """Fails when a quiet turn of a shared folder source (one folder holding one
+    document) sends more or fewer requests than tests/unit/source_quiet_turns.py and
+    the page state."""
+    from tests.unit.source_quiet_turns import by_name
+
+    world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world)["status"] == "ok" and len(world.upserts) == 1
+    world.requests.clear()
+    world.upserts.clear()
+    result = asyncio.run(source_sync.run_sync())
+    assert (result.changed, result.removed, world.upserts) == (0, 0, [])
+    assert "modifiedTime >" in _listings(world)[-1]  # no full listing was due
+    assert len(world.requests) == by_name("gdrive").requests

@@ -44,7 +44,7 @@ When a feature needs an operator switch or an external system, say so in the pag
 - **The code is the source of truth.** Every setting, op, field, make target, path and CLI flag on a page exists in the tree. Check each one.
 - **Short.** Short sentences, short paragraphs, tables for options. No metaphors, no marketing.
 - **Present tense, current behaviour.** Write what Loom does. History, dates and the reasons for a change go in the pull request.
-- **Name techniques, not products.** Repository text names no adjacent product, no person, no internal host or namespace, and cites no paper or design-decision record. `tests/unit/test_public_copy.py` enforces the lists. Compare architectures ("a separate vector store beside the relational store"), never brands.
+- **Name techniques, not products.** Repository text names no adjacent product, no person, no internal host or namespace, and cites no paper or design-decision record. `tests/unit/test_public_copy.py` enforces the lists. Compare architectures ("a separate vector store beside the relational store"), never brands. The comparison pages that test allowlists are the exception: they name the tools they compare, and every fact cites that tool's repository or docs. The allowlist is product names. People and contributor handles still fail on those pages. Other pages stay dateless and do not name those tools.
 - **No unmeasured adjectives.** "Fast", "scalable", "accurate" need a number and the command that reproduces it, or a mechanism.
 - **Say why.** A design choice comes with the problem it solves and what it costs.
 - **Link, don't repeat.** One page owns each explanation and each table; others link to its heading.
@@ -111,5 +111,6 @@ The SDK op tables (`sdk/python/loom/ops.py`, `sdk/typescript/src/generated/ops.t
 make format                                   # Prettier formats the Markdown, ruff its Python blocks
 uv run pytest tests/unit/test_doc_links.py tests/unit/test_public_copy.py -q
 python scripts/codegen/docs_reference.py --check
+npx --yes npm@11.21.3 ci --prefix docs         # any install in docs/ needs npm 11: npm 10 misses the css-what override
 npm --prefix docs run build                    # builds the deployed documentation site
 ```

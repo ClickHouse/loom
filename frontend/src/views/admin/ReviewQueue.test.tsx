@@ -9,12 +9,14 @@ import type {
   MemoryProposal,
   MyNamespaceEntry,
   ReviewCounts,
+  SkillRow,
   WhoAmI,
 } from "../../api";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { invalidateShared } from "../../lib/sharedReads";
 import { axeViolations } from "../../test/axe";
+import { must } from "../../test/must";
 import { ReviewQueue } from "./ReviewQueue";
 import { ApiError } from "../../lib/errors";
 import { SENSITIVE_READ_BY_KEY } from "../../lib/format";
@@ -28,6 +30,7 @@ vi.mock("../../api", async (importOriginal) => {
   return {
     ...actual,
     listConflicts: vi.fn(),
+    acceptResolverSuggestions: vi.fn(async () => ({ results: [], requested: 0, resolved: 0, stale: 0, failed: 0 })),
     countReview: vi.fn(async () => ({ total: 0 })),
     resolveConflict: vi.fn(async () => ({ resolved: true, affected_memory_ids: [] })),
     listAllowlist: vi.fn(),
@@ -38,12 +41,19 @@ vi.mock("../../api", async (importOriginal) => {
     listUnsuperseded: vi.fn(),
     restoreMemory: vi.fn(),
     getMemoryById: vi.fn(),
+    isSingleUser: vi.fn(() => false),
     listProposals: vi.fn(async () => ({ proposals: [], total: 0 })),
     proposeRevision: vi.fn(),
+    listAuditLog: vi.fn(async () => ({ rows: [] })),
     listMemoryDuplicates: vi.fn(async () => ({ clusters: [] })),
     listDocumentDuplicates: vi.fn(async () => ({ doc_clusters: [] })),
     listMemoryAgents: vi.fn(async () => []),
     listMine: vi.fn(async () => []),
+    // The Stewardship tab's reminder line reads the namespace's row: none is found, so it
+    // draws nothing.
+    getNamespace: vi.fn(async () => null),
+    // The Skills tab's read, which no other tab makes.
+    listSkillDrafts: vi.fn(async () => ({ skills: [], total: 0, next_cursor: "" })),
   };
 });
 // The page's yes/no probe is shared with the sidebar and lives in api/audit.
@@ -51,28 +61,74 @@ vi.mock("../../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/audit")>()),
   hasAutoResolved: vi.fn(),
 }));
-// The Definitions tab's read, which no other tab makes.
+// The count of the skill drafts that wait is shared with the sidebar too: none waits.
+vi.mock("../../api/skillDrafts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/skillDrafts")>()),
+  countSkillDrafts: vi.fn(async () => 0),
+}));
+// The Stewardship tab's read, which no other tab makes.
+vi.mock("../../api/stewardship", () => ({
+  listStewardship: vi.fn(async () => ({ items: [], counts: { total: 0 } })),
+  getStewardship: vi.fn(),
+  assignStewardship: vi.fn(),
+  reviewStewardship: vi.fn(),
+}));
+// The Schema checks tab's read, which no other tab makes: no check is attached.
+vi.mock("../../api/schemaChecks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/schemaChecks")>()),
+  listSchemaChecks: vi.fn(async () => ({ items: [], counts: { total: 0 } })),
+}));
+// The Reports tab's reads, which no other tab makes: no report is filed, and none is found.
+vi.mock("../../api/reports", () => ({
+  listReports: vi.fn(async () => ({ reports: [] })),
+  getReport: vi.fn(async () => ({ found: false })),
+}));
+// The Definitions tab's reads, which no other tab makes.
 vi.mock("../../api/definitions", () => ({
   listDefinitions: vi.fn(async () => ({ count: 0, ceiling: 500, definitions: [] })),
+  listDefinitionDisputes: vi.fn(async () => ({
+    disputes: [],
+    compared: 2,
+    skipped: 0,
+    capped: false,
+    unread_names: [],
+  })),
+  allowBoth: vi.fn(),
 }));
-vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: async () => true }));
+// The Curator tab's read, which no other tab makes.
+vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn(async () => ({})) }));
+const confirmAction = vi.hoisted(() => vi.fn(async () => true));
+vi.mock("../../components/ConfirmDialog", () => ({ confirmAction }));
+// A proposal's review reads its suite checks: no suite covers the key.
+vi.mock("../../api/suiteResults", () => ({ readSuiteResults: vi.fn(async () => ({ covered: false })) }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/Toast")>()),
   toast,
 }));
 import { hasAutoResolved } from "../../api/audit";
-import { listDefinitions } from "../../api/definitions";
+import { countSkillDrafts } from "../../api/skillDrafts";
+import { listStewardship } from "../../api/stewardship";
+import { listSchemaChecks } from "../../api/schemaChecks";
+import { getReport, listReports } from "../../api/reports";
+import { curatorStatus, type CuratorDraft } from "../../api/curator";
+import { allowBoth, listDefinitionDisputes, listDefinitions } from "../../api/definitions";
+// Loaded here, so the tab's lazy import of its panel resolves from the module cache.
+import "./Definitions";
 import {
+  acceptResolverSuggestions,
   countReview,
   getMemoryById,
+  isSingleUser,
   listAllowlist,
+  listAuditLog,
   listAutoResolved,
   listConflicts,
   listLearnings,
   listMemoryDuplicates,
   listDocumentDuplicates,
   listProposals,
+  listSkillDrafts,
   listUnsuperseded,
   proposeRevision,
   removeAllowlist,
@@ -186,6 +242,13 @@ describe("ReviewQueue", () => {
   beforeEach(() => {
     window.history.replaceState(null, "", QUEUE);
     vi.mocked(listConflicts).mockReset();
+    vi.mocked(countReview).mockReset();
+    vi.mocked(countReview).mockResolvedValue({ total: 0 });
+    vi.mocked(listAuditLog).mockReset();
+    vi.mocked(listAuditLog).mockResolvedValue({ rows: [] });
+    vi.mocked(acceptResolverSuggestions).mockReset();
+    confirmAction.mockReset();
+    confirmAction.mockResolvedValue(true);
     vi.mocked(listAllowlist).mockReset();
     vi.mocked(listLearnings).mockReset();
     vi.mocked(listProposals).mockReset();
@@ -216,6 +279,428 @@ describe("ReviewQueue", () => {
     vi.mocked(hasAutoResolved).mockImplementation(
       async (id) => (await listAutoResolved(id, { limit: 5 })).rows.length > 0,
     );
+  });
+
+  it("loads older resolver audits when the first page has no eligible suggestions", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("a")], next_before_version: null });
+    vi.mocked(listAuditLog)
+      .mockResolvedValueOnce({ rows: [], next_cursor: "older" })
+      .mockResolvedValueOnce({ rows: [], next_cursor: null });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await screen.findByRole("table", { name: "Conflicts" }, WAIT);
+    // The resolver's audit rows are read when asked for, not on every visit.
+    expect(listAuditLog).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    await user.click(await screen.findByRole("button", { name: "Load older suggestions" }, WAIT));
+    await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(2), WAIT);
+    expect(vi.mocked(listAuditLog).mock.calls[1][1]).toMatchObject({ cursor: "older", limit: 500 });
+    await waitFor(
+      () => expect(screen.queryByRole("button", { name: "Load older suggestions" })).not.toBeInTheDocument(),
+      WAIT,
+    );
+  });
+
+  it("ignores an older audit page returned after a same-namespace reload", async () => {
+    let finishOld: (page: { rows: []; next_cursor: string | null }) => void = () => {};
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("a")], next_before_version: null });
+    vi.mocked(resolveConflict).mockResolvedValueOnce({ resolved: false, affected_memory_ids: [] });
+    vi.mocked(listAuditLog)
+      .mockResolvedValueOnce({ rows: [], next_cursor: "old" })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishOld = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ rows: [], next_cursor: "fresh" })
+      .mockResolvedValueOnce({ rows: [], next_cursor: null });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    await user.click(await screen.findByRole("button", { name: "Load older suggestions" }, WAIT));
+    await user.click(screen.getByRole("button", { name: /Keep A/ }));
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(3), WAIT);
+    await act(async () => finishOld({ rows: [], next_cursor: "stale" }));
+    await user.click(await screen.findByRole("button", { name: "Load older suggestions" }, WAIT));
+    await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(4), WAIT);
+    expect(vi.mocked(listAuditLog).mock.calls[3][1]).toMatchObject({ cursor: "fresh" });
+  });
+
+  it("accepts selected current resolver suggestions and reports partial outcomes", async () => {
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
+    const hashC = "d".repeat(64);
+    const hashD = "e".repeat(64);
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [
+        {
+          ...conflict("a"),
+          memory_id: "a",
+          conflict_with: ["b"],
+          content_sha256: hashA,
+          value: "new",
+          capture_origin: "codex",
+        },
+        {
+          ...conflict("b"),
+          memory_id: "b",
+          conflict_with: ["a"],
+          content_sha256: hashB,
+          value: "old",
+          capture_origin: "codex",
+        },
+        {
+          ...conflict("c"),
+          memory_id: "c",
+          conflict_with: ["b", "d"],
+          content_sha256: hashC,
+          value: "newer",
+          capture_origin: "claude-code",
+        },
+        {
+          ...conflict("d"),
+          memory_id: "d",
+          conflict_with: ["c"],
+          content_sha256: hashD,
+          value: "older",
+          capture_origin: "claude-code",
+        },
+      ],
+      next_before_version: null,
+    });
+    vi.mocked(listAuditLog).mockResolvedValue({
+      rows: [
+        {
+          ts: "2026-09-20T00:00:00Z",
+          event_type: "memory.conflict_resolver",
+          actor: "process:loom",
+          request_id: "",
+          row_hash: "c".repeat(64),
+          subject: JSON.stringify({
+            memory_id: "a",
+            content_sha256: hashA,
+            pairs: [
+              {
+                peer_id: "b",
+                peer_sha256: hashB,
+                memory_sha256: hashA,
+                action: "flag",
+                verdict: "update",
+                confidence: 0.99,
+                same_entity: true,
+                same_attribute: true,
+              },
+            ],
+          }),
+        },
+        {
+          ts: "2026-09-20T00:00:00Z",
+          event_type: "memory.conflict_resolver",
+          actor: "process:loom",
+          request_id: "",
+          row_hash: "f".repeat(64),
+          subject: JSON.stringify({
+            memory_id: "c",
+            content_sha256: hashC,
+            pairs: [
+              {
+                peer_id: "d",
+                peer_sha256: hashD,
+                memory_sha256: hashC,
+                action: "flag",
+                verdict: "update",
+                confidence: 0.98,
+                same_entity: true,
+                same_attribute: true,
+              },
+            ],
+          }),
+        },
+      ],
+    });
+    vi.mocked(acceptResolverSuggestions).mockResolvedValue({
+      requested: 2,
+      resolved: 1,
+      stale: 1,
+      failed: 0,
+      results: [
+        { memory_id: "a", peer_id: "b", status: "resolved" },
+        { memory_id: "c", peer_id: "d", status: "stale", reason: "Memory revision changed" },
+      ],
+    });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listConflicts).toHaveBeenCalled(), WAIT);
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    await screen.findByText("Resolver update suggestions", {}, WAIT);
+    const table = screen.getByRole("table", { name: "Conflicts" });
+    await user.click(within(table).getByRole("button", { name: "b" }));
+    await user.type(screen.getByRole("textbox", { name: "Reason for the decision" }), "draft for b");
+    await user.click(screen.getByRole("button", { name: "Select this page" }));
+    await user.click(screen.getByRole("button", { name: "Accept selected" }));
+    await waitFor(() => expect(acceptResolverSuggestions).toHaveBeenCalledTimes(1), WAIT);
+    expect(acceptResolverSuggestions).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" }, [
+      { memory_id: "a", peer_id: "b", memory_sha256: hashA, peer_sha256: hashB },
+      { memory_id: "c", peer_id: "d", memory_sha256: hashC, peer_sha256: hashD },
+    ]);
+    expect(await screen.findByText(/stale/)).toBeInTheDocument();
+    // The stale pair would answer stale again: it is no longer offered.
+    expect(screen.queryByText("Resolver update suggestions")).not.toBeInTheDocument();
+    expect(await screen.findByText("newer", { exact: true })).toBeInTheDocument();
+    expect(within(table).getByRole("button", { name: "c" })).toHaveAttribute("aria-current", "true");
+    expect(within(table).queryByRole("button", { name: "b" })).not.toBeInTheDocument();
+    // C/B was not accepted. The inspector still loads C's first recorded peer
+    // from the server, even though B no longer appears in the queue.
+    await waitFor(() => expect(getMemoryById).toHaveBeenCalledWith(ORG, "b", expect.anything()), WAIT);
+    expect(getMemoryById).not.toHaveBeenCalledWith(ORG, "d", expect.anything());
+    expect(screen.getByRole("textbox", { name: "Reason for the decision" })).toHaveValue("");
+    expect(listConflicts).toHaveBeenCalledTimes(1);
+  }, 20000);
+
+  it.each(["ordered", "tied", "tied across pages"] as const)(
+    "handles pair verdicts and review counts when %s",
+    async (order) => {
+      const hashA = "a".repeat(64);
+      const hashB = "b".repeat(64);
+      let finishOldCount: (result: ReviewCounts) => void = () => {};
+      vi.mocked(countReview)
+        .mockImplementationOnce(() => new Promise<ReviewCounts>((resolve) => (finishOldCount = resolve)))
+        .mockResolvedValue({ total: 1 });
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [
+          { ...conflict("a"), memory_id: "a", conflict_with: ["b"], content_sha256: hashA },
+          { ...conflict("b"), memory_id: "b", conflict_with: ["a"], content_sha256: hashB },
+          { ...conflict("c"), memory_id: "c", conflict_with: [], content_sha256: "c".repeat(64) },
+        ],
+        next_before_version: null,
+      });
+      const auditEvent = (
+        memoryId: string,
+        peerId: string,
+        memorySha: string,
+        peerSha: string,
+        rowHash: string,
+        ts = "2026-09-20T00:00:00Z",
+      ) => ({
+        ts,
+        event_type: "memory.conflict_resolver",
+        actor: "process:loom",
+        request_id: "",
+        row_hash: rowHash,
+        subject: JSON.stringify({
+          memory_id: memoryId,
+          content_sha256: memorySha,
+          pairs: [
+            {
+              peer_id: peerId,
+              peer_sha256: peerSha,
+              memory_sha256: memorySha,
+              action: "flag",
+              verdict: "update",
+              confidence: 0.99,
+              same_entity: true,
+              same_attribute: true,
+            },
+          ],
+        }),
+      });
+      const first = auditEvent("b", "a", hashB, hashA, "d".repeat(64));
+      const reverse = auditEvent(
+        "a",
+        "b",
+        hashA,
+        hashB,
+        "c".repeat(64),
+        order === "ordered" ? "2026-09-19T00:00:00Z" : first.ts,
+      );
+      if (order === "tied across pages") {
+        vi.mocked(listAuditLog)
+          .mockResolvedValueOnce({ rows: [first], next_cursor: "same-time" })
+          .mockResolvedValueOnce({ rows: [reverse], next_cursor: null });
+      } else {
+        vi.mocked(listAuditLog).mockResolvedValue({ rows: [first, reverse] });
+      }
+      vi.mocked(acceptResolverSuggestions).mockResolvedValue({
+        requested: 1,
+        resolved: 1,
+        stale: 0,
+        failed: 0,
+        results: [{ memory_id: "b", peer_id: "a", status: "resolved" }],
+      });
+      seed("ns-a", "admin");
+      const previousGeneration = useStore.getState().reviewDecisions;
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+      if (order !== "ordered") {
+        await screen.findByRole("table", { name: "Conflicts" }, WAIT);
+        if (order === "tied across pages") {
+          const load = await screen.findByRole("button", { name: "Load older suggestions" }, WAIT);
+          expect(screen.queryByRole("button", { name: "Accept selected" })).not.toBeInTheDocument();
+          await user.click(load);
+          await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(2), WAIT);
+          await waitFor(() => expect(load).not.toBeInTheDocument(), WAIT);
+        }
+        expect(screen.queryByRole("button", { name: "Accept selected" })).not.toBeInTheDocument();
+        expect(acceptResolverSuggestions).not.toHaveBeenCalled();
+        expect(useStore.getState().reviewDecisions).toBe(previousGeneration);
+        await act(async () => finishOldCount({ total: 3 }));
+        return;
+      }
+      await screen.findByText("Resolver update suggestions", {}, WAIT);
+      expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+      await user.click(screen.getByRole("button", { name: "Select this page" }));
+      await user.click(screen.getByRole("button", { name: "Accept selected" }));
+      await waitFor(
+        () =>
+          expect(acceptResolverSuggestions).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" }, [
+            { memory_id: "b", peer_id: "a", memory_sha256: hashB, peer_sha256: hashA },
+          ]),
+        WAIT,
+      );
+      await waitFor(() => expect(screen.getByText("1 of 1 loaded")).toBeInTheDocument(), WAIT);
+      expect(useStore.getState().reviewDecisions).toBe(previousGeneration + 1);
+      expect(countReview).toHaveBeenCalledTimes(2);
+      expect(countReview).toHaveBeenLastCalledWith({ org: ORG, namespace: "ns-a" }, { fresh: true });
+
+      // This request began before acceptance and may include the retired pair. It must not
+      // overwrite the fresh post-decision count.
+      await act(async () => finishOldCount({ total: 3 }));
+      expect(screen.getByText("1 of 1 loaded")).toBeInTheDocument();
+    },
+  );
+
+  it("does not send a confirmed bulk action after the namespace visit changes", async () => {
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
+    vi.mocked(listConflicts).mockImplementation(async (id) => ({
+      rows: [
+        { ...conflict(`${id.namespace}/a`), memory_id: "a", conflict_with: ["b"], content_sha256: hashA },
+        { ...conflict(`${id.namespace}/b`), memory_id: "b", conflict_with: ["a"], content_sha256: hashB },
+      ],
+      next_before_version: null,
+    }));
+    vi.mocked(listAuditLog).mockResolvedValue({
+      rows: [
+        {
+          ts: "2026-09-20T00:00:00Z",
+          event_type: "memory.conflict_resolver",
+          actor: "process:loom",
+          request_id: "",
+          row_hash: "c".repeat(64),
+          subject: JSON.stringify({
+            memory_id: "a",
+            content_sha256: hashA,
+            pairs: [
+              {
+                peer_id: "b",
+                peer_sha256: hashB,
+                memory_sha256: hashA,
+                action: "flag",
+                verdict: "update",
+                confidence: 0.99,
+                same_entity: true,
+                same_attribute: true,
+              },
+            ],
+          }),
+        },
+      ],
+    });
+    let finishConfirm: (yes: boolean) => void = () => {};
+    confirmAction.mockImplementationOnce(() => new Promise<boolean>((resolve) => (finishConfirm = resolve)));
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    await screen.findByText("Resolver update suggestions", {}, WAIT);
+    await user.click(screen.getByRole("button", { name: "Select this page" }));
+    await user.click(screen.getByRole("button", { name: "Accept selected" }));
+    await waitFor(() => expect(confirmAction).toHaveBeenCalled(), WAIT);
+
+    seed("ns-b", "admin");
+    await waitFor(
+      () => expect(listConflicts).toHaveBeenCalledWith({ org: ORG, namespace: "ns-b" }, expect.anything()),
+      WAIT,
+    );
+    await act(async () => finishConfirm(true));
+    expect(acceptResolverSuggestions).not.toHaveBeenCalled();
+  });
+
+  it("drops a bulk result that lands after switching namespaces", async () => {
+    const hashA = "a".repeat(64);
+    const hashB = "b".repeat(64);
+    vi.mocked(listConflicts).mockImplementation(async (id) => ({
+      rows: [
+        { ...conflict(`${id.namespace}/a`), memory_id: "a", conflict_with: ["b"], content_sha256: hashA },
+        { ...conflict(`${id.namespace}/b`), memory_id: "b", conflict_with: ["a"], content_sha256: hashB },
+      ],
+      next_before_version: null,
+    }));
+    vi.mocked(listAuditLog).mockResolvedValue({
+      rows: [
+        {
+          ts: "2026-09-20T00:00:00Z",
+          event_type: "memory.conflict_resolver",
+          actor: "process:loom",
+          request_id: "",
+          row_hash: "c".repeat(64),
+          subject: JSON.stringify({
+            memory_id: "a",
+            content_sha256: hashA,
+            pairs: [
+              {
+                peer_id: "b",
+                peer_sha256: hashB,
+                memory_sha256: hashA,
+                action: "flag",
+                verdict: "update",
+                confidence: 0.99,
+                same_entity: true,
+                same_attribute: true,
+              },
+            ],
+          }),
+        },
+      ],
+    });
+    type BulkResponse = Awaited<ReturnType<typeof acceptResolverSuggestions>>;
+    let finishRequest: (result: BulkResponse) => void = () => {};
+    vi.mocked(acceptResolverSuggestions).mockImplementationOnce(
+      () => new Promise<BulkResponse>((resolve) => (finishRequest = resolve)),
+    );
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    await screen.findByText("Resolver update suggestions", {}, WAIT);
+    await user.click(screen.getByRole("button", { name: "Select this page" }));
+    await user.click(screen.getByRole("button", { name: "Accept selected" }));
+    await waitFor(
+      () => expect(acceptResolverSuggestions).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" }, expect.any(Array)),
+      WAIT,
+    );
+
+    seed("ns-b", "admin");
+    await waitFor(
+      () => expect(listConflicts).toHaveBeenCalledWith({ org: ORG, namespace: "ns-b" }, expect.anything()),
+      WAIT,
+    );
+    await act(async () =>
+      finishRequest({
+        requested: 1,
+        resolved: 1,
+        stale: 0,
+        failed: 0,
+        results: [{ memory_id: "a", peer_id: "b", status: "resolved" }],
+      }),
+    );
+    expect(screen.queryByText("a: resolved")).toBeNull();
   });
   afterEach(() => {
     cleanup();
@@ -261,6 +746,23 @@ describe("ReviewQueue", () => {
     // The count read before the resolve says no conflict and two proposals.
     await act(async () => first({ total: 0, proposals: 2 }));
     expect(screen.getByRole("tab", { name: /Conflicts/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("renders the resolver and provenance backlog as row counts", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(countReview).mockResolvedValue({
+      total: 3,
+      backlog: {
+        pending_judgement: { plugin_captured: 2, caller_written: 1, unknown: 0 },
+        resolver_judged: { plugin_captured: 0, caller_written: 0, unknown: 1 },
+        cosine_only: { plugin_captured: 0, caller_written: 0, unknown: 0 },
+      },
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    expect(await screen.findByText("Conflict backlog · conflicted rows", {}, WAIT)).toBeVisible();
+    expect(screen.getByText("2 captured · 1 caller-written · 0 unknown")).toBeVisible();
+    expect(screen.getByText("These are row counts. A conflict pair may contain more than one row.")).toBeVisible();
   });
 
   it("stays on Conflicts while a conflict is open, whatever else waits", async () => {
@@ -457,38 +959,460 @@ describe("ReviewQueue", () => {
     expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("shows Definitions to every role, read for an admin only", async () => {
+  // Fails when the page reads the register on mount, for another namespace, or for a role
+  // the server would refuse; or when the tab leaves its place before Curator.
+  it("the Stewardship tab reads only when opened", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
-    vi.mocked(listDefinitions).mockClear();
+    vi.mocked(listStewardship).mockClear();
     const user = userEvent.setup();
+    // An unknown role sees the tab and why it shows nothing, and nothing is read.
     seed("ns-a");
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
-    // An unknown role sees the tab and why it shows nothing.
-    await user.click(screen.getByRole("tab", { name: /Definitions/ }));
+    await user.click(screen.getByRole("tab", { name: /Stewardship/ }));
     expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
-    expect(listDefinitions).not.toHaveBeenCalled();
+    expect(listStewardship).not.toHaveBeenCalled();
     cleanup();
     // The next visit asks for no tab: the pick above stays in the address otherwise.
     window.history.replaceState(null, "", QUEUE);
 
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    // After Definitions, before Schema checks, Reports, Curator and Corrections.
+    const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
+    expect(tabs.slice(-6)).toEqual([
+      "Definitions",
+      "Stewardship",
+      "Schema checks",
+      "Reports",
+      "Curator",
+      "Corrections",
+    ]);
+    expect(listStewardship).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("tab", { name: /Stewardship/ }));
+    expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
+    expect(listStewardship).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    // The tab is in the address, so a reload opens it.
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
+  });
+
+  // Fails when the address a writer's nav entry opens lands on Conflicts, or the tab it
+  // names reads nothing until it is clicked.
+  it("the tab comes from the address", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listStewardship).mockClear();
+    window.history.replaceState(null, "", `${QUEUE}?tab=stewardship`);
     seed("ns-a", "writer");
     render(<ReviewQueue />);
-    await user.click(await screen.findByRole("tab", { name: /Definitions/ }, WAIT));
+    expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
+    selected(/Stewardship/);
+    expect(listStewardship).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    // The address keeps the tab, so a reload opens it again.
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
+  });
+
+  // Fails when a role misses the tab, the tab leaves its place after Stewardship, the list
+  // is read on mount, on another tab, for another namespace or for a role not known yet.
+  it("the Schema checks tab reads only when opened", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    const user = userEvent.setup();
+    for (const role of ["viewer", "writer", "admin", undefined] as const) {
+      vi.mocked(listSchemaChecks).mockClear();
+      // Each visit asks for no tab: the pick of the one before stays in the address otherwise.
+      window.history.replaceState(null, "", QUEUE);
+      seed("ns-a", role);
+      render(<ReviewQueue />);
+      await screen.findByText("value of city", {}, WAIT);
+      const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
+      expect(tabs.slice(-5)).toEqual(["Stewardship", "Schema checks", "Reports", "Curator", "Corrections"]);
+      await user.click(screen.getByRole("tab", { name: /Stewardship/ }));
+      expect(listSchemaChecks).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("tab", { name: /Schema checks/ }));
+      if (role) {
+        expect(await screen.findByText("No schema check is attached in this namespace.", {}, WAIT)).toBeVisible();
+        expect(vi.mocked(listSchemaChecks).mock.calls.map(([id]) => id)).toEqual([{ org: ORG, namespace: "ns-a" }]);
+      } else {
+        expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
+        expect(listSchemaChecks).not.toHaveBeenCalled();
+      }
+      // The tab is in the address, so a reload opens it.
+      expect(address()).toBe(`${QUEUE}?tab=schema_checks`);
+      cleanup();
+    }
+  });
+
+  // Fails when a link to the tab lands on Conflicts, reads nothing until it is clicked, or
+  // loses the states it is filtered to.
+  it("the Schema checks tab opens from the address", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listSchemaChecks).mockClear();
+    const linked = `${QUEUE}?tab=schema_checks&check_state=drift%2Cunable`;
+    window.history.replaceState(null, "", linked);
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    expect(await screen.findByText("No schema check is attached in this namespace.", {}, WAIT)).toBeVisible();
+    selected(/Schema checks/);
+    expect(listSchemaChecks).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listSchemaChecks).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    expect(vi.mocked(listSchemaChecks).mock.calls[0][1]).toMatchObject({ states: ["drift", "unable"] });
+    // The address keeps the tab and its filter, so a reload opens both again.
+    expect(address()).toBe(linked);
+  });
+
+  // Fails when the states the checks were filtered to stay in the address of another tab
+  // (a later return would filter again), or ride into another namespace's queue.
+  it("leaving the tab drops check_state", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listSchemaChecks).mockClear();
+    const linked = `${QUEUE}?tab=schema_checks&check_state=drift`;
+    window.history.replaceState(null, "", linked);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listSchemaChecks).toHaveBeenCalledTimes(1), WAIT);
+    selected(/Schema checks/);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+    await userEvent.click(screen.getByRole("tab", { name: /Schema checks/ }));
+    expect(address()).toBe(`${QUEUE}?tab=schema_checks`);
+    await waitFor(() => expect(vi.mocked(listSchemaChecks).mock.lastCall?.[1]).toMatchObject({ states: [] }), WAIT);
+    // A namespace switch starts from Conflicts, with no filter left for the tab.
+    window.history.replaceState(null, "", linked);
+    seed("ns-b", "admin");
+    await waitFor(() => selected(/Conflicts/), WAIT);
+    expect(address()).toBe(QUEUE);
+  });
+
+  // Fails when a role misses the tab, the tab leaves its place between Schema checks and
+  // Curator, or anything is read for it before it opens or for a role not known yet.
+  it("shows the Reports tab", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    const user = userEvent.setup();
+    for (const role of ["viewer", "writer", "admin", undefined] as const) {
+      vi.mocked(listReports).mockClear();
+      vi.mocked(getReport).mockClear();
+      // Each visit asks for no tab: the pick of the one before stays in the address otherwise.
+      window.history.replaceState(null, "", QUEUE);
+      seed("ns-a", role);
+      render(<ReviewQueue />);
+      await screen.findByText("value of city", {}, WAIT);
+      const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
+      expect(tabs.slice(-4)).toEqual(["Schema checks", "Reports", "Curator", "Corrections"]);
+      expect(listReports).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("tab", { name: /Reports/ }));
+      if (role) {
+        expect(await screen.findByText("No open reports", {}, WAIT)).toBeVisible();
+        expect(vi.mocked(listReports).mock.calls.map(([id]) => id)).toEqual([{ org: ORG, namespace: "ns-a" }]);
+      } else {
+        expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
+        expect(listReports).not.toHaveBeenCalled();
+      }
+      // The tab is in the address, so a reload opens it.
+      expect(address()).toBe(`${QUEUE}?tab=reports`);
+      expect(getReport).not.toHaveBeenCalled();
+      cleanup();
+    }
+  });
+
+  // Fails when a report stays in the address of a tab that opens none.
+  it("clears the report when the tab is left", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    window.history.replaceState(null, "", `${QUEUE}?tab=reports&report=rep-1`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("This report does not exist, or it is not yours.", {}, WAIT);
+    selected(/Reports/);
+    expect(address()).toBe(`${QUEUE}?tab=reports&report=rep-1`);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+  });
+
+  // Fails when a pick of Reports from Proposals, or back, drops the item both tabs read, or
+  // a tab that reads no item keeps it.
+  it("keeps the key between Proposals and Reports and drops it elsewhere", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    vi.mocked(listReports).mockClear();
+    window.history.replaceState(null, "", `${QUEUE}?tab=proposals&key=refund_window`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("No pending proposal has this key.", {}, WAIT);
+    await userEvent.click(screen.getByRole("tab", { name: /Reports/ }));
+    expect(address()).toBe(`${QUEUE}?tab=reports&key=refund_window`);
+    // The Reports tab lists the reports about that item.
+    await waitFor(() => expect(listReports).toHaveBeenCalledTimes(1), WAIT);
+    expect(vi.mocked(listReports).mock.calls[0][1]).toMatchObject({ targetKey: "refund_window" });
+    await userEvent.click(screen.getByRole("tab", { name: /Proposals/ }));
+    expect(address()).toBe(`${QUEUE}?tab=proposals&key=refund_window`);
+    await userEvent.click(screen.getByRole("tab", { name: /Reports/ }));
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+  });
+
+  // Fails when the item a link marked on the Stewardship tab stays in the address of
+  // another tab, so a later return to the tab marks it again.
+  it("drops the item the Stewardship tab marks when the tab is left", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listStewardship).mockClear();
+    const item = "target_kind=memory&target_key=refund_window&target_agent=docs";
+    window.history.replaceState(null, "", `${QUEUE}?tab=stewardship&${item}`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listStewardship).toHaveBeenCalledTimes(1), WAIT);
+    selected(/Stewardship/);
+    // The keys are the page's: the address keeps them while the tab is open.
+    expect(address()).toBe(`${QUEUE}?tab=stewardship&${item}`);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+    await userEvent.click(screen.getByRole("tab", { name: /Stewardship/ }));
+    expect(address()).toBe(`${QUEUE}?tab=stewardship`);
+  });
+
+  // Fails when the name a link filtered the Definitions tab to is not read, stays in the
+  // address of another tab (a later return would filter again), or outlives its Clear.
+  it("drops term when another tab opens", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listDefinitionDisputes).mockClear();
+    const named = `${QUEUE}?tab=definitions&term=active+user`;
+    window.history.replaceState(null, "", named);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(1), WAIT);
+    selected(/Definitions/);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[0][1]).toMatchObject({ term: "active user" });
+    // The key is the page's: the address keeps it while the tab is open.
+    expect(address()).toBe(named);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    expect(address()).toBe(`${QUEUE}?tab=duplicates`);
+    await userEvent.click(screen.getByRole("tab", { name: /Definitions/ }));
+    expect(address()).toBe(`${QUEUE}?tab=definitions`);
+    // The tab reads every name again, and shows no filter.
+    await waitFor(
+      () => expect(vi.mocked(listDefinitionDisputes).mock.lastCall?.[1]).toMatchObject({ term: null }),
+      WAIT,
+    );
+    expect(screen.queryByRole("button", { name: "Clear the name filter" })).toBeNull();
+  });
+
+  // Fails when Clear leaves the name in the address (a reload would filter again), or the
+  // tab stays filtered after it.
+  it("the name filter's Clear drops term from the address and reads every name", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listDefinitionDisputes).mockClear();
+    window.history.replaceState(null, "", `${QUEUE}?tab=definitions&term=active+user`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Clear the name filter" }, WAIT));
+    expect(address()).toBe(`${QUEUE}?tab=definitions`);
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2), WAIT);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[1][1]).toMatchObject({ term: null });
+    expect(screen.queryByRole("button", { name: "Clear the name filter" })).toBeNull();
+  });
+
+  it("shows Definitions to every role, its list read for an admin and its differing names for a reader", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(listDefinitions).mockClear();
+    vi.mocked(listDefinitionDisputes).mockClear();
+    const none = "No name has definitions that differ, among 2 compared.";
+    const user = userEvent.setup();
+    seed("ns-a");
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    // An unknown role sees the tab and, once, why it shows nothing.
+    await user.click(screen.getByRole("tab", { name: /Definitions/ }));
+    expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
+    expect(listDefinitions).not.toHaveBeenCalled();
+    expect(listDefinitionDisputes).not.toHaveBeenCalled();
+    cleanup();
+    // The next visit asks for no tab: the pick above stays in the address otherwise.
+    window.history.replaceState(null, "", QUEUE);
+
+    // A reader below admin reads the names that differ, and sees what the list needs.
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    expect(listDefinitionDisputes).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("tab", { name: /Definitions/ }));
+    expect(await screen.findByText(none, {}, WAIT)).toBeVisible();
     expect(await screen.findByText("Needs admin on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
     expect(listDefinitions).not.toHaveBeenCalled();
     cleanup();
     window.history.replaceState(null, "", QUEUE);
+    vi.mocked(listDefinitionDisputes).mockClear();
 
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     // Read when the tab opens, not with the page.
     await screen.findByText("value of city", {}, WAIT);
     expect(listDefinitions).not.toHaveBeenCalled();
+    expect(listDefinitionDisputes).not.toHaveBeenCalled();
     await user.click(screen.getByRole("tab", { name: /Definitions/ }));
     expect(await screen.findByText("No shared definitions", {}, WAIT)).toBeInTheDocument();
+    expect(await screen.findByText(none, {}, WAIT)).toBeVisible();
     expect(listDefinitions).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listDefinitions).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the Curator tab from its address", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    vi.mocked(curatorStatus).mockClear();
+    vi.mocked(curatorStatus).mockResolvedValue({
+      proposals: { pending: 2, oldest_days: 3, filed_7d: 2, decided_7d: 0 },
+    });
+    onTestFinished(() => {
+      vi.mocked(curatorStatus).mockImplementation(async () => ({}));
+    });
+    window.history.replaceState(null, "", `${QUEUE}?tab=curator`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    selected(/Curator/);
+    // After the tabs that hold decisions; Corrections, the record of investigations, is last.
+    expect(
+      screen
+        .getAllByRole("tab")
+        .slice(-2)
+        .map((t) => t.textContent),
+    ).toEqual(["Curator", "Corrections"]);
+    // Read when the tab opens, for the namespace on screen.
+    expect(await screen.findByRole("region", { name: "Proposals" }, WAIT)).toBeInTheDocument();
+    expect(curatorStatus).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(curatorStatus).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    // Its proposals card leads to the Proposals tab.
+    await userEvent.click(screen.getByRole("button", { name: "Open Proposals" }));
+    await waitFor(() => selected(/Proposals/), WAIT);
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("proposals");
+  });
+
+  it("shows Curator to every role, read for an admin only", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(curatorStatus).mockClear();
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("tab", { name: /Curator/ }, WAIT));
+    expect(await screen.findByText("Needs admin on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
+    expect(curatorStatus).not.toHaveBeenCalled();
+    cleanup();
+    // The next visit asks for no tab: the pick above stays in the address otherwise.
+    window.history.replaceState(null, "", QUEUE);
+
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    // Read when the tab opens, not with the page.
+    await screen.findByText("value of city", {}, WAIT);
+    expect(curatorStatus).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("tab", { name: /Curator/ }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1), WAIT);
+  });
+
+  /** A skill of ns-a whose draft waits, as an administrator of the namespace lists it. */
+  const waiting = (name: string): SkillRow => ({
+    namespace: "ns-a",
+    name,
+    kind: "team",
+    description: "",
+    state: "published",
+    published_revision: 1,
+    latest_revision: 2,
+    open_draft: { revision: 2, content_sha256: "d".repeat(64), author: "human:bob", saved_at: "2026-01-02 03:04:05" },
+  });
+
+  // Fails if `?tab=skills` opens another tab, if the tab sits anywhere but right after
+  // Proposals, or if the drafts are read with the page instead of when the tab opens.
+  it("opens the Skills tab from its address", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listSkillDrafts).mockClear();
+    vi.mocked(listSkillDrafts).mockResolvedValue({ skills: [waiting("deploy-notes")], total: 1, next_cursor: "" });
+    onTestFinished(() => {
+      vi.mocked(listSkillDrafts).mockImplementation(async () => ({ skills: [], total: 0, next_cursor: "" }));
+    });
+    window.history.replaceState(null, "", `${QUEUE}?tab=skills`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    selected(/Skills/);
+    const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
+    expect(tabs.indexOf("Skills")).toBe(tabs.indexOf("Proposals") + 1);
+    // Read when the tab opens, for the namespace on screen.
+    expect(await screen.findByRole("link", { name: "deploy-notes" }, WAIT)).toBeInTheDocument();
+    expect(listSkillDrafts).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listSkillDrafts).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    cleanup();
+
+    // A visit that asks for no tab reads no draft until the tab is picked.
+    window.history.replaceState(null, "", QUEUE);
+    vi.mocked(listSkillDrafts).mockClear();
+    render(<ReviewQueue />);
+    await screen.findByText("No conflicts", {}, WAIT);
+    expect(listSkillDrafts).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("tab", { name: /Skills/ }));
+    await waitFor(() => expect(listSkillDrafts).toHaveBeenCalledTimes(1), WAIT);
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("skills");
+  });
+
+  // Fails if the page stays on Conflicts when only a skill draft waits, opens on Skills over
+  // a waiting proposal or an open conflict, moves a tab picked while the draft count was
+  // out, or counts drafts for a role that cannot decide on one.
+  it("opens on Skills when only drafts wait", async () => {
+    const visit = (counts: ReviewCounts, rows: ConflictRow[] = []) => {
+      cleanup();
+      window.history.replaceState(null, "", QUEUE);
+      invalidateShared();
+      vi.mocked(countReview).mockClear();
+      vi.mocked(countSkillDrafts).mockClear();
+      vi.mocked(countReview).mockResolvedValue(counts);
+      vi.mocked(listConflicts).mockResolvedValue({ rows, next_before_version: null });
+      render(<ReviewQueue />);
+    };
+    // Every read the first count starts has answered.
+    const counted = async () => {
+      await waitFor(() => expect(countReview).toHaveBeenCalled(), WAIT);
+      await act(async () => {});
+    };
+    vi.mocked(countSkillDrafts).mockResolvedValue(2);
+    onTestFinished(() => {
+      vi.mocked(countReview).mockImplementation(async () => ({ total: 0 }));
+      vi.mocked(countSkillDrafts).mockImplementation(async () => 0);
+    });
+    seed("ns-a", "admin");
+    visit({ total: 0, proposals: 0 });
+    await waitFor(() => selected(/Skills/), WAIT);
+    expect(countSkillDrafts).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" });
+    // The page's own move is not a pick: the address names no tab.
+    expect(address()).toBe(QUEUE);
+
+    // A proposal that waits comes first, and no draft is counted.
+    visit({ total: 0, proposals: 1 });
+    await waitFor(() => selected(/Proposals/), WAIT);
+    expect(countSkillDrafts).not.toHaveBeenCalled();
+
+    // An open conflict keeps Conflicts.
+    visit({ total: 1, proposals: 0 }, [conflict("city")]);
+    await screen.findByText("value of city", {}, WAIT);
+    await counted();
+    selected(/Conflicts/);
+    expect(countSkillDrafts).not.toHaveBeenCalled();
+
+    // A tab picked while the draft count is out stays.
+    let answer: (n: number) => void = () => {};
+    vi.mocked(countSkillDrafts).mockImplementationOnce(() => new Promise<number>((r) => (answer = r)));
+    visit({ total: 0, proposals: 0 });
+    await waitFor(() => expect(countSkillDrafts).toHaveBeenCalledTimes(1), WAIT);
+    await userEvent.click(screen.getByRole("tab", { name: /Duplicates/ }));
+    await act(async () => answer(2));
+    selected(/Duplicates/);
+
+    // A writer decides on no draft: none is counted, and the page stays on Conflicts.
+    seed("ns-a", "writer");
+    visit({ total: 0, proposals: 0 });
+    await screen.findByText("No conflicts", {}, WAIT);
+    await counted();
+    selected(/Conflicts/);
+    expect(countSkillDrafts).not.toHaveBeenCalled();
   });
 
   it("offers no suggestion on a sensitive conflict", async () => {
@@ -952,6 +1876,32 @@ describe("ReviewQueue", () => {
     expect(within(table).getByRole("button", { name: "k/one" })).toHaveAttribute("aria-current", "true");
   });
 
+  it("clears the decision reason and advances after resolving a middle conflict", async () => {
+    vi.mocked(listConflicts).mockImplementation(async (_id, opts) =>
+      opts?.before_version
+        ? { rows: [conflict("k/three"), conflict("k/four")], next_before_version: null }
+        : { rows: [conflict("k/one"), conflict("k/two")], next_before_version: 7 },
+    );
+    vi.mocked(resolveConflict).mockReset().mockResolvedValue({ resolved: true, affected_memory_ids: [] });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await screen.findByText("value of k/one", {}, WAIT);
+    const table = screen.getByRole("table", { name: "Conflicts" });
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await user.click(await within(table).findByRole("button", { name: "k/three" }, WAIT));
+    const reason = screen.getByRole("textbox", { name: "Reason for the decision" });
+    await user.type(reason, "same entity, current value is correct");
+    await user.click(screen.getByRole("button", { name: /Keep A/ }));
+    await waitFor(() => expect(within(table).queryByRole("button", { name: "k/three" })).toBeNull(), WAIT);
+    expect(within(table).getByRole("button", { name: "k/four" })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("textbox", { name: "Reason for the decision" })).toHaveValue("");
+    await user.click(screen.getByRole("button", { name: /Keep A/ }));
+    await waitFor(() => expect(resolveConflict).toHaveBeenCalledTimes(2), WAIT);
+    expect(vi.mocked(resolveConflict).mock.calls[1]).toEqual([expect.anything(), "id-k/four", "revise", {}]);
+    expect(listConflicts).toHaveBeenCalledTimes(2);
+  });
+
   it("peers a resolve wrote while the queue is read again stay out of that read", async () => {
     let reread: (v: { rows: ConflictRow[]; next_before_version: null }) => void = () => {};
     let aReads = 0;
@@ -1124,17 +2074,35 @@ describe("ReviewQueue", () => {
     "definition draft inspector exposes all content before promotion (%s)",
     async (source_kind) => {
       const body = "Count only completed orders. ".repeat(20) + "Do not count refunded orders.";
-      const evidence = {
-        ...(source_kind === "knowledge_gap"
-          ? { gap_id: "gap-orders" }
-          : { sql: "SELECT count() FROM orders WHERE status = ?" }),
-        tables: ["orders", "refunds"],
-        columns: ["orders.status", "orders.total", "refunds.order_id"],
-      };
+      // The stored shapes: a gap rests on its id; query history on the source's log record.
+      const gap = source_kind === "knowledge_gap";
+      const evidence = gap
+        ? { gap_id: "gap-orders" }
+        : {
+            sql: "SELECT count() FROM shop.orders WHERE status = ?",
+            lists_from: "query_log",
+            tables_capped: false,
+            columns_capped: true,
+            tables: ["shop.orders", "shop.refunds"],
+            columns: ["shop.orders.status", "shop.orders.total", "shop.refunds.order_id"],
+          };
       const value = { term: "Completed orders", aliases: ["Finished orders"], body, rests_on: evidence };
+      const rationale = `A model wrote the term, aliases and body. It did not write the evidence they rest on. ${
+        gap
+          ? ""
+          : "The SQL, tables and columns come from the source's query log, for the latest run of this query. A list is cut at its limit: the source read more than it names. "
+      }Requires admin review.`;
       vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
       vi.mocked(listLearnings).mockResolvedValue({
-        rows: [{ ...learning("definition/orders"), memory_type: "definition", source_kind, proposed_value: value }],
+        rows: [
+          {
+            ...learning("definition/orders"),
+            memory_type: "definition",
+            source_kind,
+            proposed_value: value,
+            rationale,
+          },
+        ],
       });
       vi.mocked(reviewLearning).mockClear();
       vi.mocked(reviewLearning).mockResolvedValue({
@@ -1149,6 +2117,10 @@ describe("ReviewQueue", () => {
       await user.click(await screen.findByRole("tab", { name: /Learnings/ }, WAIT));
       const expand = screen.getByRole("button", { name: "Review full definition" });
       expect(expand).toHaveAttribute("aria-expanded", "false");
+      // Who wrote what, and what made the draft, read on the collapsed row.
+      expect(screen.getByText(rationale)).toBeVisible();
+      expect(screen.getByText(gap ? "Drafted from a knowledge gap" : "Drafted from query history")).toBeVisible();
+      expect(screen.queryByText(source_kind)).toBeNull();
       await user.click(expand);
       expect(screen.getByRole("button", { name: "Hide full definition" })).toHaveAttribute("aria-expanded", "true");
       expect(screen.getByText((_, element) => element?.textContent === JSON.stringify(value, null, 2))).toBeVisible();
@@ -1366,6 +2338,33 @@ describe("ReviewQueue", () => {
     const table = screen.getByRole("table", { name: "Allowed exceptions" });
     expect(within(table).getAllByRole("row")[1]).toHaveTextContent("k/a and k/b");
     expect(table).not.toHaveTextContent("↔");
+  });
+
+  it("shows which exceptions apply to any text", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAllowlist).mockResolvedValue({
+      rows: [
+        { ...exception("k/bound", "k/z"), bound: true },
+        { ...exception("k/by-key", "k/z"), bound: false },
+        exception("k/older-server", "k/z"), // a server that sends no `bound`
+      ],
+    });
+    seed("ns-a");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("tab", { name: /Exceptions/ }, WAIT));
+    const table = await screen.findByRole("table", { name: "Allowed exceptions" }, WAIT);
+    await within(table).findByText("k/bound", {}, WAIT);
+    expect(within(table).getByRole("columnheader", { name: "Applies to" })).toBeTruthy();
+    const [, bound, byKey, older] = within(table).getAllByRole("row");
+    expect(bound).toHaveTextContent("Only the text it was allowed for");
+    expect(byKey).toHaveTextContent("Any text");
+    expect(older).toHaveTextContent("Any text");
+    expect(byKey).not.toHaveTextContent("Only the text");
+    expect(
+      screen.getByText(
+        "An exception for any text stays until it is removed. Removing an exception makes the next write of either memory be checked again.",
+      ),
+    ).toBeTruthy();
   });
 
   it("keeps every decision in view below admin, unavailable with why, and sends none", async () => {
@@ -2139,15 +3138,26 @@ describe("ReviewQueue", () => {
     expect(screen.getByLabelText("Loading conflicts")).toBeInTheDocument();
   });
 
-  it("deciding the only conflict, with none past it, says 'No conflicts' without reading again", async () => {
-    vi.mocked(countReview).mockResolvedValue({ total: 1 });
+  it("refreshes the backlog to explicit zero after deciding the only conflict", async () => {
+    vi.mocked(countReview)
+      .mockResolvedValueOnce({ total: 1 })
+      .mockResolvedValue({
+        total: 0,
+        backlog: {
+          pending_judgement: { plugin_captured: 0, caller_written: 0, unknown: 0 },
+          resolver_judged: { plugin_captured: 0, caller_written: 0, unknown: 0 },
+          cosine_only: { plugin_captured: 0, caller_written: 0, unknown: 0 },
+        },
+      });
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("k/one")], next_before_version: null });
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await screen.findByText("value of k/one", {}, WAIT);
     await userEvent.click(screen.getByRole("button", { name: /Keep A/ }));
     expect(await screen.findByText("No conflicts", {}, WAIT)).toBeInTheDocument();
-    expect(listConflicts).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("Conflict backlog · conflicted rows", {}, WAIT)).toBeInTheDocument();
+    await waitFor(() => expect(countReview).toHaveBeenCalledTimes(2), WAIT);
+    expect(screen.getAllByText(/0 captured/)).toHaveLength(3);
   });
 
   it("holds the queue's picks and the reason while a decision is out", async () => {
@@ -2212,6 +3222,94 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText("No allowed exceptions")).toBeNull();
   });
 
+  it("probes the exceptions again after an Allow both on a conflict, and shows the tab it fills", async () => {
+    vi.mocked(resolveConflict).mockResolvedValue({ resolved: true, affected_memory_ids: [] });
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [conflict("city"), conflict("town")],
+      next_before_version: null,
+    });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    expect(listAllowlist).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("tab", { name: /Exceptions/ })).toBeNull();
+    // Another decision allows no pair: nothing is probed.
+    vi.mocked(resolveConflict).mockClear();
+    await user.click(screen.getByRole("button", { name: /Keep A/ }));
+    await screen.findByText("value of town", {}, WAIT);
+    expect(resolveConflict).toHaveBeenCalledTimes(1);
+    expect(listAllowlist).toHaveBeenCalledTimes(1);
+    vi.mocked(listAllowlist).mockResolvedValue({ rows: [exception("town", "village")] });
+    await user.click(screen.getByRole("button", { name: /Allow both/ }));
+    expect(await screen.findByRole("tab", { name: /Exceptions/ }, WAIT)).toBeInTheDocument();
+    expect(listAllowlist).toHaveBeenCalledTimes(2);
+    // The tab opens on the pair the probe found, with no read of its own.
+    await user.click(screen.getByRole("tab", { name: /Exceptions/ }));
+    expect(await screen.findByRole("button", { name: "Remove exception town and village" }, WAIT)).toBeTruthy();
+    expect(listAllowlist).toHaveBeenCalledTimes(2);
+  });
+
+  it("probes the exceptions again after two definitions are allowed, and keeps them when that probe fails", async () => {
+    const held = (key: string, body: string) => ({
+      memory_key: key,
+      memory_id: `id-${key}`,
+      version: 1,
+      content_sha256: "a".repeat(64),
+      term: "Churn",
+      aliases: [],
+      body,
+    });
+    const dispute = {
+      names: ["churn"],
+      claims: [held("definition/churn", "Cancelled."), held("definition/churn-sales", "Did not renew.")],
+      state: "suspected",
+    };
+    const differing = { disputes: [dispute], compared: 2, skipped: 0, capped: false, unread_names: [] };
+    vi.mocked(listDefinitionDisputes).mockResolvedValueOnce(differing).mockResolvedValueOnce(differing);
+    vi.mocked(allowBoth).mockResolvedValue(true);
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAllowlist).mockResolvedValueOnce({ rows: [exception("k/a", "k/b")] });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await screen.findByRole("tab", { name: /Exceptions/ }, WAIT);
+    await user.click(screen.getByRole("tab", { name: /Definitions/ }));
+    // The probe after the decision fails: the tab stays, on what the first probe found.
+    vi.mocked(listAllowlist).mockRejectedValueOnce(new ApiError({ status: 503 }));
+    await user.click(await screen.findByRole("button", { name: "Allow both… churn" }, WAIT));
+    const dialog = await screen.findByRole("dialog", { name: "Allow both definitions" }, WAIT);
+    await user.type(within(dialog).getByLabelText("Reason"), "Sales counts renewals");
+    await user.click(within(dialog).getByRole("button", { name: "Allow both" }));
+    await waitFor(() => expect(listAllowlist).toHaveBeenCalledTimes(2), WAIT);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
+    expect(vi.mocked(allowBoth).mock.calls[0][0]).toEqual(expect.objectContaining({ org: ORG, namespace: "ns-a" }));
+    expect(screen.getByRole("tab", { name: /Exceptions/ })).toBeInTheDocument();
+  });
+
+  it("words the Exceptions tab for memories and definitions alike", async () => {
+    vi.mocked(confirmAction).mockClear();
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAllowlist).mockResolvedValueOnce({ rows: [exception("k/a", "k/b")] });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("tab", { name: /Exceptions/ }, WAIT));
+    await userEvent.click(await screen.findByRole("button", { name: /Remove exception/ }, WAIT));
+    expect(await screen.findByText("No allowed exceptions", {}, WAIT)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Pairs of memories or of definitions that an admin said may coexist. A pair is added by Allow both, on a conflict or on a name whose two definitions differ.",
+      ),
+    ).toBeInTheDocument();
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Remove this exception?",
+        message:
+          "Two memories are flagged as a conflict again on their next write. Two definitions need review again at once.",
+      }),
+    );
+  });
+
   // The first read waits 300 ms before its loader shows, like every loader
   // (ui/LoadingSkeleton), under the header row already in place.
   it("draws the queue's first read as the table's header over a skeleton", async () => {
@@ -2222,4 +3320,313 @@ describe("ReviewQueue", () => {
     expect(within(queue).queryByText("Loading data")).toBeNull();
     expect(within(queue).getByRole("status", { name: "Loading conflicts" })).toBeInTheDocument();
   });
+});
+
+// A curator's drafted answer in the Learnings tab: the list row and the curator's report
+// are two reads of one candidate, and the review is drawn from both.
+describe("ReviewQueue: a curator draft in Learnings", () => {
+  const SHA = "d".repeat(64);
+  const QUESTION = "what is the refund window for annual plans";
+  const ANSWER = "An annual plan is refunded within thirty days of purchase.";
+  // A passage that holds markup and a link: it is text, and is shown as written.
+  const PASSAGE =
+    'Plans: <b>annual</b> plans are refunded within thirty days. See <a href="https://example.com">terms</a>.';
+  const QUOTED = "<b>annual</b> plans are refunded within thirty days";
+  const start = PASSAGE.indexOf(QUOTED);
+
+  const entry = (over: Partial<LearningEntry> = {}): LearningEntry => ({
+    ...learning("curator/gap/3f9a1c20b7d4"),
+    candidate_id: "candidate-1",
+    proposed_value: ANSWER,
+    supporter_count: 0,
+    source_kind: "curator_draft",
+    content_sha256: SHA,
+    ...over,
+  });
+  const drafted = (over: Partial<CuratorDraft> = {}): CuratorDraft => ({
+    candidate_id: "candidate-1",
+    memory_key: "curator/gap/3f9a1c20b7d4",
+    content_sha256: SHA,
+    question: QUESTION,
+    question_state: "current",
+    source_uri: "kb://refunds.md",
+    revision: 3,
+    source_actor: "human:dana",
+    source_class: "human",
+    source_ingested_at: "2026-09-19T08:00:00.000Z",
+    run_id: "cur-1799999940",
+    evidence: { verdict: "found", reason: "", passage: PASSAGE, quote_spans: [[start, start + QUOTED.length]] },
+    ...over,
+  });
+
+  /** The Learnings tab of an admin, over one pending draft and the report's entry for it. */
+  async function open(draft: CuratorDraft | null, row: LearningEntry = entry(), role: "admin" | "writer" = "admin") {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listLearnings).mockResolvedValue({ rows: [row] });
+    vi.mocked(curatorStatus).mockResolvedValue(
+      draft ? { drafts: { open: 1, cap: 20, items: [draft], unavailable: "" } } : {},
+    );
+    vi.mocked(reviewLearning).mockResolvedValue({
+      candidate_id: "candidate-1",
+      new_status: "promoted",
+      promoted_to_shared: true,
+    } as Awaited<ReturnType<typeof reviewLearning>>);
+    seed("ns-a", role);
+    // No review is open in the address a render before this one left.
+    window.history.replaceState(null, "", QUEUE);
+    // A person, as a server that states it answers `whoami`.
+    act(() => useStore.setState({ whoami: { ...person, is_service_account: false } }));
+    const user = userEvent.setup();
+    const view = render(<ReviewQueue />);
+    await user.click(await screen.findByRole("tab", { name: /Learnings/ }, WAIT));
+    return { user, ...view };
+  }
+  const opener = () => screen.findByRole("button", { name: "curator/gap/3f9a1c20b7d4" }, WAIT);
+
+  beforeEach(() => {
+    window.history.replaceState(null, "", QUEUE);
+    for (const mock of [listConflicts, listLearnings, listAutoResolved, curatorStatus, reviewLearning])
+      vi.mocked(mock).mockReset();
+    vi.mocked(confirmAction).mockClear();
+    vi.mocked(listAllowlist).mockResolvedValue({ rows: [] });
+    vi.mocked(listAutoResolved).mockResolvedValue(page([]));
+    vi.mocked(hasAutoResolved).mockResolvedValue(false);
+    resetNamespaceRoleCache();
+    invalidateShared();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.mocked(curatorStatus).mockReset();
+    vi.mocked(curatorStatus).mockResolvedValue({});
+  }, 20_000);
+
+  // Fails when the draft is drawn as an ordinary candidate, when its key opens nothing,
+  // when the report is asked for more than the drafts in the list, or when a server without
+  // the section loses the row.
+  it("labels a curator draft and keeps its key as the opener", async () => {
+    const { user, container } = await open(drafted());
+    const key = await opener();
+    expect(key).toHaveAttribute("aria-expanded", "false");
+    const row = must(key.parentElement?.parentElement?.parentElement, "the draft's row");
+    expect(within(row).getByText("Curator draft")).toBeInTheDocument();
+    // The question is one line under the key; the answer and the passage wait for the review.
+    expect(within(row).getByText(QUESTION)).toBeInTheDocument();
+    expect(screen.queryByText(ANSWER)).toBeNull();
+    expect(screen.queryByText("Quote found in the document")).toBeNull();
+    // One read of the report, for the `drafts` section and the drafts in the list alone.
+    expect(curatorStatus).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(curatorStatus).mock.calls[0][1]).toMatchObject({
+      sections: ["drafts"],
+      candidateIds: ["candidate-1"],
+    });
+
+    await user.click(key);
+    expect(key).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByText(ANSWER, {}, WAIT)).toBeInTheDocument();
+    expect(screen.getByText("kb://refunds.md")).toBeInTheDocument();
+    expect(screen.getByText(/Revision 3 · written by human:dana \(human\)/)).toBeInTheDocument();
+    expect(new URLSearchParams(window.location.search).get("candidate")).toBe("candidate-1");
+    expect(await axeViolations(container)).toEqual([]);
+    await user.click(key);
+    expect(screen.queryByText(ANSWER)).toBeNull();
+    expect(new URLSearchParams(window.location.search).get("candidate")).toBeNull();
+
+    // The address that names the candidate opens its review.
+    cleanup();
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    window.history.replaceState(null, "", `${QUEUE}?tab=learnings&candidate=candidate-1`);
+    render(<ReviewQueue />);
+    await waitFor(() => {
+      expect(screen.getByText(ANSWER)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "curator/gap/3f9a1c20b7d4" })).toHaveAttribute("aria-expanded", "true");
+    }, WAIT);
+
+    // A server without the section: the draft is an ordinary private candidate.
+    cleanup();
+    await open(null);
+    expect(await screen.findByText("Drafted by the curator from a shared document", {}, WAIT)).toBeInTheDocument();
+    expect(screen.queryByText("Curator draft")).toBeNull();
+    expect(screen.queryByRole("button", { name: "curator/gap/3f9a1c20b7d4" })).toBeNull();
+  }, 20_000);
+
+  // Fails when a draft whose report was not read offers a Promote that sends no hash, which
+  // the server refuses.
+  it("offers no acceptance of a draft whose evidence was not read", async () => {
+    const { user } = await open(null);
+    const promote = await screen.findByRole("button", { name: "Promote" }, WAIT);
+    expect(promote).toHaveAttribute("aria-disabled", "true");
+    expect(promote).toHaveAccessibleDescription(
+      "The evidence of this curator draft has not been read, so it cannot be accepted here.",
+    );
+    await user.click(promote);
+    expect(reviewLearning).not.toHaveBeenCalled();
+    // A rejection sends no hash, so it stays.
+    expect(screen.getByRole("button", { name: "Reject" })).not.toHaveAttribute("aria-disabled");
+  }, 20_000);
+
+  // Fails when the quote is not the marked text, when the passage's markup is drawn as
+  // elements or its link can be followed, or when a question that is no longer kept shows
+  // stale text.
+  it("marks the quoted span in the passage as plain text", async () => {
+    const { user } = await open(drafted());
+    await user.click(await opener());
+    const heading = await screen.findByText("Quote found in the document", {}, WAIT);
+    const passage = must(heading.parentElement?.querySelector("p"), "the passage");
+    expect(passage.textContent).toBe(PASSAGE);
+    const marks = [...passage.querySelectorAll("mark")];
+    expect(marks.map((m) => m.textContent)).toEqual([QUOTED]);
+    // The markup is text: no element of the passage's own, and no link to follow.
+    expect(passage.querySelector("b, a")).toBeNull();
+    expect(screen.queryByRole("link", { name: "terms" })).toBeNull();
+
+    // Spans count code points: a passage with a character outside the basic plane.
+    cleanup();
+    const wide = "𝒜 plan is refunded within thirty days.";
+    await open(drafted({ evidence: { verdict: "found", passage: wide, quote_spans: [[2, 6]] } }));
+    await userEvent.click(await opener());
+    await screen.findByText("Quote found in the document", {}, WAIT);
+    expect(must(document.querySelector("mark"), "the marked quote").textContent).toBe("plan");
+
+    cleanup();
+    await open(drafted({ question: null, question_state: "expired" }));
+    await userEvent.click(await opener());
+    expect((await screen.findAllByText("The question is no longer kept", {}, WAIT)).length).toBe(2);
+    expect(screen.queryByText(QUESTION)).toBeNull();
+  }, 20_000);
+
+  // Fails when Accept sends a hash while the report read other text, when the reason is not
+  // the control's description, when agreeing hashes do not send the list's hash, or when a
+  // service account may accept.
+  it("makes accept unavailable with the reason when the hashes differ", async () => {
+    const { user } = await open(drafted({ content_sha256: "e".repeat(64) }));
+    await user.click(await opener());
+    const accept = await screen.findByRole("button", { name: "Accept" }, WAIT);
+    expect(accept).toHaveAttribute("aria-disabled", "true");
+    expect(accept).toHaveAccessibleDescription(
+      "The draft changed since its evidence was read. Close and open it again.",
+    );
+    await user.click(accept);
+    expect(reviewLearning).not.toHaveBeenCalled();
+    // Closing it reads the list and the report again.
+    const reads = vi.mocked(listLearnings).mock.calls.length;
+    vi.mocked(curatorStatus).mockResolvedValue({
+      drafts: { open: 1, cap: 20, items: [drafted()], unavailable: "" },
+    });
+    await user.click(await opener());
+    await waitFor(() => expect(vi.mocked(listLearnings).mock.calls.length).toBeGreaterThan(reads), WAIT);
+    await user.click(await opener());
+    await waitFor(
+      () => expect(screen.getByRole("button", { name: "Accept" })).not.toHaveAttribute("aria-disabled"),
+      WAIT,
+    );
+    await user.click(screen.getByRole("button", { name: "Accept" }));
+    await waitFor(
+      () =>
+        expect(reviewLearning).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" }, "candidate-1", "promote", "", SHA),
+      WAIT,
+    );
+
+    // A service account administers the namespace and is no person.
+    cleanup();
+    vi.mocked(reviewLearning).mockClear();
+    await open(drafted());
+    act(() => useStore.setState({ whoami: { ...person, is_service_account: true } }));
+    await userEvent.click(await opener());
+    const refused = await screen.findByRole("button", { name: "Accept" }, WAIT);
+    expect(refused).toHaveAttribute("aria-disabled", "true");
+    expect(refused).toHaveAccessibleDescription("A human administrator must review the draft.");
+    await userEvent.click(refused);
+    expect(reviewLearning).not.toHaveBeenCalled();
+  }, 20_000);
+
+  // Fails when the single user of a local server, whose whoami carries no subject, is
+  // refused a draft the server lets them decide.
+  it("lets the single user of a local server accept a draft", async () => {
+    vi.mocked(isSingleUser).mockReturnValue(true);
+    onTestFinished(() => {
+      vi.mocked(isSingleUser).mockReturnValue(false);
+    });
+    const { user } = await open(drafted());
+    act(() => useStore.setState({ whoami: { authenticated: false } }));
+    await user.click(await opener());
+    const accept = await screen.findByRole("button", { name: "Accept" }, WAIT);
+    expect(accept).not.toHaveAttribute("aria-disabled");
+    await user.click(accept);
+    await waitFor(
+      () =>
+        expect(reviewLearning).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" }, "candidate-1", "promote", "", SHA),
+      WAIT,
+    );
+  }, 20_000);
+
+  // Fails when a draft is rejected with no reason, when the field's hint does not say one is
+  // needed, when a second dialog asks for it, or when the reason is not sent.
+  it("needs a reason to reject a draft", async () => {
+    const { user } = await open(drafted());
+    await user.click(await opener());
+    const reject = await screen.findByRole("button", { name: "Reject" }, WAIT);
+    expect(reject).toHaveAttribute("aria-disabled", "true");
+    expect(reject).toHaveAccessibleDescription("Give a reason for rejecting a curator draft.");
+    await user.click(reject);
+    expect(reviewLearning).not.toHaveBeenCalled();
+    const field = screen.getByRole("textbox", { name: "Reason for the decision" });
+    expect(field).toHaveAccessibleDescription("Required to reject a curator draft. Recorded in the audit trail.");
+    expect(screen.getByText("A rejection cannot be undone.")).toBeInTheDocument();
+
+    await user.type(field, "The handbook is out of date.");
+    const ready = screen.getByRole("button", { name: "Reject" });
+    expect(ready).not.toHaveAttribute("aria-disabled");
+    await user.click(ready);
+    await waitFor(
+      () =>
+        expect(reviewLearning).toHaveBeenCalledWith(
+          { org: ORG, namespace: "ns-a" },
+          "candidate-1",
+          "reject",
+          "The handbook is out of date.",
+        ),
+      WAIT,
+    );
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  }, 20_000);
+
+  // Fails when a draft whose quote is gone still shows a passage or no advice, when a
+  // changed document is not warned about, or when a check that could not run reads as safe.
+  it("suggests rejecting when the evidence is gone", async () => {
+    const gone = "The quoted text is no longer in the document this draft cites. Reject the draft.";
+    for (const evidence of [
+      { verdict: "not_in_cited_revision", reason: "" },
+      { verdict: "unchecked", reason: "missing" },
+    ]) {
+      const { container } = await open(drafted({ evidence, source_actor: "", source_ingested_at: null }));
+      await userEvent.click(await opener());
+      // The lead-in is strong text in the alert, not a heading inside the list's row.
+      const lead = await screen.findByText("The evidence is gone.", {}, WAIT);
+      expect(lead.tagName).toBe("STRONG");
+      expect(screen.getByText(gone)).toBeInTheDocument();
+      expect(within(must(lead.closest<HTMLElement>('[role="status"]'), "the alert")).queryByRole("heading")).toBeNull();
+      expect(screen.queryByText("Quote found in the document")).toBeNull();
+      expect(document.querySelector("mark")).toBeNull();
+      if (evidence.reason === "missing") expect(await axeViolations(container)).toEqual([]);
+      cleanup();
+    }
+
+    await open(drafted({ evidence: { verdict: "unchecked", reason: "superseded" } }));
+    await userEvent.click(await opener());
+    const changed = await screen.findByText("The document changed since the draft.", {}, WAIT);
+    expect(
+      within(must(changed.closest<HTMLElement>('[role="status"]'), "the alert")).queryByRole("heading"),
+    ).toBeNull();
+    expect(screen.queryByText("The evidence is gone.")).toBeNull();
+    cleanup();
+
+    // Any other reason is said in the server's word, and the review says it was not checked.
+    await open(drafted({ evidence: { verdict: "unchecked", reason: "too_large" } }));
+    await userEvent.click(await opener());
+    const unchecked = await screen.findByText("The evidence could not be checked.", {}, WAIT);
+    const alert = must(unchecked.closest<HTMLElement>('[role="status"]'), "the alert");
+    expect(within(alert).queryByRole("heading")).toBeNull();
+    expect(within(alert).getByText("Reason: too_large")).toBeInTheDocument();
+  }, 30_000);
 });

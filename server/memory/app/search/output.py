@@ -10,11 +10,15 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 from server.core.ch import get_client, sequential_reads
+from server.core.errors import ValidationError
 from server.embedding import get_embedder
+from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
-from server.memory.app.search import pg_validation, term_leg
+from server.memory.app.search import pg_validation, taken_up, term_leg
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import _decorate_hits
+from server.memory.app.search.guidance import attach_search_guidance, hit_in_read_scope
 from server.memory.app.search.knobs import _ground_relative_excerpts_enabled
 from server.memory.app.search.payload import (
     _apply_bodies,
@@ -25,6 +29,7 @@ from server.memory.app.search.payload import (
     _resolve_relative_words,
 )
 from server.memory.app.search.request import apply_explain_default
+from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scope import _SearchRun
 from server.memory.app.search.scoring import _score_explanation
 from server.memory.app.search.shared_definitions import withheld_definition_flags
@@ -89,18 +94,35 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         payload = await _pages.load_page(
             get_client(), org=input.org, namespace=input.namespace, blob_key=blob_key
         )
-    if payload is None:
+    # A cursor parked before the first page's scope was kept cannot prove its writer scope
+    # or its first-page rows: it expires rather than count rows the caller may not read.
+    # A page marked `replay` holds today's rows filtered by a date, which no search serves.
+    if payload is None or "first_page_scope" not in payload or payload.get("replay"):
         return empty
-    _degradations.restore(payload.get("degraded"))  # what the ranking's fallbacks left
+    if input.reviewed_only and not payload.get("reviewed_only"):
+        # The parked tail was ranked from unreviewed rows too: it cannot be filtered now.
+        raise ValidationError(
+            "reviewed_only cannot be combined with page: this page was searched without it"
+        )
+    # The ranking's notes, and the note of a failed head read for the tail.
+    _degradations.restore(payload.get("degraded"))
     readable = await _readable_namespaces(input.org, input.namespace, payload)
     hits, nxt, stale_dropped = await _parked_slice(input, payload, offset, readable)
-    # Hits from a namespace the caller lost are neither served nor counted; the
-    # count is over the whole parked list, the same on every page while the
-    # caller's readable namespaces do not change.
-    withheld = sum(1 for h in payload.get("hits") or [] if h.get("namespace", "") not in readable)
+    # Count authorized first-page hits as well as the tail when access changed.
+    parked_rows = (payload.get("first_page_scope") or []) + (payload.get("hits") or [])
+    same_scope = _same_parked_scope(payload)
+    withheld = sum(
+        1
+        for row in parked_rows
+        if row.get("namespace", "") not in readable
+        or not hit_in_read_scope(
+            row.get("row_identity"),
+            allow_unidentified=same_scope and row.get("source") not in (None, "fact", "anchor"),
+        )
+    )
     # Rows the authority no longer serves stay in it, counted per page in `stale_dropped`;
     # a shared definition withheld since the first page stays in it too, counted nowhere.
-    total = max(0, int(payload.get("candidates_total") or 0) - withheld)
+    total = len(parked_rows) - withheld if withheld else int(payload.get("candidates_total") or 0)
     # A parked page was serialised without tags unless the first call asked; fill on this
     # call's own switch.
     await _fill_hit_tags(hits, input)
@@ -180,14 +202,6 @@ def _page_verdict(hits: list[_MemorySearchHit], nxt: int, offset: int) -> _PageV
 _REFILL_PER_MISSING_HIT = 4
 
 
-async def _stale_flags(
-    input: MemorySearchInput, payload: dict[str, Any], hits: list[_MemorySearchHit]
-) -> list[bool]:
-    if payload.get("replay"):
-        return [False] * len(hits)
-    return await pg_validation.stale_flags(input.org, input.namespace, hits)
-
-
 async def _parked_shared_flags(
     org: str, namespace: str, hits: list[_MemorySearchHit]
 ) -> list[bool]:
@@ -198,21 +212,29 @@ async def _parked_shared_flags(
     return [flags.get(i, False) for i in range(len(hits))]
 
 
+def _same_parked_scope(payload: dict[str, Any]) -> bool:
+    # Identity-less results cannot be re-scoped row by row. Only a page created
+    # under these same predicates can supply one to a narrowed caller.
+    return payload.get(READ_SCOPE_KEY) == stored_read_scope(request_scope())
+
+
 async def _parked_slice(
     input: MemorySearchInput, payload: dict[str, Any], offset: int, readable: set[str]
 ) -> tuple[list[_MemorySearchHit], int, int]:
     """Up to `top_k` readable, still-served hits from `offset`; the next offset (-1 at the
     end) and how many were stale. Checked in two windows at most: `top_k` readable rows,
     then, when the page is still short, `_REFILL_PER_MISSING_HIT` for each hit missing.
-    A replay page skips the authority's check; the shared-definition check runs on every
-    page."""
+    On every page the current checks can withhold inaccessible content."""
     from server.memory.app import search_pages as _pages
 
     rows = list(payload.get("hits") or [])
     top_k = int(input.top_k)
+    # The page's own key decides, whatever this call sends: a filtered search stays filtered.
+    reviewed_only = bool(payload.get("reviewed_only"))
     hits: list[_MemorySearchHit] = []
     dropped = 0
     j = offset
+    same_scope = _same_parked_scope(payload)
     for refill in (False, True):
         if len(hits) == top_k or j >= len(rows):
             break
@@ -220,13 +242,16 @@ async def _parked_slice(
         window: list[tuple[int, _MemorySearchHit]] = []
         while j < len(rows) and len(window) < size:
             hit = _pages.unparked(rows[j]) if rows[j].get("namespace", "") in readable else None
-            if hit is not None:
+            if hit is not None and hit_in_read_scope(
+                hit._row_identity,
+                allow_unidentified=same_scope and hit.source not in ("fact", "anchor"),
+            ):
                 window.append((j, hit))
             j += 1
         window_hits = [h for _, h in window]
         # A source relabelled or gone since page one withholds its definition here too.
-        stale, definitions_withheld, refreshed = await asyncio.gather(
-            _stale_flags(input, payload, window_hits),
+        stale, definitions_withheld, refreshed, _ = await asyncio.gather(
+            pg_validation.stale_flags(input.org, input.namespace, window_hits),
             _parked_shared_flags(input.org, input.namespace, window_hits),
             term_leg.refresh_parked(
                 input.org,
@@ -234,19 +259,49 @@ async def _parked_slice(
                 str(payload.get("query") or ""),
                 window_hits,
                 whole=input.bodies in ("unit", "source"),
+                reviewed_only=reviewed_only,
             ),
+            _review_window(input, window_hits, reviewed_only),
         )
+        if reviewed_only:
+            # A row whose review is gone since the page before is dropped as a stale one.
+            stale = [
+                gone or not hit._reviewed for hit, gone in zip(window_hits, stale, strict=True)
+            ]
+        current = await attach_search_guidance(
+            input,
+            [
+                h
+                for h, stale_hit, withheld_hit in zip(
+                    refreshed, stale, definitions_withheld, strict=True
+                )
+                if h is not None and not stale_hit and not withheld_hit
+            ],
+            parked=True,
+            same_parked_scope=same_scope,
+            reviewed_only=reviewed_only,
+        )
+        current_ids = {id(h) for h in current}
         for (at, _), is_stale, is_withheld, hit in zip(
             window, stale, definitions_withheld, refreshed, strict=True
         ):
             if len(hits) == top_k:
                 j = at  # the first row of the next page
                 break
-            if is_stale:
+            if is_stale or (not is_withheld and hit is not None and id(hit) not in current_ids):
                 dropped += 1
             elif not is_withheld and hit is not None:
                 hits.append(hit)
     return hits, (j if j < len(rows) else -1), dropped
+
+
+async def _review_window(
+    input: MemorySearchInput, hits: list[_MemorySearchHit], reviewed_only: bool
+) -> None:
+    """Under `reviewed_only`, stamp the rows of a parked window that pass the review
+    check now. A governed definition is judged by its source (`term_leg.refresh_parked`)."""
+    if reviewed_only:
+        await enforce_reviewed_only([h for h in hits if not h.governed], input, {})
 
 
 async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]) -> set[str]:
@@ -300,17 +355,11 @@ def _kinds_first(
     return serve_kinds_first(hits, tags, keeps_served_place)
 
 
-async def _shape_final_hits(
+async def _select_served_hits(
     ctx: SearchContext, final_hits: list[_MemorySearchHit]
-) -> tuple[list[_MemorySearchHit], tuple[int, int, int], list[str]]:
-    """Phase 22: shape the served hits — decorate, prepend recent/anchor rows, body
-    floor, move down those whose code changed, unit and source bodies, relative-date
-    wording, foreign namespace marks, grounded excerpts, optional fields. Returns the
-    hits, the unit-body counts and the namespaces searched."""
+) -> tuple[list[_MemorySearchHit], bool]:
+    """Select and authorize the served rows while their retrieval excerpts are intact."""
     input = ctx.input
-    namespaces = ctx.namespaces
-    actual_work = ctx.actual_work
-    _clock = ctx.clock
     _decorate_hits(final_hits, input=input)
     recent, stale_recent = await _prepend_recent(final_hits, input, ctx.stale_versions)
     anchored, stale_anchor = await _prepend_anchor(recent, input, ctx.stale_versions)
@@ -329,7 +378,20 @@ async def _shape_final_hits(
             final_hits = move_stale(final_hits, input)
         # last: a row whose place either branch settled keeps it (`holds_place`)
         ctx.reader_order = list(final_hits)
-        final_hits = _kinds_first(final_hits, input, actual_work)
+        final_hits = _kinds_first(final_hits, input, ctx.actual_work)
+
+    guided_hits = await attach_search_guidance(input, final_hits)
+    return guided_hits, len(guided_hits) < len(final_hits)
+
+
+async def _shape_final_hits(
+    ctx: SearchContext, final_hits: list[_MemorySearchHit]
+) -> tuple[tuple[int, int, int], list[str]]:
+    """Expand and project the bodies after all verdict inputs have been read."""
+    input = ctx.input
+    namespaces = ctx.namespaces
+    actual_work = ctx.actual_work
+    _clock = ctx.clock
     _unit_bodies = await _expand_unit_bodies(
         final_hits, input, prefer_entities=list(ctx.effective_entity_filter)
     )
@@ -366,7 +428,7 @@ async def _shape_final_hits(
         actual_work["relative_excerpts_grounded"] = ground_hits(final_hits)
 
     actual_work.update(await _fill_optional_hit_fields(final_hits, input, _namespaces_searched))
-    return final_hits, _unit_bodies, _namespaces_searched
+    return _unit_bodies, _namespaces_searched
 
 
 def _build_search_output(
@@ -448,7 +510,9 @@ def _build_search_output(
         # that reads the rest
         rows = ctx.reader_order or final_hits
         _output.reader_block = render_reader_block(
-            [marked(h, READER_EXCERPT_CHARS) for h in rows], input.query
+            [marked(h, READER_EXCERPT_CHARS) for h in rows],
+            input.query,
+            namespace=input.namespace,
         )
         _output.reader_instructions = reader_instructions()
     _output.set_expansion_phrases = len(ctx.set_expansion_phrases)
@@ -478,15 +542,21 @@ async def _finish_search_output(
             from server.memory.app import search_pages as _pages
             from server.settings import settings as _pg_settings
 
+            # A head read that fails here changes nothing on this page: the tail is parked
+            # without the head each hit was served on, so its pages name the note.
+            with _degradations.scoped():
+                tail = await attach_search_guidance(input, ctx.page_tail, snapshot_only=True)
+                tail_degraded = _degradations.current()
             _content = _pages.encode_page(
                 query=input.query,
                 top_k=int(input.top_k),
                 candidates_total=_output.candidates_total,
-                tail=ctx.page_tail,
+                tail=tail,
+                first_page=_output.results,
                 namespaces_searched=_output.namespaces_searched,
                 namespaces_skipped=_output.namespaces_skipped,
-                replay=input.as_of is not None,
-                degraded=ctx.pool_degraded,
+                degraded=[*ctx.pool_degraded, *tail_degraded],
+                reviewed_only=input.reviewed_only,
             )
             _blob_key = await _pages.store_page(
                 get_client(),
@@ -521,6 +591,7 @@ async def _finish_search_output(
     )
     _record_gap_miss(input, _output)
     _disclose_and_expose(ctx, _output)
+    await taken_up.finish(ctx, _output)
     if _output.results:
         from server.memory.api.models_common import run_next_hint
 
@@ -542,8 +613,8 @@ _HARD_FILTERS = (
     "memory_type",
     "tags",
     "scope",
-    "as_of",
     "legs",
+    "reviewed_only",
 )
 
 

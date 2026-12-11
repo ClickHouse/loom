@@ -279,9 +279,7 @@ async def _authority_settled(
                     participant, recorded, legacy=legacy, end=end
                 )
             if settled and own and not proof:
-                raise retirement.Uncertifiable(
-                    "this host gives no process identity (no readable /proc)"
-                )
+                raise retirement.Uncertifiable("this host gives no process identity")
             return settled
     except retirement.Uncertifiable:
         raise
@@ -336,7 +334,7 @@ async def retire_process(ch: Any, *, end: float) -> bool:
 
 
 # How long shutdown keeps trying to retire beyond what the drains left unused
-# (`boot.SHUTDOWN_DRAIN_BUDGET_S`): the ready delay, uvicorn's graceful timeout, the
+# (`instances.SHUTDOWN_DRAIN_BUDGET_S`): the ready delay, uvicorn's graceful timeout, the
 # drains and this stay inside the 75 s stop grace, with room to withdraw and disconnect.
 SHUTDOWN_RETIRE_S = 7.0
 

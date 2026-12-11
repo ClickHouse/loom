@@ -192,9 +192,11 @@ What the plugins do and the SDKs do not:
   pasted traceback and the names spelled as code. With
   `LOOM_CODE_SEARCH_REPORT_PROSE` on it also searches a long report by the prose of
   that text, whose line breaks tell a pasted code block from a sentence
-  ([query patterns](../architecture/code-index-architecture.md#query-patterns)). The
-  SDKs send the query alone, so for such a task the two searches can answer
-  differently.
+  ([query patterns](../architecture/code-index-architecture.md#query-patterns)). That
+  page also gives the rule for a long report that pastes a block: a name the report
+  writes without an owner places no class, struct or Java record. The SDKs send the
+  query alone, so for a request a plugin sends with its lines the two searches can
+  answer differently.
 - **Name themselves in the search trace.** A plugin's request carries
   `consumer: "claude-code-prompt-pack"`. An SDK's carries the consumer its Agent was
   built with and none otherwise: build the Agent with one (`consumer="issue-pointers"`)
@@ -259,7 +261,7 @@ and no recall, whatever the install's other options say. Everything else the plu
 does is unchanged: the agent keeps Loom's tools, and the session is still captured.
 
 - **An install only the pipeline uses** can set the option once:
-  `claude plugin install loom@loom --config prompt_context=false`.
+  `claude plugin install clickhouse-loom@loom --config prompt_context=false`.
 - **The session primer is separate.** At the start of a session the plugin adds a
   primer: the project's working-memory note, the profile and a few memories (with the
   prompt context off, the ones a search for the project finds). None of it answers the

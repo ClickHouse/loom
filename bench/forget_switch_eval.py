@@ -534,6 +534,7 @@ async def run_case(case: Case, tier: str) -> dict[str, Any]:
         "written": written,
         "extracted": extracted,
         "tokens_in": state.tokens_in,
+        "tokens_out": state.tokens_out,
         "ms": int((time.monotonic() - t0) * 1000),
     }
 
@@ -583,7 +584,6 @@ async def main() -> int:
     for r in sorted(fails, key=lambda x: (x["case"], x["run"])):
         shown = [w["value"][:50] for w in r["written"]]
         print(f"FAIL {r['case']:<20} run{r['run']} {r['why']}  written={shown}")
-    tin = [r["tokens_in"] for r in results]
     print(
         json.dumps(
             {
@@ -591,7 +591,7 @@ async def main() -> int:
                 "cases": len(cases),
                 "runs": args.runs,
                 "pass_by_run": by_run,
-                "tokens_in_mean": round(sum(tin) / len(tin)),
+                **_token_means(results),
                 "by_kind": _by_kind(results),
             }
         )
@@ -600,6 +600,14 @@ async def main() -> int:
         with open(args.out, "w") as f:
             json.dump(results, f, indent=1, default=str)
     return 1 if fails else 0
+
+
+def _token_means(results: list[dict[str, Any]]) -> dict[str, int]:
+    """The mean prompt and completion tokens of a case's extraction."""
+    return {
+        f"{count}_mean": round(sum(r[count] for r in results) / len(results))
+        for count in ("tokens_in", "tokens_out")
+    }
 
 
 def _by_kind(results: list[dict[str, Any]]) -> dict[str, str]:

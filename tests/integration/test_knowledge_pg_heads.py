@@ -9,6 +9,8 @@ of the ClickHouse authority.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import os
 import time
 import uuid
@@ -198,6 +200,125 @@ async def test_the_head_lists_answer_each_live_head_s_permission_list(
     assert any(h["source_uri"] == "docs/listed.md" for h in hits["results"])
 
 
+async def _seed_head(
+    pg_conn: Any, org: str, ns: str, uri: str, version: int, *, deleted: bool, actor: str
+) -> None:
+    await pg_conn.execute(
+        "INSERT INTO loom.knowledge_heads "
+        "(org, namespace, source_uri, version, revision, deleted, user_id, row) "
+        "VALUES ($1, $2, $3, $4, 1, $5, '-', $6::text::jsonb)",
+        org,
+        ns,
+        uri,
+        version,
+        deleted,
+        json.dumps({"source_uri": uri, "actor": actor, "content": "text"}),
+    )
+
+
+async def _seed_delivery(
+    pg_conn: Any, org: str, ns: str, uri: str, version: int, *, parked: bool = False
+) -> None:
+    # Leased a day ahead, or parked, so no delivery worker claims it.
+    lease = "'infinity', now(), 10" if parked else "now() + interval '1 day', NULL, 0"
+    await pg_conn.execute(
+        "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version, "
+        "user_id, row, targets, lease_until, fenced_until, attempts) "
+        f"VALUES ($1, $2, $3, $4, '-', '{{}}'::jsonb, 1, {lease})",
+        org,
+        ns,
+        uri,
+        version,
+    )
+
+
+async def test_owed_heads_names_only_the_sources_own_heads(
+    pg_conn: Any, org: str, ns: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core import pg
+    from server.knowledge.domain.assigned_source import assigned_prefix
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.knowledge.store import pg_documents
+
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+    p, q = assigned_prefix(first), assigned_prefix(second)
+    sync = SYNC_WORKER_ACTOR
+    try:
+        # x: a live copy whose commit is owed.
+        await _seed_head(pg_conn, org, ns, p + "x", 2, deleted=False, actor=sync)
+        await _seed_delivery(pg_conn, org, ns, p + "x", 2)
+        # y: a tombstone owed over a live version still owed.
+        await _seed_head(pg_conn, org, ns, p + "y", 2, deleted=True, actor=sync)
+        await _seed_delivery(pg_conn, org, ns, p + "y", 2)
+        await _seed_delivery(pg_conn, org, ns, p + "y", 1)
+        # z: a member's own document at a copy address, parked.
+        await _seed_head(pg_conn, org, ns, p + "z", 1, deleted=False, actor="wes")
+        await _seed_delivery(pg_conn, org, ns, p + "z", 1, parked=True)
+        # v: published at its head, an older version parked.
+        await _seed_head(pg_conn, org, ns, p + "v", 3, deleted=False, actor=sync)
+        await _seed_delivery(pg_conn, org, ns, p + "v", 2, parked=True)
+        # An id that continues past the first one's without the ':'.
+        alike = f"source-doc:{first}x:w"
+        await _seed_head(pg_conn, org, ns, alike, 1, deleted=False, actor=sync)
+        await _seed_delivery(pg_conn, org, ns, alike, 1)
+        # The second source's copy, parked.
+        await _seed_head(pg_conn, org, ns, q + "p", 1, deleted=False, actor=sync)
+        await _seed_delivery(pg_conn, org, ns, q + "p", 1, parked=True)
+
+        async def owed(prefix: str, after: str = "", *, tombstones: bool = False) -> list[str]:
+            return await pg_documents.owed_heads(
+                org, ns, prefix, sync, after, 500, tombstones=tombstones
+            )
+
+        assert await owed(p) == [p + "x"]
+        assert await owed(p, tombstones=True) == [p + "x", p + "y"]
+        assert await owed(p, p + "x") == []
+        assert await owed(q) == [q + "p"]
+        # At named addresses: live heads the sync wrote, whatever their source.
+        asked = [p + name for name in "xyzv"] + [q + "p", p + "\x00"]
+        at = await pg_documents.owed_heads_at(org, ns, asked, sync)
+        assert at == sorted([p + "x", q + "p"])
+
+        # One range of the deliveries' primary key.
+        sent: list[Any] = []
+        fetch = pg.fetch
+
+        async def record(sql: str, *args: Any) -> list[Any]:
+            sent.append((sql, args))
+            return await fetch(sql, *args)
+
+        monkeypatch.setattr(pg, "fetch", record)
+        await owed(p)
+        ((sql, args),) = sent
+        async with pg_conn.transaction():
+            await pg_conn.execute("SET LOCAL enable_seqscan = off")
+            plan = await pg_conn.fetchval(f"EXPLAIN (FORMAT JSON) {sql}", *args)
+        if isinstance(plan, str):
+            plan = json.loads(plan)
+
+        def nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
+            return [node] + [n for child in node.get("Plans", []) for n in nodes(child)]
+
+        walked = nodes(plan[0]["Plan"])
+        scans = ("Index Scan", "Index Only Scan", "Bitmap Index Scan")
+        assert any(
+            n["Node Type"] in scans and n.get("Index Name") == "knowledge_deliveries_pkey"
+            for n in walked
+        ), walked
+
+        await pg_conn.execute(
+            "UPDATE loom.knowledge_deliveries SET settled = true "
+            "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+            org,
+            ns,
+            p + "x",
+        )
+        assert await owed(p) == []
+    finally:
+        for table in ("knowledge_deliveries", "knowledge_heads"):
+            await pg_conn.execute(f"DELETE FROM loom.{table} WHERE org = $1", org)
+
+
 async def test_an_owed_delivery_counts_only_for_the_source_whose_addresses_it_ends(
     pg_conn: Any, org: str, ns: str
 ) -> None:
@@ -278,6 +399,155 @@ async def test_a_source_written_before_its_namespace_had_heads_is_adopted(
     head = await _head(pg_conn, org, ns, uri)
     assert head is not None and head["version"] > read.version and head["revision"] == 2
     assert (await call("knowledge.get", {"source_uri": uri}))["content"] == "Written after heads."
+
+
+async def test_a_deleted_source_is_missing_and_a_live_one_without_a_head_is_found(
+    call: Any, pg_conn: Any, org: str, ns: str
+) -> None:
+    """`knowledge.citations.check` answers a deleted document as missing, and a live one
+    whose head is gone as found."""
+    quote = "keeps every pinned row"
+    texts = {"docs/a.md": "Retention keeps every pinned row.", "docs/b.md": f"B {quote}."}
+    for uri, text in texts.items():
+        await call("knowledge.add", {"source_uri": uri, "content": text})
+
+    async def verdict(uri: str) -> tuple[str, str]:
+        out = await call(
+            "knowledge.citations.check",
+            {"citations": [{"ref": {"key": uri, "version": 1}, "quote": quote}]},
+        )
+        (answer,) = out["citations"]
+        return answer["verdict"], answer.get("reason", "")
+
+    assert await verdict("docs/a.md") == ("found", "")
+    await call("knowledge.delete", {"source_uri": "docs/a.md"})
+    assert await verdict("docs/a.md") == ("unchecked", "missing")
+
+    await pg_conn.execute(
+        "DELETE FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+        org,
+        ns,
+        "docs/b.md",
+    )
+    assert await verdict("docs/b.md") == ("found", "")
+
+
+async def test_removal_hides_an_owed_copy_at_its_tombstone(
+    pg_conn: Any,
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+) -> None:
+    """A copy a sync turn committed whose publication to ClickHouse is still owed: the
+    removal tombstones it from its head, so no read serves it once `remove` answers, and
+    the owed live version published later stays under the tombstone."""
+    from unittest import mock
+
+    from server.core.pg_lease import PublicationPending
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app import pg_delivery, writes
+    from server.knowledge.domain.assigned_source import assigned_uri
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.knowledge.store import documents as documents_repo
+    from server.memory.domain.provenance import pipeline_actor
+    from tests.integration.test_assigned_source_ch import (
+        HOME,
+        HOST,
+        _agent_home,
+        _assignment,
+        _post,
+    )
+
+    org = worker_source_org(unique_org("owed-copy"))
+    _agent_home(ch_client, org)
+    at = {"org": org, "namespace": HOME}
+    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    reader = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    made = _post(control_plane_url, host, "knowledge.source.worker_assign", _assignment(org))
+    assert made.status_code == 200, made.text[:300]
+    uri = assigned_uri(made.json()["source_id"], "page-0")
+
+    def hit() -> bool:
+        query = {**at, "query": "airship hangar inventory", "top_k": 10}
+        found = _post(control_plane_url, reader, "knowledge.search", query)
+        assert found.status_code == 200, found.text[:300]
+        return uri in {h["source_uri"] for h in found.json()["results"]}
+
+    def held() -> bool:
+        got = _post(control_plane_url, reader, "knowledge.get", {**at, "source_uri": uri})
+        assert got.status_code == 200, got.text[:300]
+        return bool(got.json()["found"])
+
+    async def refuse(*args: Any, **kw: Any) -> None:
+        raise RuntimeError("ClickHouse refused the row")
+
+    try:
+        # Committed with its chunks; its row never reaches ClickHouse.
+        with (
+            pipeline_actor(SYNC_WORKER_ACTOR),
+            mock.patch.object(documents_repo, "publish", refuse),
+            contextlib.suppress(PublicationPending),
+        ):
+            await writes.handle_knowledge_upsert(
+                KnowledgeUpsertInput(
+                    org=org,
+                    namespace=HOME,
+                    source_uri=uri,
+                    content="Airship hangar inventory. " + "Count the mooring lines. " * 6,
+                    title="Hangar",
+                    tags=["source:notes"],
+                    source_class="imported",
+                )
+            )
+        # Leased a day ahead, so no delivery worker publishes it meanwhile.
+        await pg_conn.execute(
+            "UPDATE loom.knowledge_deliveries SET lease_until = now() + interval '1 day' "
+            "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+            org,
+            HOME,
+            uri,
+        )
+        assert await _ch_document(org, HOME, uri) is None
+        assert held() and hit()
+
+        remove = {**at, "name": "notes", "confirm": "notes"}
+        removed = _post(control_plane_url, host, "knowledge.source.remove", remove)
+        assert removed.status_code == 200, removed.text[:300]
+        assert removed.json()["documents_pending"] == 0
+        assert not held() and not hit()
+        head = await _head(pg_conn, org, HOME, uri)
+        assert head is not None and head["deleted"]
+        owed = await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.knowledge_deliveries WHERE org = $1 AND namespace = $2 "
+            "AND source_uri = $3 AND version = $4 AND NOT settled",
+            org,
+            HOME,
+            uri,
+            head["version"],
+        )
+        assert owed == 0
+
+        # The live version published after its tombstone stays under it.
+        await pg_conn.execute(
+            "UPDATE loom.knowledge_deliveries SET lease_until = now() - interval '1 second' "
+            "WHERE org = $1 AND namespace = $2 AND source_uri = $3 AND NOT settled",
+            org,
+            HOME,
+            uri,
+        )
+        deadline = time.monotonic() + 30
+        while await _owed(pg_conn, org, HOME) and time.monotonic() < deadline:
+            await pg_delivery.publish_due(100)
+            await asyncio.sleep(0.2)
+        assert await _owed(pg_conn, org, HOME) == 0
+        ch_row = await _ch_document(org, HOME, uri)
+        assert ch_row is not None and ch_row["superseded_at"] is not None
+        assert int(ch_row["version"]) == int(head["version"])
+        assert not held() and not hit()
+    finally:
+        for table in ("knowledge_deliveries", "knowledge_heads"):
+            await pg_conn.execute(f"DELETE FROM loom.{table} WHERE org = $1", org)
 
 
 async def test_a_delivery_its_request_left_is_published_by_the_worker(
@@ -1160,12 +1430,12 @@ async def test_inspect_counts_a_job_whose_latest_version_clickhouse_does_not_hol
 async def _live_versions(org: str, ns: str, uri: str) -> set[int]:
     """The chunk versions of the source ClickHouse reads as live."""
     from server.core.ch import get_client
-    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+    from server.knowledge.domain.live_chunks import live_chunk_sql
 
     rows = await get_client().query_all(
         "SELECT DISTINCT doc_version FROM loom.chunks WHERE org = {org:String} "
         "AND namespace = {ns:String} AND source_uri = {uri:String} AND "
-        + LIVE_CHUNK_SQL
+        + live_chunk_sql(namespace="ns")
         + " SETTINGS select_sequential_consistency = 1",
         params={"org": org, "ns": ns, "uri": uri},
     )
@@ -1225,7 +1495,7 @@ async def test_chunks_of_a_write_that_did_not_commit_are_not_served(
     head = await _head(pg_conn, org, ns, uri)
     assert head is not None
     embedder = get_embedder()
-    chunks = writes._chunk_text("quokka pending text")
+    chunks = writes.chunk_text("quokka pending text")
     contexts = writes._contexts(chunks, "", "")
     vectors = await writes._embed_inline_batch(embedder, writes._embedding_texts(chunks, contexts))
     version = head["version"] + 1000

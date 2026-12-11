@@ -40,6 +40,12 @@ coding client's rule file, with `?toolset=coding` on the entry's URL (`--toolset
 with `loom install`, the default only for Claude Code, Codex, Cursor, Gemini CLI and
 OpenCode).
 
+Where the connection reaches `skill.get`, the rules also say what to do with a
+[skill a pack lists](../skills.md#what-a-session-is-listed): load it with `skill.get` when
+its description fits the task. Its text was approved by an administrator of the namespace
+its line names, and does not override the user. A connection that lists the code tools
+alone carries no such sentence.
+
 ### Skills from the server
 
 Loom's MCP server serves two skills, `loom-memory` and `loom-code`, to a client that
@@ -91,15 +97,15 @@ and Codex, runs their `mcp add` command:
 loom install --client cursor --server-url https://loom.example.com --token "$LOOM_API_KEY"
 ```
 
-| Flag           | Default                                                                                                                                                                                            | Meaning                                                                                                                                      |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--client`     | every supported client whose config directory exists (Gemini CLI: its `settings.json` or the `gemini` binary, since Google Antigravity also creates `~/.gemini/`; OpenCode: `~/.config/opencode/`) | one or more of `claude-desktop`, `claude-code`, `codex`, `cursor`, `vscode`, `cline`, `windsurf`, `zed`, `gemini`, `opencode`, `kiro`        |
-| `--server-url` | `LOOM_BASE_URL`, then `~/.loom/config.json`, else `http://localhost:7777`                                                                                                                          | the Loom base URL; the entry points at `<url>/mcp`                                                                                           |
-| `--token`      | `LOOM_API_KEY`, then `~/.loom/config.json`, then `~/.loom/token`                                                                                                                                   | the JWT the entry authenticates with; required                                                                                               |
-| `--name`       | `loom`                                                                                                                                                                                             | the server key in the config file, and the name `claude mcp add` / `codex mcp add` registers                                                 |
-| `--toolset`    | empty: `coding` for Claude Code, Codex, Cursor, Gemini CLI and OpenCode, else the server default (`LOOM_MCP_TOOLSET`)                                                                              | appended as `?toolset=`; a toolset name or a `+` union of curated rosters such as `coding+tracker`; anything else is rejected before writing |
-| `--dry-run`    | off                                                                                                                                                                                                | print what would be written or run, touching nothing                                                                                         |
-| `--force`      | off                                                                                                                                                                                                | Claude Code only: add the user-scope entry even when the `loom` plugin is installed                                                          |
+| Flag           | Default                                                                                                                                                                                            | Meaning                                                                                                                                        |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--client`     | every supported client whose config directory exists (Gemini CLI: its `settings.json` or the `gemini` binary, since Google Antigravity also creates `~/.gemini/`; OpenCode: `~/.config/opencode/`) | one or more of `claude-desktop`, `claude-code`, `codex`, `cursor`, `vscode`, `cline`, `windsurf`, `devin`, `zed`, `gemini`, `opencode`, `kiro` |
+| `--server-url` | `LOOM_BASE_URL`, then `~/.loom/config.json`, else `http://localhost:7777`                                                                                                                          | the Loom base URL; the entry points at `<url>/mcp`                                                                                             |
+| `--token`      | `LOOM_API_KEY`, then `~/.loom/config.json`, then `~/.loom/token`                                                                                                                                   | the JWT the entry authenticates with; required                                                                                                 |
+| `--name`       | `loom`                                                                                                                                                                                             | the server key in the config file, and the name `claude mcp add` / `codex mcp add` registers                                                   |
+| `--toolset`    | empty: `coding` for Claude Code, Codex, Cursor, Gemini CLI and OpenCode, else the server default (`LOOM_MCP_TOOLSET`)                                                                              | appended as `?toolset=`; a toolset name or a `+` union of curated rosters such as `coding+tracker`; anything else is rejected before writing   |
+| `--dry-run`    | off                                                                                                                                                                                                | print what would be written or run, touching nothing                                                                                           |
+| `--force`      | off                                                                                                                                                                                                | Claude Code only: add the user-scope entry even when the `clickhouse-loom` plugin is installed                                                 |
 
 Restart the client afterwards. Exit codes: `2` no token, `5` no client detected, `1` any
 client failed (the others still run). See the [CLI reference](../../reference/cli.md).
@@ -118,7 +124,8 @@ that only reads can use a `viewer` token; see
 | `cursor`         | `~/.cursor/mcp.json`                                                                                                                                 | `mcpServers`      | `url` + `headers`                                                       |
 | `vscode`         | `~/.config/Code/User/mcp.json` (default Stable profile; `settings.json` is left alone); [use with Copilot](vscode.md#editor-profile-entry)           | `servers`         | `url` + `headers` + `type: "http"`                                      |
 | `cline`          | `~/.config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json`                                                          | `mcpServers`      | `npx mcp-remote` bridge                                                 |
-| `windsurf`       | `~/.codeium/windsurf/mcp_config.json`                                                                                                                | `mcpServers`      | `url` + `headers`                                                       |
+| `windsurf`       | `~/.codeium/windsurf/mcp_config.json` (Windows: `%USERPROFILE%\.codeium\windsurf\mcp_config.json`)                                                   | `mcpServers`      | `url` + `headers`                                                       |
+| `devin`          | `~/.config/devin/mcp_config.json` (Windows: `%APPDATA%\devin\mcp_config.json`)                                                                       | `mcpServers`      | `url` + `headers`                                                       |
 | `zed`            | `~/.config/zed/settings.json`                                                                                                                        | `context_servers` | `url` + `headers`                                                       |
 | `gemini`         | `~/.gemini/settings.json`                                                                                                                            | `mcpServers`      | `httpUrl` + `headers` (Gemini CLI reads streamable HTTP from `httpUrl`) |
 | `opencode`       | `~/.config/opencode/opencode.json`, or `opencode.jsonc` when that is the file there (`$OPENCODE_CONFIG_DIR` or `$XDG_CONFIG_HOME/opencode` when set) | `mcp.servers`     | `type: "remote"` + `url` + `headers`                                    |
@@ -276,7 +283,7 @@ reload the client afterwards.
 | Kilo Code (extension and CLI)                                       | `kilo.jsonc` in the project, or `~/.config/kilo/kilo.jsonc`                                                                                                                                                                                                                        | `{"mcp": {"loom": {"type": "remote", "url": "URL", "headers": {…}}}}`                                                                                                                                                                                                                                                                                               | connected (CLI)                                                    |
 | [Cline CLI](#use-shared-memory-in-cline-cli)                        | `~/.cline/data/settings/cline_mcp_settings.json`                                                                                                                                                                                                                                   | `cline mcp add loom URL --transport http --header "Authorization: Bearer <JWT>" --yes` (the Cline extension: [`loom install`](#what-it-writes-per-client))                                                                                                                                                                                                          | verified read                                                      |
 | Google Antigravity                                                  | `~/.gemini/config/mcp_config.json`, or `.agents/mcp_config.json` in the workspace                                                                                                                                                                                                  | `{"mcpServers": {"loom": {"serverUrl": "URL", "headers": {…}}}}` (`url` also works)                                                                                                                                                                                                                                                                                 |                                                                    |
-| Devin Desktop and Devin CLI                                         | `.devin/mcp_config.local.json` in the project (git-ignored, for the token), or `~/.config/devin/mcp_config.json`                                                                                                                                                                   | `{"mcpServers": {"loom": {"url": "URL", "transport": "http", "headers": {…}}}}` (`loom install --client windsurf` writes the older `~/.codeium/windsurf/` path)                                                                                                                                                                                                     | accepted (CLI 3000.12.57 configuration only); Desktop unmeasured   |
+| Devin CLI and Devin Local                                           | `.devin/mcp_config.local.json` in the project (git-ignored, for the token), or `~/.config/devin/mcp_config.json`                                                                                                                                                                   | `{"mcpServers": {"loom": {"url": "URL", "transport": "http", "headers": {…}}}}` (`loom install --client devin` writes this path; `--client windsurf` writes the older `~/.codeium/windsurf/` one)                                                                                                                                                                   | accepted (CLI 3000.12.57 configuration only); Desktop unmeasured   |
 | Qwen Code                                                           | `~/.qwen/settings.json`, or `.qwen/settings.json`                                                                                                                                                                                                                                  | `qwen mcp add --transport http loom URL --header "Authorization: Bearer <JWT>"`                                                                                                                                                                                                                                                                                     | connected (`qwen mcp list`)                                        |
 | Kimi Code CLI                                                       | `~/.kimi-code/mcp.json`, or `.kimi-code/mcp.json` in the working directory (read once the folder is trusted); or `/mcp-config` in the TUI                                                                                                                                          | `{"mcpServers": {"loom": {"url": "URL", "headers": {…}}}}`, or `"bearerTokenEnvVar": "LOOM_API_KEY"` in place of `headers`                                                                                                                                                                                                                                          | installed (2.5.3); MCP status unmeasured                           |
 | Grok Build                                                          | `~/.grok/config.toml`, or `.grok/config.toml`; below those it also reads a project `.mcp.json`, `~/.claude.json` and `.cursor/mcp.json`, so an existing Claude Code or Cursor entry is picked up (`[compat.claude] mcps = false` and `[compat.cursor] mcps = false` turn that off) | `grok mcp add --transport http loom URL --header "Authorization: Bearer <JWT>"`                                                                                                                                                                                                                                                                                     | accepted (1.0.77); connection unmeasured                           |
@@ -342,15 +349,18 @@ with `type: "streamable-http"`; use its
 assuming a hand-written entry is accepted by every version. `enabled` in Muse's output
 means configured, not connected.
 
-Devin CLI's [native configuration](https://docs.devin.ai/cli/extensibility/mcp/configuration)
-uses the dedicated user file in the table. The tested CLI also reads
-`~/.codeium/windsurf/mcp_config.json` through its default
-[Windsurf import](https://docs.devin.ai/cli/reference/configuration/read-config-from).
-`loom install --client windsurf` writes that imported file; disabling
-`read_config_from.windsurf` removes that route from Devin. The CLI check wrote a native
-entry and listed distinct disabled entries from both files; it did not connect to Loom.
-Current [Devin Local documentation](https://docs.devin.ai/desktop/devin-local/customizations)
-describes shared CLI configuration discovery; Desktop itself was not run.
+The `devin` target, `~/.config/devin/mcp_config.json`, is the user file that Devin CLI and
+Devin Local read. Devin CLI's [native configuration](https://docs.devin.ai/cli/extensibility/mcp/configuration)
+and the [Devin Local customizations](https://docs.devin.ai/desktop/devin-local/customizations)
+both name it, so `loom install --client devin` writes that file. `loom install --client windsurf`
+writes the legacy Windsurf editor's `~/.codeium/windsurf/mcp_config.json`, which the CLI still
+imports by default through its [Windsurf import](https://docs.devin.ai/cli/reference/configuration/read-config-from),
+so an entry written there stays until it is removed or `read_config_from.windsurf` is set to `false`.
+Devin Desktop's [editor FAQ](https://docs.devin.ai/desktop/devin-desktop-faq#per-user-configuration-directory)
+lists a different file, `~/.codeium/mcp_config.json`, for its per-user configuration. Do not write
+the token there when following the Desktop editor configuration. Desktop itself was not run, so
+that path rests on the FAQ alone. The CLI check wrote a native entry and listed distinct disabled
+entries from both files; it did not connect to Loom.
 
 Kimi's `/mcp` and `/mcp-config` are TUI commands. Kimi's
 `doctor` does not validate its MCP file, and the tested MiniMax binary has no
@@ -375,8 +385,10 @@ gemini extensions install https://github.com/ClickHouse/loom --ref v1.4.1
 
 The command pins a release that contains the extension manifest. An unpinned
 install follows the repository's latest release; `--ref <tag-or-branch>` selects a
-different revision. The extension also installs Loom's two agent skills, `loom` and
-`loom-code`. `gemini extensions config clickhouse-loom` changes the two values later; a
+different revision. Gemini CLI loads the skills in the repository's `skills/` folder
+(`loom`, `loom-memory`, `loom-code`, `loom-status`). The walkthrough is
+[Gemini CLI](gemini-cli.md). `gemini extensions config clickhouse-loom` changes the two
+values later; a
 scripted install passes `--skip-settings` and writes `LOOM_MCP_URL` and `LOOM_API_KEY` to
 the extension's `.env` file (`~/.gemini/extensions/clickhouse-loom/.env`).
 `gemini mcp list` shows the `loom` server as connected once the URL and token are right.

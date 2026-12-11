@@ -83,17 +83,195 @@ def test_host_context_precedes_the_first_model_request(
     assert chunks[-1]["usage"]["prompt_tokens"] == 100
 
 
+_SEARCHES = ["memory.search", "knowledge.search"]
+_WORKLIST_THEN_CATALOG = ["namespace.worklist", "insights.catalog"]
+
+
 @pytest.mark.parametrize(
-    ("question", "operation"),
+    ("question", "operations"),
     [
-        ("Where is function `run_agent` implemented?", "code.symbol"),
-        ("How does repository code enforce isolation?", "code.search"),
-        ("How do I use Loom?", "help.search"),
-        ("How many calls ran?", "insights.catalog"),
+        ("Where is function `run_agent` implemented?", ["code.symbol"]),
+        ("How does repository code enforce isolation?", ["code.search"]),
+        ("How do I use Loom?", ["help.search"]),
+        ("How many calls ran?", ["insights.catalog"]),
+        # What waits for a decision is the worklist, read before the count rule.
+        ("What waits for a decision here?", ["namespace.worklist"]),
+        ("Which proposals are pending review?", ["namespace.worklist"]),
+        # A count of what waits reads the worklist first and keeps the catalog: the
+        # worklist counts conflicts, proposals and stale verifications, and other things
+        # wait too.
+        ("How many conflicts are waiting?", _WORKLIST_THEN_CATALOG),
+        ("How many memories are still waiting for an embedding?", _WORKLIST_THEN_CATALOG),
+        ("What is the trend of pending proposals this month?", _WORKLIST_THEN_CATALOG),
+        # A decision made, and how to settle a conflict, are not about waiting rows.
+        ("What did we decide about the deploy window?", _SEARCHES),
+        ("How do I resolve a conflict?", ["help.search"]),
     ],
 )
-def test_initial_context_routes_without_a_model(question: str, operation: str) -> None:
-    assert context.initial(question)[0][0] == operation
+def test_initial_context_routes_without_a_model(question: str, operations: list[str]) -> None:
+    assert [op for op, _ in context.initial(question)] == operations
+
+
+@pytest.mark.parametrize(
+    ("question", "offered"),
+    [("How many memories are still waiting for an embedding?", True), ("What waits here?", False)],
+)
+def test_a_count_of_what_waits_keeps_the_sql_tools(question: str, offered: bool) -> None:
+    plan = {op for op, _ in context.initial(question)}
+    names = {
+        t["function"]["name"]
+        for t in tools.Tools("org", "ns", "t", "r").descriptors(context.relevant(plan))
+    }
+    # `agent._arguments` refuses a call to a tool the plan did not offer.
+    assert ({"loom_insights_catalog", "loom_insights_query"} <= names) is offered
+    assert "loom_namespace_worklist" in names
+
+
+@pytest.mark.parametrize(
+    "plan", [set(_SEARCHES), {"code.symbol"}, {"help.search"}, {"insights.catalog"}, set()]
+)
+def test_the_worklist_is_offered_whatever_the_plan(plan: set[str]) -> None:
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.relevant(plan))
+    by_name = {t["function"]["name"]: t["function"] for t in offered}
+    # A question the rule missed still has the tool; its limit is the connection's, and
+    # its one input names at most one kind, with no null alternative.
+    assert by_name["loom_namespace_worklist"]["parameters"]["properties"] == {
+        "kinds": {"type": "array", "items": {"type": "string", "maxLength": 64}, "maxItems": 1}
+    }
+    assert by_name["loom_namespace_worklist"]["description"] == (
+        "List what waits for a person's decision in one namespace, by kind."
+    )
+
+
+def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
+    """The largest answer an assistant call that names the kind `named` can get: the
+    kind's rows at the limit (items or entries by the kind's `row`), every kind's row, a
+    line of `not_listed` for every kind and one unknown name."""
+    from server.identity.api.models_worklist import (
+        NamespaceWorklistOutput,
+        WorklistEntry,
+        WorklistItem,
+        WorklistKind,
+        WorklistNotListed,
+    )
+    from server.memory.domain.worklist import KINDS, SERVED_COVERS
+
+    served = "2026-01-01T00:00:00"
+    listed = next(k for k in KINDS if k.kind == named)
+    item = WorklistItem(
+        kind=named,
+        memory_key="k" * 200,
+        memory_id="00000000-0000-0000-0000-000000000000",
+        version=10**6,
+        agent="a" * 64,
+        user_id="u" * 64,
+        session_id="s" * 64,
+        source_class="extracted",
+        sensitivity="medium",
+        updated_at=served,
+        served_count=10**6,
+        served_agents=10**6,
+        last_served_at=served,
+        used_count=10**6,
+        harm_count=10**6,
+        verified_by="process:" + "v" * 64,
+        verified_at=served,
+    )
+    entry = WorklistEntry(
+        kind=named,
+        target_kind="definition",
+        target_key="t" * 200,
+        agent="a" * 64,
+        ref="r" * 64,
+        revision=10**6,
+        state="s" * 64,
+        label="l" * 200,
+        waiting_since=served,
+    )
+    output = NamespaceWorklistOutput(
+        org="o" * 64,
+        namespace="n" * 64,
+        computed_at=served,
+        window_days=90,
+        kinds=[
+            WorklistKind(
+                kind=k.kind,
+                total=10**6,
+                truncated=True,
+                reason=k.reason,
+                settle_op=k.settle_op,
+                settle_role=k.settle_role,
+                listing_role=k.listing_role,
+                capped=True,
+            )
+            for k in KINDS
+        ],
+        items=[item] * limit if listed.row else [],
+        entries=[] if listed.row else [entry] * limit,
+        not_listed=[
+            WorklistNotListed(
+                kind=k.kind, cause="unavailable", listing_role="writer", code="C" * 64
+            )
+            for k in KINDS
+        ],
+        unknown_kinds=["x" * 64],
+        served_recorded=True,
+        served_covers=SERVED_COVERS,
+    )
+    return output.model_dump(mode="json")
+
+
+def test_the_widest_worklist_answer_for_one_named_kind_fits_the_tool_result_bound() -> None:
+    from server.memory.domain.worklist import KINDS
+    from server.operations.toolsets import ASSISTANT_FORCED_ARGS, ASSISTANT_LIST_CAPS
+
+    limit = ASSISTANT_FORCED_ARGS["namespace.worklist"]["limit"]
+    assert isinstance(limit, int)
+    # The connection lists one kind a call: the bound below is one kind's rows.
+    assert ASSISTANT_LIST_CAPS["namespace.worklist"] == {"kinds": 1}
+    bound = type(settings).model_fields["assistant_max_tool_result_chars"].default
+    for k in KINDS:
+        answer = _widest_worklist_answer(k.kind, limit)
+        assert len(answer["items"]) + len(answer["entries"]) == limit
+        # The measure `Tools._request` refuses a result over. A new kind or a new field of
+        # an item, an entry or a kind grows it.
+        size = len(json.dumps(answer, ensure_ascii=False))
+        assert size <= bound, (k.kind, size)
+
+
+def test_an_assistant_worklist_call_that_names_no_kind_lists_none(offline: list) -> None:
+    async def scenario() -> Receipt:
+        tool = tools.Tools("org", "ns", "t", "r")
+        return await tool.call("loom_namespace_worklist", {}, origin="host_context")
+
+    receipt = asyncio.run(scenario())
+    # The request and the receipt carry the empty list: the answer holds the totals alone.
+    assert offline[0][1]["kinds"] == [] and offline[0][1]["limit"] == 5
+    assert receipt.arguments["kinds"] == []
+
+
+def test_an_assistant_worklist_call_that_names_one_kind_keeps_it(offline: list) -> None:
+    async def scenario() -> None:
+        tool = tools.Tools("org", "ns", "t", "r")
+        await tool.call("loom_namespace_worklist", {"kinds": ["conflict"]}, origin="model_tool")
+
+    asyncio.run(scenario())
+    assert (offline[0][1]["kinds"], offline[0][1]["limit"]) == (["conflict"], 5)
+
+
+def test_an_assistant_worklist_call_that_names_two_kinds_is_refused(offline: list) -> None:
+    async def scenario() -> None:
+        tool = tools.Tools("org", "ns", "t", "r")
+        with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
+            await tool.call(
+                "loom_namespace_worklist",
+                {"kinds": ["conflict", "proposal"]},
+                origin="model_tool",
+            )
+        assert tool.receipts == []
+
+    asyncio.run(scenario())
+    assert offline == []
 
 
 def test_model_followup_is_adaptive_and_bounded(
@@ -792,6 +970,72 @@ def test_unverified_citation_withholds_terminal_done(offline, monkeypatch):
     asyncio.run(scenario())
 
 
+def test_text_only_in_history_is_never_a_verified_citation_or_counted_as_support(
+    offline, monkeypatch
+):
+    """History is the caller's text, not evidence: a model that repeats an earlier
+    assistant turn, with its citation or without, has read nothing of it in this answer."""
+    fact, key = "The staging freeze ends on the ninth.", "release/freeze"
+    quoted = f"{fact} [memory:{key}@v3]"
+    messages = [
+        {"role": "user", "content": "when does the freeze end"},
+        {"role": "assistant", "content": quoted},
+        {"role": "user", "content": "say that again"},
+    ]
+
+    class Repeats:
+        """Answers with the earlier assistant turn found in the messages it is sent."""
+
+        def __init__(self, *, cited: bool) -> None:
+            self.cited = cited
+
+        async def stream(self, messages, descriptors, maximum, turn):
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            [earlier] = [
+                m["content"] for m in messages if m["role"] == "assistant" and m["content"]
+            ]
+            turn.text = earlier if self.cited else earlier.split(" [memory:")[0]
+            yield turn.text
+
+    async def asked(cited: bool) -> tuple[runtime.Answer, list[bytes]]:
+        monkeypatch.setattr(model, "model_for", lambda *_: Repeats(cited=cited))
+        answer, received = runtime.Answer(), []
+        with contextlib.ExitStack() as raised:
+            if cited:
+                raised.enter_context(pytest.raises(AssistantUpstreamError, match="unverified"))
+            async for frame in runtime.stream(
+                runtime.Ticket("org", "ns", "t", 1, "viewer"), messages, answer
+            ):
+                received.append(frame)
+        return answer, received
+
+    def read(answer: runtime.Answer) -> tuple[str, list[Receipt]]:
+        """The answer's text and the receipts of its own reads, none of which holds the
+        fact or its key: only the history does."""
+        text, receipts = "".join(answer.text), answer.state.receipts
+        assert receipts, "the answer read nothing: the support rule was not exercised"
+        for receipt in receipts:
+            held = json.dumps([receipt.arguments, receipt.result])
+            assert fact not in held and key not in held
+        return text, receipts
+
+    answer, received = asyncio.run(asked(cited=True))
+    text, receipts = read(answer)
+    assert text == quoted
+    citations = evidence.verify(text, receipts)
+    assert [(c.ref, c.verified) for c in citations] == [(key, False)]
+    assert evidence.support(text, receipts, citations) != "supported"
+    assert b"data: [DONE]\n\n" not in received
+
+    answer, received = asyncio.run(asked(cited=False))
+    text, receipts = read(answer)
+    assert text == fact
+    assert answer.citations == [] and evidence.verify(text, receipts) == []
+    assert answer.support == evidence.support(text, receipts, []) != "supported"
+    assert received[-1] == b"data: [DONE]\n\n"
+
+
 @pytest.mark.parametrize(
     "question", ["Who calls `authorize_request`?", "Where is `app/auth.py:12` implemented?"]
 )
@@ -1177,6 +1421,50 @@ def test_history_citations_bind_the_requested_key_and_returned_value(
     assert not evidence.verify(text, [])[0].verified
 
 
+def test_a_version_or_key_no_read_returned_is_never_a_verified_citation():
+    """Receipts that hold `kept` at one version and no row of `gone`, as `memory.get`
+    answers once the authority lost a rewrite of `kept` and the commit of `gone`. A
+    citation of another version of `kept`, or of `gone`, is unverified with its reason,
+    and the answer is not `supported`. A read that returned the lost version would
+    verify it: `memory.search` and `memory.history` can, for a key the authority still
+    holds (docs/architecture/storage-authority.md)."""
+    served, lost, born = 1796831003868681647, 1796831004201869016, 1796831004827207655
+    head = {"version": served, "version_text": str(served), "value": "as first written"}
+    receipts = [
+        Receipt("memory.get", {"memory_key": "kept"}, {"found": True, **head}, "model_tool", 1),
+        Receipt("memory.get", {"memory_key": "gone"}, {"found": False}, "model_tool", 1),
+        Receipt(
+            "memory.search",
+            {"query": "first written"},
+            {"results": [{"memory_key": "kept", **head}]},
+            "model_tool",
+            2,
+        ),
+        Receipt(
+            "memory.history",
+            {"memory_key": "kept"},
+            {"rows": [{**head, "redacted_at": None}]},
+            "model_tool",
+            3,
+        ),
+        Receipt("memory.history", {"memory_key": "gone"}, {"rows": []}, "model_tool", 3),
+    ]
+    # The control: the head the authority serves is a verified citation of these receipts.
+    current = f"It reads as first written [memory:kept@v{served}]."
+    assert [c.verified for c in evidence.verify(current, receipts)] == [True]
+    assert evidence.support(current, receipts, evidence.verify(current, receipts)) == "supported"
+
+    for cited in (f"[memory:kept@v{lost}]", f"[memory:gone@v{born}]"):
+        text = f"It was rewritten {cited}."
+        citations = evidence.verify(text, receipts)
+        assert [(c.text, c.verified) for c in citations] == [(cited, False)]
+        assert citations[0].reason == "this answer did not read this source"
+        assert evidence.support(text, receipts, citations) != "supported"
+    # A verified citation beside it does not verify the lost one.
+    both = f"{current} It was rewritten [memory:kept@v{lost}]."
+    assert [c.verified for c in evidence.verify(both, receipts)] == [True, False]
+
+
 @pytest.mark.parametrize("rows", [[], [{"version": 1, "value": "prior value"}]])
 def test_uncited_history_is_citable_evidence(rows):
     receipt = Receipt("memory.history", {"memory_key": "policy"}, {"rows": rows}, "model_tool", 1)
@@ -1290,3 +1578,171 @@ def test_inventory_cannot_forge_a_memory_citation():
         1,
     )
     assert not evidence.verify("A claim [memory:private@v7].", [receipt])[0].verified
+
+
+def _two_conflicts_wait() -> dict[str, Any]:
+    """A worklist answer as the op serializes it: two conflicts wait and no proposal."""
+    from server.identity.api.models_worklist import NamespaceWorklistOutput
+    from server.memory.domain.worklist import KINDS, SERVED_COVERS
+
+    at = "2024-01-01T00:00:00Z"
+    return NamespaceWorklistOutput.model_validate(
+        {
+            "org": "org",
+            "namespace": "ns",
+            "computed_at": at,
+            "window_days": 30,
+            "kinds": [
+                {
+                    "kind": k.kind,
+                    "total": 2 if k.kind == "conflict" else 0,
+                    "truncated": False,
+                    "reason": k.reason,
+                    "settle_op": k.settle_op,
+                    "settle_role": k.settle_role,
+                }
+                for k in KINDS
+            ],
+            "items": [
+                {
+                    "kind": "conflict",
+                    "memory_key": f"deploy/rule-{n}",
+                    "memory_id": f"00000000-0000-0000-0000-00000000000{n}",
+                    "version": n + 1,
+                    "agent": "writer",
+                    "user_id": "-",
+                    "session_id": "-",
+                    "source_class": "extracted",
+                    "sensitivity": "medium",
+                    "updated_at": at,
+                    "served_count": 3 - n,
+                    "served_agents": 1,
+                    "last_served_at": at,
+                    "used_count": 0,
+                    "harm_count": 0,
+                }
+                for n in range(2)
+            ],
+            "served_recorded": True,
+            "served_covers": SERVED_COVERS,
+        }
+    ).model_dump(mode="json")
+
+
+def test_a_worklist_row_is_not_a_memory_citation():
+    receipt = Receipt("namespace.worklist", {"limit": 5}, _two_conflicts_wait(), "host_context", 1)
+    # The row names a key and a version and carries no value: the answer did not read it.
+    assert not evidence.verify("It waits [memory:deploy/rule-0@v1].", [receipt])[0].verified
+
+
+# The most lines the worklist paragraph of the instructions holds: every answer pays for
+# each of them.
+_WORKLIST_PARAGRAPH_LINES = 13
+
+
+def _worklist_paragraph() -> str:
+    return next(
+        p for p in service.current_definition().instructions.split("\n\n") if "worklist" in p
+    )
+
+
+def test_the_instructions_give_a_worklist_row_no_citation_form():
+    paragraph = _worklist_paragraph()
+    # An earlier paragraph asks for `[memory:<key>@v<version>]` wherever a result holds
+    # a key and a version, which a worklist row does; the check refuses that citation.
+    said = " ".join(paragraph.split())
+    assert "A worklist row has no citation form: name it by key and version" in said
+    assert len(paragraph.splitlines()) <= _WORKLIST_PARAGRAPH_LINES
+    # A call lists one kind: the totals come first, then a second call names a kind.
+    assert "With no kind named it returns each kind's total and no rows" in said
+    assert "call again with kinds set to that one kind" in said
+    # A kind that was not read is reported without a number.
+    assert 'say "not shown to your role" or "could not be read" and give no number' in said
+
+
+def test_the_worklist_paragraph_names_the_curator_tab():
+    paragraph = _worklist_paragraph()
+    # The worklist holds no curator finding and no word of a report: an admin's answer
+    # ends with where they are, in two fixed sentences that need no read.
+    said = " ".join(paragraph.split())
+    assert said.endswith(
+        "For an admin, end with: Reports that a fact is missing, incorrect or outdated are "
+        "on the Review queue's Reports tab. Facts reported as harmful or out of date are on "
+        "the Review queue's Curator tab."
+    )
+    assert len(paragraph.splitlines()) <= _WORKLIST_PARAGRAPH_LINES
+
+
+def test_the_worklist_paragraph_says_how_a_dispute_and_a_skill_draft_are_named():
+    """Fails when an answer may pick the right definition of a disputed name, or names a
+    skill draft without the revision an admin decides."""
+    said = " ".join(_worklist_paragraph().split())
+    assert (
+        "For a disputed definition, give the names it holds and its state, and do not say "
+        "which definition is right."
+    ) in said
+    assert (
+        "Name a skill draft by its skill and revision; an admin publishes it or sends it "
+        "back on the skill's Changes tab."
+    ) in said
+
+
+@pytest.mark.parametrize("cited", [False, True], ids=("plain words", "memory citations"))
+def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
+    offline, monkeypatch, cited
+):
+    requested = []
+
+    async def request(self, name, arguments):
+        requested.append((name, arguments["limit"]))
+        return _two_conflicts_wait()
+
+    class Replay:
+        async def stream(self, messages, descriptors, maximum, turn):
+            result = json.loads(messages[-1]["content"])
+            conflicts = result["kinds"][0]
+            rows = [
+                f"[memory:{row['memory_key']}@v{row['version']}]"
+                if cited
+                else f"{row['memory_key']} (version {row['version']}, {row['served_count']} reads)"
+                for row in result["items"]
+            ]
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.text = (
+                f"{conflicts['total']} conflicts wait for an {conflicts['settle_role']}: "
+                + "; ".join(rows)
+                + "."
+            )
+            yield turn.text
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(model, "model_for", lambda *_: Replay())
+
+    answer = runtime.Answer()
+
+    async def scenario():
+        received = []
+        refused = pytest.raises(AssistantUpstreamError, match="unverified")
+        with refused if cited else contextlib.nullcontext():
+            async for frame in runtime.stream(
+                runtime.Ticket("org", "ns", "t", 1, "viewer"),
+                [{"role": "user", "content": "What waits for a decision here?"}],
+                answer,
+            ):
+                received.append(frame)
+        return received
+
+    received = asyncio.run(scenario())
+    assert requested == [("loom_namespace_worklist", 5)]
+    assert (b"data: [DONE]\n\n" in received) is not cited
+    checked = [json.loads(f[len(b"data: ") :]) for f in received if b'"loom.citations"' in f]
+    if cited:
+        assert checked == []
+        return
+    rows = "deploy/rule-0 (version 1, 3 reads); deploy/rule-1 (version 2, 2 reads)"
+    assert "".join(answer.text) == f"2 conflicts wait for an admin: {rows}."
+    assert (checked[0]["support"], checked[0]["citations"]) == ("unchecked", [])
+    assert checked[0]["steps"] == [
+        {"op": "namespace.worklist", "text": "Read the worklist", "ok": True}
+    ]

@@ -66,6 +66,26 @@ AND (active OR (worker_id, profile_digest) IN (SELECT * FROM unnest($5::uuid[], 
 ORDER BY worker_id, profile_digest
 LIMIT $7
 """
+# The collection's active approvals after the cursor in key order, each with the caller's
+# own account on its profile: the linked account written last, else the account written
+# last. No other subject's account row is read.
+_MEMBER_PAGE = """
+SELECT a.worker_id, a.profile_digest, a.modes, a.team_access,
+       account.connection_id, account.generation AS connection_generation,
+       account.active AS account_active
+FROM loom.mcp_worker_approvals AS a
+LEFT JOIN LATERAL (
+    SELECT connection_id, generation, active FROM loom.mcp_worker_accounts
+    WHERE org = $1 AND namespace = $2 AND subject = $3
+      AND worker_id = a.worker_id AND profile_digest = a.profile_digest
+    ORDER BY active DESC, updated_at DESC, connection_id
+    LIMIT 1
+) AS account ON true
+WHERE a.org = $1 AND a.namespace = $2 AND a.active
+AND ($4::uuid IS NULL OR (a.worker_id, a.profile_digest) > ($4::uuid, $5::text))
+ORDER BY a.worker_id, a.profile_digest
+LIMIT $6
+"""
 _CREATE = """
 INSERT INTO loom.mcp_worker_approvals
     (org, namespace, worker_id, profile_digest, modes, team_access,
@@ -149,6 +169,53 @@ async def page_after(
         limit + 1,
     )
     return {(row["worker_id"], row["profile_digest"]): _approval(row) for row in rows}
+
+
+@dataclass(frozen=True, repr=False)
+class MemberAccount:
+    connection_id: UUID
+    generation: int
+    active: bool
+
+
+@dataclass(frozen=True, repr=False)
+class MemberApproval:
+    modes: int
+    team_access: bool
+    account: MemberAccount | None
+
+
+async def member_page(
+    org: str,
+    namespace: str,
+    subject: str,
+    *,
+    after: tuple[UUID, str] | None,
+    limit: int,
+) -> dict[tuple[UUID, str], MemberApproval]:
+    """Up to `limit` of the collection's active approvals after `after`, in key order,
+    each with `subject`'s own account on that profile."""
+    if not 1 <= limit <= MAX_WORKER_PROFILE_PAGE:
+        raise ValueError("invalid source worker member page")
+    rows = await pg.fetch(
+        _MEMBER_PAGE,
+        org,
+        namespace,
+        subject,
+        after[0] if after else None,
+        after[1] if after else None,
+        limit,
+    )
+    return {(row["worker_id"], row["profile_digest"]): _member(row) for row in rows}
+
+
+def _member(row: Record) -> MemberApproval:
+    account = None
+    if row["connection_id"] is not None:
+        account = MemberAccount(
+            row["connection_id"], row["connection_generation"], row["account_active"]
+        )
+    return MemberApproval(row["modes"], row["team_access"], account)
 
 
 async def replace_on(

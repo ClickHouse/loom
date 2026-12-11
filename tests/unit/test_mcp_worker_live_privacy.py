@@ -1,5 +1,6 @@
 """Live document telemetry retains request accounting without the payload."""
 
+import json
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -10,10 +11,21 @@ from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 KNOWLEDGE_SOURCE_LIVE = "knowledge.source.live"
 
 
-def test_only_the_live_read_retains_no_payload() -> None:
+def test_the_ops_that_retain_no_payload() -> None:
     from server.operations.registry import retains_no_payload
 
-    assert {op.name for op in ALL_OPERATIONS if op.retains_no_payload} == {KNOWLEDGE_SOURCE_LIVE}
+    # A worker subject's claim answers a bearer secret of one turn, and its upload
+    # carries a document's text; an instance transfer's parts carry whole orgs' rows; an
+    # org's create, and an update that reissues it, answer its owner claim, a secret.
+    assert {op.name for op in ALL_OPERATIONS if op.retains_no_payload} == {
+        KNOWLEDGE_SOURCE_LIVE,
+        "knowledge.source.worker.claim",
+        "knowledge.source.worker.put",
+        "instance.bundle.put_part",
+        "instance.bundle.get_part",
+        "org.create",
+        "org.update",
+    }
     assert retains_no_payload(KNOWLEDGE_SOURCE_LIVE)
     assert not retains_no_payload("knowledge.search")
     assert not retains_no_payload("no.such.op")
@@ -210,9 +222,10 @@ async def test_live_refuses_unbounded_ignored_argument_names_in_both_transports(
     arguments = {"extra-" + "x" * 8192: True}
     monkeypatch.setattr(http, "_emit_event", Mock())
     monkeypatch.setattr(mcp_call, "_emit_refused", Mock())
-    request = Mock(json=AsyncMock(return_value=arguments))
+    request = Mock(body=AsyncMock(return_value=json.dumps(arguments).encode()))
     with pytest.raises(HTTPException) as refused:
-        await http._read_body(knowledge_source_live, request, "r", None)
+        parsed = await http._parse_body(knowledge_source_live, request, "r")
+        http._checked_body(knowledge_source_live, "r", parsed, None)
     assert refused.value.status_code == 422
     assert len(str(refused.value.detail)) < 512
     response = mcp_call._validated_input(1, knowledge_source_live, arguments, "r")
@@ -309,7 +322,8 @@ async def test_live_refuses_an_escaped_lone_surrogate_argument_name(monkeypatch)
         rb'"resource_id":"mcp://example/test","\ud800":true}'
     )
     with pytest.raises(HTTPException) as refusal:
-        await http._read_body(knowledge_source_live, request, "r", None)
+        parsed = await http._parse_body(knowledge_source_live, request, "r")
+        http._checked_body(knowledge_source_live, "r", parsed, None)
     assert refusal.value.status_code == 422
     response = mcp_call._validated_input(1, knowledge_source_live, await request.json(), "r")
     assert JSONResponse(response).status_code == 200
@@ -399,7 +413,10 @@ def _live_entry(request_id: int, tool: str) -> dict:
     params = (
         {"name": "loom_knowledge_source_live", "arguments": arguments}
         if tool == "direct"
-        else {"name": "loom_op", "arguments": {"op": "knowledge.source.live", **arguments}}
+        else {
+            "name": "loom_op",
+            "arguments": {"op": "knowledge.source.live", "arguments": arguments},
+        }
     )
     return {"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": params}
 
@@ -499,7 +516,7 @@ async def test_a_non_string_tool_name_is_invalid_params_not_a_server_error(
     from server.transport import mcp
     from server.transport.mcp_config import INVALID_PARAMS, UNSUPPORTED_PROTOCOL_VERSION
 
-    auth = SimpleNamespace(org="test-org", subject="test-subject")
+    auth = SimpleNamespace(org="test-org", subject="test-subject", is_service_account=False)
     monkeypatch.setattr(mcp, "_verify_bearer", AsyncMock(return_value=auth))
     request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}}
     ping = {"jsonrpc": "2.0", "id": 2, "method": "ping"}
@@ -578,3 +595,194 @@ def test_private_statuses_match_the_live_output_model() -> None:
     annotation = KnowledgeSourceLiveOutput.model_fields["status"].annotation
     assert set(get_args(annotation)) == PRIVATE_STATUSES
     assert PRIVATE_STATUSES == {"ok", *get_args(WorkerFailure)}
+
+
+_TEXT = "tidewater-marker-7f3a: the lamp room key hangs behind the chart table"
+_RESOURCE = "urn:exact:harbour-ledger"
+_SOURCE = "harbour-notes"
+
+
+async def _delivered_live_read(monkeypatch):
+    """`knowledge.source.live` to a delivered document: the owner reads their own `live`
+    registration through a scripted directory and a worker that answers `_TEXT`, inside
+    the request tail a served response has. The answer, and the body frame sent."""
+    from uuid import uuid4
+
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.auth.session_protection import request_declaration
+    from server.core import request_tail, request_work
+    from server.knowledge.api.models_source_live import KnowledgeSourceLiveInput
+    from server.knowledge.app import mcp_worker_protected as protected
+    from server.knowledge.app.mcp_worker_authority import CurrentConnection
+    from server.knowledge.app.mcp_worker_live_op import read_source_live
+    from server.knowledge.domain.mcp_worker_source import WORKER_REGISTRATION, ReaderConnection
+    from server.knowledge.domain.sources import (
+        MIRRORED_ACCESS,
+        KnowledgeSource,
+        WorkerSourceHistory,
+    )
+    from server.operations.base import Role
+    from tests.unit.live_worker_fake import scripted_live_worker
+
+    owner = ReaderConnection("alice", uuid4(), uuid4(), 2, "a" * 64)
+    config = {
+        "version": 1,
+        "worker_id": str(owner.worker_id),
+        "profile_digest": owner.profile_digest,
+        "owner_connection_id": str(owner.connection_id),
+        "owner_connection_generation": owner.connection_generation,
+        "approval_generation": 3,
+        "selection_generation": 1,
+        "mode": "live",
+        "reader_policy": "owner_only",
+    }
+    row = KnowledgeSource(
+        org="org",
+        namespace="collection",
+        name=_SOURCE,
+        kind="mcp",
+        source_id=str(uuid4()),
+        access=MIRRORED_ACCESS,
+        credential_mode="worker",
+        owner_subject="alice",
+        connection_id=str(owner.connection_id),
+        worker_history=WorkerSourceHistory(
+            "",
+            "mcp",
+            json.dumps({WORKER_REGISTRATION: json.dumps(config)}),
+            json.dumps([{"id": _RESOURCE, "type": "resource"}]),
+            "",
+        ),
+    )
+    channel, _grants = scripted_live_worker(
+        worker_id=owner.worker_id, resource_id=_RESOURCE, text=_TEXT
+    )
+
+    async def fence_delivery(scope, deliver, deadline, recheck_source) -> None:
+        await recheck_source()
+        await deliver()
+
+    directory = protected.LiveSourceDirectory(
+        AsyncMock(return_value=row),
+        AsyncMock(return_value=CurrentConnection(owner, True, "approved-realm")),
+        AsyncMock(return_value=None),
+        lambda _: channel,
+        AsyncMock(return_value=3),
+        fence_delivery,
+        AsyncMock(return_value=True),
+    )
+    auth = AuthInfo(
+        subject="alice",
+        org="org",
+        namespaces=("collection",),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+    monkeypatch.setattr(type(protected.settings), "auth_actually_required", lambda _: True)
+    monkeypatch.setattr(protected.settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(protected.session_admission, "require", AsyncMock())
+    monkeypatch.setattr(protected.authz, "row_in_scope", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        protected.connected_accounts, "own_subject", AsyncMock(return_value=("org", "alice"))
+    )
+    sent: list[dict] = []
+    answered = []
+
+    async def downstream(scope, _receive, send) -> None:
+        with request_declaration(scope), request_work.http_owner(scope):
+            set_current_auth(auth)
+            try:
+                request_work.begin()
+                output = await read_source_live(
+                    KnowledgeSourceLiveInput(
+                        org="org", namespace="collection", name=_SOURCE, resource_id=_RESOURCE
+                    ),
+                    directory,
+                )
+                answered.append(output)
+                await send({"type": "http.response.start", "status": 200, "headers": []})
+                await send(
+                    {"type": "http.response.body", "body": output.model_dump_json().encode()}
+                )
+            finally:
+                set_current_auth(None)
+
+    async def send(message) -> None:
+        sent.append(message)
+
+    try:
+        await request_tail.RequestTailMiddleware(downstream)(
+            {"type": "http", "headers": [(b"x-loom-session-protection", b"v1")]}, None, send
+        )
+    finally:
+        await channel.close()
+    return answered[0], sent[-1]["body"]
+
+
+@pytest.mark.asyncio
+async def test_a_live_read_writes_no_document_chunk_memory_or_payload(monkeypatch) -> None:
+    """Fails when the answer does not carry the text, when a live read calls a write of the
+    document store, the chunk store or the memory write path, when it sends ClickHouse a
+    statement that is not a read or Postgres any write, or when its ledger event holds
+    the text, the resource id or the source name."""
+    import dataclasses
+
+    from server.core import pg
+    from server.knowledge.app import writes
+    from server.knowledge.store import chunks, documents
+    from server.memory.app import write as memory_write
+    from tests.unit.ch_fake import RecordingCH
+
+    def refuse(what: str) -> Mock:
+        return Mock(side_effect=AssertionError(f"a live read called {what}"))
+
+    for module, name in (
+        (documents, "insert_one"),
+        (documents, "insert_many"),
+        (documents, "publish"),
+        (chunks, "insert_chunks"),
+        (writes, "handle_knowledge_upsert"),
+        (memory_write, "handle_memory_set"),
+        (pg, "execute"),
+        (pg, "transaction"),
+    ):
+        monkeypatch.setattr(module, name, refuse(f"{module.__name__}.{name}"))
+    ch = RecordingCH(strict=False).install(monkeypatch)
+
+    output, body = await _delivered_live_read(monkeypatch)
+
+    assert output.status == "ok" and output.document is not None
+    assert output.document.text == _TEXT and _TEXT.encode() in body
+    # The session-protection latch is scripted here, so the read sends no statement at all;
+    # one it does send must be a read.
+    assert [call for call in ch.calls if call.kind in ("insert", "execute")] == []
+
+    dispatch = Mock(return_value=False)
+    monkeypatch.setattr(ledger, "_dispatch_event", dispatch)
+    ledger.emit_agent_event(
+        op_name=KNOWLEDGE_SOURCE_LIVE,
+        identity={
+            "org": "org",
+            "namespace": "collection",
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+        },
+        request_id="req-1",
+        latency_ms=7,
+        success=True,
+        error_code="",
+        raw_args={
+            "org": "org",
+            "namespace": "collection",
+            "name": _SOURCE,
+            "resource_id": _RESOURCE,
+        },
+        result=output,
+    )
+    event = dispatch.call_args.args[0]
+    assert event.operation == KNOWLEDGE_SOURCE_LIVE and event.args.get("out_status") == "ok"
+    recorded = repr(dataclasses.asdict(event))
+    for private in (_TEXT, "tidewater-marker", _RESOURCE, _SOURCE):
+        assert private not in recorded

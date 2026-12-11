@@ -15,9 +15,9 @@ from datetime import datetime
 
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import (
-    LIVE_CHUNK_SQL,
     OF_REVISION_SQL,
     SUPERSESSIONS_TABLE,
+    live_chunk_sql,
 )
 
 _DOC = "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
@@ -58,7 +58,7 @@ async def live_versions(
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"SELECT DISTINCT doc_version AS v FROM loom.chunks WHERE {_DOC}"
-        f" AND {OF_REVISION_SQL} AND {LIVE_CHUNK_SQL} ORDER BY v",
+        f" AND {OF_REVISION_SQL} AND {live_chunk_sql(namespace='ns')} ORDER BY v",
         params={"org": org, "ns": namespace, "uri": source_uri, "rev": revision},
     )
     return [int(r["v"]) for r in rows]

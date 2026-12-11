@@ -1,24 +1,23 @@
 """Namespace registry census — who holds live memory without an owner row,
 whether a name is in use with or without one, and which registered bench
 namespaces have gone idle.
-
-The SQL lives here so the two gauges, the `namespaces-gc` worker and the
-`namespaces-adopt` CLI read the same statements; a gauge that reads one shape
-while the operator's command reads another cannot agree on zero. The in-use
-lookup for a name registered as new lives here beside them.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from clickhouse_connect.driver.exceptions import DatabaseError
 
+from server.core import ch_names
+from server.core.cell_ch import LOG_TABLES, databases
+from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.census import BenchGcCandidate, UnregisteredNamespace
 
-# Every (org, namespace) holding a live memory row and no loom.namespaces row
-# of any version. The registry is small (about a thousand rows); the memory
-# side is one GROUP BY over the live rows (0.1 s at 830k rows).
+# Every (org, namespace) holding a live memory row and no loom.namespaces row of any
+# version: a FINAL scan of every tenant's memory, run by hand from `loom namespaces-adopt`.
+# Over a full rotation, the invariants census in server/observability/otel_probes.py must
+# count the same names (tests/integration/test_state_census_one_pass.py).
 UNREGISTERED_LIVE_SQL = """
 SELECT m.org AS org, m.namespace AS namespace, count() AS live_rows,
        max(m.created_at) AS last_write
@@ -29,31 +28,30 @@ WHERE m.tombstoned_at IS NULL
 GROUP BY m.org, m.namespace
 """
 
-# Registered `kind = 'bench'` namespaces that still hold live memory and have
-# not been written to for {idle:UInt32} hours. The write mark
-# is the primary clock; a namespace with no mark falls
-# back to its newest memory row. The registry row itself must be older than
-# the idle window too, so a namespace registered ahead of its first write is
-# never a candidate.
+# A candidate is a registered bench namespace that still holds live memory and whose
+# registry row is older than the idle window, so a name registered or re-registered as
+# bench over old memory waits out the window first. Its newest write mark and newest live
+# memory row must be older than the window too. `bench` is inlined at both references, so
+# a pass reads the registry twice and the write marks once.
 BENCH_GC_CANDIDATES_SQL = """
-SELECT n.org AS org, n.namespace AS namespace, n.owner_email AS owner_email,
-       live.live_rows AS live_rows,
-       greatest(ifNull(w.last_write, toDateTime64(0, 3)),
-                toDateTime64(live.last_created, 3)) AS last_write
-FROM (SELECT org, namespace, owner_email, created_at
-      FROM loom.namespaces FINAL
-      WHERE kind = 'bench' AND created_at < now() - INTERVAL {idle:UInt32} HOUR) AS n
-INNER JOIN (SELECT org, namespace, count() AS live_rows, max(created_at) AS last_created
-            FROM loom.memory FINAL
-            WHERE tombstoned_at IS NULL
-            GROUP BY org, namespace) AS live
-  ON n.org = live.org AND n.namespace = live.namespace
-LEFT JOIN (SELECT org, namespace, max(last_write) AS last_write
-           FROM loom.namespace_write_marks
-           GROUP BY org, namespace) AS w
-  ON n.org = w.org AND n.namespace = w.namespace
-WHERE greatest(ifNull(w.last_write, toDateTime64(0, 3)),
-               toDateTime64(live.last_created, 3)) < now64(3) - INTERVAL {idle:UInt32} HOUR
+WITH bench AS (
+    SELECT org, namespace FROM loom.namespaces FINAL
+    WHERE kind = 'bench' AND created_at < now() - INTERVAL {idle:UInt32} HOUR
+      AND ({org:String} = '' OR org = {org:String})
+      AND (empty({nss:Array(String)}) OR has({nss:Array(String)}, namespace))
+)
+SELECT org, namespace, count() AS live_rows, max(created_at) AS last_created
+FROM loom.memory FINAL
+WHERE (org, namespace) IN bench
+  AND (org, namespace) NOT IN (
+      SELECT org, namespace FROM loom.namespace_write_marks
+      WHERE (org, namespace) IN bench
+        AND last_write >= now64(3) - INTERVAL {idle:UInt32} HOUR)
+  AND tombstoned_at IS NULL
+GROUP BY org, namespace
+HAVING last_created < now() - INTERVAL {idle:UInt32} HOUR
+ORDER BY last_created, org, namespace
+LIMIT {lim:UInt32}
 """
 
 
@@ -140,34 +138,72 @@ async def in_use(
     return row is not None
 
 
+# With no router, the tables whose rows say an org is taken: every MergeTree or KeeperMap
+# table of Loom's databases with an `org` column, a refreshable view's exchange table left
+# out. Less `LOG_TABLES`, it is the set the first cell attach scans
+# (server/cli/cell_scan.py). A provider transition's copies are left out too: its cleanup
+# drops several copies of each rebuilt table one after another, so the one retry in
+# `org_in_use` could meet another drop. They hold only rows copied from a listed table.
+_ORG_TABLES_SQL = """
+SELECT database, name FROM system.tables
+WHERE database IN {dbs:Array(String)}
+  AND (endsWith(engine, 'MergeTree') OR engine = 'KeeperMap')
+  AND NOT startsWith(name, '.')
+  AND NOT startsWith(name, {copy:String})
+  AND (database, name) IN (
+      SELECT database, table FROM system.columns
+      WHERE database IN {dbs:Array(String)} AND name = 'org')
+"""
+
+
+async def org_in_use(org: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether `org` holds any row, live or not, in a table `_ORG_TABLES_SQL` lists but the
+    log tables: an org with no router exists only as the claim its tokens carry, so its
+    rows are what say it is taken. Two statements: the listing, then one probe whose
+    branches each stop at one row; both again once if a listed table is gone by the probe."""
+    ch = ch or _default_client()
+    try:
+        return await _org_probe(org, ch)
+    except DatabaseError as e:
+        # A table dropped between the listing and the probe, such as a table rebuild's
+        # twin, which holds only copies of a listed table's rows. An operator rebuild run
+        # drops one twin, so one retry covers it. List again.
+        if error_code(e) != UNKNOWN_TABLE_CODE:
+            raise
+        return await _org_probe(org, ch)
+
+
+async def _org_probe(org: str, ch: _CHClient) -> bool:
+    listed = await ch.query_all(
+        _ORG_TABLES_SQL, {"dbs": databases(), "copy": ch_names.PROVIDER_COPY_PREFIX}
+    )
+    names = [f"{ch_names.logical(r['database'])}.{r['name']}" for r in listed]
+    # The table names come from system.tables, never from a request.
+    branches = [
+        f"(SELECT 1 FROM {t} WHERE org = {{org:String}} LIMIT 1)"
+        for t in names
+        if t not in LOG_TABLES
+    ]
+    row = await ch.query_one(
+        f"SELECT 1 AS in_use FROM ({' UNION ALL '.join(branches)}) LIMIT 1",
+        params={"org": org},
+    )
+    return row is not None
+
+
 async def bench_gc_candidates(
     *,
     idle_hours: int,
+    limit: int,
     org: str | None = None,
     namespaces: tuple[str, ...] = (),
-    limit: int = 0,
     ch: _CHClient | None = None,
 ) -> list[BenchGcCandidate]:
-    """Registered bench namespaces idle past `idle_hours` that still hold
-    live memory, oldest write first. `org` / `namespaces` narrow the scan
-    (the CLI's one-off run); `limit` bounds a pass."""
+    """The rows of `BENCH_GC_CANDIDATES_SQL`. `org` / `namespaces` narrow the scan (the
+    CLI's one-off run); `limit` bounds a pass."""
     ch = ch or _default_client()
-    preds: list[str] = []
-    params: dict[str, Any] = {"idle": int(idle_hours)}
-    if org:
-        preds.append("org = {org:String}")
-        params["org"] = org
-    if namespaces:
-        preds.append("namespace IN {nss:Array(String)}")
-        params["nss"] = list(namespaces)
-    where = f"WHERE {' AND '.join(preds)}" if preds else ""
-    lim = ""
-    if limit and limit > 0:
-        lim = "LIMIT {lim:UInt32}"
-        params["lim"] = int(limit)
     rows = await ch.query_all(
-        f"SELECT org, namespace, owner_email, live_rows, last_write "
-        f"FROM ({BENCH_GC_CANDIDATES_SQL}) {where} ORDER BY last_write ASC, namespace {lim}",
-        params,
+        BENCH_GC_CANDIDATES_SQL,
+        {"idle": idle_hours, "org": org or "", "nss": list(namespaces), "lim": limit},
     )
     return [BenchGcCandidate.from_row(r) for r in rows]

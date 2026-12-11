@@ -11,6 +11,7 @@ on:
       - server/memory/app/blacklist.py
       - tests/contracts/**
       - pyproject.toml
+      - hatch_build.py
       - uv.lock
       - .github/workflows/http-contract.yml
   push:
@@ -22,6 +23,7 @@ on:
       - server/memory/app/blacklist.py
       - tests/contracts/**
       - pyproject.toml
+      - hatch_build.py
       - uv.lock
       - .github/workflows/http-contract.yml
   schedule:
@@ -60,6 +62,7 @@ jobs:
             /LICENSE*
             /NOTICE*
             /pyproject.toml
+            /hatch_build.py
             /uv.lock
             /.gitignore
             /server/
@@ -78,7 +81,7 @@ jobs:
             /tests/contracts/
             /.github/workflows/http-contract.yml
       - name: Install the pinned dependency manager
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.19"
           enable-cache: false

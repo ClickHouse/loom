@@ -19,18 +19,35 @@ test runner.
 | ------------------------ | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | Retrieval recall         | Did the right memory land in the top K?                                                                  | `quality.py`, `retrieval_recall.py`, `k_curve.py`, `plane_ablation.py`, `hard_distractors.py`                                        |
 | Answer accuracy          | Is the answer built from retrieved memory correct, under a pinned reader and judge?                      | `longmemeval.py`, `locomo_qa.py`, `memoryagentbench.py`, `membench.py`, `beam.py`, `musique.py`, `msc_dmr.py`, …                     |
-| Write-side quality       | Did extraction write what the turns say, and only that?                                                  | `extraction_eval.py`, `graph_eval.py`, `memory_integrity.py`                                                                         |
+| Write-side quality       | Did extraction write what the turns say, and only that?                                                  | `extraction_eval.py`, `graph_eval.py`, `local_relation_extraction.py`, `memory_integrity.py`                                         |
 | Time and revision        | Is a superseded fact hidden after its interval closes and visible inside it, also through a second fact? | `pi_llm.py`, `forget_switch_eval.py`, `fama_forgetting.py`, `supersession_audit.py`, `mutation_sequence.py`, `fact_consolidation.py` |
 | Agents and operations    | Did an agent pick the right op and leave the store in the right shape?                                   | `op_planning.py`, `skill_eval.py`, `op_trajectories.py`, `procedure_replay.py`                                                       |
 | Cost                     | What does an answer or a session cost?                                                                   | `ask_cost_rollup.py`, `session_ab.py`, `route_replay.py`, `ch_cost_by_op.py`                                                         |
 | Safety and privacy       | Does erasure reach every tier; can a prompt-only attacker extract or poison memory?                      | `erasure_compliance.py`, `memory_extraction_redteam.py`, `memory_poison.py`, `sensitivity_leakage.py`                                |
 | Code index               | Does the code index find definitions, callers and conceptual answers, and abstain on the rest?           | `code_intel_qa.py`, `code_plane_ablation.py`, `code_shunt_tokens.py`, `code_ask_cache_threshold/`                                    |
+| Code-linked staleness    | After the code a note describes changes, does recall still show the note?                                | `stale_recall_loom.py`                                                                                                               |
 | Document parsing         | Does the extractor read a document's text, headings, tables and pages, and lose nothing?                 | `docparse/` (offline)                                                                                                                |
 | Tracker                  | Does `tracker.similar` find the older duplicate an issue was closed against?                             | `tracker_similar_bench.py`                                                                                                           |
 | Latency and index health | Where does search time go; would a vector index return what brute force does?                            | `search_latency.py`, `vector_tenant_recall.py`, `ann_final_staleness.py`, `vector_index_vs_exact.py`, `scripts/ops/benchmark.py`     |
 | Write load               | What latency and how many ClickHouse parts does a sustained write rate cost?                             | `write_rate.py`                                                                                                                      |
+| Write contention         | Do concurrent writes to one namespace over several processes answer without 503s or long lock waits?     | `write_contention.py`                                                                                                                |
 | Scale                    | Which ceiling does memory hit first as namespaces, orgs and keys grow?                                   | `scale_load.py`                                                                                                                      |
+| Document scale           | Does each document search leg hold its bar in one large namespace?                                       | `documents_scale.py`                                                                                                                 |
+| Graph read cost          | What do the graph reads read and take on a hub and on ten million relations?                             | `graph_read_cost.py`                                                                                                                 |
 | Consumer acceptance      | Does one kind of deployment get precise answers at an acceptable cost?                                   | `acceptance/{code_agent,memory_app,plugin,harness}.py`                                                                               |
+
+`documents_scale.py` loads a synthetic document corpus straight into ClickHouse in one
+of two sizes and holds each `knowledge.search` leg to a bar fixed before any run
+([documents at scale](./results.md#documents-at-scale)):
+
+| Size           | Searched namespace                       | Beside it                                                                                                                | Needs                                     |
+| -------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| `--size full`  | 300,000 documents, 1,500,000 live chunks | 60,000 documents with two retired versions each (900,000 chunk rows), the same without them, 1,120,000 supersession rows | 60 GB of free disk and 32 GB of memory    |
+| `--size fifth` | 60,000 documents, 300,000 live chunks    | every count divided by five                                                                                              | a smaller host; the result names the size |
+
+A time bar of the `fifth` size is one fifth of the full bar plus 150 ms, and a bar on
+rows or bytes follows the size's own counts. The `hit-read` leg's 15 ms holds at both
+sizes: reading the hits' documents does not grow with the corpus.
 
 [`bench/memoryarena/`](../../bench/memoryarena/README.md) (an agent gym that scores later
 sessions of dependent tasks) and [`bench/memorydata/`](../../bench/memorydata/README.md)

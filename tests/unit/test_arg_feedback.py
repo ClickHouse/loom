@@ -18,6 +18,7 @@ import pytest
 
 import server.transport.mcp_call as mcp_call
 from server.memory.api.models_apply import ApplyTarget
+from server.operations.arguments import IDENTITY_KEYS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import arg_check, mcp_op
 from server.transport._common import validation_errors
@@ -106,7 +107,7 @@ def test_memory_apply_names_the_nested_key_and_shows_the_corrected_call() -> Non
             "expire": {"ttl_seconds": 60},
         },
     )
-    assert "target must name exactly one of keys | filter | search" in msg
+    assert "target.memory_keys: Extra inputs are not permitted" in msg
     assert "'target.memory_keys' — did you mean 'target.keys'?" in msg
     assert "required: target, action, reason" in msg and "optional: " in msg
     assert data["example"]["target"] == {"keys": ["test/x/a", "test/x/b"]}
@@ -133,18 +134,16 @@ def test_a_key_correction_keeps_every_write_target() -> None:
             "action": "expire",
             "reason": "Retire obsolete examples",
             "expire": {"ttl_seconds": 60},
-            "dry_run": False,
         },
     )
     assert data["example"]["target"] == {"keys": keys}
 
 
 def test_a_key_correction_does_not_overwrite_a_canonical_key() -> None:
-    model = _model("memory.apply")
     args = {"target": {"keys": ["test/x/a"], "memory_keys": ["test/x/b"]}}
-    near = guesses(model, args)
+    near = guesses(_model("memory.apply"), args)
     assert near == {"target.memory_keys": "target.keys"}
-    assert example(model, args, near) is None
+    assert example(OPERATIONS_BY_NAME["memory.apply"], args, near) is None
 
 
 def test_literal_dotted_argument_does_not_change_a_nested_retry_target() -> None:
@@ -156,7 +155,6 @@ def test_literal_dotted_argument_does_not_change_a_nested_retry_target() -> None
             "action": "expire",
             "reason": "Retire obsolete examples",
             "expire": {"ttl_seconds": 60},
-            "dry_run": False,
         },
     )
     assert "target.memory_keys" in message
@@ -193,7 +191,6 @@ def test_nested_missing_fields_do_not_get_an_unfilled_example() -> None:
             "action": "label",
             "reason": "Apply classification",
             "label": {},
-            "dry_run": False,
         },
     )
     assert "label.tags: Field required" in text
@@ -203,7 +200,22 @@ def test_nested_missing_fields_do_not_get_an_unfilled_example() -> None:
 
 def test_a_missing_required_arg_gets_a_placeholder() -> None:
     _, data = _fail("tracker.flaky", {})
-    assert data["example"] == {"test_name": "…"}
+    assert data["example"] == {"namespace": "n", "test_name": "…"}
+
+
+def test_a_tracker_op_asks_for_its_namespace_in_help_and_in_the_retry() -> None:
+    """A tracker op's `namespace` names a tracker index, which no default fills (its listed
+    schema keeps it required): help names it among the required args, and a call that left
+    it out gets an example that fills it."""
+    row = next(r for r in mcp_op.catalog("tracker item")["ops"] if r["op"] == "tracker.item")
+    assert row["required"] == ["namespace", "numbers"]
+    op = OPERATIONS_BY_NAME["tracker.item"]
+    arguments = {"org": "o", "agent": "a", "numbers": [1]}
+    with pytest.raises(Exception) as ei:
+        op.input_model.model_validate(arguments)
+    message, data = feedback(op, arguments, validation_errors(ei.value))
+    assert "required: namespace, numbers" in message
+    assert data["example"] == {"namespace": "…", "numbers": [1]}
 
 
 @pytest.mark.parametrize(
@@ -222,10 +234,11 @@ def test_the_example_does_not_repeat_a_rejected_value(
     assert "example" not in detail
 
 
-def test_hidden_and_identity_fields_are_never_named() -> None:
+def test_hidden_and_filled_identity_fields_are_never_named() -> None:
     for op in OPERATIONS_BY_NAME.values():
-        names = set(required_args(op.input_model)) | set(optional_args(op.input_model))
-        assert not names & arg_check.IDENTITY_KEYS, op.name
+        names = set(required_args(op)) | set(optional_args(op))
+        asked = {"namespace"} if arg_check.asks_namespace(op.name) else set()
+        assert not names & (IDENTITY_KEYS - asked), op.name
         for n in names:
             extra = op.input_model.model_fields[n].json_schema_extra
             assert not (isinstance(extra, dict) and extra.get("x-mcp-hidden")), (op.name, n)
@@ -233,6 +246,63 @@ def test_hidden_and_identity_fields_are_never_named() -> None:
 
 def test_guesses_skip_a_nested_value_that_is_not_an_object() -> None:
     assert guesses(_model("memory.apply"), {"target": "k"}) == {}
+
+
+def test_deep_nested_misspelling_suggests_and_unknown_key_omits_example() -> None:
+    msg, data = _fail(
+        "memory.apply",
+        {
+            "target": {"filter": {"key_prefix": "notes/", "tag_any": ["stale"]}},
+            "action": "expire",
+            "reason": "Retire stale notes",
+            "limit": 100,
+            "expire": {"ttl_seconds": 60},
+        },
+    )
+    assert "target.filter.tag_any: Extra inputs are not permitted" in msg
+    assert "'target.filter.tag_any' — did you mean 'target.filter.tags_any'?" in msg
+    assert data["unknown"] == {"target.filter.tag_any": "target.filter.tags_any"}
+    assert data["example"]["target"]["filter"] == {
+        "key_prefix": "notes/",
+        "tags_any": ["stale"],
+    }
+
+    msg_unknown, data_unknown = _fail(
+        "memory.apply",
+        {
+            "target": {"filter": {"key_prefix": "notes/", "protected": False}},
+            "action": "expire",
+            "reason": "Retire stale notes",
+            "limit": 100,
+            "expire": {"ttl_seconds": 60},
+        },
+    )
+    assert "target.filter.protected: Extra inputs are not permitted" in msg_unknown
+    assert data_unknown["unknown"] == {"target.filter.protected": None}
+    assert "example" not in data_unknown
+
+    msg_label, data_label = _fail(
+        "memory.apply",
+        {
+            "target": {"keys": ["notes/a"]},
+            "action": "label",
+            "reason": "Drop tag",
+            "label": {"tags": ["keep"], "op": "remove"},
+        },
+    )
+    assert "label.op: Extra inputs are not permitted" in msg_label
+    assert data_label["unknown"] == {"label.op": None}
+    assert "example" not in data_label
+
+    conflict = {
+        "target": {"filter": {"tags_any": ["a"], "tag_any": ["b"]}},
+        "action": "delete",
+        "reason": "r",
+        "limit": 10,
+    }
+    near = guesses(_model("memory.apply"), conflict)
+    assert near == {"target.filter.tag_any": "target.filter.tags_any"}
+    assert example(OPERATIONS_BY_NAME["memory.apply"], conflict, near) is None
 
 
 # ---------------------------------------------------- over the MCP transport
@@ -253,6 +323,7 @@ def _patched(monkeypatch: pytest.MonkeyPatch, tool: str, ran: list[Any]) -> None
         return {"org": "o", "namespace": "n", "agent": "claude-code"}
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: "o")
 
 
 def test_validation_failure_is_a_tool_result_the_model_reads(
@@ -287,7 +358,6 @@ def test_explicit_scope_does_not_get_a_scope_free_retry_example(
         "action": "expire",
         "reason": "Retire obsolete examples",
         "expire": {"ttl_seconds": 60},
-        "dry_run": False,
     }
     resp = asyncio.run(mcp_call._call_tool(1, {"name": tool, "arguments": args}, auth=None))
     result = resp["result"]
@@ -295,6 +365,22 @@ def test_explicit_scope_does_not_get_a_scope_free_retry_example(
     assert "did you mean 'target.keys'?" in result["content"][0]["text"]
     assert "example:" not in result["content"][0]["text"]
     assert "example" not in result["structuredContent"]
+
+
+@pytest.mark.parametrize("arguments", [{}, {"namespace": "tracker-acme"}])
+def test_a_tracker_call_naming_its_namespace_keeps_the_retry_example(
+    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any]
+) -> None:
+    """A tracker op's `namespace` is an argument MCP asks for, not a scope its defaults
+    fill, so naming it keeps the retry example, which carries it."""
+    tool = "loom_tracker_flaky"
+    ran: list[Any] = []
+    _patched(monkeypatch, tool, ran)
+    params = {"name": tool, "arguments": dict(arguments)}
+    result = asyncio.run(mcp_call._call_tool(1, params, auth=None))["result"]
+    assert result["isError"] is True and not ran
+    namespace = arguments.get("namespace", "…")
+    assert result["structuredContent"]["example"] == {"namespace": namespace, "test_name": "…"}
 
 
 def test_a_refused_write_names_its_args(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -325,7 +411,7 @@ def test_help_rows_carry_optional_args() -> None:
 
 def test_a_help_row_shows_a_nested_args_shape() -> None:
     row = next(r for r in mcp_op.catalog("memory.apply")["ops"] if r["op"] == "memory.apply")
-    assert row["required"][0] == "target{keys|filter|search}"
+    assert row["required"][0] == "target{keys|filter|search|rows}"
 
 
 def test_an_unknown_op_answers_the_near_ops_with_their_args() -> None:

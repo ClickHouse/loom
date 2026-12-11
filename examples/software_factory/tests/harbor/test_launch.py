@@ -114,7 +114,7 @@ class PublicLauncher(unittest.TestCase):
             + "RUN uv sync --locked --extra local-embedder\n"
             "FROM py-builder AS local-models\nRUN unavailable-heavy-stage\n"
         )
-        for name in ("pyproject.toml", "uv.lock", "README.md"):
+        for name in ("pyproject.toml", "hatch_build.py", "uv.lock", "README.md"):
             (self.root / name).write_text("public fixture\n")
         for name in ("server", "sdk/python"):
             (self.root / name).mkdir(parents=True)

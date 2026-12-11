@@ -251,20 +251,25 @@ const CODE_STATE_MARK = " (code_state=";
 const REMOVAL_LINE = /^- A team (rule or decision|rule|decision) wrong or outdated\? /;
 const MORE_LINE = /^- … \d+ more; memory\.for_file\(path=/;
 const WHOLE_LEFT_LINE = /^- … \d+ more (?:decision or constraint|decisions or constraints) left out /;
+// What the removal line's call says when a team row is of a namespace the caller
+// took up, which the request did not name: each such row's line names its own.
+const NAMED_ON_LINE = "memory.delete(namespace=<the namespace its line names";
 
 /** Which footer lines the server's text ends with, read from the end the way
  *  render_block writes them. A path or row elsewhere counts for nothing; a row
  *  can sit where a footer line goes, so one that imitates it adds only the
  *  plugin's fixed guidance. `removal` is what the removal line names ("rule",
- *  "decision", "rule or decision"), and whether it names decision.record. */
+ *  "decision", "rule or decision"), whether it names decision.record, and
+ *  whether its call says "the namespace its line names" (`named`). */
 function footerLines(text) {
   const lines = String(text || "").split("\n");
   let i = lines.length - 1;
-  const has = { removal: "", recordStep: false, whole: false, more: false };
+  const has = { removal: "", recordStep: false, named: false, whole: false, more: false };
   const removal = i > 0 ? REMOVAL_LINE.exec(lines[i]) : null;
   if (removal) {
     has.removal = removal[1];
     has.recordStep = lines[i].includes("decision.record");
+    has.named = lines[i].includes(NAMED_ON_LINE);
     i -= 1;
   }
   if (i > 0 && WHOLE_LEFT_LINE.test(lines[i])) {
@@ -277,14 +282,18 @@ function footerLines(text) {
 
 /** The removal guidance, its steps chosen as the server's _removal_footer chooses
  *  them: a corrected rule unless every team row is a typed decision, and
- *  decision.record when any is. */
-function removalGuidance(teamNamespace, what, recordStep) {
+ *  decision.record when any is. The call names the checkout's team namespace;
+ *  with `named`, the namespace a row's own line names, and the team namespace
+ *  for the rows whose lines name none. */
+function removalGuidance(teamNamespace, what, recordStep, named) {
+  const onLine = "<the namespace its line names";
+  const where = !named ? `"${teamNamespace}"` : teamNamespace ? `${onLine}, else "${teamNamespace}">` : `${onLine}>`;
   const steps = [];
   if (what !== "decision") steps.push("write a corrected rule for the file and tell its author");
   if (what === "decision" || recordStep)
     steps.push("ask a maintainer to record the corrected decision with decision.record");
   return (
-    `A team ${what} above that is wrong or outdated: memory.delete(namespace="${teamNamespace}", ` +
+    `A team ${what} above that is wrong or outdated: memory.delete(namespace=${where}, ` +
     `memory_key=<its id>) removes it if you wrote it or are a maintainer; otherwise ${steps.join(", or ")}.`
   );
 }
@@ -295,7 +304,8 @@ function removalGuidance(teamNamespace, what, recordStep) {
  *  from footerLines). */
 function fileRulesGuidance(has, { rel = "", teamNamespace = "" } = {}) {
   const lines = [];
-  if (teamNamespace && has.removal) lines.push(removalGuidance(teamNamespace, has.removal, has.recordStep));
+  if (has.removal && (teamNamespace || has.named))
+    lines.push(removalGuidance(teamNamespace, has.removal, has.recordStep, has.named));
   if (rel && has.more) {
     // The server reads the team namespace only when the call names it.
     const extra = teamNamespace ? `, extra_namespaces=${JSON.stringify([teamNamespace])}` : "";
@@ -391,7 +401,8 @@ export function readContextPayload(files) {
  * own org, other than the caller's own namespace. THE seam for "where do team
  * rules go" — the hook's read and the session primer both ask it; who may
  * write there is the server's (`server/code/app/member_writes.py`: every
- * member of the code namespace, their own rules only).
+ * member of the code namespace, their own rules only, and never past the
+ * claim of a scoped or delegated token or any token's write claim).
  */
 export function teamRulesNamespace(entry, scope) {
   if (!entry || !entry.indexed) return "";
@@ -428,7 +439,10 @@ export function repoLookupUnanswered(root) {
   return Boolean(root) && readJsonFile(shuntCachePath(root), null)?.unresolved === true;
 }
 
-/** The `memory.for_file` body: the person's namespace, plus the team one. The
+/** The `memory.for_file` body: the person's namespace, plus the team one, and
+ *  the flag that asks for the rules of the namespaces the person took up: the
+ *  server decides which those are, so the request names none. A server that
+ *  does not know the flag ignores it. The
  *  server's tag filter is any-of, so the person's rows are asked for by the
  *  checkout's `repo:<id>` tags (`repoIds`, from checkoutRepoIds) and not the
  *  folder's `project:` tag, which would also admit the rows of another
@@ -439,7 +453,14 @@ export function repoLookupUnanswered(root) {
  *  repository the first `repo:` tag names. */
 export function forFileBody(scope, rel, tokenBudget, entry, repoIds) {
   const tags = repoIds.length ? repoIds.map((id) => `repo:${id}`) : scope.tags;
-  const body = { org: scope.org, namespace: scope.namespace, path: rel, tags, token_budget: tokenBudget };
+  const body = {
+    org: scope.org,
+    namespace: scope.namespace,
+    path: rel,
+    tags,
+    token_budget: tokenBudget,
+    include_taken_up: true,
+  };
   const team = teamRulesNamespace(entry, scope);
   if (team) body.extra_namespaces = [team];
   return body;

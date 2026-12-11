@@ -8,7 +8,7 @@
                              final_response="Pinned the runner image.")
 
 `agent.run_scope(...)` does the same as an `async with` block, and also labels
-the block's reads with the run (see `RunScope`).
+the block's calls with the run (see `RunScope`).
 
 `memories_used` is the credit-assignment signal: each key gets a `used`
 usage event (search-side reinforcement), and on a completed run a positive
@@ -17,14 +17,14 @@ recalled from the run_id, and its cost from the session.
 
 Pass the run_id on writes (memory.set, memory.update, observe.record). On a read
 (memory.search, memory.ask) a body run_id filters to the run's own rows;
-`run_scope` labels reads with the `X-Loom-Run-Id` header instead.
+`run_scope` labels every call inside it with the `X-Loom-Run-Id` header instead.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -56,9 +56,9 @@ def credit_answer(result: Mapping[str, Any]) -> None:
 
 
 # The write paths an ambient run stamps its id on. Reads are
-# deliberately absent — `run_id` on a read is a filter to the run's own rows,
-# so the ambient run labels them with the `X-Loom-Run-Id` header the
-# server's ledger reads instead.
+# deliberately absent — `run_id` on a read is a filter to the run's own rows.
+# Every call is labelled with the `X-Loom-Run-Id` header the server's ledger
+# reads, which is the only place an op whose input has no `run_id` takes a run from.
 AMBIENT_WRITE_PATHS: frozenset[str] = frozenset(
     {
         "/v1/memory.set",
@@ -84,6 +84,37 @@ AMBIENT_PLANE_PREFIXES: tuple[str, ...] = (
 AMBIENT_RUN_HEADER = "X-Loom-Run-Id"
 
 
+def _require_coverage(
+    op: str, payload: Mapping[str, Any], answer: Mapping[str, Any], fields: tuple[str, ...]
+) -> None:
+    """Raise `PastTimeNotAnswered` when the request sent one of `fields` and the answer
+    has no `coverage`: a server that does not read them, as an older build during a
+    rolling upgrade does not, answered as if they were not sent."""
+    from loom.errors import PastTimeNotAnswered
+
+    sent = tuple(f for f in fields if payload.get(f))
+    if not sent or answer.get("coverage") is not None:
+        return
+    raise PastTimeNotAnswered(
+        f"{op} was sent {', '.join(sent)} and its answer carries no coverage: the server "
+        "that answered does not read them and answered without them. Send the request "
+        "again; during a rolling upgrade an older build answers this way.",
+        sent,
+    )
+
+
+def run_header(run_id: str | None) -> dict[str, str]:
+    """The header that labels a call with `run_id`, or {} when it names no run
+    or is not a header value. A run id is the caller's own string: one with a
+    non-ASCII or control character cannot be sent as a header, and a label
+    never fails the call it is on. The server strips a run id it stores, so
+    the stripped id is the same label."""
+    label = (run_id or "").strip()
+    if label and label.isascii() and label.isprintable():
+        return {AMBIENT_RUN_HEADER: label}
+    return {}
+
+
 def stamp_write(op_path: str, payload: dict[str, Any], run_id: str | None) -> None:
     """Carry `run_id` on a write body that names no run of its own."""
     if run_id and op_path in AMBIENT_WRITE_PATHS and str(payload.get("run_id") or "") in ("", "-"):
@@ -91,7 +122,7 @@ def stamp_write(op_path: str, payload: dict[str, Any], run_id: str | None) -> No
 
 
 # Recall reads where a body `run_id` filters to the run's own rows (see
-# `scope_read_label`). Run-keyed ledger reads (outcome_run, search_trace_log)
+# `scope_label`). Run-keyed ledger reads (outcome_run, search_trace_log)
 # are absent on purpose: there the run_id is the parameter.
 RECALL_READ_PATHS: frozenset[str] = frozenset(
     {
@@ -103,23 +134,26 @@ RECALL_READ_PATHS: frozenset[str] = frozenset(
 )
 
 
-def scope_read_label(op_path: str, payload: dict[str, Any]) -> dict[str, str]:
-    """Keep a RunScope's run_id off recall bodies (where it would be a filter).
+def scope_label(op_path: str, payload: dict[str, Any]) -> dict[str, str]:
+    """Label a call with the active `run_scope`'s run.
 
-    Under an active `run_scope`, the memory builders inject `current_run_id()`
-    into every body. On a recall read that is a FILTER (search only the run's own
-    rows) and quietly returns nothing; a run is meant to LABEL reads, the
-    same split the ambient run applies. So on a recall read, move the
-    scope-injected run_id from the body to the `X-Loom-Run-Id` header. An
-    explicit run_id the caller passed to deliberately scope the read (one that
-    differs from the active run) is left in the body; writes and ledger ops are
-    untouched. Returns the header(s) to add, or {}."""
+    Every call inside the scope carries the run in `X-Loom-Run-Id`. The server
+    reads a body `run_id` only on an op whose input declares one, so the header
+    is what names the run on every other op's ledger row; it is a label,
+    never a filter.
+
+    The memory builders also inject `current_run_id()` into the body. On a
+    recall read that is a FILTER (search only the run's own rows) and quietly
+    returns nothing, so there the scope-injected run_id is taken off the body.
+    An explicit run_id the caller passed to deliberately scope the read (one
+    that differs from the active run) is left in the body; every other body
+    is untouched. Returns the header to add, or {}."""
     rid = current_run_id()
-    if not rid or op_path not in RECALL_READ_PATHS:
+    if not rid:
         return {}
-    if str(payload.get("run_id") or "") == rid:
+    if op_path in RECALL_READ_PATHS and str(payload.get("run_id") or "") == rid:
         payload.pop("run_id", None)
-    return {AMBIENT_RUN_HEADER: rid}
+    return run_header(rid)
 
 
 class AmbientRun:
@@ -127,8 +161,9 @@ class AmbientRun:
 
     Lazy: nothing is sent until the first memory-plane call, which begins a
     run whose goal is that call's query or key; every later call inside the
-    Agent's lifetime is threaded — writes by `run_id` (provenance), reads by
-    the `X-Loom-Run-Id` header (a label the ledger reads, never a filter).
+    Agent's lifetime, on any plane, carries the `X-Loom-Run-Id` header (a
+    label the ledger reads, never a filter), and a write also carries
+    `run_id` in its body (provenance).
     `Agent.close()` / `__aexit__` completes it (status `completed`, or
     `failed` when the block raised; outcome `none` — the SDK cannot say how
     the work went and never guesses). An explicit `run_scope` inside the
@@ -181,19 +216,19 @@ class AmbientRun:
         return self.run_id
 
     async def before_post(self, op_path: str, payload: dict[str, Any]) -> dict[str, str]:
-        """The transport hook: stamp a write, label a read, skip the rest."""
-        if op_path.startswith("/v1/run.") or not op_path.startswith(AMBIENT_PLANE_PREFIXES):
-            return {}
+        """The transport hook: a memory-plane call opens the run and a write
+        carries its id in the body; every call while the run is open is labelled."""
         if current_run_id():
             return {}  # an explicit scope covers this call
+        if not op_path.startswith(AMBIENT_PLANE_PREFIXES):
+            # Another plane never opens the run (`run.begin` is the opening itself).
+            return run_header(self.run_id)
         run_id = await self._ensure(payload)
         if not run_id:
             return {}
         self.calls += 1
-        if op_path in AMBIENT_WRITE_PATHS:
-            stamp_write(op_path, payload, run_id)
-            return {}
-        return {AMBIENT_RUN_HEADER: run_id}
+        stamp_write(op_path, payload, run_id)
+        return run_header(run_id)
 
     async def complete(self, *, failed: bool = False) -> dict[str, Any] | None:
         if not self.run_id or self.completed is not None:
@@ -362,14 +397,146 @@ class RunClient:
             {"org": self._agent.org, "namespace": self._agent.namespace, "run_id": run_id},
         )
 
-    async def reliance(self, run_id: str) -> dict[str, Any]:
+    async def reliance(
+        self,
+        run_id: str | None = None,
+        namespaces: Sequence[str] | None = None,
+        *,
+        request_id: str | None = None,
+        include_content: bool = False,
+        keys: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
         """What the run was served, at which revisions, and what its client
-        reported relying on: `found`, `items` (each with `kind`, `key`, `state`,
-        `revisions` and `last_served_at`) and `truncated`."""
-        return await self._agent.transport.post(
-            "/v1/run.reliance",
-            {"org": self._agent.org, "namespace": self._agent.namespace, "run_id": run_id},
+        reported relying on: `found`, `items` (each with `namespace`, `kind`,
+        `key`, `state`, `revisions` and `last_served_at`), `truncated` and
+        `coverage`. `request_id` lists what one request served instead of a
+        run; send one of the two. `namespaces` are other namespaces whose
+        receipts of the run are listed too; the caller needs `viewer` on each,
+        else the call is refused. `include_content=True` adds to each revision
+        the text the run was served where its history retains it (`match`,
+        `served`) and to each item what it says now (`now`). `keys` keeps the
+        items with those keys, which reaches an item a long run's answer cut.
+
+        `PastTimeNotAnswered` is raised when `request_id`, `include_content`
+        or `keys` was sent and the answer carries no `coverage`: a server that
+        does not read them answered the plain list."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+        }
+        if run_id:
+            payload["run_id"] = run_id
+        if request_id:
+            payload["request_id"] = request_id
+        if namespaces:
+            payload["namespaces"] = list(namespaces)
+        if include_content:
+            payload["include_content"] = True
+        if keys:
+            payload["keys"] = list(keys)
+        answer = await self._agent.transport.post("/v1/run.reliance", payload)
+        _require_coverage(
+            "run.reliance", payload, answer, ("request_id", "include_content", "keys")
         )
+        return answer
+
+    async def revision_runs(
+        self,
+        key: str = "",
+        kind: str = "memory",
+        *,
+        report_id: str = "",
+        since: datetime | str | None = None,
+        until: datetime | str | None = None,
+        limit: int = 10,
+        run_namespaces: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """The revisions of one memory, document or skill of the agent's
+        namespace that reads were served in [`since`, `until`) (30 days up to
+        now by default, at most 190), newest served first: `found`, `revisions`
+        (each with `versions`, `written_at`, `comparable`, `revision_recorded`,
+        the served times, `receipts`, `runs`, `session_runs`, `readers`, the
+        runs that read it and a `statement`), `revisions_total`, `truncated`
+        and `statement`. `key` is the memory key, the document's source URI or
+        the skill's name.
+
+        Of a revision's `runs`, `runs_readable` have a row in the namespace or
+        in `run_namespaces` (each needs `viewer`; `@me` is the end user's
+        personal collection), counted by grade in `grades`, by reliance in
+        `reported`, `retrieved_only` and `reliance_unknown`, and listed in
+        `runs_listed`; `runs_elsewhere` and `runs_ambiguous` count the rest.
+
+        `report_id` names a problem report instead of `key` and `kind`: the
+        answer is the one for the memory key or document the report is about,
+        with `report` (its id, state, `target_version` and
+        `resolution_revision`); a report that opens no item answers `found`
+        false with a `reason`. A namespace admin also reads `reports` and
+        `resolved_reports` on each revision and `reports_on_other_revisions`."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "limit": limit,
+        }
+        if report_id:
+            payload["report_id"] = report_id
+        else:
+            payload["kind"] = kind
+            payload["key"] = key
+        for name, at in (("since", since), ("until", until)):
+            if at is not None:
+                payload[name] = at.isoformat() if isinstance(at, datetime) else at
+        if run_namespaces:
+            payload["run_namespaces"] = list(run_namespaces)
+        return await self._agent.transport.post("/v1/run.revision_runs", payload)
+
+    async def compare_revisions(
+        self,
+        key: str,
+        baseline: str | int,
+        compared: str | int,
+        kind: str = "memory",
+        *,
+        task_set: Mapping[str, Sequence[str]] | None = None,
+        run_namespaces: Sequence[str] | None = None,
+        since: datetime | str | None = None,
+        until: datetime | str | None = None,
+    ) -> dict[str, Any]:
+        """Two revisions of one memory, document or skill of the agent's
+        namespace compared by the runs each was served in [`since`, `until`)
+        (30 days up to now by default, at most 190). `baseline` and `compared`
+        each name a revision by one of its versions: copy it from the
+        `versions` of a `revision_runs` answer (text or an integer; it is sent
+        as decimal text).
+
+        The answer holds `found`, `baseline` and `compared` (each with `runs`,
+        `grades`, `pass_share` and its 95% Wilson interval
+        `pass_share_interval`, the reliance counts of a memory, the duration
+        quantiles and `values`: the agents, environments, models and consumers
+        of its runs), `served_both`, `outside_task_set`, `differs`, a
+        `statement` and a `note`. A side holds the runs that were served its
+        revision and not the other, with one row in the namespace or in
+        `run_namespaces` (each needs `viewer`), inside `task_set`: up to 20
+        exact values for each of `agent`, `environment`, `model` and
+        `consumer`, an empty string taking the runs that recorded none.
+
+        A version the record does not hold answers `found` false with the side
+        in `missing`. The answer states an association, not a cause."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "kind": kind,
+            "key": key,
+            "baseline": str(baseline),
+            "compared": str(compared),
+        }
+        if task_set:
+            payload["task_set"] = {field: list(values) for field, values in task_set.items()}
+        if run_namespaces:
+            payload["run_namespaces"] = list(run_namespaces)
+        for name, at in (("since", since), ("until", until)):
+            if at is not None:
+                payload[name] = at.isoformat() if isinstance(at, datetime) else at
+        return await self._agent.transport.post("/v1/run.compare_revisions", payload)
 
     async def list(
         self,
@@ -390,6 +557,8 @@ class RunClient:
             "relied_on_asc",
         ] = "started_desc",
         q: str = "",
+        served_key: str | None = None,
+        served_kind: Literal["memory", "document", "skill"] = "memory",
     ) -> dict[str, Any]:
         """Runs in `order_by` order (newest first by default).
 
@@ -398,6 +567,12 @@ class RunClient:
         runs still owed a verdict (`"graded"`, `"pass"`, `"fail"` also work).
         `q` matches the goal, run id or agent, in any case; `offset` skips at
         most 100,000 runs. Filters apply before `limit`.
+
+        `served_key` keeps only the runs whose read receipts name that item (a
+        memory key, or with `served_kind` a document's source URI or a skill's
+        name); the answer then carries `coverage`, and `PastTimeNotAnswered`
+        is raised when it does not: a server that does not read `served_key`
+        answered the unfiltered page.
 
         `total` is None on a full page after the first."""
         payload: dict[str, Any] = {
@@ -416,7 +591,12 @@ class RunClient:
             payload["order_by"] = order_by
         if q.strip():
             payload["q"] = q
-        return await self._agent.transport.post("/v1/run.list", payload)
+        if served_key:
+            payload["served_key"] = served_key
+            payload["served_kind"] = served_kind
+        answer = await self._agent.transport.post("/v1/run.list", payload)
+        _require_coverage("run.list", payload, answer, ("served_key",))
+        return answer
 
     async def grade(
         self,
@@ -466,7 +646,7 @@ class RunScope:
     ledger row is written), and outcome `positive` when memories were used on
     a clean exit, `negative` on failure, unless set explicitly. Inside the block,
     writes without a run_id carry the run's, typed or through `Agent.call`
-    (Session, AgentTools); recalls are labelled with it (`scope_read_label`).
+    (Session, AgentTools), and every call is labelled with it (`scope_label`).
     The ledger write is best-effort: a failed complete() never masks the
     block's own exception."""
 

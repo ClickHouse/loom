@@ -12,9 +12,10 @@ from typing import Any
 import pytest
 
 from server.memory.api.models_context import ContextPackInput
-from server.memory.app.context_pack import handle_context_pack
+from server.memory.app.context_pack import _PackState, _render_checked_pack, handle_context_pack
 from server.memory.domain.context_layout import served_rows
-from server.memory.domain.read_receipts import MEMORY, Item
+from server.memory.domain.read_receipts import DOCUMENT, MEMORY, Item
+from server.memory.domain.use_guidance import guidance_for_row
 from tests.unit.checked_pack_fakes import install_pack_stack, install_pack_target
 
 
@@ -32,6 +33,37 @@ def test_served_rows_keeps_the_rows_whose_lines_survive_each_cut() -> None:
     # procedures, by the pack's own budget; a continuation line is no item
     shown = served_rows(rendered, ["memory_stack", "memories", "procedures"], rows)
     assert shown == [("n", "a"), ("n", "b"), ("n", "c")]
+
+
+@pytest.mark.parametrize("section_cut", [False, True])
+def test_pack_guidance_requires_a_complete_citation(section_cut: bool) -> None:
+    state = _PackState(
+        ContextPackInput(
+            org="o",
+            namespace="ns",
+            agent="a",
+            token_budget=500 if section_cut else 256,
+            section_token_budgets={"memories": 256 if section_cut else 500},
+        ),
+        {},
+    )
+    complete = "memory:ns/complete"
+    clipped = "memory:ns/partial-" + "x" * 1200
+    guidance = guidance_for_row({"status": "active"})
+    state.put(
+        "memories",
+        f"- [{complete}] an earlier claim\n- [{clipped}] the last claim",
+        citations=[complete, clipped],
+        guidance=[guidance, guidance],
+    )
+
+    out = _render_checked_pack(state, None, None)
+
+    assert out.truncated is True
+    assert out.section_meta["memories"]["truncated"] is section_cut
+    assert "- [memory:ns/partial-" in out.rendered
+    assert f"[{clipped}]" not in out.rendered
+    assert [item.citation for item in out.use_guidance] == [complete]
 
 
 def _stub_all_but_the_stack(monkeypatch: pytest.MonkeyPatch, entries: list[Any]) -> None:
@@ -69,6 +101,8 @@ def test_a_stack_section_cut_to_its_budget_records_the_rows_it_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     entries = [_entry("profile", "role", 20)] + [_entry("pinned", f"p{i}", 150) for i in range(6)]
+    for i, entry in enumerate(entries[1:]):
+        entry.use_guidance = guidance_for_row({"status": "conflicted" if i % 2 else "active"})
     _stub_all_but_the_stack(monkeypatch, entries)
     out = asyncio.run(
         handle_context_pack(
@@ -90,6 +124,9 @@ def test_a_stack_section_cut_to_its_budget_records_the_rows_it_kept(
     # every recorded row's line is in what the agent got; the profile line is no row
     assert all(f"[pinned/{k} by=" in shown for k in kept)
     assert f"[pinned/p{len(kept)} by=" not in shown
+    assert [(item.citation, item.item_index, item.use_guidance) for item in out.use_guidance] == [
+        (f"stack:pinned/{key}", i + 1, entries[i + 1].use_guidance) for i, key in enumerate(kept)
+    ]
 
 
 def test_a_chunk_the_pack_serves_records_its_parent_fact(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -332,6 +369,139 @@ def test_a_stack_procedure_from_another_namespace_records_there(
         )
     )
     assert out._served_rows == [("ns", "pin"), ("proj-a", "deploy")]
+
+
+def _passage(uri: str, idx: int, text: str, score: float, **fields: Any) -> Any:
+    """A document search hit: chunk `idx` of `uri`, read at revision 4."""
+    from server.knowledge.api.models_knowledge import _SearchHit
+
+    return _SearchHit(
+        **{
+            "namespace": "ns",
+            "source_uri": uri,
+            "chunk_idx": idx,
+            "content": text,
+            "tags": [],
+            "distance": 1 - score,
+            "similarity": score,
+            "score": score,
+            "revision": 4,
+            **fields,
+        }
+    )
+
+
+def _pack_of_passages(
+    monkeypatch: pytest.MonkeyPatch, hits: list[Any], entries: list[Any] = (), **budgets: Any
+) -> Any:
+    """The pack of a document search that returns `hits`, beside a stack of `entries`."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
+    from tests.unit.checked_pack_fakes import install_pack_knowledge
+
+    _stub_all_but_the_stack(monkeypatch, list(entries))
+
+    async def _documents(*a: Any, **k: Any) -> Any:
+        return KnowledgeSearchOutput(results=hits, embedding_model="fake")
+
+    install_pack_knowledge(monkeypatch, _documents)
+    return asyncio.run(
+        handle_context_pack(
+            ContextPackInput(
+                **{
+                    "org": "o",
+                    "namespace": "ns",
+                    "agent": "a",
+                    "query": "q",
+                    "include_knowledge": True,
+                    "only_sections": ["memory_stack", "knowledge"],
+                    "token_budget": 4000,
+                    **budgets,
+                }
+            )
+        )
+    )
+
+
+def test_a_knowledge_line_names_its_passage_and_no_served_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A passage is no stored memory: its line is receipted as the chunk it is, under
+    the namespace that holds the document, and is never a served row, also when a
+    memory's key equals the document's address."""
+    out = _pack_of_passages(
+        monkeypatch,
+        [
+            _passage("doc://leave", 2, "ten days carry over", 0.9),
+            _passage("doc://travel", 0, "book through the portal", 0.8, namespace="hr"),
+        ],
+        [_entry("pinned", "doc://leave", 20)],
+    )
+    assert "ten days carry over" in out.rendered and "book through the portal" in out.rendered
+    assert out._served_items == [
+        Item(MEMORY, "ns", "doc://leave"),
+        Item(DOCUMENT, "ns", "doc://leave", 4, 2),
+        Item(DOCUMENT, "hr", "doc://travel", 4, 0),
+    ]
+    assert out._served_rows == [("ns", "doc://leave")]  # the pinned memory alone
+
+
+def test_a_passage_the_pack_cut_names_no_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A passage past the section's budget was never printed, and a section past the
+    pack's budget was never shown: neither is receipted."""
+    hits = [_passage(f"doc://d{i}", i, f"passage {i} " + "x" * 150, 0.9 - i / 10) for i in range(6)]
+    out = _pack_of_passages(monkeypatch, hits, section_token_budgets={"knowledge": 100})
+    kept = [item.key for item in out._served_items]
+    assert kept and kept == [f"doc://d{i}" for i in range(len(kept))] and len(kept) < 6
+    assert all(f"passage {i} " in out.rendered for i in range(len(kept)))
+    assert f"passage {len(kept)} " not in out.rendered
+
+    # the stack fills the pack's budget, so `rendered` ends before the knowledge section
+    stack = [_entry("pinned", f"p{i}", 150) for i in range(8)]
+    out = _pack_of_passages(monkeypatch, hits[:1], stack, token_budget=300)
+    assert "knowledge" in out.sections and "passage 0 " not in out.rendered
+    assert out._served_items and {item.kind for item in out._served_items} == {MEMORY}
+
+
+def test_two_chunks_of_one_citation_receipt_the_one_printed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two chunks of one section share a citation and print one line: the receipt names
+    the chunk whose text the line holds."""
+    out = _pack_of_passages(
+        monkeypatch,
+        [
+            _passage("doc://leave", 5, "the lower chunk", 0.4, section="Policy"),
+            _passage("doc://leave", 3, "the chunk printed", 0.9, section="Policy"),
+        ],
+    )
+    assert "the chunk printed" in out.rendered and "the lower chunk" not in out.rendered
+    assert out._served_items == [Item(DOCUMENT, "ns", "doc://leave", 4, 3)]
+
+
+def test_a_stack_knowledge_entry_names_its_document_and_no_served_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stack section's knowledge entry carries the passage it is; the profile entry
+    beside it names nothing, and a knowledge entry is no served row."""
+    from server.memory.api.models_lifecycle import _StackEntry
+
+    knowledge = _StackEntry(
+        section="knowledge", memory_key="doc://leave", memory_type="knowledge", value="v", tokens=1
+    )
+    knowledge._document = Item(DOCUMENT, "hr", "doc://leave", 4, 2)
+    entries = [_entry("profile", "role", 20), _entry("pinned", "pin", 20), knowledge]
+    _stub_all_but_the_stack(monkeypatch, entries)
+    out = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", query="q", token_budget=4000)
+        )
+    )
+    assert "[knowledge/doc://leave]" in out.rendered
+    assert out._served_items == [
+        Item(MEMORY, "ns", "pin"),
+        Item(DOCUMENT, "hr", "doc://leave", 4, 2),
+    ]
+    assert out._served_rows == [("ns", "pin")]
 
 
 def _link(path: str, name: str, state: str, code_namespace: str = "code-a") -> dict[str, Any]:

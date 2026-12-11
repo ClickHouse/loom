@@ -7,7 +7,7 @@ import type { InspectSubject } from "../../../api";
 import type { View } from "../../../lib/state";
 import type { CardArgs, CardOp } from "./types";
 
-export type StarterId = "inventory" | "audit" | "subject" | "documents" | "mentor" | "graph" | "tune";
+export type StarterId = "inventory" | "audit" | "subject" | "documents" | "mentor" | "graph" | "tune" | "worklist";
 
 export interface Starter {
   id: StarterId;
@@ -32,6 +32,8 @@ export const STARTERS: readonly Starter[] = [
   { id: "subject", op: "memory.inspect", label: "What does a user, agent or session remember?", title: "Memories" },
   { id: "documents", op: "knowledge.inspect", label: "What documents does it hold?", title: "Documents" },
   { id: "graph", op: "graph", label: "How are an entity and its neighbours related?", title: "Relationships" },
+  // A noun: the frame builds "Couldn't read the worklist" from the title.
+  { id: "worklist", op: "namespace.worklist", label: "What waits for a decision here?", title: "Worklist" },
 ];
 
 /** The starter a page leads with: the one about what that page shows. */
@@ -40,6 +42,7 @@ const PAGE_LEADS: Partial<Record<View, StarterId>> = {
   graph: "graph",
   profile: "subject",
   sessions: "subject",
+  "admin:review_queue": "worklist",
 };
 
 /** The starters in the order the empty state lists them on page `view`. */
@@ -92,5 +95,8 @@ export function starterQuestion(op: CardOp, args: CardArgs): string {
         : "What do the facts in this namespace's memories connect?";
     case "namespace.tune":
       return "What could be improved in this namespace?";
+    case "namespace.worklist":
+      // The label as it is: the read takes no argument to name.
+      return starterOf(op).label;
   }
 }

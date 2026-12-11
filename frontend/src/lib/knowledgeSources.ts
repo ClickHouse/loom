@@ -5,6 +5,8 @@
  */
 
 import { PROVIDER_LABELS } from "./connections";
+import { listTimeTitle, parseChTime } from "./format";
+import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
@@ -13,8 +15,41 @@ export interface KnowledgeSourceSync {
   requested_at: string;
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
-  /** ok · failed · rate_limited · credential_invalid · provider_removed; "" = never run. */
+  /** ok · failed · rate_limited · credential_invalid · provider_removed; "" = never run.
+   *  A source assigned to a worker subject also answers importing · needs_reconnect ·
+   *  blocked · revoked. */
   status: string;
+  /** Only on an assigned source: why it is `blocked` or `failed`; "" on any other status. */
+  reason?: string;
+  /** Only on an assigned source: when its worker subject last read it without an error. */
+  verified_at?: string;
+  /** Only on an assigned source: when its copies were last removed because its connection
+   *  had not been verified within the deployment's bound; "" = never. */
+  copies_expired_at?: string;
+  /** Only on an assigned source: true while it is not paused, its last turn ended ok or
+   *  importing, and nobody verified it for more than a day; its copies are still stored.
+   *  Absent from an older server. */
+  silent?: boolean;
+  /** Only on an assigned source: when its copies stop being served unless its worker
+   *  verifies the connection first; a time in the past has happened. Absent from an older
+   *  server. */
+  copies_withheld_at?: string;
+  /** Only on an assigned source: when its copies are deleted unless its worker verifies
+   *  the connection first. Absent from an older server. */
+  copies_delete_at?: string;
+  /** How many copies of an assigned source are withheld now; null or absent for a source
+   *  that is not withheld or is past its deletion time. */
+  copies_withheld?: number | null;
+  /** Only on an assigned source: seconds between its last two turns that ended without an
+   *  error, and until the first turn of its second pass the seconds its schedule gives.
+   *  Absent from an older server. */
+  verified_gap_seconds?: number;
+  /** Only on an assigned source: `withhold` or `delete` when its turns arrive less often
+   *  than the bound past which its copies are withheld or deleted; "" when neither. Absent
+   *  from an older server. */
+  outside_bound?: string;
+  /** Only on an assigned source: when its next turn is due; "" while it waits for a person. */
+  next_due_at?: string;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -26,6 +61,23 @@ export interface KnowledgeSourceSync {
   skipped: number;
   /** Why the turn failed, or what a turn that did not fail noted; "" when neither. */
   error: string;
+  /** Which bound cut the last turn short; empty or absent when none did. */
+  cut_reason?: string;
+}
+
+/** Who reads the copies a source stores, as the server states it in codes. A later server
+ *  may send a code this dashboard does not know; `accessRuleWords` words each. */
+export interface AccessRule {
+  reader_policy: string;
+  /** Why nobody reads an `unavailable` source's copies; "" for another policy. */
+  reason?: string;
+  /** Whether the source stores copies; null when the server does not say. */
+  stores_copy?: boolean | null;
+  /** Whether a later pass may import documents the items do not name now; null when the
+   *  server does not say, or does not show this caller the items. */
+  later_matches?: boolean | null;
+  /** The provider's shares the permission check does not follow. */
+  limits?: string[];
 }
 
 export interface KnowledgeSource {
@@ -35,10 +87,14 @@ export interface KnowledgeSource {
    *  serves no action for but Retire; the server serves only removal for a worker
    *  source, and the dashboard offers none. */
   credential_mode: string;
+  /** Who connected a connected source, as the server answers its verified owner and the
+   *  place's administrators; "" or absent to anyone else. */
   owner_subject?: string;
   owned_by_caller?: boolean;
   /** "namespace" or "mirrored"; a later build may write another. */
   access: string;
+  /** Who reads the source's copies; absent from an older server. */
+  access_rule?: AccessRule | null;
   /** The ids and filters the source reads, in the form that names ids per kind; {} when
    *  an item has no place in it. Never a credential. */
   config: Record<string, unknown>;
@@ -50,6 +106,35 @@ export interface KnowledgeSource {
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
+  /** Only on a source assigned to a worker subject: the subject whose token syncs it and
+   *  the subject that assigned it, which alone changes it. Absent or "" on any other. */
+  worker_subject?: string;
+  managed_by?: string;
+  /** Only on an assigned source: the most documents it imports. */
+  max_documents?: number;
+  /** Whether decisions are mined from the source's documents; false on a mirrored or
+   *  assigned source, which is never mined. Absent from an older server. */
+  mine_decisions?: boolean;
+  /** Only on a source worker's registration: how it reads, its refresh interval and how
+   *  many resources it selected, as the server answers every reader of the place. Null or
+   *  absent on any other source, and on a registration the server cannot read. */
+  worker?: {
+    mode: "live" | "snapshot" | "selected_refresh";
+    interval_seconds?: number | null;
+    resource_count?: number;
+  } | null;
+}
+
+/** The mining switch's label, on the add form and the item editor. */
+export const MINE_DECISIONS_LABEL = "Mine decisions from these documents";
+/** What the switch does, under it. */
+export const MINE_DECISIONS_HELP =
+  "Off: the documents are still copied and searched, and no decision is saved from them. Decisions already saved stay.";
+
+/** Whether a source has a mining switch: a shared source its namespace reads, on a server
+ *  that states the value. A mirrored or assigned source is never mined. */
+export function hasMiningSwitch(s: Pick<KnowledgeSource, "credential_mode" | "access" | "mine_decisions">): boolean {
+  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined;
 }
 
 /** A document a source wrote, as knowledge.source.inspect lists it. */
@@ -63,6 +148,13 @@ export interface KnowledgeSourceDocument {
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
+  /** Whether the read check holds a current listing of the provider's permissions:
+   *  "fresh", "stale" or "unknown". The server answers a connected source's to its owner,
+   *  and that of a shared or crawl source those permissions decide to the place's
+   *  administrators; "" to anyone else and for any other source; absent from an older
+   *  server. A later server may send a code this dashboard does not know; `evidenceWords`
+   *  words each. */
+  permission_evidence?: string;
 }
 
 export interface KnowledgeSourceList {
@@ -73,6 +165,47 @@ export interface KnowledgeSourceList {
   accepts_sources?: boolean;
   /** False where the operator turned add and rotate off; absent from an older server. */
   self_service?: boolean;
+  /** How many of the namespace's assigned sources lost their copies to the age bound
+   *  within seven days, how many are silent and how many have withheld copies; absent
+   *  from an older server. */
+  copy_counts?: CopyCounts;
+}
+
+export interface CopyCounts {
+  expired_sources_week: number;
+  silent_sources: number;
+  /** Absent from an older server. */
+  withheld_sources?: number;
+}
+
+/** What the Sources toggle adds to its name while sources have withheld copies: "1 source
+ *  has withheld copies"; "" at zero and when the server sent no count. */
+export function withheldSourcesWords(counts: CopyCounts | null | undefined): string {
+  const n = counts?.withheld_sources ?? 0;
+  if (n <= 0) return "";
+  return n === 1 ? "1 source has withheld copies" : `${n} sources have withheld copies`;
+}
+
+/** The line above a namespace's sources: how many are silent and how many lost their
+ *  copies this week, each sentence only when its count is above zero; "" when both are
+ *  zero or the server sent no counts. */
+export function copyCountsLine(counts: CopyCounts | null | undefined): string {
+  const sources = (n: number) => `${n} ${n === 1 ? "source" : "sources"}`;
+  const lines: string[] = [];
+  if ((counts?.silent_sources ?? 0) > 0)
+    lines.push(`${sources(counts?.silent_sources ?? 0)} not verified for more than a day.`);
+  if ((counts?.expired_sources_week ?? 0) > 0)
+    lines.push(`Copies expired this week: ${sources(counts?.expired_sources_week ?? 0)}.`);
+  return lines.join(" ");
+}
+
+/** What a silent source's row says: for how many whole days nobody verified it, counted
+ *  from its creation when it never was; "" for a source that is not silent. */
+export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Date = new Date()): string {
+  if (sync.silent !== true) return "";
+  const since = parseChTime(sync.verified_at) ?? parseChTime(createdAt);
+  const days = since ? Math.max(Math.floor((now.getTime() - since.getTime()) / 86_400_000), 1) : 1;
+  return `Not verified for ${days} ${days === 1 ? "day" : "days"}`;
 }
 
 export interface KnowledgeSourceProbe {
@@ -91,6 +224,8 @@ export interface KnowledgeSourceAddResult {
   config: Record<string, unknown>;
   probe: KnowledgeSourceProbe;
   dry_run: boolean;
+  /** Who would read the source's copies; absent from an older server. */
+  access_rule?: AccessRule | null;
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -114,10 +249,237 @@ export interface KnowledgeSourceRemoveResult {
 
 export interface KnowledgeSourceSyncNowResult {
   name: string;
+  /** Whether this deployment runs the sync worker; always true for an assigned source. */
   enabled: boolean;
+  /** The earliest time the source's turn starts, which it does within a minute of it; ""
+   *  when the request waits for the sync worker's next pass. Absent from an older server. */
+  starts_after?: string;
 }
 
 export const SYNC_OFF = "Sync is off on this deployment: sources are stored and checked, but nothing pulls from them.";
+
+/** When the turn a recorded sync request asked for starts. `assigned`: a worker subject
+ *  syncs the source, so its next check starts the turn. No time, or one that does not
+ *  parse, is a request that waits for the sync worker's pass. */
+export function syncRequestWords(
+  out: Pick<KnowledgeSourceSyncNowResult, "enabled" | "starts_after">,
+  assigned = false,
+): string {
+  if (!out.enabled) return "Requested. Sync is off on this deployment: nothing runs until it is on.";
+  if (assigned) return "Requested. Its worker starts it at its next check.";
+  const at = parseChTime(out.starts_after);
+  if (!at) return "Requested. It starts at the next scheduled pass.";
+  return at.getTime() <= Date.now()
+    ? "Sync starts within a minute"
+    : `Sync starts at ${listTimeTitle(out.starts_after)}`;
+}
+
+/** What the copy calls the place a source lives on; a collection is never a namespace. */
+export type PlaceNoun = "repository" | "namespace" | "collection";
+
+/** A source's access rule in the dashboard's words. */
+export interface AccessRuleWords {
+  /** The server stated a policy this dashboard words: Add waits for one. */
+  stated: boolean;
+  /** Who reads the copies. */
+  policy: string;
+  /** One line per share of the provider's that the permission check does not follow. */
+  limits: string[];
+  /** How a token that is no person reads; "" unless the provider's permissions decide. */
+  token: string;
+  /** Whether Loom keeps a copy; "" when the server does not say. */
+  copy: string;
+  /** Whether later matches are imported; "" when the server does not say. */
+  later: string;
+}
+
+// Maps, so a code that happens to name an object member (`toString`) has no sentence.
+const POLICY_WORDS = new Map<string, (noun: PlaceNoun) => string>([
+  [
+    "collection_wide",
+    (noun) => `Everyone who can see this ${noun} can read the copies. The provider's permissions are not checked.`,
+  ],
+  [
+    "source_permission_checked",
+    (noun) =>
+      `Someone reads a copy only if they can see this ${noun} and the provider's permissions, as Loom last listed them, also admit them.`,
+  ],
+  ["owner_only", (noun) => `Only the source's owner reads the copies, whoever can see this ${noun}.`],
+  [
+    "current_team_access",
+    (noun) =>
+      `The source's owner reads it, and each member of this ${noun} who links their own account reads it through that account.`,
+  ],
+]);
+
+const UNAVAILABLE_WORDS = new Map([
+  ["auth_off", "Nobody can read the copies while sign-in is off on this deployment."],
+  [
+    "mirrored_sources_off",
+    "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
+  ],
+  [
+    "worker_copies_off",
+    "Nobody can read this source: an operator of this deployment has stored copies of worker sources turned off.",
+  ],
+  ["worker_paused", "Nobody can read this source while it is paused."],
+]);
+
+const LIMIT_WORDS = new Map([
+  ["groups_not_expanded", "A file shared only with a group is shown to no one through that group."],
+  ["selected_groups_only", "Only the groups this source selects, and the groups inside them, count."],
+  ["link_shares_not_read", "A file shared only by link is shown to no one through the link."],
+]);
+
+/** The policies under which the provider's permissions decide who reads a copy. */
+const PERMISSION_POLICIES = ["source_permission_checked", "owner_only"];
+
+/** The one place a rule's codes become sentences. It words only what the answer carries:
+ *  no rule, `not_stated` and a code this dashboard does not know never read as a known rule.
+ *  `worker`: the rule is a source worker's registration's, which selects exact resources,
+ *  keeps a copy only in some modes and has no permission listing. */
+export function accessRuleWords(rule: AccessRule | null | undefined, noun: PlaceNoun, worker = false): AccessRuleWords {
+  if (!rule || rule.reader_policy === "not_stated")
+    return {
+      stated: false,
+      policy: "This server does not say who can read the copies.",
+      limits: [],
+      token: "",
+      copy: "",
+      later: "",
+    };
+  const code = rule.reader_policy;
+  const known = POLICY_WORDS.get(code);
+  // A live registration keeps no copy for the sentence to name.
+  const liveOwner = worker && code === "owner_only" && rule.stores_copy === false;
+  const policy = liveOwner
+    ? `Only the source's owner reads it, whoever can see this ${noun}.`
+    : known
+      ? known(noun)
+      : code === "unavailable"
+        ? worker && rule.reason === "mirrored_sources_off"
+          ? // The registration this reason stops is a live one, which keeps no copy.
+            "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs."
+          : (UNAVAILABLE_WORDS.get(rule.reason ?? "") ?? "Nobody can read the copies on this deployment for now.")
+        : "This server states a rule this dashboard does not know.";
+  return {
+    stated: known !== undefined || code === "unavailable",
+    policy,
+    // A set: two limits this dashboard does not know share one line.
+    limits: [
+      ...new Set(
+        (rule.limits ?? []).map(
+          (limit) => LIMIT_WORDS.get(limit) ?? "This server names a limit this dashboard does not know.",
+        ),
+      ),
+    ],
+    token:
+      !worker && PERMISSION_POLICIES.includes(code)
+        ? "An agent's or a service account's token reads as no person: it gets only what the provider shares with anyone."
+        : "",
+    copy:
+      rule.stores_copy === true
+        ? "Loom keeps a copy of each document."
+        : rule.stores_copy === false
+          ? "Read from the provider when asked; no copy is kept."
+          : "",
+    later:
+      rule.later_matches === true
+        ? "Documents that match later are imported too."
+        : rule.later_matches === false
+          ? worker
+            ? "Only the selected resources; nothing is added later."
+            : "Only the files selected are imported."
+          : "",
+  };
+}
+
+/** Seconds as their largest whole unit: "5 minutes", "6 hours", "1 day". */
+function intervalWords(seconds: number): string {
+  const units = [
+    [86_400, "day"],
+    [3600, "hour"],
+    [60, "minute"],
+    [1, "second"],
+  ] as const;
+  const [size, unit] = units.find(([each]) => seconds % each === 0) ?? [1, "second"];
+  const n = seconds / size;
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+
+/** How a source worker's registration reads, beside its kind on the source's row: its
+ *  mode, a refreshed selection's interval, and that a copy is stored when the access
+ *  rule says one is kept. "" for any other source, a registration the server answered
+ *  no block for, and a mode this dashboard does not know. */
+export function workerModeWords(
+  s: Pick<KnowledgeSource, "kind" | "worker" | "worker_subject" | "managed_by" | "access_rule">,
+): string {
+  if (!isWorkerSource(s) || isAssignedSource(s) || !s.worker) return "";
+  const copy = s.access_rule?.stores_copy === true ? ", copy stored" : "";
+  switch (s.worker.mode) {
+    case "live":
+      return "read live";
+    case "snapshot":
+      return `snapshot${copy}`;
+    case "selected_refresh": {
+      const every = s.worker.interval_seconds;
+      return `refreshed${every ? ` every ${intervalWords(every)}` : ""}${copy}`;
+    }
+    default:
+      return "";
+  }
+}
+
+/** A source's Permissions row: a warning badge, "" for none, and its sentence. */
+export interface EvidenceWords {
+  badge: string;
+  text: string;
+}
+
+/** Whether the read check holds a current listing of the provider's permissions for a
+ *  source whose copies those permissions decide, in words; null for a source with no
+ *  such state. The server answers a connected source's state to its owner alone, and
+ *  that of a source no person owns (a shared credential or a crawl) to the place's
+ *  administrators: anyone else, and an older server, get no row for it. A code this
+ *  dashboard does not know reads as one that could not be read, never as current. */
+export function evidenceWords(
+  detail: Pick<
+    KnowledgeSourceDetail,
+    "credential_mode" | "access_rule" | "owned_by_caller" | "permission_evidence" | "sync"
+  >,
+): EvidenceWords | null {
+  const policy = detail.access_rule?.reader_policy ?? "";
+  const code = detail.permission_evidence ?? "";
+  if (detail.credential_mode === "shared" || detail.credential_mode === "crawl") {
+    if (policy !== "source_permission_checked" || code === "") return null;
+    if (code === "fresh") return { badge: "", text: "Current." };
+    // One sentence whether or not a first sync has ended: an administrator may be shown
+    // no sync time to tell the two apart.
+    if (code === "stale")
+      return {
+        badge: "Not current",
+        text: "Nobody can read these copies now: no current listing of the provider's permissions vouches for them. A sync that completes its listing makes them current.",
+      };
+    return { badge: "", text: "Not known. Open the source again in a moment." };
+  }
+  if (detail.credential_mode !== "connected" || !PERMISSION_POLICIES.includes(policy)) return null;
+  switch (code) {
+    case "":
+      return { badge: "", text: detail.owned_by_caller ? "Not stated for now." : "Shown to the source's owner." };
+    case "fresh":
+      return { badge: "", text: "Current." };
+    case "stale":
+      // No listing exists before the first sync ends: the source is new, not out of date.
+      return detail.sync.last_synced_at
+        ? {
+            badge: "Not current",
+            text: "Nobody can read these copies now: no current listing of the provider's permissions vouches for them. Sync now, on the source's row, starts one.",
+          }
+        : { badge: "", text: "Not listed yet. Nobody can read the copies until the first sync completes." };
+    default:
+      return { badge: "", text: "Could not be read. Open the source again in a moment." };
+  }
+}
 
 /** Each kind by the store it reads, as the add form names it; a recording keeps its generic
  *  label, since stored ones may predate the Zoom-only provider. */
@@ -181,27 +543,137 @@ export interface SyncBadge {
   tip: string;
 }
 
-/** A note that says the turn stopped short: the server puts these marks first, and only
- *  they start with `listing:` on a turn that did not fail. */
-const CUT_SHORT = ["pass bound reached", "listing:"];
+/** What stopped a turn short, by the server's `cut_reason`. */
+const CUT_LINE: Record<string, string> = {
+  documents: "Stopped at the per-pass document limit",
+  time: "Stopped at the per-pass time limit",
+  rate_limited: "Stopped by the source's rate limit",
+  reader_bound: "Stopped at the reader's own limit before the end of the listing",
+};
 
-/** The last sync as one badge. A turn that ended `ok` with an `error` left a note: cut
- *  short (the pass bound, an incomplete listing) it reads "Incomplete"; any other note (an
- *  item or a file it could not read) reads "Synced with a note". The next pass goes on. */
-export function syncBadge(sync: KnowledgeSourceSync, credentialMode?: string): SyncBadge {
+/** What stopped the last turn short and when it goes on; "" when nothing did. A later
+ *  server may send a word this dashboard does not know, which is shown as it is. Only a
+ *  rate limit has a time to wait for, the end of its back-off: a source cut any other
+ *  way is due at once, and the server then answers the time of the list call as its
+ *  `next_due_at`. So an assigned source goes on at its worker's next turn, and every
+ *  other source at the next sync pass. */
+export function cutLine(sync: KnowledgeSourceSync, credentialMode?: string): string {
+  const word = sync.cut_reason;
+  if (!word) return "";
+  const what = CUT_LINE[word] ?? `Stopped early (${word})`;
+  const next = word === "rate_limited" ? listTimeTitle(sync.next_due_at) : "";
+  const then = next
+    ? `continues at ${next}`
+    : credentialMode === "worker"
+      ? "continues at its worker's next turn"
+      : "continues at the next sync pass";
+  return `${what}; ${then}.`;
+}
+
+/** Why an assigned source is `blocked`, by the reason its worker subject reported. */
+const BLOCKED_LINE: Record<string, string> = {
+  server_off: "The connection was turned off for this agent.",
+  mapping_changed:
+    "The connection's tools changed or are no longer allowed: check the connection's tool policy, then approve the mapping again.",
+  tool_not_allowed: "This connection is not allowed for this agent.",
+};
+
+/** The documents an assigned source's last turn left out because one of Loom's own limits
+ *  was reached, one line per limit; none when it imported everything it listed. */
+export function notImported(sync: KnowledgeSourceSync, maxDocuments = 0): string[] {
+  const docs = (n: number) => `${n} ${n === 1 ? "document" : "documents"} not imported`;
+  const overCap = sync.unconverted_reasons.over_cap ?? 0;
+  const overBudget = sync.unconverted_reasons.over_budget ?? 0;
+  const lines: string[] = [];
+  if (overCap) lines.push(`${docs(overCap)}: the source is at its limit${maxDocuments ? ` of ${maxDocuments}` : ""}.`);
+  if (overBudget) lines.push(`${docs(overBudget)}: the namespace's document budget is spent.`);
+  return lines;
+}
+
+/** What an assigned source's row says while its copies are gone because nobody verified
+ *  its connection within the deployment's bound: from their removal until a turn ends
+ *  after it. The list carries no bound, so the line counts how long the connection went
+ *  unverified, from the source's creation when it never was; "" otherwise. */
+export function copiesExpired(sync: KnowledgeSourceSync, createdAt: string): string {
+  const expired = parseChTime(sync.copies_expired_at);
+  if (!expired) return "";
+  const synced = parseChTime(sync.last_synced_at);
+  if (synced && synced > expired) return "";
+  const since = parseChTime(sync.verified_at) ?? parseChTime(createdAt);
+  const hours = since ? Math.floor((expired.getTime() - since.getTime()) / 3_600_000) : 0;
+  const days = Math.floor(hours / 24);
+  const unchecked = days >= 2 ? `${days} days` : hours >= 1 ? `${hours} ${hours === 1 ? "hour" : "hours"}` : "too long";
+  return `Copies removed: the connection was not checked for ${unchecked}. They are imported again at the next sync.`;
+}
+
+/** What an assigned source's row says while its copies are withheld and their deletion
+ *  is still ahead: how many, since when nobody verified the connection (from the
+ *  source's creation when nobody ever did), and when they are deleted. "" before the
+ *  withhold time, after the deletion time, when the source holds no copy, and for a
+ *  server that sends no times. The count is the server's; a server time is compared with
+ *  this browser's clock, so a count may be absent, and the line then names none. */
+export function copiesWithheld(sync: KnowledgeSourceSync, createdAt: string, now: number = Date.now()): string {
+  const withheldAt = parseChTime(sync.copies_withheld_at);
+  const deleteAt = parseChTime(sync.copies_delete_at);
+  if (!withheldAt || !deleteAt || withheldAt.getTime() >= now || deleteAt.getTime() < now) return "";
+  const copies = sync.copies_withheld;
+  if (copies === 0) return "";
+  const withheld = copies == null ? "Copies withheld" : `${copies} ${copies === 1 ? "copy" : "copies"} withheld`;
+  const since = listTimeTitle(sync.verified_at) || listTimeTitle(createdAt);
+  const deleted = listTimeTitle(sync.copies_delete_at);
+  return `${withheld}: not verified since ${since}. Deleted on ${deleted} unless the worker verifies them.`;
+}
+
+/** What an assigned source's row says when its turns arrive less often than a copy bound;
+ *  "" when they do not, and for a word this build does not know. */
+export function outsideBound(sync: Pick<KnowledgeSourceSync, "outside_bound">): string {
+  if (sync.outside_bound === "withhold")
+    return "Turns arrive less often than the bound: its copies will be withheld between turns.";
+  if (sync.outside_bound === "delete")
+    return "Turns arrive less often than the bound: its copies will be deleted between turns.";
+  return "";
+}
+
+/** The last sync as one badge. A turn that ended `ok` with a `cut_reason` reads
+ *  "Incomplete", with what stopped it and when it goes on (`cutLine`); one with an
+ *  `error` and no reason left a note and reads "Synced with a note", whatever the text
+ *  says. An
+ *  assigned source's status says who acts next: nobody (`importing`, `failed`), or a
+ *  person where the account was connected or the source was assigned. `withheld` is an
+ *  assigned source's `copiesWithheld` line: over a status that waits for nobody (`ok`,
+ *  `importing`, never run) the badge says the copies are withheld; a status that names
+ *  its own remedy keeps its badge. */
+export function syncBadge(
+  sync: KnowledgeSourceSync,
+  credentialMode?: string,
+  maxDocuments = 0,
+  withheld = "",
+): SyncBadge {
+  if (withheld && ["", "ok", "importing"].includes(sync.status))
+    return { text: "Copies withheld", tone: "warn", tip: withheld };
+  const cut = cutLine(sync, credentialMode);
   switch (sync.status) {
     case "":
       return { text: "Never synced", tone: "muted", tip: "Loom has not synced this source yet." };
-    case "ok":
+    case "importing":
+      return { text: "Importing", tone: "muted", tip: cut || "First import in progress." };
+    case "needs_reconnect":
+      return { text: "Needs reconnecting", tone: "warn", tip: "Reconnect the account where it was connected." };
+    case "blocked":
+      return {
+        text: "Blocked",
+        tone: "warn",
+        tip: BLOCKED_LINE[sync.reason ?? ""] ?? `Not synced. Reason: ${sync.reason || "not given"}.`,
+      };
+    case "revoked":
+      return { text: "Access withdrawn", tone: "danger", tip: "Access was withdrawn at the provider." };
+    case "ok": {
+      const limits = notImported(sync, maxDocuments);
+      if (limits.length) return { text: "Synced with a note", tone: "warn", tip: limits.join(" ") };
+      if (cut) return { text: "Incomplete", tone: "warn", tip: cut };
       if (!sync.error) return { text: "Synced", tone: "ok", tip: "The last sync read every changed document." };
-      if (CUT_SHORT.some((marker) => sync.error.startsWith(marker))) {
-        return {
-          text: "Incomplete",
-          tone: "warn",
-          tip: `The last sync stopped early (${sync.error}); the next one goes on.`,
-        };
-      }
       return { text: "Synced with a note", tone: "warn", tip: `The last sync noted: ${sync.error}.` };
+    }
     case "provider_removed":
       return {
         text: "Meet sync retired",
@@ -209,7 +681,11 @@ export function syncBadge(sync: KnowledgeSourceSync, credentialMode?: string): S
         tip: "Add a Google Drive source for Meet transcripts and notes. Existing documents stay unless you ask to delete them.",
       };
     case "rate_limited":
-      return { text: "Rate limited", tone: "warn", tip: "The source limited the last sync; the next one retries." };
+      return {
+        text: "Rate limited",
+        tone: "warn",
+        tip: cutLine({ ...sync, cut_reason: "rate_limited", next_due_at: "" }),
+      };
     case "credential_invalid":
       return {
         text: "Credential refused",
@@ -222,6 +698,17 @@ export function syncBadge(sync: KnowledgeSourceSync, credentialMode?: string): S
               : "The stored credential no longer works: rotate it.",
       };
     case "failed":
+      // An assigned source's failure carries its reason, and its worker subject retries it.
+      if (sync.reason) {
+        const next = listTimeTitle(sync.next_due_at);
+        // Only a rate limit is a cut: a turn that failed for another cause keeps its tip.
+        const limited = sync.reason === "rate_limited" ? cut : "";
+        return {
+          text: "Sync failed",
+          tone: "danger",
+          tip: limited || `Retried by itself${next ? `, next at ${next}` : ""}.`,
+        };
+      }
       return {
         text: "Sync failed",
         tone: "danger",
@@ -336,6 +823,8 @@ export interface SourceForm {
   meetings: string;
   /** Held in the dialog only: sent with add, never shown back. */
   credential: string;
+  /** Shared credential only: whether decisions are mined from the documents. */
+  mineDecisions: boolean;
 }
 
 /** `include` with `kind` ticked or unticked, always in INCLUDE_OPTIONS order, so a box
@@ -359,6 +848,7 @@ export function emptySourceForm(): SourceForm {
     databases: "",
     meetings: "",
     credential: "",
+    mineDecisions: true,
   };
 }
 
@@ -574,7 +1064,8 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       : { config: sourceConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
-      : { credential: f.credential.trim() }),
+      : // On is the server's default, so only off is sent.
+        { credential: f.credential.trim(), ...(f.mineDecisions ? {} : { mine_decisions: false }) }),
     dry_run: dryRun,
   };
 }
@@ -592,7 +1083,14 @@ export function retiredMessage(
   pending: number,
   enabled: boolean,
   access: KnowledgeSource["access"],
+  assigned = false,
 ): string {
+  // An assigned source's removal retires its copies in the request; what its bound
+  // leaves, the retirement worker finishes.
+  if (assigned)
+    return pending === 0
+      ? `Retired ${name}; its copies are removed`
+      : `Retired ${name}; ${pending === 1 ? "1 copy is" : `${pending} copies are`} still being removed`;
   if (access === "mirrored")
     return enabled
       ? `Retired ${name}; its mirrored copies are queued for retirement over the next sync passes`
@@ -620,7 +1118,7 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
     s.identity?.org,
     s.whoami?.org,
     s.whoami?.subject,
-    s.whoami?.roles,
+    s.whoami && wieldedRoles(s.whoami),
     s.whoami?.is_service_account,
   ]);
 }
@@ -629,6 +1127,12 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
  *  details, and answers its kind as `mcp` whichever marker the row carries. */
 export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
   return s.kind === "mcp";
+}
+
+/** A worker row an administrator assigned to a worker subject: the server names who syncs
+ *  it and who manages it, and it is changed only where it was assigned. */
+export function isAssignedSource(s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">): boolean {
+  return isWorkerSource(s) && !!s.worker_subject && !!s.managed_by;
 }
 
 /** Whether the server withheld a source's private details from this caller: every source

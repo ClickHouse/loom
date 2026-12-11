@@ -15,12 +15,14 @@ misspelled keys.
 from __future__ import annotations
 
 import json
-from typing import Any
+import types
+from typing import Annotated, Any, Union, get_args, get_origin
 
 from pydantic import BaseModel, ValidationError
 
 from server.core.errors import ValidationError as LoomValidationError
-from server.transport.arg_check import IDENTITY_KEYS, TRANSPORT_KEYS, did_you_mean, unknown_args
+from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
+from server.transport.arg_check import asks_namespace, did_you_mean, unknown_args
 
 _MAX_ERRORS = 4
 _MAX_OPTIONAL = 14
@@ -32,25 +34,49 @@ def _hidden(info: Any) -> bool:
     return isinstance(extra, dict) and bool(extra.get("x-mcp-hidden"))
 
 
-def _args(model: type[BaseModel], *, required: bool) -> list[str]:
+def filled_identity_keys(op: Any) -> frozenset[str]:
+    """The identity keys MCP fills for `op`, so never names: all but the `namespace` it
+    asks for (`asks_namespace`, the rule its listed schema keeps too)."""
+    return IDENTITY_KEYS - {"namespace"} if asks_namespace(op.name) else IDENTITY_KEYS
+
+
+def _args(op: Any, *, required: bool) -> list[str]:
+    filled = filled_identity_keys(op)
     return [
         n
-        for n, f in model.model_fields.items()
-        if f.is_required() == required and n not in IDENTITY_KEYS and not _hidden(f)
+        for n, f in op.input_model.model_fields.items()
+        if f.is_required() == required and n not in filled and not _hidden(f)
     ]
 
 
-def required_args(model: type[BaseModel]) -> list[str]:
-    return _args(model, required=True)
+def required_args(op: Any) -> list[str]:
+    return _args(op, required=True)
 
 
-def optional_args(model: type[BaseModel]) -> list[str]:
-    return _args(model, required=False)
+def optional_args(op: Any) -> list[str]:
+    return _args(op, required=False)
 
 
-def _nested_model(model: type[BaseModel], field: str) -> type[BaseModel] | None:
+def _model_from_annotation(ann: Any) -> type[BaseModel] | None:
+    if isinstance(ann, type) and issubclass(ann, BaseModel):
+        return ann
+    origin = get_origin(ann)
+    if origin is Annotated:
+        return _model_from_annotation(get_args(ann)[0])
+    if origin in (Union, types.UnionType):
+        non_none = [arg for arg in get_args(ann) if arg is not type(None)]
+        if len(non_none) == 1:
+            return _model_from_annotation(non_none[0])
+    return None
+
+
+def _nested_model(
+    model: type[BaseModel], field: str, *, unwrap_optional: bool = False
+) -> type[BaseModel] | None:
     info = model.model_fields.get(field)
     ann = getattr(info, "annotation", None)
+    if unwrap_optional:
+        return _model_from_annotation(ann)
     return ann if isinstance(ann, type) and issubclass(ann, BaseModel) else None
 
 
@@ -65,27 +91,39 @@ def shaped(model: type[BaseModel], field: str) -> str:
     return f"{field}{{{'|'.join(inner)}}}" if inner else field
 
 
+def _unknown_nested_keys(model: type[BaseModel], value: dict[str, Any]) -> list[str]:
+    known = known_fields(model, include_forbidden=True)
+    if known is None:
+        return []
+    return sorted(k for k in value if isinstance(k, str) and k not in known)
+
+
+def _walk_guesses(
+    model: type[BaseModel],
+    arguments: dict[str, Any],
+    prefix: str,
+    out: dict[str, str | None],
+    seen: frozenset[type[BaseModel]],
+) -> None:
+    keys = unknown_args(model, arguments) if not prefix else _unknown_nested_keys(model, arguments)
+    near = did_you_mean(model, keys)
+    out.update({f"{prefix}{k}": (f"{prefix}{near[k]}" if k in near else None) for k in keys})
+    for field, value in arguments.items():
+        if not isinstance(field, str) or not isinstance(value, dict):
+            continue
+        sub = _nested_model(model, field, unwrap_optional=True)
+        if sub is None or sub in seen:
+            continue
+        _walk_guesses(sub, value, f"{prefix}{field}.", out, seen | {sub})
+
+
 def guesses(model: type[BaseModel], arguments: Any) -> dict[str, str | None]:
-    """`{unknown key path: field it meant or None}` at the top level and one
-    level into each nested-model argument."""
+    """`{unknown key path: field it meant or None}` at the top level and into
+    each nested-model argument."""
     out: dict[str, str | None] = {}
     if not isinstance(arguments, dict):
         return out
-    keys = unknown_args(model, arguments)
-    near = did_you_mean(model, keys)
-    out.update({k: near.get(k) for k in keys})
-    for field, value in arguments.items():
-        sub = _nested_model(model, field) if isinstance(field, str) else None
-        if sub is None or not isinstance(value, dict):
-            continue
-        sub_keys = unknown_args(sub, value)
-        sub_near = did_you_mean(sub, sub_keys)
-        out.update(
-            {
-                f"{field}.{k}": (f"{field}.{sub_near[k]}" if k in sub_near else None)
-                for k in sub_keys
-            }
-        )
+    _walk_guesses(model, arguments, "", out, frozenset({model}))
     return out
 
 
@@ -122,34 +160,58 @@ def _renamed(
     return out
 
 
-def example(
+def _rename_nested(
     model: type[BaseModel],
+    value: dict[str, Any],
+    near: dict[str, str | None],
+    prefix: str,
+    seen: frozenset[type[BaseModel]],
+) -> dict[str, Any] | None:
+    renamed = _renamed(value, near, prefix)
+    if renamed is None:
+        return None
+    for field, item in list(renamed.items()):
+        if not isinstance(field, str) or not isinstance(item, dict):
+            continue
+        sub = _nested_model(model, field, unwrap_optional=True)
+        if sub is None or sub in seen:
+            continue
+        child = _rename_nested(sub, item, near, f"{prefix}{field}.", seen | {sub})
+        if child is None:
+            return None
+        renamed[field] = child
+    return renamed
+
+
+def example(
+    op: Any,
     arguments: dict[str, Any],
     near: dict[str, str | None],
     *,
     fill_missing: bool = True,
 ) -> dict[str, Any] | None:
     """Keep supplied values while correcting names and filling missing slots."""
-    skip = IDENTITY_KEYS | TRANSPORT_KEYS
+    model = op.input_model
+    skip = filled_identity_keys(op) | TRANSPORT_KEYS
     if any(target in skip for target in near.values()):
         return None
-    call = _renamed({k: v for k, v in arguments.items() if k not in skip}, near, "")
+    call = _rename_nested(
+        model,
+        {k: v for k, v in arguments.items() if k not in skip},
+        near,
+        "",
+        frozenset({model}),
+    )
     if call is None:
         return None
-    for field, value in list(call.items()):
-        if isinstance(value, dict) and _nested_model(model, field) is not None:
-            renamed = _renamed(value, near, f"{field}.")
-            if renamed is None:
-                return None
-            call[field] = renamed
     if fill_missing:
-        for field in required_args(model):
+        for field in required_args(op):
             call.setdefault(field, _placeholder(model, field))
     return call
 
 
 def _retry_example(
-    model: type[BaseModel],
+    op: Any,
     arguments: Any,
     near: dict[str, str | None],
     errors: list[dict[str, Any]],
@@ -158,13 +220,13 @@ def _retry_example(
         return None
     has_correction = any(near.values())
     if not has_correction:
-        fillable = {(field,) for field in required_args(model)}
+        fillable = {(field,) for field in required_args(op)}
         if not errors or any(
             error.get("type") != "missing" or tuple(error.get("loc") or ()) not in fillable
             for error in errors
         ):
             return None
-    call = example(model, arguments, near, fill_missing=not has_correction)
+    call = example(op, arguments, near, fill_missing=not has_correction)
     if call is None:
         return None
     shown = json.dumps(call, ensure_ascii=False, default=str)
@@ -173,7 +235,7 @@ def _retry_example(
     if has_correction:
         identity = {k: v for k, v in arguments.items() if k in IDENTITY_KEYS}
         try:
-            model.model_validate({**identity, **call})
+            op.input_model.model_validate({**identity, **call})
         except ValidationError:
             return None
     return call, shown
@@ -193,8 +255,8 @@ def feedback(
     carries the same parts typed, plus pydantic's `errors`."""
     model = op.input_model
     near = guesses(model, arguments)
-    req, opt = required_args(model), optional_args(model)
-    retry = _retry_example(model, arguments, near, errors) if include_example else None
+    req, opt = required_args(op), optional_args(op)
+    retry = _retry_example(op, arguments, near, errors) if include_example else None
     lines = [f"{op.name}: invalid arguments."]
     lines += [_error_line(e) for e in errors[:_MAX_ERRORS]]
     if len(errors) > _MAX_ERRORS:
@@ -240,7 +302,7 @@ def refused_result(op: Any, detail: dict[str, Any]) -> dict[str, Any]:
     help call."""
     message = str(detail.get("message") or f"{op.name}: argument refused")
     if detail.get("code") == "UNKNOWN_ARGUMENT":
-        req, opt = required_args(op.input_model), optional_args(op.input_model)
+        req, opt = required_args(op), optional_args(op)
         message += "\nrequired: " + (", ".join(req) or "none")
         if opt:
             message += "\noptional: " + ", ".join(opt[:_MAX_OPTIONAL])

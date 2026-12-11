@@ -42,6 +42,7 @@ import {
   LoomError,
   NETWORK_ERROR_CODE,
   NEVER_RETRIED,
+  PastTimeNotAnswered,
   RateLimited,
   TimeoutError,
 } from "./errors.js";
@@ -86,8 +87,13 @@ export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
 export interface TransportOptions {
   baseUrl: string;
-  /** Application-owned durable control; binding alone does not declare protocol capability. */
+  /** Application-owned durable control; binding a handle alone sends no declaration. */
   sessionProtection?: SessionProtection;
+  /**
+   * Send `X-Loom-Session-Protection: v1` with every request: the promise that text of a private source
+   * reaches nothing this client sends later on its own. Needs `sessionProtection`, which keeps the promise.
+   */
+  declareSessionProtection?: boolean;
   apiKey?: string;
   /** A credential fetched per request (a bot's `MachineLogin`, a `StoredLogin`); not with `apiKey`. */
   tokenProvider?: TokenProvider;
@@ -128,15 +134,53 @@ export interface CallOptions {
   /** Sent as `X-Request-Id` when it is 1 to 64 letters, digits, `.`, `_` or `-` (the form the
    *  server keeps); otherwise a random id is sent, so the logs and the server name one id. */
   requestId?: string;
+  /** The run this call belongs to, sent as `X-Loom-Run-Id`: the server names it on the call's
+   *  ledger row, which is the only way to name a run on an op whose input has no `run_id`.
+   *  A label, never a filter. Not sent for `""`, `"-"`, or an id that is not a header value
+   *  (a character outside printable ASCII). */
+  runId?: string;
   signal?: AbortSignal;
   /** Per-call retry override; `{ maxAttempts: 1 }` disables retries for this call. */
   retry?: RetryOverride;
+}
+
+/** `runId` as an `X-Loom-Run-Id` value, or `undefined` when it names no run or cannot be a
+ *  header value: a label never fails the call it is on. */
+function runLabel(runId: string | undefined): string | undefined {
+  const id = (runId ?? "").trim();
+  return id && id !== "-" && /^[\x20-\x7e]+$/.test(id) ? id : undefined;
 }
 
 export interface RateState {
   limit: number;
   remaining: number;
   resetAtMs: number;
+}
+
+/**
+ * Throw `PastTimeNotAnswered` when the request asked the op for another time and the
+ * answer has no coverage block: a server that did not read the time field served
+ * today's state. An op whose answer never carries the block is not checked.
+ */
+function requireCoverage(op: string, body: unknown, result: CallResult<unknown>): void {
+  const spec = OP_BY_NAME[op as OpName];
+  if (!spec?.timeFields || !spec.coverageField) return;
+  const asked = (body ?? {}) as Record<string, unknown>;
+  const sent = spec.timeFields.filter((f) => asked[f] !== undefined && asked[f] !== null);
+  const answer = (result.data ?? {}) as Record<string, unknown>;
+  const block = answer[spec.coverageField];
+  if (sent.length === 0 || (block !== undefined && block !== null)) return;
+  throw classed(
+    new PastTimeNotAnswered(
+      `${op} was sent ${sent.join(", ")} and its answer carries no ${spec.coverageField}: the server that ` +
+        "answered did not read the time field and served today's state. Send the request again; " +
+        "during a rolling upgrade an older build answers this way.",
+      sent,
+      { op, status: result.status, requestId: result.requestId },
+    ),
+    "dependency",
+    true,
+  );
 }
 
 /** One successful call with the metadata the server sent. */
@@ -237,13 +281,26 @@ export class Transport {
     for (const name of Object.keys(this.headers)) if (name.toLowerCase() === "authorization") delete this.headers[name];
     this.consumer = opts.consumer ?? "";
     if (opts.onBehalfOf) this.headers["X-Loom-On-Behalf-Of"] = opts.onBehalfOf;
+    if (opts.declareSessionProtection) {
+      // The declaration promises what only a handle enforces.
+      if (!opts.sessionProtection)
+        throw classed(
+          new LoomError("Transport: declareSessionProtection needs a sessionProtection handle"),
+          "input",
+          false,
+        );
+      // One value: the server reads a repeated header as no declaration.
+      for (const name of Object.keys(this.headers))
+        if (name.toLowerCase() === "x-loom-session-protection") delete this.headers[name];
+      this.headers["X-Loom-Session-Protection"] = "v1";
+    }
     this.timeoutMs = opts.timeoutMs ?? 60_000;
     this.timeoutUnset = opts.timeoutMs === undefined;
     this.retry = resolveRetryPolicy(DEFAULT_RETRY_POLICY, opts.retry);
     this.log = resolveLogger(opts.logger, opts.logLevel);
     this.ratelimitMaxWaitMs = Math.max(0, (opts.ratelimitMaxWaitS ?? 15) * 1000);
     const f = opts.fetch ?? (globalThis.fetch as FetchLike | undefined);
-    if (!f) throw new LoomError("no fetch available: pass `fetch` in TransportOptions (Node ≥ 18 has one)");
+    if (!f) throw new LoomError("no fetch available: pass `fetch` in TransportOptions");
     this.fetchImpl = f;
     this.sleep = opts.sleep ?? defaultSleep;
     this.now = opts.now ?? (() => Date.now());
@@ -290,8 +347,10 @@ export class Transport {
   }
 
   /** `post`, returning the body with the response metadata. */
-  postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
-    return this.send<T>("POST", op, body, opts);
+  async postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
+    const result = await this.send<T>("POST", op, body, opts);
+    requireCoverage(op, body, result);
+    return result;
   }
 
   /** GET `{baseUrl}/v1/{path}`: a read, so retried like a read-only op. */
@@ -422,6 +481,8 @@ export class Transport {
       );
     }
     headers["X-Request-Id"] = requestId;
+    const run = runLabel(opts.runId);
+    if (run) headers["X-Loom-Run-Id"] = run;
     const isGet = method === "GET";
     if (isGet) delete headers["Content-Type"];
     const spec = isGet ? undefined : OP_BY_NAME[op as OpName];

@@ -285,13 +285,17 @@ async def _legacy_stated(
 ) -> dict[str, Any]:
     """A row written before rows were linked to triples, or (`written` now) by the
     previous build during a rollout: its triple is linked to its key only, as that
-    build's projection links it just after the row. Returns the row."""
+    build's projection links it just after the row. A row given `written` has the
+    version a write at that time draws. Returns the row."""
     from server.memory import store as M
     from server.memory.app.projections import entity_triple_row
 
     now = naive_utc_now()
-    written = written or datetime(2020, 1, 1)  # before row links
     row = _row(org, "s0", value, now, memory_key=key)
+    if written is not None:
+        # Epoch nanoseconds, as `next_version` draws them.
+        row["version"] = (written - datetime(1970, 1, 1)) // timedelta(microseconds=1) * 1000
+    written = written or datetime(2020, 1, 1)  # before row links
     row["created_at"] = row["updated_at"] = written
     await M.insert_memory_versions([row], ch=ch)
     s, r, o = triple

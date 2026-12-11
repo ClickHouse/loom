@@ -193,19 +193,20 @@ def test_only_an_unrevoked_grant_reserves_a_name() -> None:
         ddl("task_inboxes"),
         ddl("task_poster_policies"),
         ddl("tasks"),
+        ddl("org_admins"),
     ]
 
-    asyncio.run(ss._refuse_empowered(_Local(setup), "dev", "carol"))
+    asyncio.run(ss.refuse_empowered(_Local(setup), "dev", "carol"))
     with pytest.raises(HTTPException) as ei:
-        asyncio.run(ss._refuse_empowered(_Local(setup), "dev", "dave"))
+        asyncio.run(ss.refuse_empowered(_Local(setup), "dev", "dave"))
     assert ei.value.status_code == 409
     with pytest.raises(HTTPException):
-        asyncio.run(ss._refuse_empowered(_Local(setup), "dev", "erin"))
+        asyncio.run(ss.refuse_empowered(_Local(setup), "dev", "erin"))
     with pytest.raises(HTTPException):  # a namespace's owner may rewrite it
-        asyncio.run(ss._refuse_empowered(_Local(setup), "dev", "frank"))
+        asyncio.run(ss.refuse_empowered(_Local(setup), "dev", "frank"))
     with pytest.raises(HTTPException):
-        asyncio.run(ss._refuse_empowered(_Local(setup), "dev", "gail"))
-    asyncio.run(ss._refuse_empowered(_Local(setup), "dev", "hal"))  # its token was revoked
+        asyncio.run(ss.refuse_empowered(_Local(setup), "dev", "gail"))
+    asyncio.run(ss.refuse_empowered(_Local(setup), "dev", "hal"))  # its token was revoked
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -230,15 +231,16 @@ def test_a_task_inbox_row_naming_a_subject_reserves_its_name() -> None:
         "INSERT INTO loom.task_poster_policies (org, inbox, poster, kind, mode, version,"
         " is_deleted) VALUES ('dev', 'ops', 'Ned', '*', 'auto', 1, 1)",
         ddl("tasks"),
+        ddl("org_admins"),
         "INSERT INTO loom.tasks (org, inbox, task_id, from_subject, version, is_deleted)"
         " VALUES ('dev', 'gone', generateUUIDv4(), 'Max', 1, 1)",
     ]
 
     for name in ("ivy", "jo", "pat", "lee", "max"):
         with pytest.raises(HTTPException):
-            asyncio.run(ss._refuse_empowered(_Local(setup), "dev", name))
+            asyncio.run(ss.refuse_empowered(_Local(setup), "dev", name))
     for name in ("kim", "ned"):
-        asyncio.run(ss._refuse_empowered(_Local(setup), "dev", name))
+        asyncio.run(ss.refuse_empowered(_Local(setup), "dev", name))
 
 
 @pytest.mark.parametrize("org", ["eve-org", "clickhouse"])

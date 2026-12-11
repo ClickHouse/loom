@@ -65,6 +65,7 @@ class Run:
                 self.state.deployment_id,
                 self.row,
             )
+            await self.org_host_precondition(self.target)
         if self.args.config or self.args.finish or self.args.revert:
             _action, _recorded, _current, _pending, target, _desired, _next = self.selection()
             await self.scim_precondition(target)
@@ -81,6 +82,18 @@ class Run:
         from server.cli.cell_update_addresses import refresh
 
         return await refresh(self)
+
+    async def org_host_precondition(self, target: dict[str, Any]) -> None:
+        """Org hosts need the backfill closed: an org placed here before the org directory
+        with no row yet would answer 421 on its host."""
+        suffix = target["fields"].get("org_host_suffix", "")
+        if not suffix or suffix == self.state.current["fields"].get("org_host_suffix", ""):
+            return
+        if not await self.owner.transaction(lambda: local.backfilled(self.owner.conn)):
+            raise cell_control.refused(
+                "org_host_suffix needs the org backfill closed on this cell "
+                "(LOOM_ORG_REGISTRY_REQUIRED and its backfill: `loom doctor` shows it)"
+            )
 
     async def scim_precondition(self, target: dict[str, Any]) -> None:
         from server.cli.cell_attach import _SCAN_BUDGET_S
@@ -139,8 +152,8 @@ class Run:
             raise cell_control.refused(
                 "directory returned an unreadable configured-placement proof"
             )
-        # An attaching cell's orgs stay unplaced: the first cell's attach places its
-        # own, and no attach places a later cell's.
+        # An attaching cell's configured orgs may be unplaced still: its attach places
+        # them (a later cell's before it serves).
         if set(held) != set(orgs) and self.row["state"] != "attaching":
             raise cell_control.refused(
                 "configured placement is missing; restore directory metadata before updating"

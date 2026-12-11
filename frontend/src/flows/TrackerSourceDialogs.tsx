@@ -60,6 +60,7 @@ import { IconButton } from "../components/IconButton";
 import { Skeleton } from "../components/Skeleton";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { LoadingSkeleton } from "../components/ui/Loading";
+import { Summary } from "../components/ui/Summary";
 import { Unavailable } from "../components/ui/Unavailable";
 import { MappingEditor } from "./TrackerMapping";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
@@ -549,20 +550,14 @@ function MapStep({
         </ul>
       )}
       <details
-        className="group rounded-lg border border-border"
+        className="rounded-lg border border-border"
         open={views}
         onToggle={(e) => setViews(e.currentTarget.open)}
       >
-        <summary className="cursor-pointer list-none px-3 min-h-10 flex items-center gap-1.5 text-sm">
-          <Icon
-            name="chevron-right"
-            size="xs"
-            aria-hidden="true"
-            className="transition-transform group-open:rotate-90"
-          />
+        <Summary className="px-3 py-2.5 text-sm">
           Prefer views?{" "}
           <span className="text-xs text-text-muted">— create Loom's tables in your database yourself</span>
-        </summary>
+        </Summary>
         <div className="px-3 pb-3 space-y-3">
           <div>
             <Checkbox
@@ -604,7 +599,7 @@ function Stepper({
               onClick={() => onStep(s.id)}
               aria-current={state === "current" ? "step" : undefined}
               disabled={state === "current" || !canGo(s.id)}
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 min-h-8 border ${state === "current" ? "border-accent bg-accent-soft text-text font-medium" : state === "done" ? "border-border text-text" : "border-border text-text-muted"} disabled:cursor-default`}
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 min-h-8 border ${state === "current" ? "border-accent bg-surface-2 text-text font-medium" : state === "done" ? "border-border text-text" : "border-border text-text-muted"} disabled:cursor-default`}
             >
               {state === "done" ? (
                 <Icon name="check-in-circle" size="xs" color={SUCCESS} aria-hidden="true" />
@@ -753,19 +748,13 @@ function ViewsStep({ org, database }: { org: string; database: string }) {
               copyLabel="Copy the SQL for the read-only user"
             />
           </section>
-          <details className="group rounded-lg border border-border">
-            <summary className="cursor-pointer list-none px-3 min-h-10 flex items-center gap-1.5 text-sm">
-              <Icon
-                name="chevron-right"
-                size="xs"
-                aria-hidden="true"
-                className="transition-transform group-open:rotate-90"
-              />
+          <details className="rounded-lg border border-border">
+            <Summary className="px-3 py-2.5 text-sm">
               Optional views ({optional.length}){" "}
               <span className="text-xs text-text-muted">
                 — incidents, checks, releases; add them when you have the data
               </span>
-            </summary>
+            </Summary>
             <div className="px-3 pb-3 space-y-2">
               <Button
                 type="secondary"
@@ -794,21 +783,17 @@ function ViewsStep({ org, database }: { org: string; database: string }) {
 function TableCard({ t, defaultOpen }: { t: ContractTable; defaultOpen: boolean }) {
   const must = t.columns.filter((c) => c.must_map).length;
   return (
-    <details className="group rounded-lg border border-border" open={defaultOpen}>
-      <summary className="cursor-pointer list-none px-3 py-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 min-h-10">
-        <Icon
-          name="chevron-right"
-          size="xs"
-          aria-hidden="true"
-          className="transition-transform group-open:rotate-90 shrink-0"
-        />
-        <span className="font-mono text-sm">{t.table}</span>
-        <span className="text-xs text-text-muted">{t.note}</span>
-        <span className="text-xs text-text-muted ml-auto">
-          {t.columns.length} column{t.columns.length === 1 ? "" : "s"}
-          {must ? ` · ${must} must map` : ""}
+    <details className="rounded-lg border border-border" open={defaultOpen}>
+      <Summary className="px-3 py-2.5">
+        <span className="flex flex-1 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="font-mono text-sm">{t.table}</span>
+          <span className="text-xs text-text-muted">{t.note}</span>
+          <span className="text-xs text-text-muted ml-auto">
+            {t.columns.length} column{t.columns.length === 1 ? "" : "s"}
+            {must ? ` · ${must} must map` : ""}
+          </span>
         </span>
-      </summary>
+      </Summary>
       <div className="px-3 pb-3">
         <Table
           size="sm"
@@ -903,16 +888,10 @@ function ConnectStep({
   const id = (s: string) => `tsrc-${s}`;
   return (
     <div className="space-y-4">
-      <details className="group rounded-lg border border-border">
-        <summary className="cursor-pointer list-none px-3 min-h-10 flex items-center gap-1.5 text-sm">
-          <Icon
-            name="chevron-right"
-            size="xs"
-            aria-hidden="true"
-            className="transition-transform group-open:rotate-90"
-          />
+      <details className="rounded-lg border border-border">
+        <Summary className="px-3 py-2.5 text-sm">
           Need a read-only user? <span className="text-xs text-text-muted">— run this in your ClickHouse</span>
-        </summary>
+        </Summary>
         <div className="px-3 pb-3 space-y-1">
           <p className="text-xs text-text-muted">
             <span className="font-mono">readonly = 2</span>, not 1: SELECT only, and Loom can still set a timeout on

@@ -24,7 +24,7 @@ from server.erasure.store import ledger
 from server.router import directory
 from server.settings import settings
 from tests.integration import test_cell_place as placement
-from tests.integration._resources import unique_org
+from tests.integration._resources import unique_org, worker_history_orgs
 from tests.integration.test_restore_reconcile import _PG_TABLES
 
 TABLES = ("tenancy", *_PG_TABLES)
@@ -41,11 +41,13 @@ class ScratchClickHouse:
             value = value.replace(source, target)
         return value
 
-    async def query_one(self, sql, params=None):
-        return await self.real.query_one(self.sql(sql), params)
+    # Each call passes on what the real client takes beside the statement: a read the
+    # erasure saga sends carries its settings.
+    async def query_one(self, sql, params=None, **kwargs):
+        return await self.real.query_one(self.sql(sql), params, **kwargs)
 
-    async def query_all(self, sql, params=None):
-        return await self.real.query_all(self.sql(sql), params)
+    async def query_all(self, sql, params=None, **kwargs):
+        return await self.real.query_all(self.sql(sql), params, **kwargs)
 
     async def execute(self, sql, params=None, **kwargs):
         return await self.real.execute(self.sql(sql), params, **kwargs)
@@ -182,7 +184,7 @@ async def write_and_erase(org, ns):
 
 @pytest.mark.parametrize("restored", ["postgres", "both"])
 async def test_erased_permanent_org_reconciles_after_metadata_restore(
-    stores, ch, monkeypatch, restored
+    stores, ch, monkeypatch, restored, ch_client
 ):
     org, ns, tag = unique_org("cell-restore"), "fixture", uuid.uuid4().hex[:12]
     point = await snapshot(org, tag)
@@ -214,7 +216,11 @@ async def test_erased_permanent_org_reconciles_after_metadata_restore(
     ).run(ch)
     assert repaired["inserted_tenancy"] == 1 and repaired["snapshot_orgs"] == 1
     result = await reconciliation.reconcile(restored, point, apply=True, live=False, ch=ch)
-    assert result == (0 if restored == "postgres" else 2)
+    # `loom reconcile` refuses while any org holds source worker history: the orgs
+    # name the test that left it.
+    assert result == (0 if restored == "postgres" else 2), (
+        f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
+    )
     assert await pg.fetchval("SELECT count(*) FROM loom.memory_current WHERE org=$1", org) == 0
     assert await pg.fetchval("SELECT count(*) FROM loom.tenancy WHERE org=$1", org) == 1
     if restored == "postgres":

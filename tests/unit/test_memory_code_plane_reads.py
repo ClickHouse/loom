@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -161,8 +162,13 @@ def test_code_search_runs_as_the_pinned_user_whatever_the_body_says() -> None:
 
 
 def _link(mid: str, *, qn: str = "src.a::Reader::read", state: str = "fresh", **kw: Any) -> dict:
+    from server.memory.app.code_link_reads import inputs_hash
+
     return LINK_COLS | {
         "memory_id": mid,
+        "namespace": "agent-a",
+        "code_namespace": "code-a",
+        "inputs_hash": inputs_hash("a" * 64, [], "code-a", "user"),
         "qualified_name": qn,
         "path": kw.get("path", "src/a.py"),
         "former": kw.get("former", []),
@@ -170,12 +176,19 @@ def _link(mid: str, *, qn: str = "src.a::Reader::read", state: str = "fresh", **
         "state": state,
         "changed_since": kw.get("since", ""),
         "fingerprint_version": kw.get("version", fingerprint_version()),
+        "checked_commit": kw.get("checked", "a" * 40),
+        "covered": kw.get("covered", 0),
     }
 
 
 def _excerpt(mid: str, key: str, *, pinned: int = 0) -> dict:
     return {
         "mid": mid,
+        "memory_id": mid,
+        "content_sha256": b"a" * 64,
+        "user_id": "user",
+        "files": [],
+        "tags": [],
         "memory_key": key,
         "namespace": "agent-a",
         "excerpt": key,
@@ -240,7 +253,12 @@ async def _lessons(
     monkeypatch.setattr(memory_links, "indexed_head", head)
     monkeypatch.setattr(memory_links, "parsed", parsed)
     monkeypatch.setattr(memory_links, "mirror_here", mirror_here)
+
+    async def for_memories(org, ids):
+        return [link for link in links if link["memory_id"] in ids]
+
     monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, n: "code-a")
+    monkeypatch.setattr(code_links, "for_memories", for_memories)
     monkeypatch.setattr(store, "served_excerpts", served)
     monkeypatch.setattr("server.memory.app.code_link_reads.current_links", current)
     return await code_plane_reads.lessons_for_symbol(
@@ -258,9 +276,370 @@ async def test_symbol_lessons_keep_whole_values_and_honor_an_opt_in_budget(monke
     whole = await _lessons(monkeypatch, links, excerpts, definitions)
     assert whole[0]["excerpt"] == value
     assert len(whole) == 2
-    monkeypatch.setattr(settings, "code_result_lessons_tokens", 80)
+    assert whole[1]["use_guidance"]["next_step"] == "validate_lead"
+    monkeypatch.setattr(settings, "code_result_lessons_tokens", 180)
     bounded = await _lessons(monkeypatch, links, excerpts, definitions)
     assert [row["memory_key"] for row in bounded] == ["short"]
+
+
+@pytest.mark.asyncio
+async def test_code_guidance_reads_only_authorized_repository_bindings(monkeypatch) -> None:
+    from server.memory.app import code_link_reads
+
+    allowed = _excerpt("m1", "allowed") | {"namespace": "code-a"}
+    hidden = _excerpt("m2", "hidden") | {"namespace": "code-hidden"}
+    unresolved = _excerpt("m3", "unresolved") | {"namespace": "unbound", "tags": ["repo:abc"]}
+    unbound = _excerpt("m4", "unbound") | {"namespace": "unbound"}
+    visible = _link("m1", state="changed") | {"namespace": "code-a"}
+    stale = _link("m1", state="missing") | {"namespace": "code-a", "inputs_hash": "old"}
+
+    async def readable(org, namespaces):
+        assert namespaces == {"code-a", "code-hidden"}
+        return {"code-a"}
+
+    async def links(org, ids):
+        assert ids == ["m1"]
+        return [visible, stale]
+
+    async def checked_head(org, ns):
+        assert ns == "code-a"
+        return ""
+
+    async def link_cursor(name):
+        assert name == "unparsed/o/code-a"
+        return ""
+
+    monkeypatch.setattr(
+        code_link_reads,
+        "code_namespace_for",
+        lambda org, ns, tags: ns if ns.startswith("code-") else "",
+    )
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(code_link_reads.code, "checked_head", checked_head)
+    monkeypatch.setattr(code_link_reads.code, "link_cursor", link_cursor)
+    monkeypatch.setattr(code_link_reads.store, "for_memories", links)
+    assert await code_link_reads.guidance_code_states(
+        "o", [allowed, hidden, unresolved, unbound]
+    ) == ["changed", "unknown", "unknown", "not_applicable"]
+
+
+@pytest.mark.parametrize("state", ["fresh", "moved", "pending"])
+async def test_positive_code_guidance_waits_for_the_indexed_head(monkeypatch, state) -> None:
+    from server.memory.app import code_link_reads
+
+    row = _excerpt("m1", "allowed")
+    indexed = "a" * 40
+    checked = indexed
+    fetched = "b" * 40
+    unparsed = ""
+    covered = 0
+    at_head = False
+    on_history = True
+    complete_during_read = False
+    asked = 0
+
+    async def readable(org, namespaces):
+        assert namespaces == {"code-a"}
+        return namespaces
+
+    async def links(org, ids):
+        nonlocal checked
+        if complete_during_read:
+            checked = indexed
+        return [_link("m1", state=state, checked=indexed if at_head else "c" * 40, covered=covered)]
+
+    async def all_state_many(pairs):
+        assert pairs == [("o", "code-a")]
+        return {
+            ("o", "code-a"): {
+                "clone_head": {"value": fetched, "detail": "main"},
+                "git_head": {"value": indexed},
+            },
+        }
+
+    async def checked_head(org, ns):
+        return checked
+
+    async def link_cursor(name):
+        return unparsed
+
+    async def descends(org, ns, ancestor, descendant):
+        nonlocal asked
+        asked += 1
+        return on_history
+
+    monkeypatch.setattr(code_link_reads.code, "descends", descends)
+    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda *_: "code-a")
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(code_link_reads.store, "for_memories", links)
+    monkeypatch.setattr(
+        code_link_reads.code, "repo_for_namespace", lambda *_: SimpleNamespace(git_branch="main")
+    )
+    monkeypatch.setattr(
+        code_link_reads.code, "CodeRepo", lambda: SimpleNamespace(all_state_many=all_state_many)
+    )
+    monkeypatch.setattr(code_link_reads.code, "checked_head", checked_head)
+    monkeypatch.setattr(code_link_reads.code, "link_cursor", link_cursor)
+    assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
+    indexed = fetched
+    assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
+    complete_during_read = True
+    assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
+    unparsed = '["src/a.py"]'
+    assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
+    unparsed = '["src/other.py"]'
+    # an older commit with no coverage may be a link no pass saw, however it was inserted
+    assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
+    covered = 1
+    assert await code_link_reads.guidance_code_states("o", [row]) == [
+        "unknown" if state == "pending" else state
+    ]
+    # a covered row from a tip the branch was rewound past is no longer on its history
+    on_history = False
+    assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
+    on_history = True
+    covered = 0
+    at_head = True
+    assert await code_link_reads.guidance_code_states("o", [row]) == [
+        "unknown" if state == "pending" else state
+    ]
+    at_head = False
+    covered = 1
+    # a link the writer parked behind a running pass is unknown even at the checked head
+    expected = "unknown" if state == "pending" else state
+    assert await code_link_reads.guidance_code_states("o", [row]) == [expected]
+    # a link that cannot earn positive guidance costs no git read: a pending state, or a
+    # path still owed a recheck
+    asked = 0
+    unparsed = '["src/a.py"]'
+    assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
+    assert asked == 0
+
+
+async def test_guidance_judges_a_late_link_by_the_row_it_classified(monkeypatch) -> None:
+    """The catch-up rewrites a late link at the head while guidance reads it: the coverage
+    that decides is on the row guidance classified, so it stays unknown."""
+    from server.memory.app import code_link_reads
+
+    head = "a" * 40
+    reads = 0
+
+    async def readable(org, namespaces):
+        return namespaces
+
+    async def links(org, ids):
+        nonlocal reads
+        reads += 1
+        # the first read sees the late link (built at another commit, never covered); a
+        # second read would see the catch-up's rewrite at the head
+        return [_link("m1", checked="c" * 40 if reads == 1 else head)]
+
+    async def link_cursor(name):
+        return ""
+
+    async def checked_head(org, ns):
+        return head
+
+    async def all_state_many(pairs):
+        return {("o", "code-a"): {"clone_head": {"value": head}, "git_head": {"value": head}}}
+
+    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda *_: "code-a")
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(code_link_reads.store, "for_memories", links)
+    monkeypatch.setattr(
+        code_link_reads.code, "repo_for_namespace", lambda *_: SimpleNamespace(git_branch="main")
+    )
+    monkeypatch.setattr(
+        code_link_reads.code, "CodeRepo", lambda: SimpleNamespace(all_state_many=all_state_many)
+    )
+    monkeypatch.setattr(code_link_reads.code, "checked_head", checked_head)
+    monkeypatch.setattr(code_link_reads.code, "link_cursor", link_cursor)
+    assert await code_link_reads.guidance_code_states("o", [_excerpt("m1", "allowed")]) == [
+        "unknown"
+    ]
+    assert reads == 1
+
+
+async def test_guidance_reads_the_checkpoint_and_the_links_under_sequential_reads(
+    monkeypatch,
+) -> None:
+    """A replica that lags the checkpoint shows the link as it was before the pass that
+    advanced the head covered it; both reads ask for sequential consistency, which the
+    lagging replica cannot answer stale."""
+    from server.core.ch import sequential_reads_active
+    from server.memory.app import code_link_reads
+
+    head = "a" * 40
+    seen_active: list[bool] = []
+
+    async def readable(org, namespaces):
+        return namespaces
+
+    async def links(org, ids):
+        seen_active.append(sequential_reads_active())
+        lagging = not sequential_reads_active()
+        return [_link("m1", checked="c" * 40, covered=0 if lagging else 1)]
+
+    async def checked_head(org, ns):
+        seen_active.append(sequential_reads_active())
+        return head
+
+    async def link_cursor(name):
+        return ""
+
+    async def descends(org, ns, ancestor, descendant):
+        return True
+
+    async def all_state_many(pairs):
+        return {
+            ("o", "code-a"): {
+                "clone_head": {"value": head, "detail": "main"},
+                "git_head": {"value": head},
+            }
+        }
+
+    monkeypatch.setattr(code_link_reads.code, "descends", descends)
+
+    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda *_: "code-a")
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(code_link_reads.store, "for_memories", links)
+    monkeypatch.setattr(
+        code_link_reads.code, "repo_for_namespace", lambda *_: SimpleNamespace(git_branch="main")
+    )
+    monkeypatch.setattr(
+        code_link_reads.code, "CodeRepo", lambda: SimpleNamespace(all_state_many=all_state_many)
+    )
+    monkeypatch.setattr(code_link_reads.code, "checked_head", checked_head)
+    monkeypatch.setattr(code_link_reads.code, "link_cursor", link_cursor)
+    assert await code_link_reads.guidance_code_states("o", [_excerpt("m1", "allowed")]) == ["fresh"]
+    assert seen_active == [True, True]
+
+
+def _two_memories(monkeypatch, links, *, owed: str = "", descends=None) -> None:
+    from server.memory.app import code_link_reads
+
+    head = "a" * 40
+
+    async def readable(org, namespaces):
+        return namespaces
+
+    async def for_memories(org, ids):
+        return links
+
+    async def checked_head(org, ns):
+        return head
+
+    async def link_cursor(name):
+        return owed
+
+    async def all_state_many(pairs):
+        return {
+            ("o", "code-a"): {
+                "clone_head": {"value": head, "detail": "main"},
+                "git_head": {"value": head},
+            }
+        }
+
+    async def yes(org, ns, ancestor, descendant):
+        return True
+
+    monkeypatch.setattr(code_link_reads.code, "descends", descends or yes)
+    monkeypatch.setattr(code_link_reads, "code_namespace_for", lambda *_: "code-a")
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(code_link_reads.store, "for_memories", for_memories)
+    monkeypatch.setattr(
+        code_link_reads.code, "repo_for_namespace", lambda *_: SimpleNamespace(git_branch="main")
+    )
+    monkeypatch.setattr(
+        code_link_reads.code, "CodeRepo", lambda: SimpleNamespace(all_state_many=all_state_many)
+    )
+    monkeypatch.setattr(code_link_reads.code, "checked_head", checked_head)
+    monkeypatch.setattr(code_link_reads.code, "link_cursor", link_cursor)
+
+
+@pytest.mark.asyncio
+async def test_a_slow_history_read_does_not_wipe_an_at_head_memory(monkeypatch) -> None:
+    """Search bounds guidance at 0.2 seconds; the history deadline fires first, so the
+    memory checked at the head keeps its state when another memory's pair is slow."""
+    import asyncio
+
+    from server.memory.app import code_link_reads
+
+    async def slow(org, ns, ancestor, descendant):
+        await asyncio.sleep(30)
+        return True
+
+    links = [
+        _link("m1", checked="a" * 40),
+        _link("m2", checked="c" * 40, covered=1),
+    ]
+    _two_memories(monkeypatch, links, descends=slow)
+    rows = [_excerpt("m1", "one"), _excerpt("m2", "two")]
+    states = await asyncio.wait_for(code_link_reads.guidance_code_states("o", rows), 0.2)
+    assert states == ["fresh", "unknown"]
+
+
+@pytest.mark.asyncio
+async def test_a_head_that_advances_during_ancestry_reads_unknown(monkeypatch) -> None:
+    from server.memory.app import code_link_reads
+
+    heads = {"code-a": "a" * 40}
+
+    async def descends(org, ns, ancestor, descendant):
+        heads["code-a"] = "b" * 40
+        return True
+
+    async def caught_up(org, namespaces):
+        return dict(heads)
+
+    links = [_link("m1", checked="c" * 40, covered=1)]
+    _two_memories(monkeypatch, links, descends=descends)
+    monkeypatch.setattr(code_link_reads.code, "caught_up_heads", caught_up)
+    assert await code_link_reads.guidance_code_states("o", [_excerpt("m1", "one")]) == ["unknown"]
+
+
+@pytest.mark.asyncio
+async def test_a_head_that_advances_while_history_times_out_reads_unknown(monkeypatch) -> None:
+    import asyncio
+
+    from server.memory.app import code_link_reads
+
+    heads = {"code-a": "a" * 40}
+
+    async def slow(org, ns, ancestor, descendant):
+        heads["code-a"] = "b" * 40
+        await asyncio.sleep(30)
+        return True
+
+    async def caught_up(org, namespaces):
+        return dict(heads)
+
+    links = [_link("m1", checked="a" * 40), _link("m2", checked="c" * 40, covered=1)]
+    _two_memories(monkeypatch, links, descends=slow)
+    monkeypatch.setattr(code_link_reads.code, "caught_up_heads", caught_up)
+    rows = [_excerpt("m1", "one"), _excerpt("m2", "two")]
+    states = await asyncio.wait_for(code_link_reads.guidance_code_states("o", rows), 0.2)
+    assert states == ["unknown", "unknown"]
+
+
+@pytest.mark.asyncio
+async def test_a_memory_owed_a_recheck_spends_no_history_read(monkeypatch) -> None:
+    """One owed link rules out the whole memory, so its clean links take no pair slot."""
+    from server.memory.app import code_link_reads
+
+    asked: list[str] = []
+
+    async def descends(org, ns, ancestor, descendant):
+        asked.append(ancestor)
+        return True
+
+    links = [
+        _link("m1", qn="a::A::x", path="src/owed.py", checked="c" * 40, covered=1),
+        _link("m1", qn="a::A::y", path="src/clean.py", checked="d" * 40, covered=1),
+    ]
+    _two_memories(monkeypatch, links, owed='["src/owed.py"]', descends=descends)
+    assert await code_link_reads.guidance_code_states("o", [_excerpt("m1", "one")]) == ["unknown"]
+    assert asked == []
 
 
 @pytest.mark.asyncio
@@ -293,6 +672,17 @@ async def test_a_lesson_reads_changed_where_the_definition_differs_from_the_link
     branch = [("src/a.py", "src.a::Reader::read", "h0")]
     out = await _lessons(monkeypatch, links, excerpts, branch, ns="code-a-26-8")
     assert {o["memory_key"]: o["code_state"] for o in out} == {"k1": "changed", "k2": "fresh"}
+    assert out[0]["use_guidance"]["freshness"]["code"] == "changed"
+    assert out[1]["use_guidance"]["freshness"]["code"] == "changed"
+    assert out[1]["use_guidance"]["next_step"] == "recheck_source"
+
+
+@pytest.mark.asyncio
+async def test_symbol_lesson_ignores_a_link_for_a_different_value(monkeypatch) -> None:
+    links = [_link("m1")]
+    excerpts = [_excerpt("m1", "k1") | {"content_sha256": b"b" * 64}]
+    definitions = [("src/a.py", "src.a::Reader::read", "h1")]
+    assert await _lessons(monkeypatch, links, excerpts, definitions) == []
 
 
 @pytest.mark.asyncio
@@ -316,6 +706,25 @@ async def test_a_host_still_cloning_the_mirror_serves_the_lesson_as_trunk_has_it
         monkeypatch, links, [_excerpt("m1", "k1")], branch, ns="code-a-26-8", has_mirror=False
     )
     assert (lesson["code_state"], lesson["suggestion"]) == ("changed", "s")
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_to_trunks_state_gives_no_positive_guidance(monkeypatch) -> None:
+
+    branch = [("src/a.py", "src.a::Reader::read", "h1")]
+
+    for kw in ({"parse_s": settings.memory_code_plane_parse_timeout_s * 2}, {"has_mirror": False}):
+        (lesson,) = await _lessons(
+            monkeypatch, [_link("m1")], [_excerpt("m1", "k1")], branch, ns="code-a-26-8", **kw
+        )
+
+        assert (
+            lesson["code_state"] == "fresh"
+        )  # the recorded link state; only the guidance is held back
+
+        assert lesson["use_guidance"]["freshness"]["code"] == "unknown"
+
+        assert lesson["use_guidance"]["next_step"] != "follow_if_applicable"
 
 
 @pytest.mark.asyncio
@@ -623,3 +1032,135 @@ def test_symbol_request_budget_preserves_source_before_whole_lessons() -> None:
     assert unit.lessons == [lesson, short]
     unlimited, _, left_out = _budget_definitions([unit], 0)
     assert unlimited[0].lessons == [lesson, short] and left_out == 0
+
+
+async def test_unloaded_code_registry_keeps_recall_guidance_unknown(monkeypatch):
+    from server.code.domain.index.repos import RegistryUnread
+    from server.memory.app import code_link_reads
+
+    def unavailable(*args):
+        raise RegistryUnread("registry unavailable")
+
+    monkeypatch.setattr(code_link_reads, "code_namespace_for", unavailable)
+    row = _excerpt("m1", "readable memory") | {"namespace": "code-a"}
+    assert await code_link_reads.guidance_code_states("o", [row]) == ["unknown"]
+
+
+async def test_history_reads_run_a_few_at_a_time(monkeypatch) -> None:
+    import asyncio
+
+    from server.memory.app import code_link_reads
+
+    running = peak = 0
+
+    async def descends(org, ns, ancestor, descendant):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return True
+
+    monkeypatch.setattr(code_link_reads.code, "descends", descends)
+    n = code_link_reads._HISTORY_PAIRS
+    links = [_link("m1", checked=f"{i:040d}", covered=1) for i in range(n)]
+    out = await code_link_reads._on_history("o", {"code-a": ("h" * 40, set())}, links)
+    assert len(out) == n and all(out.values())
+    assert peak <= code_link_reads._HISTORY_READS
+
+
+async def test_history_reads_stop_at_the_pair_cap(monkeypatch) -> None:
+    from server.memory.app import code_link_reads
+
+    asked: list[str] = []
+
+    async def descends(org, ns, ancestor, descendant):
+        asked.append(ancestor)
+        return True
+
+    monkeypatch.setattr(code_link_reads.code, "descends", descends)
+    n = code_link_reads._HISTORY_PAIRS + 5
+    links = [_link("m1", checked=f"{i:040d}", covered=1) for i in range(n)]
+    out = await code_link_reads._on_history("o", {"code-a": ("h" * 40, set())}, links)
+    assert len(asked) == code_link_reads._HISTORY_PAIRS
+    assert len(out) == n and sum(out.values()) == code_link_reads._HISTORY_PAIRS
+
+
+async def test_history_reads_past_the_deadline_read_unknown(monkeypatch) -> None:
+    import asyncio
+    import time
+
+    from server.memory.app import code_link_reads
+
+    cancelled = 0
+
+    async def descends(org, ns, ancestor, descendant):
+        nonlocal cancelled
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled += 1
+            raise
+        return True
+
+    monkeypatch.setattr(code_link_reads.code, "descends", descends)
+    monkeypatch.setattr(code_link_reads, "_HISTORY_DEADLINE", 0.05)
+    links = [_link("m1", checked=f"{i:040d}", covered=1) for i in range(3)]
+    started = time.monotonic()
+    out = await code_link_reads._on_history("o", {"code-a": ("h" * 40, set())}, links)
+    assert time.monotonic() - started < 1
+    assert len(out) == 3 and not any(out.values())
+    assert cancelled == 3
+
+
+@pytest.mark.parametrize("failing", ["links", "coverage", "indexed_heads", "history"])
+async def test_a_guidance_code_read_that_fails_is_named_in_degraded(monkeypatch, failing) -> None:
+    """Guidance reads `unknown` when the links, the checked head, the indexed heads or a
+    history read cannot be read, and the answer names that it is less certain."""
+    from server.memory.app import code_link_reads
+    from server.observability import degradations
+
+    async def down(*args, **kwargs):
+        raise OSError("store unreachable")
+
+    _two_memories(monkeypatch, [_link("m1", checked="c" * 40, covered=1)])
+    if failing == "links":
+        monkeypatch.setattr(code_link_reads.store, "for_memories", down)
+    elif failing == "coverage":
+        monkeypatch.setattr(code_link_reads.code, "checked_head", down)
+    elif failing == "indexed_heads":
+        monkeypatch.setattr(code_link_reads.code, "caught_up_heads", down)
+    else:
+        monkeypatch.setattr(code_link_reads.code, "descends", down)
+    degradations.begin()
+    assert await code_link_reads.guidance_code_states("o", [_excerpt("m1", "one")]) == ["unknown"]
+    assert degradations.current() == ["use_guidance: code_state_unknown (OSError)"]
+
+
+async def test_a_guidance_code_read_that_answers_names_nothing(monkeypatch) -> None:
+    from server.memory.app import code_link_reads
+    from server.observability import degradations
+
+    _two_memories(monkeypatch, [_link("m1", checked="c" * 40, covered=1)])
+    degradations.begin()
+    assert await code_link_reads.guidance_code_states("o", [_excerpt("m1", "one")]) == ["fresh"]
+    assert degradations.current() == []
+
+
+async def test_history_reads_past_the_deadline_are_named_in_degraded(monkeypatch) -> None:
+    import asyncio
+
+    from server.memory.app import code_link_reads
+    from server.observability import degradations
+
+    async def slow(org, ns, ancestor, descendant):
+        await asyncio.sleep(30)
+        return True
+
+    monkeypatch.setattr(code_link_reads.code, "descends", slow)
+    monkeypatch.setattr(code_link_reads, "_HISTORY_DEADLINE", 0.05)
+    degradations.begin()
+    links = [_link("m1", checked="c" * 40, covered=1)]
+    out = await code_link_reads._on_history("o", {"code-a": ("h" * 40, set())}, links)
+    assert not any(out.values())
+    assert degradations.current() == ["use_guidance: code_state_unknown (TimeoutError)"]

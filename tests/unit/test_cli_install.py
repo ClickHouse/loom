@@ -174,10 +174,13 @@ def test_claude_code_capture_writes_env_preserving_settings(
     }
     assert d["theme"] == "dark"  # unrelated settings preserved
     # The plugin's hooks follow its `server_url`, so the printed install names the endpoint.
+    out = capsys.readouterr().out
     assert (
-        'claude plugin install loom@loom --config "server_url=https://hosted.example/mcp'
-        '?toolset=coding&schema_profile=plugin"' in capsys.readouterr().out
+        'claude plugin install clickhouse-loom@loom --config "server_url=https://hosted.example/mcp'
+        '?toolset=coding&schema_profile=plugin"' in out
     )
+    # a marketplace added before may not list clickhouse-loom until it is refreshed
+    assert out.index("claude plugin marketplace update loom") < out.index("plugin install")
 
 
 def test_install_one_toolset_rides_the_url(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1788,3 +1791,26 @@ def test_install_with_no_client_wires_opencode_when_its_config_dir_exists(
     assert cli._cmd_install(p.parse_args(["--token", "T", "--server-url", "https://h"])) == 0
     written = json.loads((tmp_path / "config" / "opencode" / "opencode.json").read_text())
     assert written["mcp"]["servers"]["loom"] == _opencode_entry("T")
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_windsurf_install_targets_its_own_user_file(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", platform)
+    assert (
+        cli._resolve_install_path("windsurf")
+        == tmp_path / ".codeium" / "windsurf" / "mcp_config.json"
+    )
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_devin_install_targets_the_devin_user_file(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """Windsurf is now Devin Desktop, whose user MCP file is ~/.config/devin/mcp_config.json
+    (docs.devin.ai/desktop/cascade/mcp); the Windsurf file is not read by it."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", platform)
+    assert cli._resolve_install_path("devin") == tmp_path / ".config" / "devin" / "mcp_config.json"

@@ -138,7 +138,9 @@ export function planeEnabled(plane, env = process.env) {
 // Two lookups can answer a prompt before the model reads it: the code index's
 // pointers (hooks/loom-prompt-pack.mjs) and the memory recall
 // (hooks/loom-prompt-recall.mjs). Each reads its switch here, the environment
-// above the install option, and `prompt_context` rules both out.
+// above the install option, and `prompt_context` rules both out. It rules out
+// the test cost, command conventions and command cost lines of a bug report too
+// (hooks/loom-prompt-rows.mjs), whose script sends no prompt text.
 
 /** Whether the plugin may add anything to a prompt: on unless
  *  LOOM_PROMPT_CONTEXT, else the `prompt_context` option, turns it off, for a
@@ -1481,9 +1483,12 @@ export function readStdinText() {
   return new Promise((resolve) => {
     let raw = "";
     let settled = false;
+    let timer;
     const done = () => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
+      process.stdin.pause();
       resolve(raw);
     };
     try {
@@ -1501,7 +1506,7 @@ export function readStdinText() {
     } catch {
       done();
     }
-    setTimeout(done, 1000).unref();
+    timer = setTimeout(done, 1000);
   });
 }
 

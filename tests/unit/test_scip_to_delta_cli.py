@@ -61,8 +61,9 @@ def _index(tmp_path: Path, name: str = "index.scip") -> Path:
 
 
 def _lines(tmp_path: Path, name: str, paths: list[str]) -> Path:
+    """A window list as `git_paths` writes it: NUL-separated raw names."""
     p = tmp_path / name
-    p.write_text("".join(f"{x}\n" for x in paths))
+    p.write_bytes(b"".join(x.encode() + b"\0" for x in paths))
     return p
 
 
@@ -484,3 +485,67 @@ def test_the_converter_accepts_what_the_protobuf_parser_accepts(tmp_path: Path, 
     _pb().Index.FromString(raw)
     proc = _convert_raw(tmp_path, raw)
     assert proc.returncode == 0, proc.stderr
+
+
+def _converter():
+    spec = importlib.util.spec_from_file_location("scip_to_delta_utf8", _CONVERTER)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# The three bytes a lone surrogate encodes to, which a JavaScript string can hold.
+_SURROGATE = b"\xed\xa0\x80"
+
+
+def test_documentation_that_is_not_utf8_is_read_and_the_rest_converted(tmp_path: Path) -> None:
+    pb = _pb()
+    index = pb.Index.FromString(_index(tmp_path).read_bytes())
+    info = index.documents[1].symbols.add()
+    info.symbol = _fn("f", "aa")
+    info.documentation.append("note-ZZZ")
+    raw = index.SerializeToString().replace(b"note-ZZZ", b"note-" + _SURROGATE)
+    with pytest.raises(DecodeError):
+        pb.Index.FromString(raw)
+    proc = _convert_raw(tmp_path, raw)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr.count("src/a.cpp: read text that is not UTF-8") == 1
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    assert _names(delta) == {"src/a.cpp": ["DB::f", "DB::g"], "src/b.cpp": ["DB::h"]}
+    (f,) = (x for f in delta["files"] for x in f["symbols"] if x["qualified_name"] == "DB::f")
+    assert f["doc"] == "note-???"
+
+
+def test_a_symbol_that_is_not_utf8_skips_its_document(tmp_path: Path) -> None:
+    # a `?` in a name could make it another symbol's, so a name is never rewritten: the
+    # document that holds it is skipped (named, marked), and the rest of the index converts
+    raw = _index(tmp_path).read_bytes().replace(b"(cc)", _SURROGATE + b")")  # same length
+    with pytest.raises(DecodeError):
+        _pb().Index.FromString(raw)
+    proc = _convert_raw(tmp_path, raw)
+    assert proc.returncode == 0, proc.stderr
+    assert "warning: skipped document 'src/b.cpp'" in proc.stderr
+    assert "refused with its text read as UTF-8" in proc.stderr
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    assert delta["skipped_files"] == ["src/b.cpp"]
+    assert "src/b.cpp" not in _names(delta)
+
+
+def test_only_the_bytes_of_text_fields_change() -> None:
+    pb = _pb()
+    doc = pb.Document(relative_path="src/a.ts", text="body-ZZZ")
+    occ = doc.occurrences.add(symbol="sym-ZZZ", range=[1, 2, 300])
+    occ.override_documentation.append("over-ZZZ")
+    info = doc.symbols.add(symbol="sym-ZZZ", display_name="name-ZZZ")
+    info.signature_documentation.text = "sig-ZZZ"
+    raw = doc.SerializeToString().replace(b"ZZZ", _SURROGATE)
+    raw += b"\x9a\x06\x02\xff\xff"  # an unknown length-delimited field, kept as it is
+    convert = _converter()
+    fixed = convert._text_as_utf8(raw, pb.Document.DESCRIPTOR)
+    assert len(fixed) == len(raw)
+    changed = {i for i, (a, b) in enumerate(zip(raw, fixed, strict=True)) if a != b}
+    text_at = [raw.index(t + _SURROGATE) + len(t) for t in (b"body-", b"over-", b"name-", b"sig-")]
+    assert changed == {at + k for at in text_at for k in range(3)}
+    assert fixed.count(b"sym-" + _SURROGATE) == 2  # the symbol, a name, is not rewritten
+    assert convert._text_as_utf8(raw[:-3], pb.Document.DESCRIPTOR) == raw[:-3]

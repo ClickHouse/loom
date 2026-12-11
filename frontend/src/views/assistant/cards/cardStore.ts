@@ -7,28 +7,36 @@ import {
   inspectKnowledge,
   inspectMemories,
   mentorBrief,
+  namespaceFindingsHistory,
   namespaceInventory,
+  namespaceWorklist,
   storedToken,
   tuneNamespace,
   type MentorBriefResult,
   type NamespaceAuditResult,
   type NamespaceInventory,
   type NamespaceTune,
+  type NamespaceWorklist,
 } from "../../../api";
 import { announceAssistant } from "../../../lib/assistantDockRuntime";
 import { chatOff, useDock } from "../../../lib/assistantDock";
 import { callReason } from "../../../lib/callReason";
 import { humanizeError } from "../../../lib/errorWords";
 import { useNamespaceRoleRead } from "../../../lib/namespaceRole";
+import { isOpAbsent } from "../../../lib/opAbsent";
 import { useStore } from "../../../lib/state";
 import { ask, cardReads, save, useChat } from "../chatStore";
 import { randomId } from "../conversations";
-import { tokenReadScope } from "../tokenScope";
+import { narrowedToken, tokenReadScope } from "../tokenScope";
+import { type OverTimeRead, overTime } from "./overTime";
 import { starterOf, starterQuestion } from "./starterCatalog";
 import type { CardArgs, CardOp, TurnCard } from "./types";
 
 /** The audit's samples per finding. */
 const SAMPLE_LIMIT = 5;
+
+/** What the worklist card says in front of a server that does not serve its op. */
+const WORKLIST_ABSENT = "The worklist is not available on this deployment yet.";
 
 /** The cards read in this tab, by turn: a card restored from a stored conversation was not,
  *  so what it shows is from its own time, and Apply waits for a read again. */
@@ -49,9 +57,9 @@ export function lastInventory(turns = useChat.getState().turns): NamespaceInvent
 /** Why a card's read cannot run for this person, or null. Each read is gated on its own op:
  *  all are viewer reads, so a refusal says why the role is missing (`callReason`: still
  *  loading, a request waiting, list_mine failed, a `*` claim the server decides, or no
- *  access). The server refuses memory.inspect and namespace.tune to a token pinned to one
- *  user or session, and a scoped read that needs its user or session in the request, which a
- *  card does not send. */
+ *  access). The server refuses memory.inspect, namespace.tune and namespace.worklist to a
+ *  token pinned to one user or session, and a scoped read that needs its user or session in
+ *  the request, which a card does not send. */
 export function useCardGate(namespace: string): (op: CardOp) => string | null {
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(namespace);
@@ -70,8 +78,34 @@ export function useCardGate(namespace: string): (op: CardOp) => string | null {
       return "Your token needs each request to name its user or session, which a card does not send.";
     if (narrowed && (op === "memory.inspect" || op === "namespace.tune"))
       return "Your token is limited to one user or session; inspecting memories and drafting need a token for the whole namespace.";
+    if (narrowed && op === "namespace.worklist")
+      return "Your token is limited to one user or session; the worklist needs a token for the whole namespace.";
     return null;
   };
+}
+
+/** The stored finding counts beside an audit, as the card keeps them. The server refuses
+ *  them to a token narrowed to one user or session, so such a token is not asked. A server
+ *  that does not serve the op adds nothing; any other failure is said in the card and
+ *  never fails it. */
+function readOverTime(scope: { org: string; namespace: string }, signal: AbortSignal): Promise<OverTimeRead> {
+  if (narrowedToken(storedToken())) return Promise.resolve({ over_time_unread: "narrowed" });
+  return namespaceFindingsHistory(scope, { signal })
+    .then((history): OverTimeRead => ({ over_time: overTime(history) }))
+    .catch((e: unknown): OverTimeRead => (isOpAbsent(e) ? {} : { over_time_unread: "failed" }));
+}
+
+/** The audit and the stored counts, read together under one signal. The audit decides the
+ *  card: its failure is the card's, whatever the counts answered. The audit's window does
+ *  not reach the counts, which are stored at each report's default inputs. */
+async function readAudit(
+  scope: { org: string; namespace: string },
+  windowSeconds: number | undefined,
+  signal: AbortSignal,
+): Promise<NamespaceAuditResult & OverTimeRead> {
+  const stored = readOverTime(scope, signal);
+  const audit = await auditNamespace(scope, { windowSeconds, sampleLimit: SAMPLE_LIMIT, signal });
+  return { ...audit, ...(await stored) };
 }
 
 function read(card: TurnCard, scope: { org: string; namespace: string }, signal: AbortSignal): Promise<unknown> {
@@ -80,7 +114,7 @@ function read(card: TurnCard, scope: { org: string; namespace: string }, signal:
     case "namespace.inventory":
       return namespaceInventory(scope, { signal });
     case "namespace.audit":
-      return auditNamespace(scope, { windowSeconds: a.windowSeconds, sampleLimit: SAMPLE_LIMIT, signal });
+      return readAudit(scope, a.windowSeconds, signal);
     case "mentor.brief":
       return mentorBrief(scope, { agent: a.agent || undefined, windowSeconds: a.windowSeconds, signal });
     case "memory.inspect":
@@ -89,6 +123,8 @@ function read(card: TurnCard, scope: { org: string; namespace: string }, signal:
       return inspectKnowledge(scope, { signal });
     case "namespace.tune":
       return tuneNamespace(scope, { signal });
+    case "namespace.worklist":
+      return namespaceWorklist(scope, { signal });
     case "graph":
       return Promise.resolve(null);
   }
@@ -118,6 +154,22 @@ function lineOf(op: CardOp, data: unknown): string {
       return `Mentor: ${plural((data as MentorBriefResult).hints.length, "hint")}.`;
     case "namespace.tune":
       return `Improvements: ${plural((data as NamespaceTune).proposals.length, "draft")}.`;
+    case "namespace.worklist": {
+      const worklist = data as NamespaceWorklist;
+      // Everything that waits in the kinds read for the caller, listed or not; a row under
+      // two kinds counts in both, as it shows. A kind that was not read adds no zero: the
+      // line says that some kinds are missing, and why.
+      const waiting = worklist.kinds.reduce((n, k) => n + k.total, 0);
+      const causes = new Set((Array.isArray(worklist.not_listed) ? worklist.not_listed : []).map((k) => k.cause));
+      const floor = worklist.kinds.some((k) => k.capped) ? "at least " : "";
+      const said =
+        waiting > 0
+          ? `Worklist: ${floor}${waiting} waiting`
+          : `Worklist: nothing waiting${causes.size > 0 ? " in the kinds you can list" : ""}`;
+      const role = causes.has("role") ? "; some kinds are not shown to your role" : "";
+      const unread = causes.has("unavailable") ? "; some kinds could not be read" : "";
+      return `${said}${role}${unread}.`;
+    }
     case "graph":
       return "Relationships: open the graph from the card.";
     default:
@@ -146,7 +198,7 @@ export function readCard(turnId: string, gate: string | null, args?: CardArgs): 
   const namespace = st.namespace ?? "";
   if (!turn?.card || !org || !namespace) return;
   cardReads.get(turnId)?.abort();
-  const { again: _again, ...was } = turn.card;
+  const { again: _again, absent: _absent, ...was } = turn.card;
   const card = { ...was, ...(args ? { args: { ...was.args, ...args } } : {}) };
   if (gate) {
     patchCard(turnId, () => ({ ...card, error: gate, failed: false, busy: false }));
@@ -175,6 +227,11 @@ export function readCard(turnId: string, gate: string | null, args?: CardArgs): 
       settle((c) => ({ ...c, data, readAt: Date.now(), busy: false, error: undefined }), cardLine(card.op, data), true),
     (e: unknown) => {
       if (mine.signal.aborted) return;
+      // A build that does not serve the op yet: a stated result with no read to repeat.
+      if (card.op === "namespace.worklist" && isOpAbsent(e)) {
+        settle((c) => ({ ...c, busy: false, error: WORKLIST_ABSENT, failed: false, absent: true }), WORKLIST_ABSENT);
+        return;
+      }
       const text = `Couldn't read the ${starterOf(card.op).title.toLowerCase()}: ${humanizeError(e, { bare: true, read: true })}`;
       settle(
         (c) => ({ ...c, busy: false, error: text, failed: true }),

@@ -15,6 +15,7 @@ def read_filters(input: MemorySearchInput) -> dict[str, Any]:
         "scope": input.scope,
         "agent": input.agent,
         **served_flags(input),
+        "reviewed_only": bool(input.reviewed_only),
         "memory_type": input.memory_type or None,
         "user_id": input.user_id,
         "session_id": input.session_id,
@@ -24,6 +25,4 @@ def read_filters(input: MemorySearchInput) -> dict[str, Any]:
         "tags_soft": bool(input.tags_soft),
         "category": input.category or "",
         "category_soft": bool(input.category_soft),
-        "as_of": input.as_of,
-        "as_of_basis": input.as_of_basis,
     }

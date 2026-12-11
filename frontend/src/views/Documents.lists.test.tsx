@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../lib/state";
 import { ApiError } from "../lib/errors";
+import { ToastViewport } from "../components/Toast";
 import { Documents } from "./Documents";
 
 // The Library against the list rules: a row's actions in one always-visible More menu,
@@ -82,6 +83,7 @@ describe("Library list", () => {
       "Edit details",
       "Move to…",
       "Add to collection…",
+      "Stewardship…",
       "Copy URI",
       "Delete",
     ]);
@@ -147,6 +149,17 @@ describe("Library list", () => {
     expect(screen.queryByText(/knowledge\.search/)).toBeNull();
   });
 
+  // Fails if someone looking for skills in an empty Library has no way to the page that
+  // lists them.
+  it("links the empty library to the Skills page", async () => {
+    api.listKnowledge.mockResolvedValue({ rows: [], next_cursor: null });
+    render(<Documents />);
+    const link = await screen.findByRole("link", { name: "See the skills this server holds" });
+    expect(link.getAttribute("href")).toMatch(/^\/skills(\?|$)/);
+    await userEvent.click(link);
+    expect(useStore.getState().view).toBe("skills");
+  });
+
   it("says a tag filter once, in the field, and a filter that matches nothing on one line", async () => {
     render(<Documents />);
     await screen.findByText("Refund escalation");
@@ -206,6 +219,114 @@ describe("Library list", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
     const added = screen.getByText("Newest note").closest("[data-doc-row]") as HTMLElement;
     await waitFor(() => expect(added.querySelector("[data-row-open]")).toHaveFocus());
+  });
+
+  // Click UI's Select items carry no option role; they are addressed by value.
+  const pickSort = async (value: string) => {
+    await userEvent.click(screen.getAllByRole("button", { name: "Sort documents" })[0]);
+    const item = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    const labels = [...document.querySelectorAll("[cui-select-item]")].map((el) => el.textContent);
+    await userEvent.click(item);
+    return labels;
+  };
+  const shownTitles = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-doc-row] [data-row-open]")].map(
+      (el) => (el.textContent ?? "").split(/\d+ chunks/)[0],
+    );
+
+  // The two orders by time are the server's: "Newest at the source" reads the list again by
+  // the documents' dates and keeps the rows as the server ordered and paged them, where
+  // the upload order would put the later upload first.
+  it("the sort offers Latest upload and Newest at the source", async () => {
+    const bySource = [
+      doc({ source_uri: "docs/early-upload.md", title: "Changed last week", ingested_at: "2026-01-01T12:00:00Z" }),
+      doc({ source_uri: "docs/late-upload.md", title: "Changed last year", ingested_at: "2026-09-01T12:00:00Z" }),
+    ];
+    api.listKnowledge.mockImplementation(async (_id: unknown, opts: { order?: string; cursor?: string }) => {
+      if (opts.order !== "recent") return { rows: ROWS, next_cursor: null };
+      if (opts.cursor) return { rows: [doc({ source_uri: "docs/older.md", title: "Older still" })], next_cursor: null };
+      return { rows: bySource, next_cursor: "s-2" };
+    });
+    render(<Documents />);
+    await screen.findByText("Refund escalation");
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject({ order: "ingested" });
+
+    const labels = await pickSort("source");
+    expect(labels.slice(0, 2)).toEqual(["Latest upload", "Newest at the source"]);
+    expect(labels).not.toContain("Newest first");
+    await screen.findByText("Changed last week");
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject({ order: "recent" });
+    expect(shownTitles()).toEqual(["Changed last week", "Changed last year"]);
+    // The order covers the library, not only the rows loaded: the count does not say "sorted".
+    expect(toolbar()).toHaveTextContent("2 shown");
+
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByText("Older still");
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject({ order: "recent", cursor: "s-2" });
+    expect(shownTitles()).toEqual(["Changed last week", "Changed last year", "Older still"]);
+  });
+
+  // A server a release behind names `order` among the inputs it ignored and lists by upload:
+  // the sort goes back to the order the rows are in, and the page says why.
+  it("goes back to Latest upload when the server ignores the order", async () => {
+    api.listKnowledge.mockImplementation(async (_id: unknown, opts: { order?: string }) => ({
+      rows: ROWS,
+      next_cursor: null,
+      ...(opts.order === "recent" ? { ignored_args: ["order"] } : {}),
+    }));
+    render(
+      <>
+        <Documents />
+        <ToastViewport />
+      </>,
+    );
+    await screen.findByText("Refund escalation");
+    await pickSort("source");
+    expect(await screen.findByText("Newest at the source is not available on this deployment yet.")).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "Sort documents" })[0]).toHaveTextContent("Latest upload"),
+    );
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).toMatchObject({ order: "ingested" });
+  });
+
+  // A replica that does not know the order refuses the cursor of a list by date: the list
+  // of one place starts again from its first page, in the same order, and says so.
+  it("reads the list by date again from the top when Load more is refused", async () => {
+    const bySource = [doc({ source_uri: "docs/early-upload.md", title: "Changed last week" })];
+    api.listKnowledge.mockImplementation(async (_id: unknown, opts: { order?: string; cursor?: string }) => {
+      if (opts.order !== "recent") return { rows: ROWS, next_cursor: null };
+      if (opts.cursor)
+        throw new ApiError({ status: 422, code: "VALIDATION_FAILED", message: "cursor is not one this op issued" });
+      return { rows: bySource, next_cursor: "s-2" };
+    });
+    render(
+      <>
+        <Documents />
+        <ToastViewport />
+      </>,
+    );
+    await screen.findByText("Refund escalation");
+    await pickSort("source");
+    await screen.findByText("Changed last week");
+    const firstPages = () =>
+      api.listKnowledge.mock.calls.filter(([, o]) => o.order === "recent" && o.cursor === undefined).length;
+    expect(firstPages()).toBe(1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(
+      await screen.findByText(
+        "The list was read again from the top: the server that answered could not go on from there",
+      ),
+    ).toBeVisible();
+    await waitFor(() => expect(firstPages()).toBe(2));
+    const last = api.listKnowledge.mock.calls.at(-1)?.[1];
+    expect(last).toMatchObject({ order: "recent" });
+    expect(last.cursor).toBeUndefined();
+    expect(shownTitles()).toEqual(["Changed last week"]);
   });
 
   // The reload after a delete is dropped when the namespace changes while it is in flight,

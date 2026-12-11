@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import org_registry, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import caller_text
@@ -46,6 +46,7 @@ from server.core.hashing import sha256_value as _sha
 from server.core.shielded import to_its_end
 from server.memory.app import webhooks
 from server.memory.domain import lock as _lock
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key
 
 log = logging.getLogger(__name__)
@@ -54,7 +55,6 @@ ACTIONS: tuple[str, ...] = ("tombstone", "demote", "anonymize")
 DEFAULT_ACTION = "tombstone"
 ANONYMIZED_VALUE = "[EXPIRED]"
 _ANONYMIZED_SHA = _sha(ANONYMIZED_VALUE)
-_ANONYMIZED_REASON = "expired:anonymize"
 
 # Which lock class each action is, for memory_lock.assert_unlocked.
 _LOCK_CLASS: dict[str, str] = {"tombstone": "delete", "demote": "value", "anonymize": "value"}
@@ -140,7 +140,7 @@ def plan(row: Any, *, now: datetime, cfg: ExpiryConfig) -> dict[str, Any]:
         "expires_at": None,
         "on_expire": "",
         "redacted_at": now,
-        "redaction_reason": (f"{_ANONYMIZED_REASON}|{reason}" if reason else _ANONYMIZED_REASON)[
+        "redaction_reason": (f"{ANONYMIZED_REASON}|{reason}" if reason else ANONYMIZED_REASON)[
             :512
         ],
     }
@@ -200,10 +200,14 @@ async def run_pass(cfg: ExpiryConfig | None = None) -> ExpiryResult:
     res = ExpiryResult(dry_run=cfg.dry_run)
     started = time.monotonic()
     try:
+        refused = await org_registry.work_refused()
+        if refused is None:  # a shut cell gate: nothing may be taken
+            return res
         rows = await memory_repo.find_expired_candidates(
             batch_size=cfg.batch_size,
             org_filter=cfg.org_filter,
             namespace_filter=cfg.namespace_filter,
+            refused=refused,
         )
         now = naive_utc_now()
         current = await memory_repo.current_heads(rows, lambda _, h: _still_expired(h, now))
@@ -228,6 +232,8 @@ async def run_pass(cfg: ExpiryConfig | None = None) -> ExpiryResult:
     mirrors: list[tuple[str, Any, int]] = []  # (action, row, version) for the embeddings side
     for row in rows:
         res.scanned += 1
+        if not org_registry.takes_work(row.org, refused):
+            continue
         action = effective_action(row)
         mode = _lock.effective_mode(row, now=now)
         if mode and _LOCK_CLASS[action] in _lock.REFUSES[mode]:
@@ -466,7 +472,7 @@ def _is_anonymized_shell(head: Any) -> bool:
     """A head the sweep anonymized and nothing has rewritten since: its marker value
     and the sweep's redaction reason (a write of the marker text has no reason)."""
     reason = str(head.redaction_reason or "")
-    return head.content_sha256 == _ANONYMIZED_SHA and reason.startswith(_ANONYMIZED_REASON)
+    return head.content_sha256 == _ANONYMIZED_SHA and reason.startswith(ANONYMIZED_REASON)
 
 
 async def replay_mirror(recorded: list[MirrorItem], *, ch: Any | None = None) -> None:

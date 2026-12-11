@@ -7,8 +7,16 @@ import inspect
 import json
 import re
 
+from server.memory.api.models_loom_search import SearchOutput
+from server.memory.domain.use_guidance import guidance_for_row
 from server.transport import mcp_call, mcp_outcome, mcp_tools
-from server.transport.lean_results import DIAGNOSTIC_KEYS, lean, lean_result
+from server.transport.lean_results import (
+    DIAGNOSTIC_KEYS,
+    lean,
+    lean_pack,
+    lean_result,
+    lean_search_result,
+)
 
 # A representative loom_search payload, cut down: two fact hits, one episodic chunk, the reader paragraph, the
 # retrieval accounting. The answer is one word.
@@ -55,7 +63,7 @@ PAYLOAD = {
             {
                 "memory_key": "chunk:c955:0",
                 "memory_type": "episodic",
-                "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_loom_loom__loom_search ...",
+                "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...",
                 "distance": 0.594,
                 "similarity": 0.406,
                 "rank_score": 0.446,
@@ -287,3 +295,263 @@ def test_loom_search_hits_drop_the_metadata_the_model_never_acts_on() -> None:
     h2 = lean_search_result(p, {}, "alice")["memory"]["results"][0]
     assert h2["namespace"] == "core-tracker" and "created_at" not in h2 and h2["valid_at"]
     assert lean_search_result(PAYLOAD, {"explain": True}, "alice") is PAYLOAD
+
+
+def test_a_loom_search_hit_names_its_writer_only_when_it_has_one() -> None:
+    """A row no user wrote carries the placeholder `-`, which names nobody: the lean hit
+    leaves it out and keeps a named writer, and `explain=true`, the same shape with a
+    `why` on each hit, leaves it out too."""
+    from server.transport.lean_results import lean_search_result
+
+    def hit(user_id: str) -> dict[str, object]:
+        p = copy.deepcopy(PAYLOAD)
+        p["memory"]["results"][0]["user_id"] = user_id
+        return p
+
+    assert "user_id" not in lean_search_result(hit("-"), {}, "alice")["memory"]["results"][0]
+    named = lean_search_result(hit("ana"), {}, "alice")["memory"]["results"][0]
+    assert named["user_id"] == "ana"
+    explained = lean_search_result(hit("-"), {"explain": True}, "alice", lambda h: "the note")
+    (first, *_rest) = explained["memory"]["results"]
+    assert first["why"] == "the note" and "user_id" not in first
+
+
+def test_lean_mcp_preserves_the_exact_guidance_of_each_served_item() -> None:
+    memory = guidance_for_row({"status": "conflicted"}).model_dump()
+    document = guidance_for_row(
+        {"source_class": "external"}, code_state="not_applicable"
+    ).model_dump()
+    payload = {
+        "memory": {"results": [{"memory_key": "one", "use_guidance": memory}]},
+        "knowledge": {
+            "results": [{"source_uri": "doc", "content": "claim", "use_guidance": document}]
+        },
+    }
+    full = SearchOutput.model_validate(
+        {**payload, "profile": {"error": "unavailable"}}
+    ).model_dump()
+    assert full["memory"] == payload["memory"]
+    assert full["knowledge"] == payload["knowledge"]
+    assert full["profile"] == {"error": "unavailable"}
+    assert SearchOutput(memory={"error": "unavailable", "results": []}).model_dump()["memory"] == {
+        "error": "unavailable",
+        "results": [],
+    }
+    lean_search = lean_search_result(full, {"bodies": "none"})
+    assert lean_search["memory"]["results"][0]["use_guidance"] == memory
+    assert lean_search["knowledge"]["results"][0]["use_guidance"] == document
+    context = lean_pack(
+        {
+            "rendered": "claim",
+            "use_guidance": [
+                {
+                    "section": "knowledge",
+                    "citation": "doc",
+                    "item_index": 0,
+                    "use_guidance": document,
+                }
+            ],
+        }
+    )
+    assert context["use_guidance"][0]["use_guidance"] == document
+
+
+def _past_answer() -> dict[str, object]:
+    from datetime import UTC, datetime
+
+    from server.core.past_time import Instants, KindCoverage, build_coverage
+    from server.memory.api.models_crud import MemoryGetOutput
+
+    coverage = build_coverage(
+        Instants(clock="record", record_ns=1_900_000_000_000_000_000),
+        namespace="ns",
+        kinds=[KindCoverage(kind="memory", level="exact", retained_from=None)],
+        gaps=[],
+        todays=["access"],
+        retention_days=None,
+        valid_basis=None,
+    )
+    at = datetime(2030, 3, 1, tzinfo=UTC)
+    out = MemoryGetOutput(
+        found=True,
+        value="the text of then",
+        verdict="value",
+        recorded_at=at,
+        superseded_at=at,
+        since="changed",
+        coverage=coverage,
+    )
+    return out.model_dump(mode="json")
+
+
+def test_lean_keeps_coverage_and_item_times() -> None:
+    """The lean result keeps the coverage block whole (its empty `gaps` and null fields
+    say what the answer covers) and the times of the version served."""
+    from server.memory.api.models_crud import MemoryGetOutput
+    from server.transport.lean_results import coverage_field, keep_coverage
+
+    full = _past_answer()
+    assert coverage_field(MemoryGetOutput) == "coverage"
+    leaned = keep_coverage(MemoryGetOutput, full, lean_result(full, {}))
+    assert leaned["coverage"] == full["coverage"]
+    assert leaned["coverage"]["gaps"] == [] and "as_of" in leaned["coverage"]
+    for name in ("verdict", "recorded_at", "superseded_at", "since", "value"):
+        assert leaned[name] == full[name], name
+
+
+def test_lean_adds_no_coverage_to_an_answer_without_one() -> None:
+    from server.memory.api.models_crud import MemoryGetOutput
+    from server.transport.lean_results import coverage_field, keep_coverage
+
+    today = MemoryGetOutput(found=True, value="v").model_dump(mode="json")
+    assert "coverage" not in keep_coverage(MemoryGetOutput, today, lean_result(today, {}))
+    assert coverage_field(SearchOutput) == "coverage"
+    present = SearchOutput().model_dump(mode="json")
+    assert "coverage" not in lean_search_result(present, {})
+
+
+def test_tool_text_starts_with_the_coverage_sentence() -> None:
+    """A reader of the text block alone sees what the answer covers first; an answer
+    with no coverage block is its JSON, as before."""
+    from server.memory.api.models_crud import MemoryGetOutput
+    from server.transport.lean_results import tool_text
+
+    full = _past_answer()
+    text = tool_text(MemoryGetOutput, full)
+    summary, _, body = text.partition("\n")
+    assert summary == full["coverage"]["summary"] and summary
+    assert json.loads(body) == full
+    today = {"found": True, "value": "v"}
+    assert tool_text(MemoryGetOutput, today) == json.dumps(today)
+
+
+def test_lean_keeps_item_times_on_list_entries() -> None:
+    """The lean result of a list at another time keeps, on each entry, what says which
+    version it is and what happened to the key since, and keeps the coverage whole."""
+    from datetime import UTC, datetime
+
+    from server.memory.api.models_crud import MemoryListOutput, _MemoryListEntry
+    from server.transport.lean_results import coverage_field, keep_coverage, tool_text
+
+    at = datetime(2030, 3, 1, tzinfo=UTC)
+    entry = _MemoryListEntry(
+        memory_key="k",
+        memory_type="semantic",
+        confidence=1.0,
+        version=1_900_000_000_000_000_000,
+        created_at=at,
+        value="the text of then",
+        verdict="value",
+        recorded_at=at,
+        superseded_at=at,
+        since="deleted",
+    )
+    coverage = _past_answer()["coverage"]
+    full = MemoryListOutput(
+        entries=[entry], truncated=True, coverage=coverage, next_cursor="next"
+    ).model_dump(mode="json")
+    assert coverage_field(MemoryListOutput) == "coverage"
+    leaned = keep_coverage(MemoryListOutput, full, lean_result(full, {}))
+    assert leaned["coverage"] == full["coverage"] and leaned["next_cursor"] == "next"
+    for name in ("verdict", "version", "recorded_at", "since", "superseded_at", "value"):
+        assert leaned["entries"][0][name] == full["entries"][0][name], name
+    assert tool_text(MemoryListOutput, full).startswith(full["coverage"]["summary"])
+    today = MemoryListOutput(entries=[entry.model_copy(update={"verdict": None})], truncated=False)
+    dumped = today.model_dump(mode="json")
+    assert "coverage" not in dumped and "next_cursor" not in dumped
+    assert not {"verdict", "since", "actor", "valid_to"} & set(dumped["entries"][0])
+
+
+def _past_search() -> dict:
+    """A `search.query` answer for another time: one hit matched by its words, one whose
+    text a later deletion withholds, and the coverage block."""
+    from server.core.past_time import Instants, build_coverage, kind_coverage
+    from server.memory.api.models_search import _MemorySearchHit
+
+    def hit(key: str, **fields: object) -> _MemorySearchHit:
+        base: dict = {
+            "memory_key": key,
+            "memory_type": "semantic",
+            "content_excerpt": "the text of then",
+            "distance": 1.0,
+            "similarity": 0.0,
+            "status": "active",
+            "source_class": "asserted",
+            "version": 1_900_000_000_000_000_000,
+            "matched_on": "words",
+            "recorded_at": "2030-03-01T00:00:00Z",
+            "since": "changed",
+            "superseded_at": "2030-04-01T00:00:00+00:00",
+        }
+        return _MemorySearchHit(**{**base, **fields})
+
+    coverage = build_coverage(
+        Instants(clock="record", record_ns=1_900_000_000_000_000_000),
+        namespace="team",
+        kinds=[kind_coverage("memory"), kind_coverage("shared")],
+        gaps=[],
+        searched=True,
+        todays=["ranking", "vectors", "access"],
+        retention_days=None,
+    )
+    hits = [hit("plan"), hit("secret", content_excerpt="", withheld="refused")]
+    return SearchOutput(
+        memory={"results": [h.model_dump(mode="json") for h in hits]},
+        coverage=coverage,
+    ).model_dump(mode="json")
+
+
+def test_lean_search_keeps_past_time_fields() -> None:
+    """On an answer that has `coverage` a memory hit keeps the version served, when it
+    was recorded, what happened to the key since, which leg matched it and why it has no
+    text; the block passes through whole. A hit that lost `version` or `withheld` reads
+    as today's row."""
+    full = _past_search()
+    out = lean_search_result(copy.deepcopy(full), {"query": "plan"}, "team")
+    assert out["coverage"] == full["coverage"] and out["coverage"]["gaps"] == []
+    plan, secret = out["memory"]["results"]
+    assert plan["version"] == 1_900_000_000_000_000_000
+    assert (plan["matched_on"], plan["since"]) == ("words", "changed")
+    assert plan["recorded_at"] and plan["superseded_at"] and plan["withheld"] is None
+    assert (secret["withheld"], secret.get("content_excerpt", "")) == ("refused", "")
+    for gone in ("similarity", "status", "source_class"):
+        assert gone not in plan, gone
+    explained = lean_search_result(
+        copy.deepcopy(full), {"query": "plan", "explain": True}, "team", lambda _h: "why"
+    )
+    assert explained["coverage"] == full["coverage"]
+    assert explained["memory"]["results"][0]["version"] == 1_900_000_000_000_000_000
+
+
+def test_search_text_starts_with_coverage_sentence() -> None:
+    """The text of a `loom_search` result for another time starts with the coverage
+    sentence, which names the namespace and that only it was searched; with no time
+    field the text starts as before."""
+    full = _past_search()
+    answer = mcp_tools.search_answer(copy.deepcopy(full), {"query": "plan"}, "team", "")
+    text = answer["content"][0]["text"]
+    summary = full["coverage"]["summary"]
+    assert text.startswith(summary) and "namespace team" in summary
+    assert "Only this namespace was searched." in summary
+    assert answer["structuredContent"]["coverage"] == full["coverage"]
+    today = SearchOutput().model_dump(mode="json")
+    assert "coverage" not in today
+    text = mcp_tools.search_answer(today, {"query": "plan"}, "team", "")["content"][0]["text"]
+    assert text.startswith("loom_search 'plan':")
+
+
+def test_a_time_field_with_no_scope_named_searches_one_namespace_over_mcp() -> None:
+    """Over MCP an unset scope is the fan-out; beside a time field it is the addressed
+    namespace, and a scope the caller named is kept for the op to refuse."""
+    from server.transport.mcp_defaults import coerce_search_arguments
+
+    for fields, scope in (
+        ({}, "all_mine"),
+        ({"known_as_of": "2030-01-01T00:00:00Z"}, "this"),
+        ({"as_of": "2030-01-01"}, "this"),
+        ({"as_of": "2030-01-01", "namespace_scope": "all_mine"}, "all_mine"),
+        ({"known_as_of": None}, "all_mine"),
+    ):
+        arguments = {"query": "q", **fields}
+        coerce_search_arguments(arguments)
+        assert arguments["namespace_scope"] == scope, fields

@@ -50,6 +50,14 @@ loom mint-token --subject ci-reviewer --org <org> --namespaces agent-ci --roles 
   --service-account --ttl-days 30 --save
 ```
 
+For a bot that reads a shared namespace first and saves to its own, the token names both,
+in read order, and says where its calls that name no namespace save:
+
+```bash
+loom mint-token --subject ci-reviewer --org <org> --namespace-role team-shared=viewer \
+  --namespace-role agent-ci=writer --saves-to agent-ci --service-account --ttl-days 30 --save
+```
+
 See [tokens and grants](tokens-and-grants.md) for roles, lifetimes and rotation.
 
 ## 2. Check the connection before the first run
@@ -99,7 +107,7 @@ export LOOM_BASE_URL=https://<loom> LOOM_API_KEY="$(cat token.txt)"
 claude -p "Fix the failing retry test." \
   --plugin-dir /srv/loom/integrations/claude-code-plugin \
   --setting-sources project \
-  --allowedTools "mcp__plugin_loom_loom__*" "Skill" \
+  --allowedTools "mcp__plugin_clickhouse-loom_loom__*" "Skill" \
   --output-format stream-json --verbose
 ```
 
@@ -119,8 +127,12 @@ async def main() -> None:
         cwd="/work/repo",
         plugins=[{"type": "local", "path": PLUGIN}],
         setting_sources=["project"],
-        skills=["loom:loom-code", "loom:loom-memory", "loom:loom-mentor"],
-        allowed_tools=["mcp__plugin_loom_loom__*"],
+        skills=[
+            "clickhouse-loom:loom-code",
+            "clickhouse-loom:loom-memory",
+            "clickhouse-loom:loom-mentor",
+        ],
+        allowed_tools=["mcp__plugin_clickhouse-loom_loom__*"],
         env={
             "LOOM_BASE_URL": "https://<loom>",
             "LOOM_API_KEY": os.environ["LOOM_API_KEY"],
@@ -134,7 +146,7 @@ async def main() -> None:
                 for s in message.data.get("mcp_servers", [])
                 if s["status"] in ("failed", "needs-auth")
             ]
-            if "loom" not in plugins or down:
+            if "clickhouse-loom" not in plugins or down:
                 raise RuntimeError(f"Loom did not load: plugins={plugins}, failed={down}")
 
 
@@ -154,13 +166,17 @@ for await (const message of query({
     cwd: "/work/repo",
     plugins: [{ type: "local", path: plugin }],
     settingSources: ["project"],
-    skills: ["loom:loom-code", "loom:loom-memory", "loom:loom-mentor"],
-    allowedTools: ["mcp__plugin_loom_loom__*"],
+    skills: [
+      "clickhouse-loom:loom-code",
+      "clickhouse-loom:loom-memory",
+      "clickhouse-loom:loom-mentor",
+    ],
+    allowedTools: ["mcp__plugin_clickhouse-loom_loom__*"],
     env: { ...process.env, LOOM_BASE_URL: "https://<loom>" },
   },
 })) {
   if (message.type === "system" && message.subtype === "init") {
-    const loaded = message.plugins.some((p) => p.name === "loom");
+    const loaded = message.plugins.some((p) => p.name === "clickhouse-loom");
     const down = message.mcp_servers.filter(
       (s) => s.status === "failed" || s.status === "needs-auth",
     );
@@ -171,19 +187,20 @@ for await (const message of query({
 }
 ```
 
-| Setting                       | Why                                                                                                                                                                                                                               |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The plugin's path             | Absolute. The SDK does not expand `~` and skips a path that does not exist, so the check on `plugins` above is what catches a wrong one.                                                                                          |
-| `mcp__plugin_loom_loom__*`    | The plugin's server is `plugin:loom:loom`, so its tools are `mcp__plugin_loom_loom__<tool>`. Without the rule the agent sees the tools and cannot call them.                                                                      |
-| The Skill tool                | `Skill` in `--allowedTools`; in the SDK the `skills` option allows the skills it names. A harness that restricts the session's tool list keeps `Skill` and `ToolSearch` in it.                                                    |
-| The `project` setting source  | Loads the project's `CLAUDE.md`, the home of [the instruction block](../features/integrations/claude-code.md#the-instruction-block). An empty list drops it; leaving the option out also loads the user's and the local settings. |
-| No `--bare`                   | A bare session runs no hook, a plugin's included ([bare mode](#bare-mode)).                                                                                                                                                       |
-| No `--strict-mcp-config`      | It drops the plugin's MCP entry (`strict_mcp_config` and `strictMcpConfig` in the SDKs); the hooks still run. A harness that needs it mounts [the MCP entry](#the-mcp-entry-alone) beside the plugin, as `mcp__loom__*`.          |
-| `--output-format stream-json` | The first message is the session's `system/init`. `claude -p` needs `--verbose` with it.                                                                                                                                          |
+| Setting                               | Why                                                                                                                                                                                                                               |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The plugin's path                     | Absolute. The SDK does not expand `~` and skips a path that does not exist, so the check on `plugins` above is what catches a wrong one.                                                                                          |
+| `mcp__plugin_clickhouse-loom_loom__*` | The plugin's server is `plugin:clickhouse-loom:loom`, so its tools are `mcp__plugin_clickhouse-loom_loom__<tool>`. Without the rule the agent sees the tools and cannot call them.                                                |
+| The Skill tool                        | `Skill` in `--allowedTools`; in the SDK the `skills` option allows the skills it names. A harness that restricts the session's tool list keeps `Skill` and `ToolSearch` in it.                                                    |
+| The `project` setting source          | Loads the project's `CLAUDE.md`, the home of [the instruction block](../features/integrations/claude-code.md#the-instruction-block). An empty list drops it; leaving the option out also loads the user's and the local settings. |
+| No `--bare`                           | A bare session runs no hook, a plugin's included ([bare mode](#bare-mode)).                                                                                                                                                       |
+| No `--strict-mcp-config`              | It drops the plugin's MCP entry (`strict_mcp_config` and `strictMcpConfig` in the SDKs); the hooks still run. A harness that needs it mounts [the MCP entry](#the-mcp-entry-alone) beside the plugin, as `mcp__loom__*`.          |
+| `--output-format stream-json`         | The first message is the session's `system/init`. `claude -p` needs `--verbose` with it.                                                                                                                                          |
 
 > **Warning:** gate on the load. The `system/init` message lists `plugins`, `plugin_errors`
-> and `mcp_servers[]` with a `status` each. Trust the run only when `loom` is among the
-> plugins and `plugin:loom:loom` is `connected`, or `pending` while it still connects;
+> and `mcp_servers[]` with a `status` each. Trust the run only when `clickhouse-loom`
+> is among the plugins and
+> `plugin:clickhouse-loom:loom` is `connected`, or `pending` while it still connects;
 > with `failed` or `needs-auth` the model ran without memory.
 
 **The token and the server.** The plugin takes its MCP endpoint from `server_url` and
@@ -207,7 +224,7 @@ mode 0600): the hooks and the header helper read that file in place of
 `Authorization` header carries the job's token, and the hooks read `LOOM_API_KEY`.
 
 **The plugin's options.** A path-loaded plugin has no install dialog. To override a
-default, pass `pluginConfigs` under the plugin's ID, `loom@inline`, in `--settings`
+default, pass `pluginConfigs` under the plugin's ID, `clickhouse-loom@inline`, in `--settings`
 (`settings` in the SDKs). For a [code-only
 session](../features/integrations/claude-code.md#modes), set `server_url` to the
 complete endpoint with `schema_profile=plugin` and `mode=code`:
@@ -215,7 +232,7 @@ complete endpoint with `schema_profile=plugin` and `mode=code`:
 ```json
 {
   "pluginConfigs": {
-    "loom@inline": {
+    "clickhouse-loom@inline": {
       "options": {
         "server_url": "https://<loom>/mcp?toolset=coding&schema_profile=plugin&mode=code"
       }
@@ -289,7 +306,7 @@ project's `CLAUDE.md`, read while the `project` setting source is on.
 
 If the Loom plugin is installed for the user running `claude -p`, its hooks run too
 ([Claude Code plugin](../features/integrations/claude-code.md)). Its mentor hints follow only
-the plugin's own server's tools (`mcp__plugin_loom_loom__*`), not a `loom` entry from
+the plugin's own server's tools (`mcp__plugin_clickhouse-loom_loom__*`), not a `loom` entry from
 `--mcp-config`.
 
 #### Bare mode
@@ -430,6 +447,32 @@ async with Agent(org="acme", namespace="agent-nightly-triage", agent="nightly-tr
 
 See the [Python SDK reference](../reference/python-sdk.md) and
 [framework integrations](../features/integrations/frameworks.md).
+
+### A namespace's skills in the job's skills folder
+
+A runtime that reads a skills folder and loads none of Loom's context gets a namespace's
+published [skill](../features/skills.md) as files. Pull it in the job's setup step, before
+the agent starts:
+
+```bash
+pip install clickhouse-loom
+export LOOM_BASE_URL=https://<loom> LOOM_API_KEY="$(cat token.txt)"
+mkdir -p "$SKILLS_DIR"
+python -m loom skill pull team/deploy-notes --to "$SKILLS_DIR"
+```
+
+`$SKILLS_DIR` is the folder the runtime reads skills from. The command writes
+`$SKILLS_DIR/deploy-notes/` with the published revision's files and a lock file that names
+the revision. It exits non-zero when it wrote nothing, so the step fails the job. The
+token needs `viewer` on the skill's namespace.
+
+On a runner that keeps the folder between runs, the pull replaces the copy an earlier run
+wrote, and `python -m loom skill status "$SKILLS_DIR"` exits 1 when a copy is behind the
+published revision, was edited or is no longer served.
+
+A runtime that loads Loom's context is offered the skill there. Pull it only for a runtime
+that does not:
+[use one route per client](../features/skills.md#pull-a-skill-to-a-folder).
 
 ## 4. Decide what the bot writes
 

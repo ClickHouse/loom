@@ -7,16 +7,18 @@ from __future__ import annotations
 
 import asyncio
 import time
-import types
 from typing import Any
 
 import pytest
 
 from server.code.api.models_symbol import CodeCallersInput, CodeImpactInput
-from server.code.app.index import commit_coverage, gitrepo
+from server.code.app.index import commit_coverage, gitrepo, history_bound
 from server.code.app.index import pr_overlay as po
+from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import NO_GIT_HISTORY
+from server.observability import degradations
 from server.settings import settings
+from tests.unit.code_fixtures import repo_config
 
 PATH = "src/Storages/MergeTreeData.cpp"
 POST = """\
@@ -81,7 +83,8 @@ def _no_git(monkeypatch: pytest.MonkeyPatch) -> None:
 
     for name in ("run", "show_file", "ref_tips", "merge_base", "diff_name_only"):
         monkeypatch.setattr(gitrepo, name, refuse)
-    cfg = types.SimpleNamespace(git_dir="/no/mirror", git_branch="master", path_prefixes=[])
+    # an entry with no remote: the mirror is not on this host, and no read may clone it
+    cfg = repo_config(org="acme", namespace="code-ch", git_dir="/no/mirror", git_branch="master")
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
 
 
@@ -164,6 +167,229 @@ def test_the_post_image_input_is_checked(kw: dict[str, Any]) -> None:
         CodeImpactInput(**kw)
 
 
+# A file the ingest does not parse for its size (`code_ingest_max_file_bytes`), in a
+# language other than the PR's other file.
+BIG = "tools/settings_table.py"
+BIG_TEXT = "def first():\n    return 1\n" + "".join(f"S{i} = {i}\n" for i in range(200))
+BIG_DIFF = f"""\
+diff --git a/{BIG} b/{BIG}
+--- a/{BIG}
++++ b/{BIG}
+@@ -3,0 +4 @@
++S1 = 1
+"""
+OVER_CAP = "1 changed file(s) over code_ingest_max_file_bytes, not parsed"
+
+
+def test_a_file_over_the_ingest_cap_is_accepted_and_left_unparsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The input takes a file of any size; the overlay parses the others, counts it in the
+    note, and leaves it out of `parsed`, so the lines it adds are not placed."""
+    CodeImpactInput(pr_number=7, pr_files={BIG: "x" * 1_000_001})
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(BIG_TEXT) - 1)
+    img = po.PostImage(pr_number=7, files={PATH: POST, BIG: BIG_TEXT}, diff=DIFF + BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    assert ov.ok and ov.parsed == [PATH] and [s.name for s in ov.added] == ["checkPartsLimit"]
+    assert ov.disclosure()["overlay_note"] == OVER_CAP
+    assert not po.note_may_change(ov.note)  # the same file is over the cap again
+    assert "overlay:partial" in rb.brief_verdict({}, overlay_note=ov.note)[1]
+    # the cap counts bytes, as the ingest does: a text within it in characters is over it
+    wide = BIG_TEXT.replace("S1 ", "Σ1 ")
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(wide))
+    img_wide = po.PostImage(pr_number=7, files={PATH: POST, BIG: wide}, diff=DIFF + BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img_wide))
+    assert ov.parsed == [PATH] and ov.note == OVER_CAP
+    # nothing else parsed: the note is written on the early return
+    alone = po.PostImage(pr_number=7, files={BIG: wide}, diff=BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", alone))
+    assert ov.ok and ov.parsed == [] and ov.note == OVER_CAP
+    po.reset_cache_for_tests()
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 0)  # 0 = no cap
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    assert sorted(ov.parsed) == sorted([PATH, BIG]) and ov.note == ""
+
+
+def test_impact_reads_an_over_cap_files_new_side_as_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lines an over-cap file adds are placed nowhere: `impact._new_side` names it
+    unread, which keeps a brief `new_side_unread`."""
+    from server.code.app.symbol import impact
+    from server.code.app.symbol.diff import _parse_unified_diff_full
+
+    class _Rows:
+        async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+            return []
+
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(BIG_TEXT) - 1)
+    img = po.PostImage(pr_number=7, files={PATH: POST, BIG: BIG_TEXT}, diff=DIFF + BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    changes = _parse_unified_diff_full(DIFF + BIG_DIFF)[2]
+    side, unread, failed = asyncio.run(
+        impact._new_side(_Rows(), "acme", "code-ch", changes, [], ov, "")  # type: ignore[arg-type]
+    )
+    assert unread == [BIG] and not failed and side is not None and PATH in side
+
+
+def test_an_over_cap_file_with_no_placed_lines_adds_no_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file over the cap beside a small source change whose new side no brief places: a
+    lockfile, a test, a file in a language the call graph is not built for, a source file
+    the PR only deletes lines from, or one sent without a hunk. It leaves the note empty and
+    the brief free to settle."""
+    text = "".join(f'name = "pkg{i}"\n' for i in range(200))
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(text) - 1)
+    for big, hunk in (
+        ("uv.lock", "@@ -1,0 +2 @@\n+x\n"),
+        ("tests/data/test_big_case.py", "@@ -1,0 +2 @@\n+x\n"),
+        ("web/src/app.ts", "@@ -1,0 +2 @@\n+export function f() {}\n"),
+        (BIG, "@@ -5,2 +4,0 @@\n-x\n-y\n"),
+        (BIG, "@@ -2,4 +2,3 @@\n a\n-x\n b\n c\n"),  # deletion only, with context
+        (BIG, ""),
+    ):
+        po.reset_cache_for_tests()
+        big_diff = f"diff --git a/{big} b/{big}\n--- a/{big}\n+++ b/{big}\n{hunk}" if hunk else ""
+        img = po.PostImage(pr_number=7, files={PATH: POST, big: text}, diff=DIFF + big_diff)
+        ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+        assert ov.ok and ov.parsed == [PATH] and ov.note == "", (big, hunk)
+
+
+@pytest.mark.parametrize(
+    "hunk",
+    [
+        "@@ -5 +5 @@\n-\f\n+x\n",  # a form feed is no line end
+        "@@ -5 +5 @@\n-old\n\\ No newline at end of file\n+new\n",
+        "@@ -1,2 +1,3 @@\n a\n+++ c\n b\n",  # an added line that starts with `++`
+    ],
+)
+def test_an_over_cap_source_file_the_diff_adds_lines_to_is_counted(
+    monkeypatch: pytest.MonkeyPatch, hunk: str
+) -> None:
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(BIG_TEXT) - 1)
+    big_diff = f"diff --git a/{BIG} b/{BIG}\n--- a/{BIG}\n+++ b/{BIG}\n{hunk}"
+    img = po.PostImage(pr_number=7, files={PATH: POST, BIG: BIG_TEXT}, diff=DIFF + big_diff)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    assert ov.parsed == [PATH] and ov.note == OVER_CAP
+
+
+def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def tips(*a: Any) -> tuple[str, str, str]:
+        return "a" * 40, "c" * 40, ""
+
+    async def base(*a: Any) -> str:
+        return "b" * 40
+
+    async def diff(*a: Any, **kw: Any) -> str:
+        return DIFF + BIG_DIFF
+
+    async def names(*a: Any) -> list[str]:
+        return [PATH, BIG]
+
+    caps: list[int] = []
+
+    async def show(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes:
+        caps.append(max_bytes)
+        if path == BIG:
+            raise gitrepo.BlobTooLarge(path, max_bytes + 1, "d" * 40, max_bytes, b"def")
+        return POST.encode()
+
+    for name, fake in (("merge_base", base), ("run", diff), ("diff_name_only", names)):
+        monkeypatch.setattr(gitrepo, name, fake)
+    monkeypatch.setattr(gitrepo, "show_file", show)
+    monkeypatch.setattr(history_bound, "pull_tips", tips)
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 4096)
+    ov = asyncio.run(
+        po.load_pr_overlay(_Repo(), "acme", "code-ch", git_dir="/g", pr_number=7, branch="master")
+    )
+    assert ov.ok and ov.parsed == [PATH] and ov.note == OVER_CAP
+    assert caps == [4096, 4096]
+
+
+def test_a_mirror_without_the_branch_has_no_merge_base_and_no_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def tips(*a: Any) -> tuple[str, str, str]:
+        return "a" * 40, "", ""  # the pull head, and no branch tip
+
+    async def base(*a: Any) -> str:
+        raise AssertionError("no branch to read a merge base against")
+
+    async def generation(*a: Any) -> int:
+        raise AssertionError("nothing to cache, so no store read")
+
+    monkeypatch.setattr(history_bound, "pull_tips", tips)
+    monkeypatch.setattr(gitrepo, "merge_base", base)
+    monkeypatch.setattr(po, "_state_generation", generation)
+
+    async def load() -> tuple[po.PrOverlay, list[str]]:
+        degradations.begin()
+        ov = await po.load_pr_overlay(
+            _Repo(), "acme", "code-ch", git_dir="/g", pr_number=7, branch="master"
+        )
+        return ov, degradations.current()
+
+    ov, notes = asyncio.run(load())
+    assert ov.reason == po.NO_MERGE_BASE and notes == [] and ov.head_sha == "a" * 40
+
+
+@pytest.mark.parametrize("failing", ["merge_base", "run", "diff_name_only"])
+def test_a_failed_read_of_the_mirror_is_degraded_and_never_kept(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    calls: list[str] = []
+
+    async def tips(*a: Any) -> tuple[str, str, str]:
+        return "a" * 40, "c" * 40, ""
+
+    async def base(*a: Any) -> str:
+        return "b" * 40
+
+    async def diff(*a: Any, **kw: Any) -> str:
+        calls.append("run")
+        return DIFF
+
+    async def names(*a: Any) -> list[str]:
+        calls.append("diff_name_only")
+        return [PATH]
+
+    async def broken(*a: Any, **kw: Any) -> Any:
+        calls.append(failing)
+        raise gitrepo.GitError("bad pack", returncode=128)
+
+    async def show(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes:
+        return POST.encode()
+
+    for name, fake in (("merge_base", base), ("run", diff), ("diff_name_only", names)):
+        monkeypatch.setattr(gitrepo, name, fake)
+    monkeypatch.setattr(gitrepo, failing, broken)
+    monkeypatch.setattr(gitrepo, "show_file", show)
+    monkeypatch.setattr(history_bound, "pull_tips", tips)
+
+    async def load() -> tuple[po.PrOverlay, list[str]]:
+        degradations.begin()
+        ov = await po.load_pr_overlay(
+            _Repo(), "acme", "code-ch", git_dir="/g", pr_number=7, branch="master"
+        )
+        return ov, degradations.current()
+
+    effect = {
+        "merge_base": "merge_base_unread",
+        "run": "overlay_diff_unread",
+        "diff_name_only": "overlay_paths_unread",
+    }[failing]
+    for _ in range(2):
+        ov, notes = asyncio.run(load())
+        # an overlay that is off names the failure, not an absence
+        assert ov.ok is (failing == "diff_name_only")
+        assert ov.ok or ov.reason == po.LOAD_FAILED
+        assert notes == [f"git_mirror: {effect} (GitError)"]
+    assert calls.count(failing) == 2  # the second load reads the mirror again
+
+
 # ---- code.review_brief, open PR ------------------------------------------------
 
 
@@ -228,6 +454,62 @@ def test_an_open_brief_builds_from_the_post_image_and_is_never_stored(
     assert out.overlay_note == "1 changed file(s) whose parse ran past its limits"
 
 
+@pytest.mark.parametrize(
+    ("history", "gap"),
+    [
+        ("local", "no_git_mirror: acme/code-ch names no remote to clone"),
+        ("none", NO_GIT_HISTORY),
+    ],
+)
+def test_an_open_brief_of_a_post_image_reads_no_drift_without_the_mirror_and_says_why(
+    monkeypatch: pytest.MonkeyPatch, history: str, gap: str
+) -> None:
+    """The brief is built from what the caller sent. Whether its files drifted from the
+    commit the index rows are at is read on the mirror: a host without it starts no git
+    for that, names the gap, and the brief holds the read as one not made."""
+    from server.code.api.models_review import CodeReviewBriefInput
+    from server.code.app import review_brief as h
+    from server.code.app.index import review_brief_build
+    from server.observability import degradations
+
+    class _Indexed(_BriefRepo):
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            return "ab" * 20
+
+    built: list[Any] = []
+
+    async def build_brief(inp: Any, **kw: Any) -> dict[str, Any]:
+        built.append(inp)
+        return {"pr_number": inp.pr_number, "sections": {}}
+
+    monkeypatch.setattr(settings, "git_history", history)
+    monkeypatch.setattr(h, "require_code_intel", lambda: None)
+    monkeypatch.setattr(h, "resolve_code_identity", lambda o, n: ("acme", "code-ch"))
+    monkeypatch.setattr(h, "schedule_code_trace", lambda **kw: None)
+    monkeypatch.setattr(h, "set_code_span_attributes", lambda **kw: None)
+    monkeypatch.setattr(h, "CodeRepo", _Indexed)
+    monkeypatch.setattr(review_brief_build, "build_brief", build_brief)
+    degradations.begin()
+    out = asyncio.run(
+        h.handle_code_review_brief(
+            CodeReviewBriefInput(pr_number=7, open=True, pr_files={PATH: POST}, pr_diff=DIFF)
+        )
+    )
+    [inp] = built
+    assert out.source == "built" and out.stored is False and out.overlay is True
+    assert inp.diff == DIFF and inp.drift_failed == f"git_ls_tree:{gap.split(':', 1)[0]}"
+    assert degradations.current() == [f"git_mirror: drift_unread ({gap})"]
+
+
+def test_an_overlay_off_for_want_of_history_reads_as_off_not_partial() -> None:
+    """A host that keeps no mirrors names `no_git_history`, one whose mirror is not here
+    `no_git_mirror`: either is why the overlay was off, which a later read may change."""
+    for note in (NO_GIT_HISTORY, "no_git_mirror: cloning acme/code-ch"):
+        assert po.overlay_off(note) and po.note_may_change(note)
+        _, causes = rb.brief_verdict({}, overlay_note=note)
+        assert f"overlay:{note.split(':', 1)[0]}" in causes
+
+
 def test_an_open_brief_without_history_or_a_post_image_says_why(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -242,6 +524,27 @@ def test_an_open_brief_without_history_or_a_post_image_says_why(
     monkeypatch.setattr(h, "CodeRepo", _BriefRepo)
     out = asyncio.run(h.handle_code_review_brief(CodeReviewBriefInput(pr_number=7, open=True)))
     assert out.source == "missing" and out.overlay_note == NO_GIT_HISTORY
+
+
+def test_an_open_brief_of_a_post_image_without_a_repo_entry_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.api.models_review import CodeReviewBriefInput
+    from server.code.app import review_brief as h
+    from server.code.domain.index import repos
+
+    monkeypatch.setattr(h, "require_code_intel", lambda: None)
+    monkeypatch.setattr(h, "resolve_code_identity", lambda o, n: ("acme", "code-ch"))
+    monkeypatch.setattr(h, "schedule_code_trace", lambda **kw: None)
+    monkeypatch.setattr(h, "set_code_span_attributes", lambda **kw: None)
+    monkeypatch.setattr(h, "CodeRepo", _BriefRepo)
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: None)
+    out = asyncio.run(
+        h.handle_code_review_brief(
+            CodeReviewBriefInput(pr_number=7, open=True, pr_files={PATH: POST}, pr_diff=DIFF)
+        )
+    )
+    assert out.source == "missing" and out.overlay_note == po.NO_REPO
 
 
 # ---- code.verify_citations -----------------------------------------------------
@@ -456,7 +759,8 @@ def test_a_noted_overlay_is_not_kept_and_the_next_load_parses_again(
 ) -> None:
     """An overlay whose build noted a fallback (a failed name read) is served and not
     kept, so the next load parses the PR again; a whole one is kept. A head the store
-    cannot place is noted and answers as a head the mirror lacks."""
+    cannot place is noted, and the overlay is off with `error`, not as for a head the
+    mirror lacks."""
     from server.code.app.index import history_bound
     from server.observability import degradations
 
@@ -510,7 +814,7 @@ def test_a_noted_overlay_is_not_kept_and_the_next_load_parses_again(
 
     monkeypatch.setattr(history_bound, "pull_tips", unplaced)
     ov, notes = asyncio.run(load())
-    assert ov.reason == po.HEAD_NOT_IN_MIRROR
+    assert ov.reason == po.LOAD_FAILED
     assert notes == ["code_index: pr_head_unread (RuntimeError)"]
 
 
@@ -983,7 +1287,7 @@ def test_a_mirrored_overlay_with_unreached_files_is_not_cached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def head(git_dir: str, *refs: str) -> dict[str, str]:
-        return {refs[0]: "cd" * 20}
+        return {refs[0]: "cd" * 20, refs[-1]: "ab" * 20}  # the pull head, the branch tip
 
     async def base(git_dir: str, head: str, ref: str) -> str:
         return "ef" * 20
@@ -1036,7 +1340,7 @@ def test_a_mirrored_overlay_is_cached_for_the_namespace_it_classified_against(
             return {}
 
     async def head(git_dir: str, *refs: str) -> dict[str, str]:
-        return {refs[0]: "cd" * 20}
+        return {refs[0]: "cd" * 20, refs[-1]: "ab" * 20}  # the pull head, the branch tip
 
     async def base(git_dir: str, head: str, ref: str) -> str:
         return "ef" * 20
@@ -1200,6 +1504,23 @@ def test_a_branch_that_moved_is_not_served_the_overlay_of_its_old_tip(
     assert after.diff == FIRST_HUNK_ONLY
 
 
+def test_unrelated_histories_are_no_merge_base_and_no_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """git's quiet exit 1 is an answer: the overlay is off with `no_merge_base`, and
+    nothing is noted."""
+    _Mirror(monkeypatch)
+
+    async def unrelated(git_dir: str, head: str, ref: str) -> str:
+        return ""
+
+    monkeypatch.setattr(gitrepo, "merge_base", unrelated)
+    with degradations.unit():
+        ov = _load(_Repo())
+        assert degradations.current() == []
+    assert (ov.ok, ov.disclosure()["overlay_note"]) == (False, po.NO_MERGE_BASE)
+
+
 def test_an_overlay_whose_diff_git_could_not_read_is_off_and_not_cached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1220,6 +1541,42 @@ def test_an_overlay_whose_diff_git_could_not_read_is_off_and_not_cached(
     monkeypatch.setattr(gitrepo, "run", mirror.run)
     read = _load(repo)
     assert read is not failed and read.ok and _shape(read) == ON_MASTER
+
+
+def test_a_changed_file_git_could_not_read_turns_the_overlay_off_and_is_not_cached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A post-image read git died on raises out of the load, so nothing is cached; the op
+    reading the overlay answers `error` and names it, and the next load reads again."""
+    from server.code.app.symbol import edges
+
+    mirror = _Mirror(monkeypatch)
+
+    async def dead(git_dir: str, head: str, path: str, **kw: Any) -> bytes:
+        raise gitrepo.GitError(f"git cat-file {path}: no reply")
+
+    monkeypatch.setattr(gitrepo, "show_file", dead)
+    repo = _Repo()
+    with pytest.raises(gitrepo.GitError):
+        _load(repo)
+
+    async def overlay(*a: Any, **kw: Any) -> po.PrOverlay:
+        return await po.load_pr_overlay(
+            repo, "acme", "code-ch", git_dir="/m", pr_number=7, branch="master"
+        )
+
+    monkeypatch.setattr(po, "overlay_for_namespace", overlay)
+
+    async def read() -> tuple[po.PrOverlay, list[str]]:
+        with degradations.unit():
+            ov = await edges._pr_overlay(repo, "acme", "code-ch", 7)
+            return ov, degradations.current()
+
+    off, notes = asyncio.run(read())
+    assert off.disclosure()["overlay_note"] == po.LOAD_FAILED
+    assert notes == ["code_index: pr_overlay_unread (GitError)"]
+    monkeypatch.setattr(gitrepo, "show_file", mirror.show)
+    assert _shape(_load(repo)) == ON_MASTER
 
 
 class _MovingIndex(_Repo):

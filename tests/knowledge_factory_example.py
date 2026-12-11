@@ -11,10 +11,8 @@ from typing import Any
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "sdk/python/examples/knowledge_factory.py"
 
-# The values that differ between two runs: ids, names, the address, hashes, versions and
-# waits. The hits of the review window are an observation of the ordinary legs, which
-# depend on the embedder.
-VOLATILE = frozenset(
+# The values that differ between two runs of every case: ids, names and the address.
+RUN = frozenset(
     {
         "id",
         "marker",
@@ -23,24 +21,49 @@ VOLATILE = frozenset(
         "team_namespace",
         "reporter_namespace",
         "namespace",
+        "doc_id",
+        "request_id",
+    }
+)
+# What differs between two runs, by case. The default loop adds hashes, versions, the
+# revision a report was resolved with and waits; the hits of its review window are an
+# observation of the ordinary legs, which depend on the embedder. The two-source case
+# adds the names of the collections a run created.
+VOLATILE = {
+    "correction": RUN
+    | {
         "version",
         "sha256",
         "run_id",
-        "doc_id",
+        "report_id",
+        "resolution_revision",
         "promotion_event",
         "promotion_events",
         "audit_request_id",
-        "request_id",
         "waited_ms",
         "window_hits",
-    }
-)
+    },
+    "two-source": RUN | {"collections"},
+}
+# A list of names or ids, compared by its length.
+COUNTED = frozenset({"promotion_events", "collections"})
+# The file under the fixture folder that holds each case's expected result.
+EXPECTED = {"correction": "expected.json", "two-source": "two-source/expected.json"}
 
 
-def load_example() -> ModuleType:
-    """The example as a module. It stays in `sys.modules`: its dataclass resolves its
-    annotations through it."""
-    spec = importlib.util.spec_from_file_location("knowledge_factory_example", EXAMPLE)
+def siblings() -> list[Path]:
+    """The modules of the example beside the entry. A test that loops over none would
+    pass without checking anything, so there is at least one."""
+    found = sorted(EXAMPLE.parent.glob("knowledge_factory_*.py"))
+    assert found
+    return found
+
+
+def load_example(file_name: str = EXAMPLE.name) -> ModuleType:
+    """The module `file_name` beside the entry, by default the entry, under a name of its
+    own. It stays in `sys.modules`: a dataclass resolves its annotations through it."""
+    path = EXAMPLE.parent / file_name
+    spec = importlib.util.spec_from_file_location(f"{path.stem}_example", path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -48,21 +71,21 @@ def load_example() -> ModuleType:
     return module
 
 
-def comparable(value: Any) -> Any:
-    """`value` with every volatile value replaced by its field name, and without the
-    request ids of a stage, whose count grows with every repeated read. An empty value
-    stays empty, so a check that carries no request id is told from one that does."""
+def comparable(value: Any, case: str = "correction") -> Any:
+    """`value`, a result of `case` or a part of one, with every volatile value replaced
+    by its field name, and without the request ids of a stage, whose count grows with
+    every repeated read. An empty value stays empty, so a check that carries no request
+    id is told from one that does."""
     if isinstance(value, list):
-        return [comparable(item) for item in value]
+        return [comparable(item, case) for item in value]
     if not isinstance(value, dict):
         return value
     out: dict[str, Any] = {}
     for name, item in value.items():
         if name == "request_ids":
             continue
-        if name in VOLATILE and item not in ("", None):
-            counted = name == "promotion_events"
-            out[name] = [f"<{name}>" for _ in item] if counted else f"<{name}>"
+        if name in VOLATILE[case] and item not in ("", None):
+            out[name] = [f"<{name}>" for _ in item] if name in COUNTED else f"<{name}>"
         else:
-            out[name] = comparable(item)
+            out[name] = comparable(item, case)
     return out

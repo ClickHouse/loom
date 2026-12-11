@@ -10,8 +10,10 @@ import { useStore, type View } from "../../lib/state";
 export const PAGE_NAMES: Record<View, string> = {
   memories: "Memories",
   recall: "Recall",
+  "copy-rules": "Copy rules",
   profile: "Profile",
   knowledge: "Library",
+  skills: "Skills",
   sharing: "Flow",
   sessions: "Conversations",
   runs: "Runs",
@@ -25,11 +27,13 @@ export const PAGE_NAMES: Record<View, string> = {
   "admin:health": "Health",
   "admin:guardrails": "Guardrails",
   "admin:policies": "Policies",
+  "admin:suites": "Regression suites",
   "admin:activity": "Audit log",
   "admin:usage": "Usage",
   "admin:agents": "Agents",
   "admin:users": "Users",
   "admin:settings": "Deployment settings",
+  "admin:transfers": "Instance transfers",
 };
 
 /** What one question carries about the page: the chip's words and the line sent with it. */

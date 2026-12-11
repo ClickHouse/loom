@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from server.core.diagnostics import private_work
 from server.knowledge.app.mcp_worker_authority import CurrentConnection
-from server.knowledge.app.mcp_worker_read import WorkerReadRefused
+from server.knowledge.app.mcp_worker_read import AuthorizationOperation, WorkerReadRefused
 from server.knowledge.domain.mcp_worker_source import ReaderConnection
 
 _Identity = Annotated[str, StringConstraints(min_length=1, max_length=255)]
@@ -30,6 +30,10 @@ _WORKER_FAILURES: dict[str, EnrollmentFailure] = {
     "timeout": "timeout",
     "unavailable": "unavailable",
 }
+
+
+# not a setting: the worker refuses a grant of this family that lives longer
+_AUTHORIZATION_GRANT_SECONDS = 30
 
 
 class EnrollmentRefused(ValueError):
@@ -95,6 +99,79 @@ def issue_enrollment_grant(
                     "exp": min(challenge.expires_at, now + 30),
                     "operation": "enroll",
                     "binding": binding.model_dump(mode="json", exclude_none=True),
+                },
+                key,
+                algorithm="EdDSA",
+            )
+        except (ValidationError, jwt.PyJWTError):
+            raise EnrollmentRefused() from None
+
+
+@dataclass(frozen=True, repr=False)
+class AuthorizationBinding:
+    """The connection a person authorizes or revokes, resolved from Loom's authenticated
+    caller. A new connection's generation is 1; a revocation names the generation of the
+    account row."""
+
+    org: str
+    requester: str
+    worker_id: UUID
+    profile_digest: str
+    nonce: UUID
+    connection_id: UUID
+    generation: int = 1
+
+
+def issue_authorization_grant(
+    binding: AuthorizationBinding,
+    operation: AuthorizationOperation,
+    *,
+    issuer: str,
+    key: Ed25519PrivateKey,
+    state: str = "",
+    code: str = "",
+    key_id: str = "",
+) -> str:
+    """A grant that starts a person's authorization with Loom's `state`, finishes it
+    with the `code` the browser returned and the `key_id` the start answered, or revokes
+    it with the family's claims alone. The caller of a start or a finish holds current
+    approval for the binding's authenticated owner; the caller of a revocation read the
+    binding from the owner's own account row."""
+    now = int(time.time())
+    own: dict[str, str] = {
+        "authorize_start": {"state": state},
+        "authorize_finish": {"code": code, "key_id": key_id},
+        "authorize_revoke": {},
+    }[operation]
+    given = {"state": state, "code": code, "key_id": key_id}
+    with private_work():
+        # A grant carries its operation's claims and no other, and only a revocation
+        # names an account that exists, at its stored generation.
+        if (
+            not all(own.values())
+            or any(value for name, value in given.items() if name not in own)
+            or (operation != "authorize_revoke" and binding.generation != 1)
+        ):
+            raise EnrollmentRefused()
+        try:
+            claims = _Binding(
+                org=binding.org,
+                requester=binding.requester,
+                worker_id=binding.worker_id,
+                profile_digest=binding.profile_digest,
+                nonce=binding.nonce,
+                connection_id=binding.connection_id,
+                generation=binding.generation,
+            )
+            return jwt.encode(
+                {
+                    "iss": issuer,
+                    "aud": f"urn:loom:source-worker:{binding.worker_id}:enrollment",
+                    "iat": now,
+                    "exp": now + _AUTHORIZATION_GRANT_SECONDS,
+                    "operation": operation,
+                    "binding": claims.model_dump(mode="json", exclude_none=True),
+                    **own,
                 },
                 key,
                 algorithm="EdDSA",

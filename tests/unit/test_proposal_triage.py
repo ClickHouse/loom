@@ -15,6 +15,7 @@ from server.memory.api.models_proposals import MemoryProposalsInput, MemoryPropo
 from server.memory.app import proposals, proposals_ops
 from server.memory.domain.proposal_policy import ProposalPolicy
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.proposal_history import no_text_history
 
 _A, _B, _C, _D = (f"00000000-0000-0000-0000-00000000000{i}" for i in "abcd")
 _HASH = "ab" * 32
@@ -40,7 +41,13 @@ def _row(
 
 
 def _memory(*rows: str) -> LocalCH:
-    return LocalCH(ddl("memory"), f"INSERT INTO loom.memory ({_COLUMNS}) VALUES " + ", ".join(rows))
+    """loom.memory with `rows`, in a namespace that holds no regression suite: no
+    proposal lists checks."""
+    return LocalCH(
+        ddl("memory"),
+        ddl("knowledge_suites"),
+        f"INSERT INTO loom.memory ({_COLUMNS}) VALUES " + ", ".join(rows),
+    )
 
 
 @pytest.fixture
@@ -56,6 +63,7 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(proposals, "policy_for", _policy)
     monkeypatch.setattr(proposals, "graded_counts", _empty)
+    no_text_history(monkeypatch)
     monkeypatch.setattr(proposals_ops, "_usage_counts", _empty)
 
     async def read(

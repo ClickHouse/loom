@@ -19,6 +19,8 @@ from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
+from server.auth import org_host
+from server.auth.public_url import on_own_host
 from server.core.paths import FRONTEND_DIST
 from server.settings import settings
 
@@ -36,6 +38,7 @@ PAGE_SEGMENTS = frozenset(
         "admin",
         "assistant",
         "conversations",
+        "copy-rules",
         "flow",
         "graph",
         "help",
@@ -46,6 +49,7 @@ PAGE_SEGMENTS = frozenset(
         "repositories",
         "runs",
         "settings",
+        "skills",
         "spaces",
         "tasks",
     }
@@ -101,6 +105,9 @@ async def dashboard_page(request: Request) -> Response:
     # Auth-disabled mode skips this — the solo user IS the audience there.
     if settings.dashboard_redirect_url and settings.auth_actually_required():
         return RedirectResponse(url=settings.dashboard_redirect_url, status_code=302)
+    if request.url.path.startswith("/settings/connected-accounts") and org_host.current():
+        # Its flows' upstream provider calls back, with a host-only cookie, on the own host.
+        return RedirectResponse(url=on_own_host(request), status_code=303)
     return await _page(request)
 
 
@@ -124,12 +131,12 @@ def _from_own_origin(request: Request) -> bool:
     `Sec-Fetch-Site`, else, from a browser that sends none, the `Referer`'s origin. A page
     on another site can navigate here too, so what only Loom's own pages may ask for (the
     gate starting SSO by itself on `?sign_in=sso`) is honoured only then."""
-    from server.auth.public_url import public_base_url, same_origin
+    from server.auth.public_url import own_origin, same_origin
 
     site = request.headers.get("sec-fetch-site")
     if site is not None:
         return site == "same-origin"
-    return same_origin(request.headers.get("referer", ""), public_base_url(request))
+    return same_origin(request.headers.get("referer", ""), own_origin(request))
 
 
 async def _page(request: Request) -> Response:
@@ -138,6 +145,8 @@ async def _page(request: Request) -> Response:
 
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError
+    from server.auth.public_url import is_loopback_host
+    from server.auth.single_user import single_user_subject
 
     try:
         has_bearer = bearer_token(request.headers.get("Authorization")) is not None
@@ -146,12 +155,22 @@ async def _page(request: Request) -> Response:
 
     # Single-user identity with auth_required left true is still auth-off.
     auth_disabled = not settings.auth_actually_required()
-    # Auth off: the default namespace needs its loom.namespaces row (cached).
+    # Auth off: the default namespace needs its loom.namespaces row (cached), and the page
+    # acts as the single user every no-token call acts as: its subject and the org
+    # `with_single_user_identity` fills in. A signed-in page carries neither.
     default_ns = settings.default_namespace
+    auth_off_identity = ""
     if auth_disabled:
-        from server.auth.default_namespace import ensure_default_namespace_cached
+        from server.auth.default_namespace import (
+            auth_off_subject,
+            ensure_default_namespace_cached,
+        )
 
         await ensure_default_namespace_cached()
+        auth_off_identity = (
+            f"window.__LOOM_AUTH_OFF_SUBJECT = {_js_string(auth_off_subject())};"
+            f"window.__LOOM_AUTH_OFF_ORG = {_js_string(settings.self_signup_org)};"
+        )
     # Self-signup availability rides the boot snippet rather than being probed: probing by
     # POSTing a real signup would be a read that writes (claiming a namespace on a fresh
     # instance, then a 409 on every later load). The server already knows the answer.
@@ -161,15 +180,23 @@ async def _page(request: Request) -> Response:
     signup_open = settings.self_signup_served()
     # Whether the assistant panel's chat is set up; its starters read Loom either way.
     assistant_on = bool(settings.assistant_enabled)
+    # Whether this page's user makes the single user's decisions (`server.auth.single_user`):
+    # a single-user server only this machine reaches, loaded from this machine. Each op
+    # call checks its own peer again; this only says which controls to offer.
+    single_user = bool(single_user_subject()) and is_loopback_host(
+        request.client.host if request.client else ""
+    )
     nonce = secrets.token_urlsafe(16)
     boot_snippet = (
         f'<script nonce="{nonce}">'
         f"window.__LOOM_PROXY_AUTH = {'true' if has_bearer else 'false'};"
         f"window.__LOOM_AUTH_DISABLED = {'true' if auth_disabled else 'false'};"
+        f"window.__LOOM_SINGLE_USER = {'true' if single_user else 'false'};"
         f"window.__LOOM_SELF_SIGNUP = {'true' if signup_open else 'false'};"
         f"window.__LOOM_ASSISTANT = {'true' if assistant_on else 'false'};"
         f"window.__LOOM_SSO = {'true' if sso else 'false'};"
         f"window.__LOOM_DEFAULT_NAMESPACE = {_js_string(default_ns)};"
+        f"{auth_off_identity}"
         f"window.__LOOM_OWN_ORIGIN = {'true' if _from_own_origin(request) else 'false'};"
         f"</script>"
     )

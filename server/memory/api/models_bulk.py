@@ -5,12 +5,27 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+)
 
-from server.memory.api.models_common import MemorySetPeer, MemoryType, _Identity
+from server.core.past_time import Coverage
+from server.memory.api.models_common import (
+    AS_OF_HELP,
+    KNOWN_AS_OF_HELP,
+    ChecksHeld,
+    MemorySetPeer,
+    MemoryType,
+    _Identity,
+)
 from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
+from server.memory.domain.grounding import CITED
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.base import MCP_HIDDEN
 
@@ -52,7 +67,7 @@ class _BulkSetEntry(BaseModel):
     value: dict[str, Any] | list[Any] | str | int | float | bool
     confidence: float = 1.0
     # Provenance tag of the entry, as memory.set's; may not start with
-    # `memory.delete_version:`.
+    # `memory.delete_version:` or `copy_rule:`.
     source_trace: str = ""
     # `external` / `imported` only — a downgrade the caller may declare; the
     # server decides the rest.
@@ -110,6 +125,17 @@ class _BulkSetEntry(BaseModel):
     @classmethod
     def _source_trace(cls, v: str) -> str:
         return caller_trace(v)
+
+    @field_validator("grounding")
+    @classmethod
+    def _no_cited_grade(cls, v: str) -> str:
+        """`cited` is graded by the write that checked a proposal's citations: an entry
+        sets the column directly and carries no checked reference."""
+        if v == CITED:
+            raise ValueError(
+                "`cited` is set by memory.set from a proposal's `citations`, never by an entry"
+            )
+        return v
 
 
 class MemoryBulkSetInput(_Identity):
@@ -177,11 +203,6 @@ class MemorySetFromMessagesInput(_Identity):
     messages: list[_Message] = Field(..., min_length=1, max_length=400)
     # Applied to every extracted fact, merged with the LLM-extracted tags.
     extra_tags: list[str] = Field(default_factory=list)
-    # The memory keys the session's Loom tools SERVED (the plugin's hooks
-    # stash them). An extracted fact whose
-    # key carries a served key's subject words is a recall echo even when the
-    # session's text never named the key.
-    recalled_keys: list[str] = Field(default_factory=list, max_length=200)
     # The text the session's own Loom tool calls carried —
     # the values they wrote, the queries they asked, the results they got
     # (the plugin reads them from the transcript at SessionEnd). A fact that
@@ -273,7 +294,8 @@ class _RefusedFact(BaseModel):
     # Why: blacklisted | blacklist_unchecked (too long to check in this request's
     # budget; retry in a smaller one, or shorten it) | pinned | locked | rejected
     # (close to a pinned row) | forgotten (its writer deleted the value, or text it
-    # contains).
+    # contains) | checks_required (a required regression suite covers the key and holds
+    # no passing results for the extracted text, which is not kept).
     verdict: str
 
 
@@ -285,7 +307,8 @@ class MemorySetFromMessagesOutput(BaseModel):
     # Key and version of each extracted fact written; empty on a deferred call.
     written: list[_BulkSetResult] = Field(default_factory=list)
     # The extracted facts the write refused (a blacklisted or unchecked value, a pinned or
-    # locked key, a pinned row close by, or a value its writer deleted), with the verdict;
+    # locked key, a pinned row close by, a value its writer deleted, or a key a required
+    # regression suite covers), with the verdict;
     # not in `written` or the counts.
     refused: list[_RefusedFact] = Field(default_factory=list)
     # Prompt tokens of the extraction LLM calls.
@@ -398,10 +421,14 @@ REJECTED = "rejected"
 # extraction skips it before the write (memory.set and memory.bulk_set answer 422
 # VALIDATION_FAILED with reason `forgotten`).
 FORGOTTEN = "forgotten"
+# The verdict of an entry whose text a required regression suite holds (memory.set
+# answers 409 CHECKS_REQUIRED): its key is covered and the suite holds no satisfied
+# checks for that text.
+CHECKS_REQUIRED = "checks_required"
 # The verdicts of an entry refused outright (version 0): the message produced no row,
 # so nothing it carries attaches to the stored one. A restatement of the stored value
 # is not among them.
-REFUSED = frozenset({BLACKLISTED, UNCHECKED, PINNED, LOCKED, REJECTED})
+REFUSED = frozenset({BLACKLISTED, UNCHECKED, PINNED, LOCKED, REJECTED, CHECKS_REQUIRED})
 
 
 class _BulkSetResult(BaseModel):
@@ -414,7 +441,9 @@ class _BulkSetResult(BaseModel):
     # `blacklisted`, `blacklist_unchecked` (too long for this request's blacklist regexes:
     # send it in a smaller one, or shorten it if it is too long alone; every later entry
     # of its key is answered so too, to be sent again after it), `pinned` or
-    # `locked` (refused, version 0; a restatement of a pinned or locked key's value is not).
+    # `locked` (refused, version 0; a restatement of a pinned or locked key's value is not),
+    # or `checks_required` (a required regression suite holds the text, version 0;
+    # `skipped_checks_required` names the suite and the hash to record results under).
     # Empty when the entry was not checked (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
@@ -449,6 +478,12 @@ class MemoryBulkSetOutput(BaseModel):
     # not written (result version=0), where memory.set would answer 422 BLACKLISTED. The
     # result's conflict_verdict tells them apart: blacklist_unchecked may be retried smaller.
     skipped_blacklisted: list[str] = Field(default_factory=list)
+    # Entries whose text a required regression suite holds: not written (result
+    # version=0), where memory.set would answer 409 CHECKS_REQUIRED. Each names its suite
+    # and `content_sha256`; once an administrator of the namespace records passing
+    # results for that hash with knowledge.suites.submit_results, the same entry is
+    # written. One per entry, so a key sent twice with two held texts is listed twice.
+    skipped_checks_required: list[ChecksHeld] = Field(default_factory=list)
     # Conflict verdicts, the same four memory.set produces:
     # canonical restatement of an existing row → not inserted, existing row
     # reinforced; close to a pinned peer → not inserted; same fact in other
@@ -493,15 +528,32 @@ class MemoryBulkGetInput(_Identity):
     # in `results` (each keeps `found`, and `resolved_from` when set). Empty = every field.
     # See MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
+    # Record time and world time, as on memory.get: every key is answered from its
+    # version history, each entry with its verdict, under one coverage block.
+    known_as_of: datetime | None = Field(default=None, description=KNOWN_AS_OF_HELP)
+    as_of: datetime | None = Field(default=None, description=AS_OF_HELP)
+    # With a time field: withhold a version whose world start its writer did not state.
+    stated_dates_only: bool = False
 
 
 class MemoryBulkGetOutput(BaseModel):
+    @model_serializer(mode="wrap")
+    def _omit_unset_coverage(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.coverage is None:
+            data.pop("coverage", None)
+        return data
+
     # Named `results` (not `found`) to avoid colliding with the per-row
     # `found: bool` inside MemoryGetOutput. Every value is a hit; `missing` is misses.
+    # With a time field it holds an entry for every key asked, each with its `verdict`.
     results: dict[str, MemoryGetOutput] = Field(default_factory=dict)
     # Asked keys with no live row under this identity. A row past `expires_at` is served
     # until the expiry sweep, as memory.list serves it, except a high one, which lands here.
+    # With a time field: the keys whose entry has `found: false`.
     missing: list[str] = Field(default_factory=list)
+    # What the answers for another time cover; only with a time field.
+    coverage: Coverage | None = None
 
 
 # memory.import_curated — turn a curated doc (e.g. AGENTS.md / CLAUDE.md) into
@@ -529,7 +581,11 @@ class MemoryImportCuratedRow(BaseModel):
     memory_key: str
     section_heading: str
     bytes_written: int
-    verdict: str  # "written" | "merged" | "duplicate" | "rejected_pinned" | "skipped"
+    # "written" | "merged" | "duplicate" | "rejected_pinned" | "skipped" |
+    # "rejected_checks_required" (a required regression suite holds the section's text;
+    # `rejection_reason` names the suite and the hash to record results under) |
+    # "rejected_quota" (a new key past the org's memories limit; revisions still go in).
+    verdict: str
     rejection_reason: str = ""
     pinned_blocker_id: str | None = None
 
@@ -541,7 +597,8 @@ class MemoryImportCuratedOutput(BaseModel):
     written: int
     # Sections the write marked as duplicates of an existing memory.
     merged: int
-    # Sections refused because their key holds a pinned memory.
+    # Sections refused: their key holds a pinned memory, or a required regression suite
+    # holds their text.
     rejected: int
     # Sections not written: an empty body or another write error.
     skipped: int

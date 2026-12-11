@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from server.knowledge.app import mcp_worker_pg_directory
 from server.knowledge.app.mcp_worker_routes import WorkerProfile, WorkerRoute, open_worker_routes
+from server.settings import settings
 
 _PROFILE = "3" * 64
 
@@ -53,6 +54,29 @@ async def test_database_approval_requires_exact_provisioned_route(monkeypatch) -
             == 17
         )
         current.assert_awaited_once_with("org", "docs", route.worker_id, _PROFILE, "live", False)
+
+
+@pytest.mark.asyncio
+async def test_each_channel_holds_the_copy_concurrency_in_its_sync_share(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "knowledge_source_worker_copy_concurrency", 5)
+    route = _route()
+    async with open_worker_routes((route,)) as routes:
+        channel = routes.get(route.worker_id)
+        assert channel is not None
+        # Only the wiring is checked here; the share's behaviour is in test_mcp_worker_read.
+        assert channel._slots["sync"] == 5
+
+
+@pytest.mark.asyncio
+async def test_the_sync_share_holds_every_turn_in_flight_at_once(monkeypatch) -> None:
+    # Each worker turn running at once sends up to the copy concurrency on one channel.
+    monkeypatch.setattr(settings, "knowledge_source_worker_copy_concurrency", 3)
+    monkeypatch.setattr(settings, "knowledge_source_worker_turn_concurrency", 4)
+    route = _route()
+    async with open_worker_routes((route,)) as routes:
+        channel = routes.get(route.worker_id)
+        assert channel is not None
+        assert channel._slots["sync"] == 12
 
 
 @pytest.mark.asyncio

@@ -14,7 +14,7 @@ import pytest
 from server.knowledge.app import extractors
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import access_list
-from server.knowledge.domain.sources import MIRRORED_ACCESS
+from server.knowledge.domain.sources import CUT_DOCUMENTS, MIRRORED_ACCESS
 from server.knowledge.workers.source_sync import outcome
 from tests.unit.test_knowledge_source_sync import DOCS, _file, _source
 
@@ -24,8 +24,11 @@ def boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     seen: dict[str, Any] = {"states": [], "failures": []}
 
     @contextlib.asynccontextmanager
-    async def lease(src: Any) -> Any:
+    async def lease(src: Any, worker: str = "") -> Any:
         yield None
+
+    async def start(src: Any, *, prompt: bool = False) -> tuple[Any, dict[str, str]]:
+        return src, {}
 
     async def state(src: Any, prior: Any, turn: Any) -> None:
         seen["states"].append(turn)
@@ -34,6 +37,7 @@ def boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["failures"].append((type(error).__name__, str(error)))
 
     monkeypatch.setattr(sync, "_source_turn", lease)
+    monkeypatch.setattr(sync, "_turn_start", start)
     monkeypatch.setattr(sync, "_write_state", state)
     monkeypatch.setattr(sync.pass_context, "note_failure", failure)
     return seen
@@ -53,7 +57,7 @@ def test_document_figures_stay_in_private_turn(
             documents_seen=count,
             held=count,
         )
-        turn.mark(sync.TurnMark.PASS_BOUND)
+        turn.mark(sync.TurnMark.PASS_BOUND, bound=CUT_DOCUMENTS)
 
         async def run(*args: Any, answer: Any = turn) -> Any:
             return answer
@@ -61,7 +65,7 @@ def test_document_figures_stay_in_private_turn(
         monkeypatch.setattr(sync, "_turn_of", lambda src: run)
         src = _source(access=MIRRORED_ACCESS) if mirrored else _source()
         result = sync.PassResult(sources=1)
-        assert asyncio.run(sync._sync_one(src, {}, None, result)) is turn
+        assert asyncio.run(sync._sync_one(src, None, result)) is turn
         assert boundary["states"][-1] is turn
         answers.append(outcome(result))
         if mirrored:
@@ -100,7 +104,7 @@ def test_mirrored_failures_have_one_boundary_code(
             monkeypatch.setattr(sync, "_write_state", state)
         result = sync.PassResult()
         with caplog.at_level(logging.INFO, logger=sync.log.name):
-            asyncio.run(sync._sync_one(_source(access=MIRRORED_ACCESS), {}, None, result))
+            asyncio.run(sync._sync_one(_source(access=MIRRORED_ACCESS), None, result))
         assert "private-file" not in caplog.text
         assert result.errors == ["acme/code-acme-app/decks: SYNC_FAILED"]
         assert result.failed == 0
@@ -119,7 +123,7 @@ def test_namespace_failure_keeps_its_existing_diagnostics(
 
     monkeypatch.setattr(sync, "_turn_of", lambda src: run)
     result = sync.PassResult()
-    asyncio.run(sync._sync_one(_source(), {}, None, result))
+    asyncio.run(sync._sync_one(_source(), None, result))
     assert result.synced == result.failed == 1
     assert result.errors == ["acme/code-acme-app/decks: failed ValueError"]
     assert "namespace diagnostic" in caplog.text

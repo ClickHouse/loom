@@ -244,8 +244,12 @@ def test_a_memory_write_lands_its_mark_before_the_answer(monkeypatch: pytest.Mon
     assert landed == [("o", "n")]
 
 
-def test_a_search_after_another_replicas_write_reads_sequentially(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("window_s", "expected", "tables"),
+    [(20, True, [namespace_write_marks.KEYS_TABLE]), (0.0, False, [])],
+)
+def test_a_search_reads_another_replicas_write_key_only_within_the_window(
+    monkeypatch: pytest.MonkeyPatch, window_s: float, expected: bool, tables: list[str]
 ) -> None:
     from server.memory.app.search import consistency
 
@@ -254,16 +258,16 @@ def test_a_search_after_another_replicas_write_reads_sequentially(
     class _Marks:
         async def query_one(self, sql: str, params: Any = None) -> Any:
             seen.append(sql.split("FROM ")[1].split()[0])
-            return {"engine": "KeeperMap"} if "system.tables" in sql else {"n": 1}
+            return {"n": 1}
 
     monkeypatch.setattr(namespace_write_marks, "_default_client", _Marks)
     namespace_write_marks._reset_for_tests()
     got = asyncio.run(
-        consistency._written_elsewhere(
-            "o", "n", already_sequential=False, enabled=True, window_s=20
+        consistency._written_within_window(
+            "o", "n", already_sequential=False, enabled=True, window_s=window_s
         )
     )
-    assert got is True and seen == [namespace_write_marks.KEYS_TABLE]
+    assert got is expected and seen == tables
 
 
 # ---- key lock and cursor ----------------------------------------------------

@@ -6,6 +6,8 @@ defines: `skills/list` and `skills/get` answer with each skill's frontmatter and
 digest and size of every file, and `resources/read` returns a file by its `skill://`
 URI. The files and their manifest are generated from the Claude Code plugin's skills
 (`scripts/codegen/served_skills.py`): product text, the same for every tenant.
+`server.core.served_skills.shipped` reads them, for this module and for the catalog
+operations (`skill.list`, `skill.get`).
 
 Which connection is served what:
   • none, when `mcp_skills_enabled` is off, and on the Claude Code plugin's connection
@@ -21,11 +23,9 @@ so a client that does not know the extension sees no change. Leaf: it never impo
 
 from __future__ import annotations
 
-import functools
-import json
 from typing import Any
 
-from server.core.paths import SERVED_SKILLS_DIR
+from server.core.served_skills import shipped
 from server.transport.mcp_config import (
     INVALID_PARAMS,
     LIST_TTL_MS,
@@ -43,30 +43,6 @@ SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
 _ROUTES_TO = {"loom-memory": "loom_memory_set", "loom-code": "loom_code_search"}
 
 
-@functools.cache
-def _shipped() -> tuple[tuple[dict[str, Any], ...], dict[str, str]]:
-    """Every shipped skill as its `skills/list` entry, and each file's text by URI. The
-    text is the file's bytes decoded, so its UTF-8 length and digest are the manifest's."""
-    manifest = json.loads((SERVED_SKILLS_DIR / "manifest.json").read_bytes())
-    entries: list[dict[str, Any]] = []
-    texts: dict[str, str] = {}
-    for skill in manifest["skills"]:
-        name = skill["frontmatter"]["name"]
-        resources = []
-        for file in skill["files"]:
-            uri = f"skill://{name}/{file['path']}"
-            texts[uri] = (SERVED_SKILLS_DIR / name / file["path"]).read_bytes().decode("utf-8")
-            resources.append({"uri": uri, "digest": file["digest"], "size": file["size"]})
-        entries.append(
-            {
-                "uri": f"skill://{name}/SKILL.md",
-                "frontmatter": skill["frontmatter"],
-                "resources": resources,
-            }
-        )
-    return tuple(entries), texts
-
-
 def served(toolset: str | None, schema_profile: str | None) -> list[dict[str, Any]]:
     """The skill entries this connection is served. ``schema_profile`` is the URL's own
     value, with a plugin's mode folded in."""
@@ -77,7 +53,7 @@ def served(toolset: str | None, schema_profile: str | None) -> list[dict[str, An
     if names_plugin_profile(schema_profile):
         return []
     listed = listed_tool_names(toolset, schema_profile)
-    return [e for e in _shipped()[0] if _ROUTES_TO[e["frontmatter"]["name"]] in listed]
+    return [e for e in shipped()[0] if _ROUTES_TO[e["frontmatter"]["name"]] in listed]
 
 
 def _client_declares(params: dict[str, Any]) -> bool:
@@ -132,5 +108,5 @@ def answer(
         r["uri"] == uri for e in entries for r in e["resources"]
     ):
         return None
-    content = {"uri": uri, "mimeType": "text/markdown", "text": _shipped()[1][uri]}
+    content = {"uri": uri, "mimeType": "text/markdown", "text": shipped()[1][uri]}
     return _ok(req_id, {"contents": [content], **hints})

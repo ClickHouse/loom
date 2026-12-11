@@ -8,12 +8,21 @@ use std::{fmt, future::Future, pin::Pin, sync::Arc, thread, time::Duration};
 use serde::{de::DeserializeOwned, Serialize};
 use tokio::sync::mpsc;
 
+#[path = "blocking_assistant.rs"]
+mod assistant;
+pub use assistant::{Assistant, AssistantStream};
+#[path = "blocking_run.rs"]
+mod run;
+pub use crate::{RunCompletion, RunFinishError, RunFinishOptions, RunStartError, RunState};
+pub use run::RunHandle;
+
 use crate::{
     CallFailure, CallOptions, CallResult, Capabilities, Error, RetryPolicy, RouteRequest,
     RouteResponse, TokenClaims,
 };
 
 type Job = Box<dyn FnOnce(crate::Client) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+type Reply<T> = std::sync::mpsc::Receiver<Result<T, CallFailure>>;
 
 struct Worker {
     sender: Option<mpsc::UnboundedSender<Job>>,
@@ -36,6 +45,7 @@ pub struct Client {
     worker: Arc<Worker>,
     retry: Option<RetryPolicy>,
     auth: Arc<crate::auth::Auth>,
+    template: crate::Client,
 }
 
 /// Endpoint, identity and retry settings for a synchronous client.
@@ -63,6 +73,123 @@ macro_rules! typed_call {
 }
 
 impl Client {
+    /// See [`crate::Client::knowledge_upload`].
+    pub fn knowledge_upload(
+        &self,
+        data: Vec<u8>,
+        filename: impl Into<String>,
+    ) -> Result<crate::KnowledgeUploadOutput, Error> {
+        self.knowledge_upload_with_options(data, filename, crate::KnowledgeUploadOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+
+    pub fn knowledge_upload_with_options(
+        &self,
+        data: Vec<u8>,
+        filename: impl Into<String>,
+        options: crate::KnowledgeUploadOptions,
+    ) -> Result<CallResult<crate::KnowledgeUploadOutput>, CallFailure> {
+        let filename = filename.into();
+        self.submit(move |client| async move {
+            client
+                .knowledge_upload_with_options(data, filename, options)
+                .await
+        })
+    }
+
+    /// See [`crate::Client::knowledge_download`].
+    pub fn knowledge_download(&self, source_uri: &str) -> Result<Vec<u8>, Error> {
+        self.knowledge_download_with_options(source_uri, CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+
+    pub fn knowledge_download_with_options(
+        &self,
+        source_uri: &str,
+        options: CallOptions,
+    ) -> Result<CallResult<Vec<u8>>, CallFailure> {
+        let source_uri = source_uri.to_owned();
+        self.submit(move |client| async move {
+            client
+                .knowledge_download_with_options(&source_uri, options)
+                .await
+        })
+    }
+
+    /// See [`crate::Client::knowledge_ingest_file`].
+    pub fn knowledge_ingest_file(
+        &self,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<crate::KnowledgeIngestStatusOutput, Error> {
+        self.knowledge_ingest_file_with_options(path, crate::FileIngestOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+
+    pub fn knowledge_ingest_file_with_options(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        options: crate::FileIngestOptions,
+    ) -> Result<CallResult<crate::KnowledgeIngestStatusOutput>, CallFailure> {
+        let path = path.as_ref().to_owned();
+        self.submit(move |client| async move {
+            client
+                .knowledge_ingest_file_with_options(path, options)
+                .await
+        })
+    }
+
+    /// See [`crate::Client::knowledge_start_file_ingest`].
+    pub fn knowledge_start_file_ingest(
+        &self,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<crate::KnowledgeIngestOutput, Error> {
+        self.knowledge_start_file_ingest_with_options(path, crate::FileIngestOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+
+    pub fn knowledge_start_file_ingest_with_options(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        options: crate::FileIngestOptions,
+    ) -> Result<CallResult<crate::KnowledgeIngestOutput>, CallFailure> {
+        let path = path.as_ref().to_owned();
+        self.submit(move |client| async move {
+            client
+                .knowledge_start_file_ingest_with_options(path, options)
+                .await
+        })
+    }
+
+    /// See [`crate::Client::knowledge_wait_for_ingest`].
+    pub fn knowledge_wait_for_ingest(
+        &self,
+        ingestion_id: &str,
+    ) -> Result<crate::KnowledgeIngestStatusOutput, Error> {
+        self.knowledge_wait_for_ingest_with_options(
+            ingestion_id,
+            crate::IngestWaitOptions::default(),
+        )
+        .map(|result| result.data)
+        .map_err(|failure| failure.error)
+    }
+
+    pub fn knowledge_wait_for_ingest_with_options(
+        &self,
+        ingestion_id: &str,
+        options: crate::IngestWaitOptions,
+    ) -> Result<CallResult<crate::KnowledgeIngestStatusOutput>, CallFailure> {
+        let ingestion_id = ingestion_id.to_owned();
+        self.submit(move |client| async move {
+            client
+                .knowledge_wait_for_ingest_with_options(&ingestion_id, options)
+                .await
+        })
+    }
+
     pub fn builder(
         org: impl Into<String>,
         namespace: impl Into<String>,
@@ -270,10 +397,60 @@ impl Client {
         Fut: Future<Output = Result<T, CallFailure>> + Send + 'static,
     {
         outside_runtime()?;
+        let permit = self.template.run_permit()?;
+        self.submit_with_permit(job, permit)
+    }
+
+    fn submit_lifecycle<T: Send + 'static, F, Fut>(&self, job: F) -> Result<T, CallFailure>
+    where
+        F: FnOnce(crate::Client) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, CallFailure>> + Send + 'static,
+    {
+        outside_runtime()?;
+        self.submit_with_permit(job, None)
+    }
+
+    fn submit_with_permit<T: Send + 'static, F, Fut>(
+        &self,
+        job: F,
+        permit: Option<crate::run::RunPermit>,
+    ) -> Result<T, CallFailure>
+    where
+        F: FnOnce(crate::Client) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, CallFailure>> + Send + 'static,
+    {
+        self.enqueue(job, permit)?
+            .recv()
+            .map_err(|_| worker_error())?
+    }
+
+    fn enqueue<T: Send + 'static, F, Fut>(
+        &self,
+        job: F,
+        permit: Option<crate::run::RunPermit>,
+    ) -> Result<Reply<T>, CallFailure>
+    where
+        F: FnOnce(crate::Client) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, CallFailure>> + Send + 'static,
+    {
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        let job: Job = Box::new(move |client| {
+        let retry = self.retry.clone();
+        let template = self.template.clone();
+        let job: Job = Box::new(move |_base| {
             Box::pin(async move {
-                let _ = sender.send(job(client).await);
+                // Accepted work owns admission even if its receiver disappears.
+                let permit = permit;
+                let client = template.with_run_permit(permit.clone());
+                let result = async move {
+                    let client = match retry {
+                        Some(retry) => client.with_retry(retry)?,
+                        None => client,
+                    };
+                    job(client).await
+                }
+                .await;
+                drop(permit);
+                let _ = sender.send(result);
             })
         });
         self.worker
@@ -282,7 +459,7 @@ impl Client {
             .expect("live worker sender")
             .send(job)
             .map_err(|_| worker_error())?;
-        receiver.recv().map_err(|_| worker_error())?
+        Ok(receiver)
     }
 
     fn onboarding<T: Send + 'static, F, Fut>(&self, job: F) -> Result<T, Error>
@@ -290,15 +467,8 @@ impl Client {
         F: FnOnce(crate::Client) -> Fut + Send + 'static,
         Fut: Future<Output = Result<T, Error>> + Send + 'static,
     {
-        let retry = self.retry.clone();
-        self.submit(move |client| async move {
-            let client = match retry {
-                Some(retry) => client.with_retry(retry)?,
-                None => client,
-            };
-            Ok(job(client).await?)
-        })
-        .map_err(|failure| failure.error)
+        self.submit(move |client| async move { Ok(job(client).await?) })
+            .map_err(|failure| failure.error)
     }
 }
 
@@ -374,7 +544,7 @@ impl ClientBuilder {
                             return;
                         }
                     };
-                    if ready.send(Ok(client.auth.clone())).is_err() {
+                    if ready.send(Ok(client.clone())).is_err() {
                         return;
                     }
                     while let Some(job) = receiver.recv().await {
@@ -386,13 +556,14 @@ impl ClientBuilder {
                 Error::Configuration(format!("cannot start blocking worker: {error}"))
             })?;
         match startup.recv() {
-            Ok(Ok(auth)) => Ok(Client {
+            Ok(Ok(template)) => Ok(Client {
                 worker: Arc::new(Worker {
                     sender: Some(sender),
                     thread: Some(worker),
                 }),
                 retry: None,
-                auth,
+                auth: template.auth.clone(),
+                template,
             }),
             result => {
                 drop(sender);

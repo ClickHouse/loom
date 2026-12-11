@@ -236,7 +236,7 @@ async def _grounded_answer(
     units = retrieval.units[:_MAX_CONTEXT_UNITS]
     if units:
         units = units + await _expand_mechanism(repo, org, ns, question, units, ctx.model)
-    memory = await _inject_memory_context(question)
+    memory = await _inject_memory_context(question, _asking_org(org))
     try:
         synthesis = await _synthesize(
             llm,
@@ -530,12 +530,23 @@ class MemoryContext:
     items: tuple[MemoryExcerpt, ...] = ()
 
 
-async def _inject_memory_context(question: str) -> MemoryContext:
-    """Decision/rationale memories for a code question — the reverse of
-    memory.ask's code enrichment. Gated by an explicit memory-namespace binding
-    (code_ask_memory_namespace); a no-op when unset. Returns short excerpts with
-    their keys to ground code.ask's synthesis in WHY the code is the way it is.
-    Fail-open to no excerpts."""
+def _asking_org(target_org: str) -> str:
+    """The org a `code.ask`'s memory enrichment is charged to: the org the in-flight gate
+    charges, which is the verified caller's org, else `target_org` when the token has no
+    single org (a wildcard-org token or auth off)."""
+    from server.auth.context import current_caller
+    from server.core.naming import present
+
+    caller = present(current_caller()[1])
+    return target_org if caller in (None, "*") else caller
+
+
+async def _inject_memory_context(question: str, asking_org: str) -> MemoryContext:
+    """Decision/rationale memories for a code question — the reverse of memory.ask's code
+    enrichment. Gated by an explicit memory-namespace binding (code_ask_memory_namespace); a
+    no-op when unset. Returns short excerpts with their keys to ground code.ask's synthesis
+    in WHY the code is the way it is. The search holds a slot of `asking_org`, the caller's
+    org (`_asking_org`). Fail-open to no excerpts."""
     from server.settings import settings as _s
 
     mem_ns = _s.code_ask_memory_namespace.strip()
@@ -560,22 +571,27 @@ async def _inject_memory_context(question: str) -> MemoryContext:
         return MemoryContext()
     shown = 3  # memory lines, one per key
     try:
+        from server.core import tenant_slots
         from server.memory.api.models_search import MemorySearchInput
         from server.memory.app.search import handle_memory_search
         from server.memory.app.search.scoring import one_per_key, per_key_fetch
 
+        # The scan takes the asking org's slot, not the bound org's: other orgs' asks must
+        # not fill the bound org's share. The slot is held for the whole search, its model
+        # calls included, as the search's own scans of the bound org run uncounted.
         # The bound namespace only, whatever the deployment's default scope: an excerpt
         # of the caller's other namespaces would reach every reader of the code cache.
-        out = await handle_memory_search(
-            MemorySearchInput(
-                org=mem_org,
-                namespace=mem_ns,
-                query=question[:2000],
-                top_k=per_key_fetch(shown),
-                namespace_scope="this",
-                include_tags=True,  # a consolidated row is told by its tags
+        with tenant_slots.vector_scan(asking_org), tenant_slots.uncounted():
+            out = await handle_memory_search(
+                MemorySearchInput(
+                    org=mem_org,
+                    namespace=mem_ns,
+                    query=question[:2000],
+                    top_k=per_key_fetch(shown),
+                    namespace_scope="this",
+                    include_tags=True,  # a consolidated row is told by its tags
+                )
             )
-        )
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         logger.debug("code.ask memory enrichment failed: %s", e)
         degradations.partial("memory", "ask_context_dropped", e)

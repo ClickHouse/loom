@@ -179,6 +179,82 @@ async def test_a_proven_delivery_of_a_denied_type_requests_no_sync(
             )
 
 
+async def test_twenty_deliveries_a_second_answer_inside_the_callback_budget(
+    ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a delivery costs more than the callback's budget leaves at twenty a
+    second on one source: the sync state read or written per delivery, or a marker row
+    per delivery. The callback route is outside the op transport, so no rate limit
+    answers it 429; a delivery whose source's marker reads pending is answered before
+    the namespace's sources lease."""
+    from server.knowledge.app.source_push_routes import CALLBACK_TIMEOUT_S
+
+    org = unique_org("source-push-burst")
+    namespace = "push-burst"
+    async with _push_app(mint_test_token, monkeypatch, org=org, namespace=namespace) as admin:
+        client, post = admin.client, admin.post
+        await post("namespace.register", owner_email="owner@example.com")
+        await post(
+            "knowledge.source.add",
+            name="projects",
+            kind="linear",
+            items=[{"type": "project", "id": str(uuid.uuid4())}],
+            credential="read-only-project-credential",
+        )
+        pending = await post("knowledge.source.push_configure", name="projects")
+        active = await post(
+            "knowledge.source.push_confirm",
+            name="projects",
+            generation=pending["generation"],
+            signing_secret="linear-webhook-secret",
+        )
+        assert active["status"] == "active" and active["last_delivery_at"] == ""
+        path = httpx.URL(pending["callback_url"]).raw_path.decode()
+
+        async def deliver(n: int) -> float:
+            raw = json.dumps(
+                {
+                    "organizationId": "organization",
+                    "webhookTimestamp": int(time.time() * 1000),
+                    "type": "Document",
+                    "action": "update",
+                    "n": n,
+                }
+            ).encode()
+            proof = hmac.new(b"linear-webhook-secret", raw, hashlib.sha256).hexdigest()
+            started = time.monotonic()
+            response = await client.post(path, content=raw, headers={"Linear-Signature": proof})
+            assert response.status_code == 200, response.text
+            return time.monotonic() - started
+
+        # Three seconds at twenty a second, each sent on time whether or not the ones
+        # before it have answered.
+        sent = []
+        for n in range(60):
+            sent.append(asyncio.create_task(deliver(n)))
+            await asyncio.sleep(0.05)
+        took = await asyncio.gather(*sent)
+        assert max(took) < CALLBACK_TIMEOUT_S, sorted(took)[-5:]
+
+        def rows(key: str) -> int:
+            return int(
+                ch_client.query(
+                    "SELECT count() AS n FROM loom.code_index_state WHERE org = {org:String} "
+                    "AND namespace = {ns:String} AND state_key = {key:String}",
+                    parameters={"org": org, "ns": namespace, "key": key},
+                ).first_item["n"]
+            )
+
+        # The add's empty state and the first delivery's request; one marker.
+        assert rows("knowledge_source:projects") <= 2
+        assert rows("knowledge_source_request:projects") == 1
+        [(_, detail)] = _sync_state(ch_client, org, namespace, "projects")
+        stored = json.loads(detail)
+        assert stored["requested_at"] and stored["full"] is False
+        status = await post("knowledge.source.push_status", name="projects")
+        assert status["last_delivery_at"] == stored["push_delivered_at"]
+
+
 async def test_push_setup_provider_proofs_source_lifecycle_and_erasure(
     ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

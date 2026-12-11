@@ -145,6 +145,21 @@ describe("the token form", () => {
     expect(await create()).toEqual({ name: undefined, namespaces: ["ns-a", "*"], ttl_days: 90 });
   });
 
+  it("capture credentials only allow a named namespace", async () => {
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Claude Code capture" }, WAIT));
+    expect(screen.queryByRole("radio", { name: "Everything you belong to" })).not.toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Only what you choose" })).toBeChecked();
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
+    expect(screen.getByText("Writer", { exact: true })).toBeVisible();
+    expect(screen.queryByRole("combobox", { name: "Role on ns-a" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create namespace" })).not.toBeInTheDocument();
+    const request = await create();
+    expect(request.namespaces).toEqual([{ namespace: "ns-a", role: "writer" }]);
+    expect(request).toMatchObject({ capture_origin: "claude-code" });
+    expect(request.namespaces).not.toContain("*");
+  });
+
   it("a namespace still awaiting approval is named as readable once approved", async () => {
     vi.mocked(listMine).mockResolvedValue([...ROWS, row("ns-asked", { status: "pending" })]);
     render(<Setup />);
@@ -870,9 +885,9 @@ describe("the token form", () => {
     const group = screen.getByText("Collections", { selector: ".section-label" }).parentElement as HTMLElement;
     expect(within(group).getByText("Research")).toBeInTheDocument();
     // Its place is where it sits, its own title shown once, beside it.
-    await waitFor(() => expect(within(group).getByText("Library › Papers")).toBeInTheDocument(), WAIT);
+    await waitFor(() => expect(group).toHaveTextContent("Library / Papers"), WAIT);
     // The place describes the checkbox, so two collections of one title differ by ear too.
-    expect(box).toHaveAccessibleDescription("Library › Papers");
+    expect(box).toHaveAccessibleDescription("Library / Papers");
     expect(within(group).getAllByText(/Research/)).toHaveLength(1);
     // Never under the namespaces, never by its address, and none it reads only through a parent.
     expect(screen.queryByRole("checkbox", { name: "Read col-r" })).toBeNull();

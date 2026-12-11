@@ -24,7 +24,7 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { relativeTime, parseChTime } from "../lib/format";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import { canCallCodeRepos } from "../lib/canCall";
-import { Alert, ListTime, LoadingSkeleton, Tip, TipTarget } from "../components/ui";
+import { Alert, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal } from "../components/ui/Modal";
 import { IconButton } from "../components/IconButton";
@@ -100,6 +100,21 @@ function writableWhenNamed(ns: string, mine: readonly MyNamespaceEntry[] | null)
 
 /** What the token reads: everything you belong to, or only what is ticked. */
 type Reach = "everything" | "listed";
+type CaptureOrigin = "" | "claude-code" | "codex";
+
+const CAPTURE_OPTIONS = [
+  { value: "", label: "Standard token", hint: "Use the usual access rules for an agent, script or service." },
+  {
+    value: "claude-code",
+    label: "Claude Code capture",
+    hint: "Mark its writes as captures, which the namespace's captured conflict policy can settle.",
+  },
+  {
+    value: "codex",
+    label: "Codex capture",
+    hint: "Mark its writes as captures, which the namespace's captured conflict policy can settle.",
+  },
+] as const;
 
 const REACH_OPTIONS = [
   {
@@ -275,6 +290,7 @@ function SearchOrder({
   isRepo,
   role,
   grant,
+  fixedRole,
   onRole,
   onMove,
   touch,
@@ -284,6 +300,7 @@ function SearchOrder({
   isRepo: (ns: string) => boolean;
   role: (ns: string) => GrantRole;
   grant: (ns: string) => GrantRole;
+  fixedRole: boolean;
   onRole: (ns: string, r: GrantRole) => void;
   onMove: (ns: string, to: number) => void;
   /** A touch screen: no grip, since a long-press drag is not what a touch user expects; the
@@ -382,6 +399,8 @@ function SearchOrder({
               </span>
               {repo ? (
                 <span className="text-xs text-text-muted shrink-0">read-only</span>
+              ) : fixedRole ? (
+                <span className="text-xs text-text-muted shrink-0">{ROLE_LABELS[role(ns)]}</span>
               ) : (
                 <Tip content={`At most your own role (${ROLE_LABELS[grant(ns)]})`}>
                   <div className="w-28 shrink-0">
@@ -537,6 +556,7 @@ function TokenForm({
   const [rows, setRows] = useState<MyNamespaceEntry[] | null>(null);
   const mine = useMemo(() => rows?.filter((r) => r.status !== "pending") ?? null, [rows]);
   const [reach, setReach] = useState<Reach>("everything");
+  const [captureOrigin, setCaptureOrigin] = useState<CaptureOrigin>("");
   const [name, setName] = useState("");
   const [ttlDays, setTtlDays] = useState("90");
   const [busy, setBusy] = useState(false);
@@ -580,10 +600,19 @@ function TokenForm({
   // where you hold a grant on it yourself, the one the mint accepts (not one you read
   // through a parent, a group or everyone).
   const eligibleNs = useMemo(
-    () => (mine ?? []).filter((n) => n.kind !== "code" && !isCollectionName(n.namespace)),
-    [mine],
+    () =>
+      (mine ?? []).filter(
+        (n) =>
+          n.kind !== "code" &&
+          !isCollectionName(n.namespace) &&
+          (!captureOrigin || (n.role === "admin" && n.status === "active" && canSaveIn(n.namespace, mine))),
+      ),
+    [mine, captureOrigin],
   );
-  const eligibleCollections = useMemo(() => (mine ?? []).filter(offersCollection), [mine]);
+  const eligibleCollections = useMemo(
+    () => (captureOrigin ? [] : (mine ?? []).filter(offersCollection)),
+    [mine, captureOrigin],
+  );
   // The titles and places it shows, and whether the person reads a collection at all.
   const collections = useSharedCollections(identity.org);
   const readsAny = readsCollections(collections, mine);
@@ -592,9 +621,13 @@ function TokenForm({
     () => withTwinNames((ns) => collectionTitleOf(ns, collections, mine), knownCollections(collections, mine)),
     [collections, mine],
   );
-  const eligibleRepos = useMemo(() => (mine ?? []).filter((n) => n.kind === "code"), [mine]);
+  const eligibleRepos = useMemo(
+    () => (captureOrigin ? [] : (mine ?? []).filter((n) => n.kind === "code")),
+    [mine, captureOrigin],
+  );
   // A repository is read-only: the list says so and the request sends viewer.
   const isRepo = (ns: string) => eligibleRepos.some((r) => r.namespace === ns);
+  const effectiveRole = (ns: string): GrantRole => (isRepo(ns) ? "viewer" : captureOrigin ? "writer" : nsRole[ns]);
   const repoInfo = useRepoInfo(mine ?? storedMine);
   const repoGroups = useMemo(() => {
     const by = new Map<string, { repo: string; restricted: boolean; rows: { namespace: string; branch: string }[] }>();
@@ -618,11 +651,11 @@ function TokenForm({
   const writableMemory = eligibleNs
     .filter((n) => canSaveIn(n.namespace, mine) && writes(grantRoleOf(mine, n.namespace)))
     .map((n) => n.namespace);
-  const listTargets = selectedNs.filter((ns) => canSaveIn(ns, mine) && writes(nsRole[ns]));
+  const listTargets = selectedNs.filter((ns) => canSaveIn(ns, mine) && writes(effectiveRole(ns)));
   const listSaves = listTargets.includes(listPick) ? listPick : (listTargets[0] ?? "");
   // It writes somewhere (a collection, say) even with no default target; a repository is
   // always read.
-  const listWrites = selectedNs.some((ns) => !isRepo(ns) && writes(nsRole[ns]));
+  const listWrites = selectedNs.some((ns) => writes(effectiveRole(ns)));
   // A memory namespace you write, for Everything mode's "nowhere": a `*` claim names no
   // collection, so a token of it reads none and writes none.
   const youWriteSomewhere = eligibleNs.some(
@@ -653,6 +686,7 @@ function TokenForm({
       setSelectedNs((prev) => prev.filter((x) => x !== ns));
       setNsRole(({ [ns]: _, ...rest }) => rest);
     } else {
+      if (captureOrigin && selectedNs.length > 0) return;
       setSelectedNs((prev) => [...prev, ns]);
       setNsRole((m) => ({ ...m, [ns]: grantRoleOf(mine, ns) }));
     }
@@ -716,6 +750,13 @@ function TokenForm({
   };
 
   const onCreate = async () => {
+    if (
+      captureOrigin &&
+      (reach !== "listed" || selectedNs.length !== 1 || !eligibleNs.some((n) => n.namespace === selectedNs[0]))
+    ) {
+      toast("Capture credentials need one named namespace", "error");
+      return;
+    }
     const ttl = parseTtl(ttlDays);
     if (ttl === "invalid") {
       toast("Expiry must be 1-3650 days, 0 for never, or blank for 90", "error");
@@ -729,17 +770,29 @@ function TokenForm({
       namespaces = [...(everythingHome ? [everythingHome] : []), "*", ...restricted];
     } else {
       if (selectedNs.length === 0) return;
+      if (captureOrigin && selectedNs.length !== 1) {
+        toast("Choose exactly one namespace for a capture token", "error");
+        return;
+      }
       // Ordered = read priority; repositories are read-only.
       namespaces = selectedNs.map((ns) => ({
         namespace: ns,
-        role: isRepo(ns) ? "viewer" : nsRole[ns],
+        role: effectiveRole(ns),
       }));
     }
     // A list token's target goes as `saves_to`; with none, the field is left out.
     const savesTo = reach === "listed" && listSaves ? { saves_to: listSaves } : {};
     setBusy(true);
     try {
-      onCreated(await createToken({ name: name.trim() || undefined, namespaces, ttl_days: ttl, ...savesTo }));
+      onCreated(
+        await createToken({
+          name: name.trim() || undefined,
+          namespaces,
+          ttl_days: ttl,
+          ...savesTo,
+          ...(captureOrigin ? { capture_origin: captureOrigin } : {}),
+        }),
+      );
       setName("");
     } catch (e) {
       toastError("Failed", e);
@@ -775,7 +828,34 @@ function TokenForm({
         )}
       </div>
 
-      <ChoiceGroup<Reach> label="Can read" value={reach} onChange={setReach} options={REACH_OPTIONS} />
+      <ChoiceGroup<Reach>
+        label="Can read"
+        value={reach}
+        onChange={(value) => {
+          if (!captureOrigin || value === "listed") setReach(value);
+        }}
+        options={captureOrigin ? REACH_OPTIONS.filter((option) => option.value === "listed") : REACH_OPTIONS}
+      />
+
+      <ChoiceGroup<CaptureOrigin>
+        label="Credential type"
+        value={captureOrigin}
+        onChange={(value) => {
+          setCaptureOrigin(value);
+          if (value) {
+            setReach("listed");
+            setSelectedNs((current) =>
+              current.filter((ns) => canSaveIn(ns, mine) && grantRoleOf(mine, ns) === "admin").slice(0, 1),
+            );
+          }
+        }}
+        options={CAPTURE_OPTIONS}
+      />
+      {captureOrigin && (
+        <p className="m-0 text-xs text-text-muted">
+          A capture token needs sign-in enabled, one namespace and writer access. A namespace admin issues it.
+        </p>
+      )}
 
       {reach === "everything" ? (
         <TokenReadScopePanel
@@ -824,6 +904,7 @@ function TokenForm({
                 {eligibleCollections.map((n) => {
                   const title = offeredTitle(n.namespace);
                   const place = collectionPlace(n.namespace, collections);
+                  const tipTitle = collectionTitleOf(n.namespace, collections, mine);
                   return (
                     <div key={n.namespace} className="flex items-center gap-2 px-3 py-1.5 text-sm">
                       <Checkbox
@@ -838,10 +919,19 @@ function TokenForm({
                           drawn whole; its tip has it whole, with its place and address. */}
                       <div className="flex-1 min-w-0 flex flex-col">
                         <TipTarget
-                          // An untitled one's title is its address: shown once.
-                          tip={[...new Set([collectionTitleOf(n.namespace, collections, mine), place, n.namespace])]
-                            .filter(Boolean)
-                            .join(" · ")}
+                          tip={
+                            <>
+                              {tipTitle}
+                              {place.length > 0 && (
+                                <>
+                                  {" · "}
+                                  <PathSteps steps={place} />
+                                </>
+                              )}
+                              {/* An untitled one's title is its address: its tip shows it once. */}
+                              {tipTitle !== n.namespace && ` · ${n.namespace}`}
+                            </>
+                          }
                           className="max-w-full self-start truncate rounded"
                         >
                           {title}
@@ -851,7 +941,7 @@ function TokenForm({
                           className="truncate text-xs text-text-muted"
                           data-collection-place
                         >
-                          {place}
+                          <PathSteps steps={place} />
                         </span>
                       </div>
                       <span className="text-xs text-text-muted shrink-0">
@@ -915,7 +1005,8 @@ function TokenForm({
               order={selectedNs}
               label={rowName}
               isRepo={isRepo}
-              role={(ns) => nsRole[ns]}
+              role={effectiveRole}
+              fixedRole={Boolean(captureOrigin)}
               grant={(ns) => grantRoleOf(mine, ns)}
               onRole={(ns, r) => {
                 setPickNote("");
@@ -927,26 +1018,32 @@ function TokenForm({
           <p className="sr-only" role="status">
             {moved}
           </p>
-          <div className="flex gap-2">
-            <div className="min-w-0 flex-1">
-              <TextField
-                aria-label="New namespace name"
-                value={newNs}
-                onChange={(value) => setNewNs(value.replace(/[^a-zA-Z0-9_-]/g, ""))}
-                placeholder="A namespace of its own, e.g. nightly-bot"
-              />
+          {captureOrigin ? (
+            <p className="text-xs text-text-muted">
+              A capture token writes to a namespace that exists: create it in Namespace settings first.
+            </p>
+          ) : (
+            <div className="flex gap-2">
+              <div className="min-w-0 flex-1">
+                <TextField
+                  aria-label="New namespace name"
+                  value={newNs}
+                  onChange={(value) => setNewNs(value.replace(/[^a-zA-Z0-9_-]/g, ""))}
+                  placeholder="A namespace of its own, e.g. nightly-bot"
+                />
+              </div>
+              <Button
+                type="secondary"
+                htmlType="button"
+                iconLeft="plus"
+                onClick={onCreateNamespace}
+                disabled={!newNs.trim() || !whoami?.subject}
+                loading={addingNs}
+              >
+                Create namespace
+              </Button>
             </div>
-            <Button
-              type="secondary"
-              htmlType="button"
-              iconLeft="plus"
-              onClick={onCreateNamespace}
-              disabled={!newNs.trim() || !whoami?.subject}
-              loading={addingNs}
-            >
-              Create namespace
-            </Button>
-          </div>
+          )}
           <p className="text-xs text-text-muted">{listHint}</p>
         </fieldset>
       )}

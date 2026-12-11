@@ -29,8 +29,14 @@ vi.mock("../api", async (importOriginal) => {
     cancelNamespaceRequest: vi.fn(async () => ({})),
     listMine: vi.fn(async () => []),
     isAuthDisabled: vi.fn(() => false),
+    listCollections: vi.fn(async () => ({ collections: [], next_cursor: null })),
   };
 });
+
+// The places here hold no document source and no collection inside.
+vi.mock("../api/knowledgeSources", () => ({
+  listKnowledgeSources: vi.fn(async () => ({ enabled: true, sources: [] })),
+}));
 
 const at = "2026-09-17T14:50:28Z";
 const grant = (subject: string) => ({

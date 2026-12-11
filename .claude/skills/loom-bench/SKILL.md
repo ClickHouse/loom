@@ -10,7 +10,7 @@ metadata:
 
 ## 0. Ask first
 
-A benchmark run spends provider money and hours of wall clock. Offline harnesses and `--help` are free; anything that ingests or judges is not. In Claude Code every `bench/*.py` and `make bench*` command asks first, `--help` included. "Keep the bench numbers" means the existing numbers.
+A benchmark run spends provider money and hours of wall clock. Offline harnesses and `--help` are free; anything that ingests or judges is not. In Claude Code no `bench/*.py` or `make bench*` command prompts, so the plan below is the only stop before a paid run. "Keep the bench numbers" means the existing numbers.
 
 Before a paid run, even one the requester asked for, reply with the question, the harness and arms, the item count and repeats, the provider and judge, and whether the treatment can change anything on that dataset (read the code path first: a setting that scores every row of the dataset alike cannot move the result). Start only after a yes to that plan. Use the provider keys the requester's environment already has; never copy a key from another checkout's `.env`. A run never outlives the session that started it: stop its server, its ClickHouse and the harness before you report.
 
@@ -38,7 +38,7 @@ Before reading a single score, check from the run's own output or the server's l
 ## 4. Judge the delta
 
 - A change ships on the **lower bound** of the paired, clustered bootstrap, not the mean ([the verdict](../../../docs/benchmarks/methodology.md#the-verdict)).
-- `unresolved` inside the null band is noise; outside it the run is under-powered — add items, not repeats.
+- `unresolved` inside a measured null band is noise; outside it the run is under-powered — add items, not repeats.
 - An A/A run of the same arm twice is the noise reference for a new harness or judge. At n = 30 a same-config pair swings ±13 pp, a few items either way ([how wide the interval is](../../../docs/benchmarks/methodology.md#how-wide-the-interval-is)); a few-point delta between two passes is judge noise plus a re-ingest until the bound says otherwise.
 - recall@K and judged QA accuracy are separate axes; never set one beside the other ([recall and answer accuracy](../../../docs/benchmarks/methodology.md#recall-and-answer-accuracy-are-separate-axes)).
 - Report every category, including the one that went down.

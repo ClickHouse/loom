@@ -8,9 +8,15 @@ from datetime import datetime
 from typing import Any, cast
 
 from server.core.ch import sequential_reads
+from server.core.datetimes import as_aware_utc
 from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
+from server.erasure.domain.ledger_sql import (
+    UNFINISHED_REACHING,
+    UNFINISHED_SINCE,
+    unfinished_reaching_params,
+)
 from server.erasure.domain.receipts import receipt_version
 from server.erasure.store.rows import (
     CheckpointRow,
@@ -229,11 +235,13 @@ async def list_requests(
     limit: int,
     scope_where: str,
     scope_params: dict[str, Any],
+    after: tuple[datetime, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The org's sagas newest first, each with its reversal count, narrowed by
     `status` and by `scope_where` (bare-column AND fragments over
-    erasure_requests, bound by `scope_params`)."""
+    erasure_requests, bound by `scope_params`), from just past `after` (the
+    `requested_at` and id of the last one read)."""
     ch = ch or _default_client()
     where = (
         "org = {org:String} AND "
@@ -244,6 +252,10 @@ async def list_requests(
     params: dict[str, Any] = {**scope_params, "org": org, "lim": int(limit)}
     if status:
         params["st"] = status
+    if after is not None:
+        where += " AND (toUnixTimestamp(requested_at), id) < ({at:Int64}, {id:UUID})"
+        params["at"] = int(as_aware_utc(after[0]).timestamp())
+        params["id"] = after[1]
     # CH 26.5's analyzer mishandles a WHERE on a FINAL table that is also a JOIN
     # side (it evaluates the whole AND predicate as a column against an empty
     # FINAL block → NOT_FOUND_COLUMN_IN_BLOCK). Filter + FINAL in an isolated
@@ -271,21 +283,15 @@ async def list_requests(
                    residue_count, verified_at, mirror_marked
             FROM loom.erasure_requests FINAL
             WHERE {where}
-            ORDER BY requested_at DESC
+            ORDER BY requested_at DESC, id DESC
             LIMIT {{lim:UInt32}}
         ) AS e
         LEFT JOIN reversals AS r ON e.id = r.erasure_id
-        ORDER BY e.requested_at DESC
+        ORDER BY e.requested_at DESC, e.id DESC
         LIMIT {{lim:UInt32}}
         """,
         params=params,
     )
-
-
-# An erasure still open for a reader that started at `since`: not completed, or completed
-# after it, less the clock margin.
-_UNFINISHED_SINCE = """(status != 'completed'
-    OR completed_at >= fromUnixTimestamp({since:Int64}) - INTERVAL {margin:UInt32} SECOND)"""
 
 
 async def unfinished_since(
@@ -308,7 +314,7 @@ async def unfinished_since(
             f"""
             SELECT toString(id) AS erasure_id, scope_type, scope_value, toString(status) AS state
             FROM loom.erasure_requests FINAL
-            WHERE org = {{org:String}} AND {_UNFINISHED_SINCE}
+            WHERE org = {{org:String}} AND {UNFINISHED_SINCE}
             {limit_clause}
             """,
             params={"org": org, "since": int(since_s), "margin": int(margin_s)},
@@ -336,24 +342,11 @@ async def unfinished_reaching(
             f"""
             SELECT scope_type, scope_value, purge
             FROM loom.erasure_requests FINAL
-            WHERE org = {{org:String}} AND {_UNFINISHED_SINCE}
-              AND NOT ({{skip_abandoned:Bool}} AND status = 'failed'
-                       AND startsWith(failure_reason, {{abandoned:String}}))
-              AND ((scope_type = 'namespace' AND scope_value = {{ns:String}})
-                   OR (scope_type = 'user_id'
-                       AND ({{any_user:Bool}} OR scope_value = {{uid:String}}))
-                   OR scope_type NOT IN ('namespace', 'user_id'))
+            WHERE {UNFINISHED_REACHING}
             """,
-            params={
-                "org": org,
-                "ns": namespace,
-                "uid": user_id or "",
-                "any_user": user_id is None,
-                "since": int(since_s),
-                "margin": int(margin_s),
-                "skip_abandoned": skip_abandoned,
-                "abandoned": ABANDONED_REASON_PREFIX,
-            },
+            params=unfinished_reaching_params(
+                org, namespace, user_id, since_s, margin_s, skip_abandoned=skip_abandoned
+            ),
         )
 
 

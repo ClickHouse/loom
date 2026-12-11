@@ -19,7 +19,10 @@ from server.knowledge.store import mirror_latch
 from server.settings import settings
 from tests.integration._redact import redact
 
-pytestmark = pytest.mark.usefixtures("ch_target_required")
+pytestmark = [
+    pytest.mark.usefixtures("ch_target_required"),
+    pytest.mark.lite_zero_server_uuid,
+]
 
 
 @pytest.mark.parametrize("mode", ["proof", "missing"])
@@ -57,6 +60,8 @@ def test_physical_session_latch(ch_client, mode):
 
 async def _proof(client):
     assert not await mirror_latch.enabled(ch=client)
+    # Forget the kept absence: the second call runs a proof of its own.
+    client.kept_answers.clear()
     assert not await mirror_latch.enabled(ch=client)
     assert await client.query_one("SELECT count() AS n FROM loom._migration_lock") == {"n": 0}
     with caller_shaped():
@@ -68,8 +73,12 @@ async def _proof(client):
     assert row == {"principal": settings.ch_user, "cache": 0, "condition_cache": 0}
     with pytest.raises(DatabaseError, match="Session protection writer changed"):
         await client.execute(mirror_latch._SET, {"backend": str(uuid.UUID(int=0))})
-    assert not await mirror_latch.enabled(ch=client)
+    assert await client.query_one("SELECT count() AS n FROM loom.knowledge_mirror_latch") == {
+        "n": 0
+    }
     await mirror_latch.ensure(ch=client)
+    # The `ensure` proof is kept for `ensure` only: forget the kept absence.
+    client.kept_answers.clear()
     assert await mirror_latch.enabled(ch=client)
     await mirror_latch.ensure(ch=client)
     assert await client.query_one("SELECT count() AS n FROM loom.knowledge_mirror_latch") == {

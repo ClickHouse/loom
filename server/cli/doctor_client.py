@@ -473,35 +473,64 @@ def claude_code_checks(
                 "client:claude-code:mcp",
                 WARN,
                 f"no user-scope MCP server in ~/.claude.json points at {base_url} "
-                "and the plugin is not installed. Fix: `claude plugin marketplace add "
-                "ClickHouse/loom && claude plugin install loom@loom --config "
-                f'"server_url={base_url.rstrip("/")}/mcp?toolset=coding&schema_profile=plugin"`,'
+                "and the plugin is not installed. Fix: "
+                f"{_claude_install(plugin_endpoint(base_url))},"
                 " or `loom install --client claude-code`.",
             )
         )
-    out.append(
-        ("client:claude-code:plugin", PASS, "the loom plugin (hooks + skills) is present")
-        if plugin
-        else (
-            "client:claude-code:plugin",
-            WARN,
-            "the loom plugin is not installed: no hooks, no primer, no capture. Fix: "
-            "`claude plugin marketplace add ClickHouse/loom && "
-            "claude plugin install loom@loom --config "
-            f'"server_url={base_url.rstrip("/")}/mcp?toolset=coding&schema_profile=plugin"`.',
+    name = "client:claude-code:plugin"
+    if "loom@loom" in _claude_plugin_ids(home) and (
+        _claude_settings(home, "enabledPlugins").get("loom@loom") is not False
+    ):
+        reinstall = _claude_reinstall("loom@loom", plugin_endpoint(base_url))
+        out.append(
+            (
+                name,
+                WARN,
+                "`loom@loom` is installed: the marketplace lists the plugin as "
+                "clickhouse-loom, so this install gets no updates, and beside "
+                f"clickhouse-loom@loom both load. Fix: {reinstall}.",
+            )
         )
-    )
+    elif plugin:
+        out.append((name, PASS, "the loom plugin (hooks + skills) is present"))
+    else:
+        out.append(
+            (
+                name,
+                WARN,
+                "the loom plugin is not installed: no hooks, no primer, no capture. Fix: "
+                f"{_claude_install(plugin_endpoint(base_url))}.",
+            )
+        )
     return out
 
 
+# Claude Code records the plugin as <name>@<marketplace>, in the `loom`
+# marketplace. The marketplace lists the plugin as clickhouse-loom; a
+# `loom@loom` install gets no updates and is told to reinstall.
+_CLAUDE_PLUGIN_IDS = ("clickhouse-loom@loom", "loom@loom")
+
+
 def claude_plugin_installed(home: Path) -> bool:
-    """Whether Claude Code has the loom plugin (hooks, skills and its own MCP
-    mount from `.mcp.json`) — the same three signals the doctor always read."""
+    """Whether Claude Code has the loom plugin loaded (hooks, skills and its
+    own MCP mount from `.mcp.json`). An id whose `enabledPlugins` value is
+    false does not load, so that record is not this signal."""
+    enabled = _claude_settings(home, "enabledPlugins")
+    recorded = _claude_plugin_ids(home)
+    if any(enabled.get(plugin_id) is not False for plugin_id in recorded):
+        return True
+    # Every recorded id is disabled. The marketplace entry and the
+    # "loom@loom" text of that setting do not mean the plugin loads.
+    if recorded:
+        return False
+    data = home / ".claude" / "plugins" / "data"
     return (
-        (home / ".claude" / "plugins" / "data" / "loom").is_dir()
+        (data / "loom").is_dir()
         or _mentions(
             home / ".claude" / "plugins" / "known_marketplaces.json", "ClickHouse/loom", "loom"
         )
+        # A substring match: "loom@loom" is also in "clickhouse-loom@loom".
         or _mentions(home / ".claude" / "settings.json", "loom@loom")
     )
 
@@ -892,19 +921,66 @@ def _plugin_version(name: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", name))
 
 
-def claude_plugin_install(home: Path) -> Path | None:
-    """The user-scope loom plugin directory from Claude Code's own records;
-    None when it is not installed there or user settings disable it. A
-    project-scope install is enabled per project and is not checked."""
-    if _claude_settings(home, "enabledPlugins").get("loom@loom") is False:
-        return None
+def _claude_installs(home: Path) -> dict[str, Any]:
+    """installed_plugins.json's `plugins` map; empty when it is unreadable."""
     try:
         installed = json.loads(_read(home / ".claude" / "plugins" / "installed_plugins.json"))
-        installs = installed["plugins"]["loom@loom"]
-        user = next(i for i in installs if i.get("scope") == "user")
-        return Path(user["installPath"])
-    except (ValueError, KeyError, TypeError, AttributeError, StopIteration):
-        return None
+        plugins = installed["plugins"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    return plugins if isinstance(plugins, dict) else {}
+
+
+def _claude_plugin_ids(home: Path) -> set[str]:
+    """The loom plugin ids Claude Code records, in any scope."""
+    return set(_CLAUDE_PLUGIN_IDS) & set(_claude_installs(home))
+
+
+def _claude_plugin_record(home: Path) -> tuple[str, Path] | None:
+    """The enabled user-scope install and its id (`clickhouse-loom@loom` or
+    `loom@loom`). None when it is not installed there or user settings disable
+    it. A project-scope install is enabled per project and is not checked.
+    `clickhouse-loom@loom` wins when both names are installed."""
+    enabled = _claude_settings(home, "enabledPlugins")
+    plugins = _claude_installs(home)
+    for plugin_id in _CLAUDE_PLUGIN_IDS:
+        if enabled.get(plugin_id) is False:
+            continue
+        installs = plugins.get(plugin_id)
+        if not isinstance(installs, list):
+            continue
+        user = next((i for i in installs if isinstance(i, dict) and i.get("scope") == "user"), None)
+        path = user.get("installPath") if user else None
+        if path:
+            return plugin_id, Path(path)
+    return None
+
+
+def plugin_endpoint(base_url: str) -> str:
+    """The MCP endpoint the Claude Code plugin's `server_url` names."""
+    return f"{base_url.rstrip('/')}/mcp?toolset=coding&schema_profile=plugin"
+
+
+def _claude_install(endpoint: str) -> str:
+    """The command that installs the plugin. A marketplace added before is not
+    refreshed by the add, and may not list clickhouse-loom yet."""
+    return (
+        "`claude plugin marketplace add ClickHouse/loom && claude plugin marketplace "
+        "update loom && claude plugin install clickhouse-loom@loom "
+        f'--config "server_url={endpoint}"`'
+    )
+
+
+def _claude_reinstall(plugin_id: str, endpoint: str = "<endpoint>") -> str:
+    """The command that replaces `plugin_id`. Installing `clickhouse-loom@loom`
+    beside `loom@loom` loads both plugins, so the old id is removed first, and a
+    marketplace cloned before it listed `clickhouse-loom` is refreshed. Options
+    are stored per plugin id, so `server_url` is given again."""
+    return (
+        "`claude plugin marketplace update loom && claude plugin uninstall "
+        f"{plugin_id} && claude plugin install clickhouse-loom@loom "
+        f'--config "server_url={endpoint}"`'
+    )
 
 
 def _launcher_check(sh: str, launcher: Path, env: dict[str, str]) -> tuple[int, str]:
@@ -930,9 +1006,9 @@ def node_checks(home: Path, env: dict[str, str]) -> list[Check]:
     under in that client's environment: for Claude Code the `node` on its
     PATH, for Codex what the plugin's own launcher finds."""
     out: list[Check] = []
-    install = claude_plugin_install(home)
-    if install is not None:
-        out.append(_claude_node_check(home, env, install))
+    found = _claude_plugin_record(home)
+    if found is not None:
+        out.append(_claude_node_check(home, env, found[1], found[0]))
     # Like the header helper, take the newest copy with a launcher; with none,
     # the newest copy, so a pre-launcher plugin is named.
     cached = [p for p in _codex_plugin_cache(home).glob("*") if p.is_dir()]
@@ -983,31 +1059,37 @@ def _hooks_run_node(install: Path) -> bool:
         return True
 
 
-def _claude_node_check(home: Path, env: dict[str, str], install: Path) -> Check:
+def _claude_node_check(home: Path, env: dict[str, str], install: Path, plugin_id: str) -> Check:
     """Claude Code runs hooks and the helper with the `node` on its own PATH,
     its settings `env` applied: this shell's, or a GUI launch's with no
-    profile."""
+    profile. The fix names `plugin_id`: an update or status command for the
+    other id does not reach this install."""
     name = "client:claude-code:node"
     if not install.is_dir():
         return (
             name,
             WARN,
-            f"the installed plugin at {install} is not on disk. Fix: "
-            "`claude plugin uninstall loom@loom && claude plugin install loom@loom`.",
+            f"the installed plugin at {install} is not on disk. "
+            f"Fix: {_claude_reinstall(plugin_id)}.",
         )
     if not _hooks_run_node(install):
+        fix = (
+            _claude_reinstall(plugin_id)
+            if plugin_id == "loom@loom"
+            else "`claude plugin update clickhouse-loom@loom`"
+        )
         return (
             name,
             WARN,
             f"the installed plugin at {install} starts its hooks through an older wiring "
-            "this check does not judge. Fix: `claude plugin update loom@loom`.",
+            f"this check does not judge. Fix: {fix}.",
         )
     settings = _claude_settings_env(home)
     code, line = _path_node({**env, **settings})
     if code == 2:
         return (name, WARN, line)
     if code != 0:
-        return (name, FAIL, f"{line} {_NO_NODE} Fix: /loom:loom-status.")
+        return (name, FAIL, f"{line} {_NO_NODE} Fix: /{plugin_id.split('@')[0]}:loom-status.")
     # Only a macOS Dock launch has the bare system PATH: a Windows GUI app
     # gets the user's PATH, a Linux desktop session its profile's.
     if not DARWIN:

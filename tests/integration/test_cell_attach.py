@@ -31,7 +31,7 @@ from server.cli import cell as cell_cli
 from server.cli import cell_attach, cell_attach_pg, cell_prepare
 from server.core import cell, cell_probe, cell_sync, cell_triggers, instances, pg
 from server.core import ch as ch_core
-from server.core.cell_ch import Refused
+from server.core.cell_ch import Refusal, Refused
 from server.core.schema import pg_migrate
 from server.router import app as router_app
 from server.router import directory
@@ -198,10 +198,21 @@ async def cell_stores(
         rows = await real_recent(ch, window_s=window_s, since=since)
         return [r for r in rows if r["instance_id"] in ids]
 
+    stores = {"ch": ch, "ids": ids, "tag": tag, "deployment": deployment, "db": cell_db}
     # These assertions inspect only the heartbeat identities created by this fixture.
     if not genuine_cell_processes:
         monkeypatch.setattr(instances, "read_live", read_live)
         monkeypatch.setattr(instances, "read_recent", read_recent)
+        real_durable = cell_attach.Run.durable
+
+        async def durable(self: Any) -> int:
+            # The prepared process rereads the mode, as a live one does, once attach's mode
+            # commit lands.
+            xmax = await real_durable(self)
+            await _beat(stores, stores["pid"], mode="enforced")
+            return xmax
+
+        monkeypatch.setattr(cell_attach.Run, "durable", durable)
     try:
         await pg.close_pool()
         await ch.connect()
@@ -223,7 +234,7 @@ async def cell_stores(
             ],
         )
         cell.set_deployment_id(deployment)
-        yield {"ch": ch, "ids": ids, "tag": tag, "deployment": deployment, "db": cell_db}
+        yield stores
     finally:
         cell.set_deployment_id("")
         await _close_cell_stores(
@@ -421,10 +432,10 @@ async def test_a_refusal_after_step_3_leaves_enforced_and_a_rerun_resumes(
     org = stores["tag"] + "a"
     await pg.execute("INSERT INTO loom.scope_generations (org, scope) VALUES ($1, '*')", org)
     # A process with LOOM_CELL unset appears once the mode is committed: refused at once.
-    real = cell_attach.Run.durable
+    fixture_durable = cell_attach.Run.durable
 
     async def durable_then_unset(self: Any) -> int:
-        xmax = await real(self)
+        xmax = await fixture_durable(self)
         await _beat(stores, f"it-unset-{uuid.uuid4().hex[:6]}", cell_name="")
         return xmax
 
@@ -435,11 +446,10 @@ async def test_a_refusal_after_step_3_leaves_enforced_and_a_rerun_resumes(
     row = await _row()
     assert (row.state, row.mode) == ("attaching", "enforced")
     # Placed live once enforced; the rerun resumes from the durable read.
-    monkeypatch.setattr(cell_attach.Run, "durable", real)
+    monkeypatch.setattr(cell_attach.Run, "durable", fixture_durable)
     for i in list(stores["ids"]):
         if i.startswith("it-unset-"):
             await _beat(stores, i, cell_name="first", mode="enforced")
-    await _beat(stores, stores["pid"], mode="enforced")
     assert await _attach(stores, network) == 0
     assert org in await _placed()
     assert (await _row()).state == "serving"
@@ -640,7 +650,7 @@ async def test_the_mode_commit_waits_out_a_for_share_holder(cell_stores) -> None
     await _prepare(cell_stores, _Network())
     logged: list[str] = []
 
-    async def ok() -> list[str]:
+    async def ok() -> list[Refusal]:
         return []
 
     async with pg.dedicated() as holder, pg.dedicated() as conn:
@@ -855,6 +865,31 @@ async def test_doctor_names_the_same_holders_settings_and_subscriptions(cell_sto
 
 
 @pytest.mark.asyncio
+async def test_doctor_grades_the_postgres_payload_clearing_runs_on(
+    cell_stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.cli import doctor_cell
+    from server.core import settings_overrides
+
+    # The cell tests call doctor_cell in-process on the loaded settings.
+    monkeypatch.setattr(settings, "pg_payload_clear_enabled", True)
+    try:
+        grade, detail = await doctor_cell._clearing_reads(cell_stores["ch"])
+    finally:
+        settings_overrides.adopt({})  # restores what the refresh applied
+    version = int(await pg.fetchval("SHOW server_version_num"))
+    vacuum = await pg.fetchval(
+        "SELECT setting::bigint FROM pg_settings WHERE name = 'autovacuum_work_mem'"
+    )
+    ready = version >= 170000 and vacuum >= 1024 * 1024
+    assert grade == ("PASS" if ready else "WARN"), detail
+    if version < 170000:
+        assert detail.startswith(f"Postgres {version // 10000}: below 17"), detail
+    if vacuum < 1024 * 1024:
+        assert "autovacuum_work_mem is " in detail, detail
+
+
+@pytest.mark.asyncio
 async def test_doctor_names_stray_orgs_smallest_tables_first(cell_stores) -> None:
     from server.cli import doctor_cell
 
@@ -871,6 +906,40 @@ async def test_doctor_names_stray_orgs_smallest_tables_first(cell_stores) -> Non
     lines = {n: (g, d) for n, g, d in await doctor_cell._stray_reads(stores["ch"], 300)}
     grade, detail = lines["cell_stray_orgs"]
     assert grade == "WARN" and tag + "stray" in detail and tag + "held" not in detail
+
+
+@pytest.mark.asyncio
+async def test_a_mistyped_orgs_meter_rows_place_nothing_and_doctor_names_them(
+    cell_stores, capsys
+) -> None:
+    from server.cli import dispatch, doctor_cell
+    from server.observability import cost_accumulator, usage_meter
+
+    stores, network = cell_stores, _Network()
+    tag = stores["tag"]
+    await _prepare(stores, network)
+    await pg.execute("INSERT INTO loom.tenancy (org) VALUES ($1)", tag + "held")
+
+    def command(args: argparse.Namespace) -> int:
+        cost_accumulator.report_charge("fake-echo-1", 0.01)
+        return 0
+
+    # `loom ... --org <typo>` that makes a model call: dispatch's final flush lands its
+    # spend in the cell's meter, on a client of its own outside this test's loop.
+    args = argparse.Namespace(cmd="demo-cmd", org=tag + "typo", func=command)
+    assert await asyncio.to_thread(dispatch._dispatch, args) == 0
+    metered = await stores["ch"].query_all(
+        "SELECT meter FROM loom.usage_meter WHERE org = {org:String}", {"org": tag + "typo"}
+    )
+    assert [r["meter"] for r in metered] == [usage_meter.COST]
+    capsys.readouterr()
+    assert await _attach(stores, network) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "serving"
+    assert tag + "typo" not in await _placed()
+    lines = {n: (g, d) for n, g, d in await doctor_cell._stray_reads(stores["ch"], 300)}
+    grade, detail = lines["cell_stray_orgs"]
+    assert grade == "WARN" and tag + "typo" in detail, detail
+    assert "loom.usage_meter (a log table: never placed)" in detail
 
 
 @pytest.mark.asyncio

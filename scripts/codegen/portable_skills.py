@@ -29,8 +29,9 @@ from scripts.codegen.common import ROOT
 SOURCE = ROOT / "integrations" / "claude-code-plugin" / "skills"
 _FRONTMATTER = re.compile(r"\A---\n.*?\n---\n+", re.DOTALL)
 # What only the plugin gives: its hooks, the primer they print, the plugin
-# itself, its slash commands (`/loom-…`, `/loom:…`, `$loom-…`) and its scripts.
-_PLUGIN_ONLY = r"\bhooks?\b|\bprimer\b|\bplugin|[/$]loom[-:]|\.mjs\b|\.sh\b"
+# itself, its slash commands (`/loom-…`, `/clickhouse-loom:…`, `/loom:…`,
+# `$loom-…`) and its scripts.
+_PLUGIN_ONLY = r"\bhooks?\b|\bprimer\b|\bplugin|/clickhouse-loom:|[/$]loom[-:]|\.mjs\b|\.sh\b"
 
 
 class Edit(NamedTuple):
@@ -102,8 +103,8 @@ EDITS: dict[str, tuple[Edit, ...]] = {
         Edit(
             "The plugin's Stop hook (`loom-validate-gate`) runs that call",
             "Nothing runs that call for you here. Fix the key a finding names (same key,\n"
-            "`memory.set`; a conflict between two rows is resolved by the owner in the\n"
-            "dashboard's Review queue, since `conflicts.resolve` is not on MCP), or say\n"
+            "`memory.set`; a conflict between two rows is settled by the namespace's\n"
+            "admin, with `conflicts.resolve` or in the dashboard's Review queue), or say\n"
             "in your report why you left it.",
             until="running `/loom-optimize`, not by rewriting rows by hand.",
         ),

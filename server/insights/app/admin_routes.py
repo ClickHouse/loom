@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any
 from urllib.parse import urlsplit
@@ -16,6 +17,8 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from server.auth import authz
+from server.auth.authz import unwielded_note
 from server.core.ch import set_query_tag
 from server.core.errors import AuthInsufficientError
 from server.core.logging_config import log_value
@@ -52,6 +55,11 @@ from server.insights.app.admin_models import (
     SettingsHistoryOutput,
     SettingsListInput,
     SettingsListOutput,
+    SettingWarning,
+    TenantInflightSetInput,
+    TenantInflightSetOutput,
+    TenantQuotaSetInput,
+    TenantQuotaSetOutput,
     TokenMintInput,
     TokenMintOutput,
     WorkersStatusOutput,
@@ -103,7 +111,11 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
-                "message": f"this admin endpoint requires the {needed.name} role",
+                "message": unwielded_note(
+                    f"this admin endpoint requires the {needed.name} role",
+                    authz.wielding_admits(info),
+                    info,
+                ),
             },
         )
     return info
@@ -123,7 +135,7 @@ org_admin_router = APIRouter(dependencies=[Depends(require_org_admin)])
 
 def _raw_event_diagnostics(auth: AuthInfo | None) -> bool:
     """Missing auth, including auth-off admin routes, grants no raw private evidence."""
-    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN) and not auth.has_ns_roles()
+    return auth is not None and auth.has_role(Role.PLATFORM_ADMIN)
 
 
 @admin_router.get("/v1/admin/schema.status")
@@ -139,7 +151,10 @@ async def admin_schema_status() -> SchemaStatusOutput:
     from server.insights.domain.analysis import EVENT_VIEWS
 
     expected = live_objects(MIGRATIONS_DIR.glob("*.sql")) if MIGRATIONS_DIR.exists() else set()
-    expected.update(RUNNER_TABLES, EVENT_VIEWS)
+    expected.update(RUNNER_TABLES)
+    if settings.ch_users_per_statement():
+        # The analyst user's setup writes them, and only where it runs.
+        expected.update(EVENT_VIEWS)
 
     # Skip internal MV inner_id.* tables — repo helper filters them.
     present = set(await admin_repo.list_loom_tables())
@@ -156,6 +171,35 @@ async def admin_schema_status() -> SchemaStatusOutput:
     )
 
 
+async def _add_public_counts(
+    merged: dict[str, dict[str, Any]], store_rows: list[dict[str, Any]]
+) -> None:
+    """Add what a worker's passes counted to its entry of `merged`: `counts`, the counts
+    on the stored row of its newest pass (`status.PUBLIC_COUNTS`), and for the
+    retirement of source copies `counts_28d`, the reading of its passes over 28 days.
+    Both come from `loom.worker_status`, never from this process's registry, so they
+    read the same on every replica and after a restart. A key is absent when no stored
+    pass carries a count, and `counts_28d` when it cannot be read."""
+    from server.workers import status_store
+    from server.workers.status import PUBLIC_COUNTS, stored_public_counts
+
+    freshest = status_store.freshest_rows(store_rows)
+    for name in PUBLIC_COUNTS:
+        counts = stored_public_counts(name, str((freshest.get(name) or {}).get("detail") or ""))
+        if name in merged and counts:
+            merged[name]["counts"] = counts
+    worker = status_store.COUNTS_READING_WORKER
+    if worker not in merged:
+        return
+    try:
+        reading = await status_store.counts_reading(worker)
+    except Exception as e:  # noqa: BLE001 — the status answers without the reading
+        log.warning("worker_status: counts reading not read (%s)", type(e).__name__)
+        return
+    if reading["passes"]:
+        merged[worker]["counts_28d"] = reading
+
+
 @admin_router.get("/v1/admin/workers.status")
 async def admin_workers_status() -> WorkersStatusOutput:
     """Snapshot of each background worker's config + most recent run summary.
@@ -163,10 +207,12 @@ async def admin_workers_status() -> WorkersStatusOutput:
     The union of this process's registry and the latest `loom.worker_status` row per worker
     from ClickHouse, freshest report first — under blue/green the web tier runs no worker, so
     without the store this read would say "no workers" while the workers colour runs them all.
-    `store` says what the table contributed.
+    `store` says what the table contributed. A worker whose passes declare counts
+    carries the newest stored pass's in `counts`, and the retirement of source copies
+    its 28-day reading in `counts_28d`.
     """
     from server.workers import status_store
-    from server.workers.registry import worker_meta
+    from server.workers.registry import RUNS_UNDER_TEXT, worker_meta
     from server.workers.status import get_registry
 
     snapshot = get_registry().snapshot()
@@ -176,10 +222,16 @@ async def admin_workers_status() -> WorkersStatusOutput:
     # callers can distinguish "disabled" from "enabled but hasn't fired yet."
     out: dict[str, dict[str, object]] = {}
     for name, m in worker_meta().items():
-        enabled = bool(m["enabled"])
+        enabled = m["enabled"]
         reason = None if enabled else "disabled_by_setting"
         # off by its own LOOM_*_ENABLED switch or by the plane switch it also requires
         detail = None if enabled else "A setting turned this worker off, or the plane it needs."
+        mode = m["outside_mode"]
+        if mode == "cell":
+            detail = f"Runs only {RUNS_UNDER_TEXT[mode]}; this process is not on a cell."
+        elif mode:
+            here = RUNS_UNDER_TEXT[settings.storage_authority]
+            detail = f"Runs only {RUNS_UNDER_TEXT[mode]}; this deployment runs {here}."
         base: dict[str, object] = {
             "enabled": enabled,
             "effective": enabled,
@@ -190,6 +242,7 @@ async def admin_workers_status() -> WorkersStatusOutput:
         }
         out[name] = {**base, **snapshot.get(name, {})}
     merged = status_store.merge_status(out, store_rows)
+    await _add_public_counts(merged, store_rows)
     return WorkersStatusOutput.model_validate(
         {
             "workers": merged,
@@ -217,27 +270,47 @@ def _refuse_reserved(namespace: str | None) -> None:
 
 
 @admin_router.post("/v1/admin/audit.summary")
-async def admin_audit_summary(input: AuditSummaryInput) -> AuditSummaryOutput:
-    """Aggregate audit_log by event_type in a window."""
+async def admin_audit_summary(
+    input: AuditSummaryInput, auth: Annotated[Any, Depends(require_admin)] = None
+) -> AuditSummaryOutput:
+    """Aggregate audit_log by event_type in a window, over the orgs the caller may read."""
     _refuse_reserved(input.namespace)
+    if input.org:
+        await admit_org(auth, input.org, "read the audit of")
     rows = await admin_repo.audit_summary(
         input.since_seconds,
         org=input.org,
         namespace=input.namespace,
     )
-    total = sum(int(r["cnt"]) for r in rows)
+    if not input.org:
+        readable = set(await admitted_orgs(auth, (r["org"] for r in rows)))
+        rows = [r for r in rows if r["org"] in readable]
+    by_type: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        t = by_type.setdefault(
+            r["event_type"],
+            {
+                "event_type": r["event_type"],
+                "cnt": 0,
+                "first_ts": r["first_ts"],
+                "last_ts": r["last_ts"],
+            },
+        )
+        t["cnt"] += int(r["cnt"])
+        t["first_ts"] = min(t["first_ts"], r["first_ts"])
+        t["last_ts"] = max(t["last_ts"], r["last_ts"])
     return AuditSummaryOutput.model_validate(
         {
             "rows": [
                 {
-                    "event_type": r["event_type"],
-                    "count": int(r["cnt"]),
-                    "first_ts": r["first_ts"].isoformat(),
-                    "last_ts": r["last_ts"].isoformat(),
+                    "event_type": t["event_type"],
+                    "count": t["cnt"],
+                    "first_ts": t["first_ts"].isoformat(),
+                    "last_ts": t["last_ts"].isoformat(),
                 }
-                for r in rows
+                for t in sorted(by_type.values(), key=lambda t: (-t["cnt"], t["event_type"]))
             ],
-            "total": total,
+            "total": sum(t["cnt"] for t in by_type.values()),
             "since_seconds": input.since_seconds,
         }
     )
@@ -249,8 +322,11 @@ async def admin_events_tail(
 ) -> EventsTailOutput:
     """Recent rows from `loom.agent_events` for live debugging."""
     _refuse_reserved(input.namespace)
+    orgs = await _orgs_to_read(
+        auth, input.org, "read the events of", lambda: admin_repo.event_orgs(input.since_seconds)
+    )
     filters: dict[str, str | bool] = {}
-    for key in ("org", "namespace", "agent", "operation"):
+    for key in ("namespace", "agent", "operation"):
         val = getattr(input, key)
         if val:
             filters[key] = val
@@ -259,6 +335,7 @@ async def admin_events_tail(
     rows = await admin_repo.events_tail(
         input.since_seconds,
         input.limit,
+        orgs=orgs,
         filters=filters,
         operator=_raw_event_diagnostics(auth),
     )
@@ -276,6 +353,8 @@ async def admin_events_tail(
                     "error_code": r["error_code"],
                     "request_id": r["request_id"],
                     "trace_id": r["trace_id"],
+                    "pack_tokens": r["pack_tokens"],
+                    "pack_sections": r["pack_sections"] or None,
                 }
                 for r in rows
             ],
@@ -291,16 +370,18 @@ async def admin_events_tail(
 
 @admin_router.post("/v1/admin/budget.violations")
 async def admin_budget_violations(
-    input: BudgetViolationsInput,
+    input: BudgetViolationsInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> BudgetViolationsOutput:
     """Aggregate recent `budget.violated` events (loom.events)
     for ops alerting."""
     since_seconds = input.since_seconds
-    rows = await admin_repo.budget_violations(
-        since_seconds,
-        input.limit,
-        org=input.org,
+    orgs = await _orgs_to_read(
+        auth,
+        input.org,
+        "read the budget violations of",
+        lambda: admin_repo.budget_violation_orgs(since_seconds),
     )
+    rows = await admin_repo.budget_violations(since_seconds, input.limit, orgs=orgs)
 
     total = sum(int(r["violations"]) for r in rows)
     out_rows = [
@@ -350,20 +431,27 @@ async def admin_consumers(
     agent_events and code_search_outcome, joined by consumer name."""
     from server.observability.budgets import get_overrides
 
+    # The longest window reads every org a shorter one does.
+    orgs = await _orgs_to_read(
+        auth,
+        input.org,
+        "read the consumers of",
+        lambda: admin_repo.consumer_orgs(max(input.windows_seconds)),
+    )
     windows: list[ConsumersWindow] = []
     for since in input.windows_seconds:
         rows, outcomes = await asyncio.gather(
             admin_repo.consumers(
-                since, input.limit, org=input.org, operator=_raw_event_diagnostics(auth)
+                since, input.limit, orgs=orgs, operator=_raw_event_diagnostics(auth)
             ),
-            admin_repo.consumer_outcomes(since, input.limit, org=input.org),
+            admin_repo.consumer_outcomes(since, input.limit, orgs=orgs),
         )
         # Tagged / untagged per token identity; additive, so a
         # failed read leaves the window's rows intact.
         tagging_rows: list[dict[str, Any]] = []
         try:
             tagging_rows = await admin_repo.consumer_tagging(
-                since, input.limit, org=input.org, operator=_raw_event_diagnostics(auth)
+                since, input.limit, orgs=orgs, operator=_raw_event_diagnostics(auth)
             )
         except Exception as e:  # noqa: BLE001 — the split is additive
             log.warning("admin/consumers: tagging read failed (non-fatal): %s", e)
@@ -528,7 +616,9 @@ async def admin_budget_set(input: BudgetSetInput) -> BudgetSetOutput:
 
 
 @admin_router.post("/v1/admin/ratelimit.set")
-async def admin_ratelimit_set(input: RatelimitSetInput) -> RatelimitSetOutput:
+async def admin_ratelimit_set(
+    input: RatelimitSetInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> RatelimitSetOutput:
     """Install a per-(namespace|org) rate-limit override.
 
     Body shapes (exactly one of namespace / org, plus op_class):
@@ -552,10 +642,8 @@ async def admin_ratelimit_set(input: RatelimitSetInput) -> RatelimitSetOutput:
             },
         )
     if org:
-        # A cell sets limits only for an org it holds (a platform admin places none).
-        from server.auth import tenancy
-
-        await tenancy.ensure_held(org, None)
+        # A cell sets limits only for an org it holds, after the gate's subject check.
+        await admit_org(info, org, "set a rate limit for")
     limiter = get_limiter()
     if input.clear:
         if ns:
@@ -625,6 +713,66 @@ async def admin_ratelimit_set(input: RatelimitSetInput) -> RatelimitSetOutput:
     )
 
 
+@admin_router.post("/v1/admin/tenant_quota.set")
+async def admin_tenant_quota_set(
+    input: TenantQuotaSetInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> TenantQuotaSetOutput:
+    """Set or clear an org's own limit on what it holds (docs/architecture/org-quotas.md).
+
+    Body shapes:
+      {org, unit, limit}        — install: the org is held to `limit` in `unit`
+      {org, unit, clear: true}  — remove: the deployment's default applies again
+    """
+    from server.core import org_quota
+    from server.core import runtime_overrides as ro
+
+    set_query_tag("admin.tenant_quota_set")
+    await admit_org(info, input.org, "set a quota for")
+    key = (input.org, input.unit)
+    # The stored row, not this process's view: another process may have changed it.
+    stored = (await ro.load()).get(ro.TENANT_QUOTA, {}).get(key)
+    previous = stored.get("limit") if isinstance(stored, dict) else None
+    if input.limit is None:  # clear: true
+        await ro.clear(ro.TENANT_QUOTA, key)
+        org_quota.clear_limit(*key)
+    else:
+        await ro.put(ro.TENANT_QUOTA, key, {"limit": input.limit})
+        org_quota.set_limit(*key, input.limit)
+    return TenantQuotaSetOutput(
+        ok=True, org=input.org, unit=input.unit, limit=input.limit, previous=previous
+    )
+
+
+@admin_router.post("/v1/admin/tenant_inflight.set")
+async def admin_tenant_inflight_set(
+    input: TenantInflightSetInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> TenantInflightSetOutput:
+    """Set or clear an org's own in-flight request cap on every server process.
+
+    Body shapes:
+      {org, per_process}   — install: at most `per_process` of the org's requests run at
+                             once on each process
+      {org, clear: true}   — remove: the deployment's formula applies again
+    """
+    from server.core import runtime_overrides as ro
+    from server.core import tenant_slots
+
+    set_query_tag("admin.tenant_inflight_set")
+    await admit_org(info, input.org, "set an in-flight cap for")
+    # The stored row, not this process's view: another process may have changed it.
+    stored = (await ro.load()).get(ro.TENANT_INFLIGHT, {}).get((input.org,))
+    previous = stored.get("per_process") if isinstance(stored, dict) else None
+    if input.per_process is None:  # clear: true
+        await ro.clear(ro.TENANT_INFLIGHT, (input.org,))
+        tenant_slots.clear_inflight_cap(input.org)
+    else:
+        await ro.put(ro.TENANT_INFLIGHT, (input.org,), {"per_process": input.per_process})
+        tenant_slots.set_inflight_cap(input.org, input.per_process)
+    return TenantInflightSetOutput(
+        ok=True, org=input.org, per_process=input.per_process, previous=previous
+    )
+
+
 @admin_router.post("/v1/admin/settings.list")
 async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
     """Every setting with its value in force in this process, its default, where
@@ -646,20 +794,27 @@ async def admin_settings_set(
     """Install a deployment-wide override of a live setting ({name, value}) or
     remove it ({name, clear: true}); with `expected`, only while that is the value
     in force. Every process applies it within `runtime_overrides_refresh_seconds`;
-    this one at once."""
+    this one at once. A change of a copy bound or of the full sync interval also answers
+    `warnings`: the sources whose turns arrive less often than the new value, and the
+    value to set back."""
+    from server.auth.single_user import single_user_subject
     from server.core.settings_overrides import NOT_GIVEN
     from server.insights.app import settings_changes
 
     set_query_tag("admin.settings_set")
     refuse_browser_reach(request, "setting changes")
-    row = await settings_changes.change(
+    row, warnings = await settings_changes.change(
         input.name,
         input.value,
         clear=input.clear,
         expected=input.expected if "expected" in input.model_fields_set else NOT_GIVEN,
-        actor=info.subject if info is not None else "dev-admin",
+        actor=info.subject if info is not None else (single_user_subject() or "dev-admin"),
     )
-    return SettingSetOutput(ok=True, setting=SettingRow(**row) if row else None)
+    return SettingSetOutput(
+        ok=True,
+        setting=SettingRow(**row) if row else None,
+        warnings=[SettingWarning(**w) for w in warnings],
+    )
 
 
 @admin_router.post("/v1/admin/settings.history")
@@ -683,12 +838,15 @@ async def admin_settings_history(input: SettingsHistoryInput) -> SettingsHistory
 async def admin_fleet_cost(
     input: FleetCostInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> FleetCostOutput:
-    """Top-N tenants by attributed cost over a window."""
+    """Top-N tenants by attributed cost over a window, over the orgs the caller may read."""
     since_seconds = input.since_seconds
     top_n = input.top_n
     group_by = input.group_by
+    # An org's agents and namespaces, with their cost, are its data as much as its own
+    # row, so a refused org's events are left out before any grouping.
+    orgs = await _orgs_to_read(auth, None, "", lambda: admin_repo.event_orgs(since_seconds))
     rows = await admin_repo.fleet_cost(
-        since_seconds, top_n, group_by, operator=_raw_event_diagnostics(auth)
+        since_seconds, top_n, group_by, orgs=orgs, operator=_raw_event_diagnostics(auth)
     )
     return FleetCostOutput.model_validate(
         {
@@ -1011,11 +1169,80 @@ def refuse_browser_reach(request: Request, what: str) -> None:
 async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
     """An admin acts inside its own org, a platform admin in any, and on a cell only in
     an org the cell holds (`server.auth.tenancy`): every route whose body names the
-    org it acts in admits it here before anything else."""
+    org it acts in admits it here before anything else. As at the op gate, the subject
+    the token acts for is checked in that org first (`tenancy.acted_for_and_held`), so one
+    the gate refuses there learns nothing of where the org is placed, nor records it. A
+    route that acts in every org when its body names none (`sso.adopt`, `sso.unlink`,
+    `sso.password_link`) admits each org it finds accounts in too, and a bot route the
+    org of the bot it acts on (`bots.disable`, `bots.provision_agent`) or moves out of
+    another org (`bots.create`), before it writes."""
     from server.auth import tenancy
+    from server.core.naming import named
 
     refuse_foreign_org(info, org, action)
-    await tenancy.ensure_held(org, info)
+    # A body naming no org ("" or "-") is checked in the token's own org; any other value,
+    # `*` and a padded name among them, as sent, since the route acts in it as sent.
+    named_org = named(org)
+    try:
+        await tenancy.acted_for_and_held(named_org, info)
+    except PermissionError as e:
+        where = "the token's own org" if named_org is None else f"org {org!r}"
+        message = f"cannot {action} {where}: {tenancy.refused_because(e, info)}"
+        raise HTTPException(
+            status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": message}
+        ) from e
+
+
+# Subject checks one read runs at once: on a cold memo each reads a few statements.
+# not a setting: one request's fan-out; the ClickHouse pool bounds the total
+_ORG_CHECKS_AT_ONCE = 8
+
+
+async def admitted_orgs(info: AuthInfo | None, orgs: Iterable[str]) -> list[str]:
+    """The orgs of `orgs` in which the subject the token acts for is not refused
+    (`authz.check_acted_for`, in each org as `admit_org` reads a body's: "" and "-" in the
+    token's own), each checked once, `_ORG_CHECKS_AT_ONCE` at a time. A platform-admin
+    read naming no org keeps to these, as if the others held no rows; the first check that
+    cannot be read raises its 503 and ends the others, so the read never answers for part
+    of its orgs."""
+    from server.core.naming import named
+
+    spanned = sorted(set(orgs))
+    scopes = list(dict.fromkeys(named(org) for org in spanned))
+    at_once = asyncio.Semaphore(_ORG_CHECKS_AT_ONCE)
+
+    async def passes(scope: str | None) -> bool:
+        async with at_once:
+            try:
+                await authz.check_acted_for(info, scope)
+            except PermissionError:
+                return False
+            return True
+
+    checks = [asyncio.create_task(passes(scope)) for scope in scopes]
+    try:
+        passed = dict(zip(scopes, await asyncio.gather(*checks), strict=True))
+    finally:
+        for check in checks:  # a done check ignores it
+            check.cancel()
+    return [org for org in spanned if passed[named(org)]]
+
+
+async def _orgs_to_read(
+    info: AuthInfo | None,
+    org: str | None,
+    action: str,
+    spanned: Callable[[], Awaitable[list[str]]],
+) -> list[str] | None:
+    """The orgs a platform-admin read keeps to: the one its body names, once `admit_org`
+    admits it; with none named, those of the orgs `spanned` reads that `admitted_orgs`
+    passes. None (every org) with auth off, where there is no subject to check."""
+    if org:
+        await admit_org(info, org, action)
+        return [org]
+    if info is None:
+        return None
+    return await admitted_orgs(info, await spanned())
 
 
 def refuse_foreign_org(info: AuthInfo | None, org: str, action: str) -> None:
@@ -1025,7 +1252,11 @@ def refuse_foreign_org(info: AuthInfo | None, org: str, action: str) -> None:
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
-                "message": f"cannot {action} org {org!r} from org {info.org!r}",
+                "message": unwielded_note(
+                    f"cannot {action} org {org!r} from org {info.org!r}",
+                    authz.wielding_admits(info),
+                    info,
+                ),
             },
         )
 
@@ -1065,9 +1296,11 @@ async def admin_namespace_adopt(
     orphaned restricted namespace is an operator's to repair."""
     # Redundant with the router-level dependency; kept because this handler
     # also needs the verified subject as the audit actor.
+    from server.auth.single_user import single_user_subject
+
     info = await require_org_admin(request)
     await admit_org(info, input.org, "adopt a namespace in")
-    actor = info.subject if info is not None else "dev-admin"
+    actor = info.subject if info is not None else (single_user_subject() or "dev-admin")
 
     from server.auth.sharing import is_collection
     from server.identity.app.grants import adopt_namespace

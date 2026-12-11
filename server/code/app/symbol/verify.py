@@ -487,7 +487,8 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                 bodies, complete = await _subject_bodies(repo, org, ns, seeds[:3])
                 mentioned = any(_name_in_body(b, bare) for b in bodies)
                 span_attrs(sp, results=sum(1 for b in bodies if b), stale=not complete)
-            scip_subject = any(str(s.get("tier")) == "scip" for s in seeds)
+            # a parser row of an overload carries its file's compiler ids in `overload_ids`
+            scip_subject = any(str(s.get("tier")) == "scip" or s.get("overload_ids") for s in seeds)
             # A refutation is about the DIRECT call only: the lexical check reads
             # the subject's own body, which says nothing about intermediates, so
             # the verdict text says "directly" and the transitive absence stays

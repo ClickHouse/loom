@@ -47,11 +47,12 @@ log = logging.getLogger("loom.knowledge.source_sync")
 
 def _as_file(node: dict[str, Any]) -> dict[str, Any]:
     """A listed document under the keys the shared helpers read (`id`, `name`,
-    `modifiedTime`), with its address."""
+    `modifiedTime`, `webViewLink`), with its address."""
     return {
         "id": str(node.get("id") or ""),
         "name": str(node.get("title") or ""),
         "modifiedTime": str(node.get("updatedAt") or ""),
+        "webViewLink": str(node.get("url") or ""),
         # Without query or fragment, so it stays one citation token.
         "uri": str(node.get("url") or "").split("#", 1)[0].split("?", 1)[0],
     }

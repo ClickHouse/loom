@@ -26,6 +26,7 @@ from server.auth.fail_closed import note_unreadable, unreadable
 from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.logging_config import log_value
+from server.core.ttl_cache import TtlCache
 from server.observability.metrics import record_auth_refusal
 from server.operations.base import GRANT_ROLES, Role, grant_rank
 from server.settings import settings
@@ -75,6 +76,7 @@ class Delegated:
         *,
         jti: str | None = None,
         consumer: str | None = None,
+        capture_origin: str | None = None,
         reads_as_creator: bool = False,
         session_protection: bool = False,
         answer_mirrors: bool = False,
@@ -91,6 +93,7 @@ class Delegated:
             read_scope=self.read_scope or None,
             read_user_id=self.read_user_id or None,
             consumer=consumer,
+            capture_origin=capture_origin,
             jti=jti,
             parents=self.parents,
             parent_subjects=self.parent_subjects,
@@ -359,8 +362,10 @@ def _primary(token: AuthInfo) -> bool:
     `loom mint-token` with `--roles`. Its flat role is a platform role, not
     its role on a namespace: the gate admits it to a standard namespace on
     the subject's grant alone (`authz.check_authorized`), so a scoped child
-    takes that grant there. A restricted namespace needs the role from the
-    token too (`_check_restricted`), so the token role stays a cap there."""
+    takes that grant there; a platform admin's own authority over every
+    standard namespace (`authz._platform_covers`) is never delegated either. A
+    restricted namespace needs the role from the token too (`_check_restricted`),
+    so the token role stays a cap there."""
     return not token.has_ns_roles() and not token.creator
 
 
@@ -375,21 +380,32 @@ def ceiling_role(
 ) -> Role | None:
     """The most `token` itself allows on `namespace`, at most admin. A scoped
     token's `ns_roles` entry; a delegated flat token's role where its claim
-    covers the namespace (`write`: its write claim); a primary flat token's
-    role anywhere, since it reads through its subject's grants by design.
-    A write also stays inside a scoped token's `ns_write` claim when it has one."""
+    covers the namespace (`write`: and its write claim, which a child inherits
+    whole from its parent); a primary flat token's role anywhere, since it reads
+    through its subject's grants by design. A write also stays inside a scoped
+    token's `ns_write` claim when it has one."""
     if token.has_ns_roles():
         if write and token.write_namespaces and not token.can_write(org, namespace):
             return None
         return token.effective_role(org, namespace)
-    flat = max(token.roles, default=None)
+    flat = max(token.wielded_roles, default=None)
     if flat is None:
         return None
     if token.creator:
-        covered = token.can_write(org, namespace) if write else token.can_access(org, namespace)
-        if not covered:
+        if not token.can_access(org, namespace):
+            return None
+        if write and not token.can_write(org, namespace):
             return None
     return min(flat, Role.ADMIN)
+
+
+def write_ceiling(token: AuthorizationClaims, org: str, namespace: str) -> Role | None:
+    """The most `token` itself allows for a write on `namespace`: `ceiling_role` at write,
+    and the token's write claim (`ns_write`) holds the namespace when it has one, a
+    primary token's included."""
+    if token.write_namespaces and not token.can_write(org, namespace):
+        return None
+    return ceiling_role(token, org, namespace, write=True)
 
 
 @dataclass(frozen=True)
@@ -400,10 +416,13 @@ class _Account:
     best_grant: Role | None
 
 
-# (org, creator) -> (time.monotonic() of the read, the account). Only the
-# token's own org reaches it (authz checks the org first); the cap bounds it.
-_account_active: dict[tuple[str, str], tuple[float, _Account]] = {}
-_ACCOUNT_CACHE_MAX = 4096
+# (org, creator) -> the account, kept jwt_revocation_cache_ttl_seconds from its read's
+# start. Only the token's own org reaches it (authz checks the org first).
+_account_active: TtlCache[tuple[str, str], _Account] = TtlCache(
+    lambda: settings.jwt_revocation_cache_ttl_seconds,
+    name="auth.account_active",
+    maxsize=10_000,
+)
 
 _RANK_ROLE = {grant_rank(name): grant_role(name) for name in GRANT_ROLES}
 
@@ -428,10 +447,10 @@ async def _creator_account(org: str, creator: str) -> _Account:
     from server.core.ch import get_client
 
     key = (org, creator)
-    now = time.monotonic()
     hit = _account_active.get(key)
-    if hit is not None and now - hit[0] < settings.jwt_revocation_cache_ttl_seconds:
-        return hit[1]
+    if hit is not None:
+        return hit
+    started = time.monotonic()
     try:
         subjects = await subject_aliases(org, creator)
         row = await get_client().query_one(
@@ -461,9 +480,9 @@ async def _creator_account(org: str, creator: str) -> _Account:
     account = _account_from_row(row or {})
     if unreadable():  # read with only some of the creator's spellings: not kept
         return account
-    if len(_account_active) >= _ACCOUNT_CACHE_MAX:
-        _account_active.clear()
-    _account_active[key] = (now, account)
+    left = settings.jwt_revocation_cache_ttl_seconds - (time.monotonic() - started)
+    if left > 0:
+        _account_active.put(key, account, ttl_s=left)
     return account
 
 
@@ -483,4 +502,5 @@ __all__ = [
     "creator_best_grant",
     "delegable_role",
     "delegate",
+    "write_ceiling",
 ]

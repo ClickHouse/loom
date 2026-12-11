@@ -4,7 +4,9 @@ Memory (plus the scoped repository's decisions), knowledge (plus the scoped
 repository's documents), profile, conversations and authorized tracker records
 are searched in parallel after their capture consent is resolved; the
 sections are assembled into one payload and trimmed by the answer-first
-rules (answer_first.py). An ordinary leg failure returns
+rules (answer_first.py). An issue that a served knowledge hit and a general
+tracker row both name is served once, as the hit (`drop_documented_issues`).
+An ordinary leg failure returns
 `{"error": ..., "results": []}` under its section and the others still
 answer. Typed input refusals propagate instead of producing partial results.
 The MCP `loom_search` tool renders this payload as its text and lean result;
@@ -18,6 +20,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 
 from server.core import request_tail
 from server.core.ch import set_query_tag
@@ -187,6 +190,36 @@ def drop_flagged_hits(memory: dict[str, Any]) -> dict[str, Any]:
         return memory
     kept = [h for h in hits if not (isinstance(h, dict) and h.get("below_threshold"))]
     return {**memory, "results": kept, "below_threshold_dropped": len(flagged)}
+
+
+def _address(link: object) -> str:
+    """`link` as two sections compare it: without its fragment or the trailing slash of
+    its path; "" for no link or one that does not parse, which equals no other."""
+    if not isinstance(link, str) or not link:
+        return ""
+    try:
+        parts = urlsplit(link)
+    except ValueError:
+        return ""
+    return parts._replace(path=parts.path.rstrip("/"), fragment="").geturl()
+
+
+def drop_documented_issues(tracker: dict[str, Any], knowledge: dict[str, Any]) -> dict[str, Any]:
+    """The tracker section without the rows a served knowledge hit already names: in a
+    `mode: "search"` section, a row whose `url` is the `source_link` of a hit of
+    `knowledge`, with `duplicate_dropped` counting them. The hit is the form that stays:
+    it carries the passage, the link and the date. The row carries the kind, number, title,
+    state and link, so the answer then names the issue's state only where the passage does.
+    The section is not refilled, and a duplicate-check section is returned as is: its rows
+    answer whether the issue is already reported."""
+    rows, hits = tracker.get("results"), knowledge.get("results")
+    if tracker.get("mode") != "search" or not isinstance(rows, list) or not isinstance(hits, list):
+        return tracker
+    served = {_address(h.get("source_link")) for h in hits if isinstance(h, dict)} - {""}
+    kept = [r for r in rows if not isinstance(r, dict) or _address(r.get("url")) not in served]
+    if len(kept) == len(rows):
+        return tracker
+    return {**tracker, "results": kept, "duplicate_dropped": len(rows) - len(kept)}
 
 
 async def _conversation_leg(conv_input: Any, scope: ReadFilters) -> Any:
@@ -494,6 +527,9 @@ async def search_sections(
         payload["conversations"] = _conversations_section(conv_result)
 
         lead = answer_first(payload, namespace, explain=explain, moved=moved)
+        if "tracker" in payload:
+            # After the trimming: only a knowledge hit the answer serves stands for its issue.
+            payload["tracker"] = drop_documented_issues(payload["tracker"], payload["knowledge"])
         read_in = _served_models(payload, models)  # memory.ask's order, not `kinds_first`'s
         # `kinds_first` does not reorder a later page
         _serve_kinds_first(payload, models, [] if page else kinds_first, lead)
@@ -507,6 +543,7 @@ async def search_sections(
                 [marked(m, READER_EXCERPT_CHARS) for m in read_in],
                 settled.query,
                 label_namespace=label,
+                namespace=namespace,
             )
         payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
         return payload

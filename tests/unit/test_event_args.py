@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime
+from typing import Any
 
 from server.observability.event_args import (
     IDENTIFIER_KEYS,
@@ -283,6 +284,25 @@ def test_an_assistant_op_records_how_many_rows_it_found() -> None:
     assert miss["out_found"] == "false" and "out_hits" not in miss
 
 
+def test_a_worklist_answer_is_a_find_only_when_a_kind_holds_a_waiting_thing() -> None:
+    from server.observability.event_args import project_result
+
+    def hits(totals: list[int], **more: object) -> str:
+        kinds = [{"kind": f"k{n}", "total": total} for n, total in enumerate(totals)]
+        answer = {"kinds": kinds, "items": [], "entries": [], **more}
+        return project_result(answer, op_name="namespace.worklist")["out_hits"]
+
+    # A call that names no kind lists no row: the totals say whether anything waits.
+    assert hits([3, 0, 1]) == "2"
+    assert hits([0, 0, 0]) == "0"
+    # A kind that was not read has no total and is no find.
+    withheld = [{"kind": "review", "cause": "role", "listing_role": "admin", "code": ""}]
+    assert hits([0, 0], not_listed=withheld) == "0"
+    # A kind's row that carries no total is no find.
+    answer = {"kinds": [{"kind": "conflict"}, {"kind": "proposal", "total": 0}]}
+    assert project_result(answer, op_name="namespace.worklist")["out_hits"] == "0"
+
+
 def test_an_outcome_records_whether_its_label_landed() -> None:
     from server.memory.api.models_temporal import MemoryOutcomeOutput
     from server.observability.event_args import project_result
@@ -352,3 +372,98 @@ def test_a_restricted_namespace_drops_the_citations_before_the_digest() -> None:
     assert all("citations" not in row for row in rows)
     assert rows[0]["_sha256"] == rows[1]["_sha256"]
     assert rows[0]["_sha256"] != project_args(_citation_check_args())["_sha256"]
+
+
+# --- the size of a context pack on its event row ---------------------------------------
+
+
+def _pack(tokens: int, sizes: dict[str, int]) -> Any:
+    from server.memory.api.models_context import ContextBlock, ContextPackOutput
+
+    blocks = [
+        ContextBlock(
+            label=f"recall.{name}",
+            section=name,
+            rendered="the section body",
+            tokens_estimate=size,
+            citations=[f"memory:home/{name}"],
+        )
+        for name, size in sizes.items()
+    ]
+    return ContextPackOutput(
+        rendered="the section body",
+        sections=dict.fromkeys(sizes, "the section body"),
+        blocks=blocks,
+        section_count=len(blocks),
+        token_budget=1200,
+        tokens_estimate=tokens,
+    )
+
+
+def test_a_pack_result_projects_its_tokens_and_sections() -> None:
+    """Fails when `out_pack_tokens` differs from the answer's `tokens_estimate`, when a
+    section's own estimate is missing from `out_pack_sections`, or when the row holds a
+    section's text or citation."""
+    from server.observability.event_args import project_result
+
+    out = project_result(
+        _pack(910, {"memories": 310, "other_namespaces": 400, "decisions": 200}),
+        op_name="context.pack",
+    )
+    assert out["out_pack_tokens"] == "910"
+    assert out["out_pack_sections"] == "other_namespaces=400,memories=310,decisions=200"
+    stored = json.dumps(out)
+    assert "the section body" not in stored and "memory:home" not in stored
+
+
+def test_sections_are_packed_largest_first_and_bounded() -> None:
+    """Fails when the sections are not ordered by size and then by name, or the packed
+    text of fifteen sections of five digits each passes 400 characters."""
+    from server.memory.domain.context_layout import _DEFAULT_SECTION_ORDER
+    from server.observability.event_args import project_result
+
+    sizes = {name: 10_000 + (n % 3) for n, name in enumerate(_DEFAULT_SECTION_ORDER)}
+    assert len(sizes) == 15
+    packed = project_result(_pack(99_999, sizes), op_name="context.pack")["out_pack_sections"]
+    assert len(packed) <= 400
+    ordered = sorted(sizes.items(), key=lambda kv: (-kv[1], kv[0]))
+    assert packed == ",".join(f"{name}={size}" for name, size in ordered)
+
+
+def test_a_marked_row_keeps_neither_key() -> None:
+    """Fails when a row marked private keeps the pack's size or its section names."""
+    from server.observability.event_args import marked_request_args
+
+    args = {"out_pack_tokens": "910", "out_pack_sections": "memories=310", "out_ch_statements": "4"}
+    assert marked_request_args(args) == {"out_ch_statements": "4"}
+
+
+def test_another_ops_result_is_unchanged() -> None:
+    """Fails when the result of another op that answers a `tokens_estimate` gains a key."""
+    from server.observability.event_args import project_result
+
+    pack = _pack(910, {"memories": 310})
+    for op_name in ("memory.for_file", "code.context_pack", ""):
+        out = project_result(pack, op_name=op_name)
+        assert "out_pack_tokens" not in out and "out_pack_sections" not in out, op_name
+
+
+def test_a_result_with_no_sections_still_records_the_event() -> None:
+    """Fails when a pack whose `blocks` is empty, absent or of another shape raises in
+    the projection, loses `out_pack_tokens` or the rest of the row, or writes a sections
+    key; and when a size that is no count is written."""
+    from server.observability.event_args import project_result
+
+    base = _pack(42, {}).model_dump()
+    absent = {k: v for k, v in base.items() if k != "blocks"}
+    odd = [{**base, "blocks": "memories"}, {**base, "blocks": [7, {"section": 3}, None]}]
+    for result in (base, absent, *odd):
+        out = project_result(result, op_name="context.pack")
+        assert out["out_pack_tokens"] == "42", result.get("blocks")
+        assert "out_pack_sections" not in out
+        assert out["out_token_budget"] == "1200"
+    for size in (True, -1, "910", None):
+        result = {**_pack(0, {"memories": 310}).model_dump(), "tokens_estimate": size}
+        out = project_result(result, op_name="context.pack")
+        assert "out_pack_tokens" not in out, size
+        assert out["out_pack_sections"] == "memories=310"

@@ -1,0 +1,874 @@
+import { useId, useState, type MouseEvent, type ReactNode } from "react";
+import { Badge } from "@clickhouse/click-ui/Badge";
+import { Link } from "@clickhouse/click-ui/Link";
+import { ProgressBar } from "@clickhouse/click-ui/ProgressBar";
+import { Table } from "@clickhouse/click-ui/Table";
+import { getMemoryById, isPassRun, listRunsPage, PASS_AGENT } from "../../api";
+import {
+  curatorStatus,
+  type CuratorBudget,
+  type CuratorDrafts,
+  type CuratorFinding,
+  type CuratorFindings,
+  type CuratorLastPass,
+  type CuratorPrimer,
+  type CuratorProposals,
+  type CuratorReports,
+  type CuratorStatus,
+  type CuratorStewardship,
+} from "../../api/curator";
+import { UnmetSetup, unmetSetup } from "../../components/CuratorSetup";
+import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
+import { ListState } from "../../components/ui/ListState";
+import { errorLine } from "../../lib/errorWords";
+import { fmtInt, listTimeTitle, parseChTime, relativeTime } from "../../lib/format";
+import { isModifiedClick } from "../../lib/graphLink";
+import { useAbortableEffect } from "../../lib/hooks";
+import { isOpAbsent } from "../../lib/opAbsent";
+import { navigationHref, useIdentity, useStore } from "../../lib/state";
+import { stateLabel } from "../../lib/stewardship";
+import { isTaskStatus, STATUS_META } from "../../lib/tasks";
+import { useOpReason } from "../../lib/useOpReason";
+import { useRowNav } from "../../lib/useRowNav";
+
+/** Why a section lists nothing, by the server's code. */
+const UNAVAILABLE: Record<string, string> = {
+  too_large: "Too many rows to list here",
+  no_usage_labels: "No usage labels in this namespace yet",
+};
+/** A code this build has no words for still says the section is not listed. */
+const reasonOf = (code: string) => UNAVAILABLE[code] ?? "Not available";
+/** The startup budget lists no row: its `too_large` names what was not measured. */
+const primerReasonOf = (code: string) => (code === "too_large" ? "Too many pinned facts to measure" : reasonOf(code));
+
+/** Why the "Out of date" card shows no fact for its cited document, by the server's code. */
+const CITING_UNAVAILABLE: Record<string, string> = {
+  too_large:
+    "More facts cite a document than this list reads, so facts whose cited document changed or was deleted are not shown.",
+  unavailable:
+    "The cited documents could not be read, so facts whose cited document changed or was deleted are not shown.",
+};
+/** A code this build has no words for still says those facts are not shown. */
+const citingReasonOf = (code: string) =>
+  CITING_UNAVAILABLE[code] ?? "Facts whose cited document changed or was deleted are not shown.";
+/** What lists a fact for its cited document, and what takes it off the list. */
+const CITING_RULE =
+  "A fact that cites a document is listed when the document's title or text changes or the document is deleted. Saving the fact's text takes it off the list.";
+
+/** Under the "Out of date" table: why the facts that cite a document are not shown, when
+ *  they are not, then the rule that lists such a fact. */
+function CitingNote({ code }: { code: string }) {
+  return (
+    <div className="mt-2 space-y-1">
+      {code && <Line>{citingReasonOf(code)}</Line>}
+      <p className="text-xs text-text-muted">{CITING_RULE}</p>
+    </div>
+  );
+}
+
+/** The findings the tab asks each section for. The answer carries no total, so a list
+ *  this long says it holds the first of them. */
+const LISTED = 20;
+
+/** The finding whose key did not open its fact, and why. */
+interface Unopened {
+  finding: CuratorFinding;
+  text: string;
+}
+
+/** The line for a fact the read by id did not answer in this namespace. */
+const UNOPENED =
+  "This fact can't be opened from here. It may have been deleted; if not, open it by its key in Memories.";
+
+const HEADERS = [{ label: "Fact" }, { label: "Why it is listed" }, { label: "Count", width: "90px" }];
+
+const days = (n: number) => (n === 0 ? "Under a day" : n === 1 ? "1 day" : `${fmtInt(n)} days`);
+
+/** The days a pin candidate's days and readers are counted over: the server's window. */
+const PIN_WINDOW_DAYS = 7;
+
+/** What a pin candidate was served on and to: its days of the window, then its readers and
+ *  their sessions. Days alone when the answer counts no readers for it, as one from a
+ *  server that sends none does; no sessions when no read named one. */
+function servedLine(f: CuratorFinding): string {
+  const said = `Served on ${fmtInt(f.count)} of ${PIN_WINDOW_DAYS} days`;
+  if (typeof f.readers !== "number") return said;
+  const readers = `${fmtInt(f.readers)} ${f.readers === 1 ? "reader" : "readers"}`;
+  if (!f.sessions) return `${said} to ${readers}`;
+  return `${said} to ${readers} in ${fmtInt(f.sessions)} ${f.sessions === 1 ? "session" : "sessions"}`;
+}
+
+/** One section of the report: a titled card, named by its heading. */
+function Card({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
+  const id = useId();
+  return (
+    <Panel as="section" aria-labelledby={id}>
+      <SectionHeading label={title} level={2} id={id} actions={actions} />
+      {children}
+    </Panel>
+  );
+}
+
+const Line = ({ children }: { children: ReactNode }) => <p className="m-0 text-sm text-text-muted">{children}</p>;
+
+/** How a pass ended, by the server's code. A code this build has no words for is shown as
+ *  it is. */
+const OUTCOMES: Record<string, string> = {
+  ok: "counted every section",
+  time_bound: "reached its time limit and counted part of the sections",
+  mode_changed: "stopped when the mode was turned off",
+  erasure: "kept no count, because an erasure reached the namespace",
+  error: "a read failed",
+  abandoned: "it never finished",
+};
+
+/** What the tab says of a pass: when it started and how it ended. */
+interface PassFacts {
+  startedAt: string;
+  status: string;
+  outcome: string;
+}
+
+/** The newest pass in one line. */
+function LastPass({ pass }: { pass: PassFacts }) {
+  const how = OUTCOMES[pass.outcome] ?? pass.outcome;
+  const ended =
+    pass.status === "active"
+      ? "still running"
+      : pass.status === "failed"
+        ? `failed: ${how || "no reason recorded"}`
+        : how;
+  return (
+    <Line>
+      Last pass <ListTime time={pass.startedAt} />
+      {ended && `: ${ended}`}
+    </Line>
+  );
+}
+
+/** How the model work of a pass ended, by the server's code. A code this build has no
+ *  words for is shown as it is. */
+const MODEL: Record<string, string> = {
+  ok: "the model answered",
+  not_called: "no call was made",
+  no_provider: "the deployment has no model provider",
+  off: "the org's model calls are switched off, or the switch could not be read",
+  over_cap: "the curator's share of the daily cost cap was spent",
+  unavailable: "three calls in a row failed",
+};
+
+const usd = (amount: number) => `$${amount.toFixed(4)}`;
+
+/** What the curator spent over the cap's window against its share of the namespace's daily cost cap. */
+function spent(budget: CuratorBudget): string {
+  if (budget.unavailable) return "The curator's spend could not be read.";
+  const own = usd(budget.curator_spent_24h_usd);
+  return budget.cap_usd > 0
+    ? `The curator spent ${own} of its ${usd(budget.curator_cap_usd)} share of the daily cost cap over the current hour and the 24 before it.`
+    : `The curator spent ${own} over the current hour and the 24 before it. This namespace has no daily cost cap.`;
+}
+
+/** The model work of a pass that ran in `assist` mode: how it ended, its calls and what
+ *  they cost, then the curator's spend against its share. A pass in another mode calls no
+ *  model and draws nothing. */
+function ModelWork({ pass, budget }: { pass: CuratorLastPass; budget: CuratorBudget | null | undefined }) {
+  if (pass.mode !== "assist" || !pass.model) return null;
+  const calls = pass.llm_calls ?? 0;
+  return (
+    <Line>
+      Model work of the last pass: {MODEL[pass.model] ?? pass.model}; {fmtInt(calls)} {calls === 1 ? "call" : "calls"},{" "}
+      {usd(pass.spend_usd ?? 0)}. {budget && spent(budget)}
+    </Line>
+  );
+}
+
+/** When the state's pass is due: relative, with the UTC time beside it. A time that is not
+ *  ahead reads "now", since the worker's next tick takes the pass; `late` says how long ago
+ *  it was due, which only the overdue state does. */
+function due(time: string | null | undefined, late: boolean): string {
+  const at = parseChTime(time);
+  if (!at) return "soon";
+  // Within a second ahead is the two clocks' skew, as `relativeTime` reads it.
+  if (!late && at.getTime() - Date.now() <= 1000) return "now";
+  return `${relativeTime(time)} (${listTimeTitle(time)})`;
+}
+
+/** What each state says, and the badge that leads it. A state this build has no words for
+ *  draws the last pass and the link alone. */
+const STATES: Record<
+  string,
+  { badge: string; tone: "neutral" | "success" | "info" | "warning" | "danger"; say: (dueAt: string) => string }
+> = {
+  off: {
+    badge: "Off",
+    tone: "neutral",
+    say: () =>
+      "No scheduled pass reads this namespace. With the mode Findings only, a pass counts what this tab lists and records that it ran; it calls no model. The findings below are computed each time the tab opens, in either mode.",
+  },
+  deployment_off: {
+    badge: "Not running",
+    tone: "neutral",
+    say: () =>
+      "An operator has not turned the curator on for this deployment, so no scheduled pass runs. The findings below are computed each time the tab opens.",
+  },
+  waiting: { badge: "On", tone: "info", say: (at) => `The first pass is due ${at}.` },
+  overdue: {
+    badge: "Overdue",
+    tone: "warning",
+    say: (at) => `A pass was due ${at}. The worker is behind or stopped.`,
+  },
+  failed: { badge: "Failed", tone: "danger", say: (at) => `The last pass failed. The next is due ${at}.` },
+  ok: { badge: "On", tone: "success", say: (at) => `The next pass is due ${at}.` },
+};
+
+/** Whether the scheduled pass runs in the namespace, what the namespace's mode still needs
+ *  with who can change each, its newest pass with its model work, and the way to the passes
+ *  on the Runs page. A server that sends no state draws nothing. */
+function ScheduledPass({ status }: { status: CuratorStatus }) {
+  const navigate = useStore((s) => s.navigate);
+  if (!status.state) return null;
+  const words = STATES[status.state];
+  const last = status.last_pass;
+  return (
+    <Card
+      title="Scheduled pass"
+      actions={
+        <Link
+          component="button"
+          type="button"
+          size="sm"
+          onClick={() => navigate("runs", { query: { agent: PASS_AGENT } })}
+        >
+          Pass history
+        </Link>
+      }
+    >
+      <div className="space-y-2">
+        {words && (
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <Badge text={words.badge} state={words.tone} size="sm" />
+            <p className="m-0 min-w-0 flex-1 text-sm">
+              {words.say(due(status.next_due_at, status.state === "overdue"))}
+            </p>
+          </div>
+        )}
+        <UnmetSetup entries={unmetSetup(status.setup, status.mode)} />
+        {last && <LastPass pass={{ startedAt: last.started_at, status: last.status, outcome: last.outcome }} />}
+        {last && <ModelWork pass={last} budget={status.budget} />}
+      </div>
+    </Card>
+  );
+}
+
+/** The proposal queue in counts, with the way to the tab that decides them. */
+function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
+  const navigate = useStore((s) => s.navigate);
+  return (
+    <Card
+      title="Proposals"
+      actions={
+        <Link
+          component="button"
+          type="button"
+          size="sm"
+          onClick={() => navigate("admin:review_queue", { query: { tab: "proposals" } })}
+        >
+          Open Proposals
+        </Link>
+      }
+    >
+      {proposals.unavailable ? (
+        <Line>{reasonOf(proposals.unavailable)}</Line>
+      ) : (
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <Stat label="Pending" value={fmtInt(proposals.pending)} />
+          <Stat label="Oldest waiting" value={proposals.pending > 0 ? days(proposals.oldest_days) : "—"} />
+          <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
+          <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/** The curator's drafted answers that wait for review, against the most that may, each
+ *  with the way to its review in the Learnings tab. */
+function DraftedAnswersCard({ drafts }: { drafts: CuratorDrafts }) {
+  const navigate = useStore((s) => s.navigate);
+  return (
+    <Card title="Drafted answers">
+      {drafts.unavailable ? (
+        <Line>The drafted answers could not be read just now.</Line>
+      ) : drafts.open === 0 && drafts.items.length === 0 ? (
+        <Line>No drafts waiting</Line>
+      ) : (
+        <div className="space-y-2">
+          <Line>
+            {fmtInt(drafts.open)} of {fmtInt(drafts.cap)} waiting for review. The curator drafts no further answer while{" "}
+            {fmtInt(drafts.cap)} wait.
+          </Line>
+          <ul className="m-0 list-none space-y-1 p-0">
+            {drafts.items.map((draft) => (
+              <li key={draft.candidate_id} className="min-w-0">
+                <Link
+                  component="button"
+                  type="button"
+                  size="sm"
+                  weight="mono"
+                  className="min-w-0 max-w-full break-all text-left"
+                  aria-label={`Review the draft ${draft.memory_key}`}
+                  onClick={() =>
+                    navigate("admin:review_queue", { query: { tab: "learnings", candidate: draft.candidate_id } })
+                  }
+                >
+                  {draft.memory_key}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/** Why the stewardship counts are missing, by the server's code. */
+const COUNTS_UNAVAILABLE: Record<string, string> = {
+  too_large: "Counts are not available: the namespace holds more items under stewardship than one read counts.",
+};
+/** The section's code for a failed read, which fills no field: neither a count nor the inbox. */
+const UNREADABLE = "unreadable";
+
+/** The items under stewardship by state, as the server counted them, where the weekly
+ *  reminder goes and the newest one posted, with the way to the tab that lists the items.
+ *  A state with no item draws no figure. */
+function StewardshipCard({ section }: { section: CuratorStewardship }) {
+  const navigate = useStore((s) => s.navigate);
+  const counts = Object.entries(section.by_state ?? {}).filter(([, n]) => n > 0);
+  const nobody = section.nobody_to_act ?? 0;
+  const inbox = section.reminder_inbox ?? "";
+  const last = section.last_reminder;
+  return (
+    <Card
+      title="Stewardship"
+      actions={
+        <Link
+          component="button"
+          type="button"
+          size="sm"
+          onClick={() => navigate("admin:review_queue", { query: { tab: "stewardship" } })}
+        >
+          Open Stewardship
+        </Link>
+      }
+    >
+      {section.unavailable === UNREADABLE ? (
+        <Line>The stewardship counts and the reminder could not be read just now.</Line>
+      ) : (
+        <div className="space-y-2">
+          {section.unavailable ? (
+            <Line>{COUNTS_UNAVAILABLE[section.unavailable] ?? "Counts are not available."}</Line>
+          ) : counts.length === 0 && nobody === 0 ? (
+            <Line>Nothing under stewardship needs attention.</Line>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              {counts.map(([state, n]) => (
+                <Stat key={state} label={stateLabel(state)} value={fmtInt(n)} />
+              ))}
+              {nobody > 0 && <Stat label="Nobody to act" value={fmtInt(nobody)} />}
+            </div>
+          )}
+          <Line>
+            {inbox === ""
+              ? "Reminders: off"
+              : section.inbox_ok === false
+                ? `Reminders are not posted: the inbox ${inbox} does not belong to the namespace.`
+                : `Reminders: inbox ${inbox}`}
+          </Line>
+          {last && (
+            <Line>
+              Last reminder: week {last.week},{" "}
+              {isTaskStatus(last.status) ? STATUS_META[last.status].label : last.status},{" "}
+              <ListTime time={last.created_at} />.
+              {/* The Tasks page opens a task of the namespace's own inboxes only. */}
+              {section.inbox_ok !== false && (
+                <>
+                  {" "}
+                  <Link
+                    component="button"
+                    type="button"
+                    size="sm"
+                    onClick={() => navigate("tasks", { query: { inbox, task: last.task_id } })}
+                  >
+                    Open the task
+                  </Link>
+                </>
+              )}
+            </Line>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/** What is spent of one startup budget. */
+function Meter({ label, text, used, budget }: { label: string; text: string; used: number; budget: number }) {
+  const pct = budget > 0 ? Math.min(100, Math.round((used / budget) * 100)) : 0;
+  return (
+    <div>
+      <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
+        <span>{label}</span>
+        <span className="tabular-nums text-text-muted">{text}</span>
+      </div>
+      {/* Click UI's ProgressBar sets no role or value, so the meter's ARIA is passed in.
+          Past the budget the bar stays full and the text says by how much. */}
+      <ProgressBar
+        type="small"
+        progress={pct}
+        role="meter"
+        aria-label={label}
+        aria-valuenow={pct}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuetext={text}
+      />
+    </div>
+  );
+}
+
+/** The guide and the pinned facts, each against the startup budget it spends. */
+function PrimerCard({ primer }: { primer: CuratorPrimer }) {
+  const tokens = (used: number, budget: number) => `${fmtInt(used)} of ${fmtInt(budget)} tokens`;
+  const facts = `${fmtInt(primer.pinned)} ${primer.pinned === 1 ? "fact" : "facts"}`;
+  return (
+    <Card title="Startup budget">
+      <div className="space-y-3">
+        {primer.over && <Badge text="Over budget" state="warning" size="sm" />}
+        <Meter
+          label="Guide"
+          text={tokens(primer.guide_tokens, primer.guide_budget_tokens)}
+          used={primer.guide_tokens}
+          budget={primer.guide_budget_tokens}
+        />
+        {primer.unavailable ? (
+          <div className="text-sm">
+            <div className="mb-1">Pinned facts</div>
+            <Line>{primerReasonOf(primer.unavailable)}</Line>
+          </div>
+        ) : (
+          <Meter
+            label="Pinned facts"
+            text={`${facts}, ${tokens(primer.pinned_tokens, primer.pinned_budget_tokens)}`}
+            used={primer.pinned_tokens}
+            budget={primer.pinned_budget_tokens}
+          />
+        )}
+      </div>
+    </Card>
+  );
+}
+
+/** What a count of open reports links to in the Reports tab: the report when there is one
+ *  and its id is known, else the tab filtered to the reported item's key. */
+const reportsQuery = (count: number, ref: string | undefined, key: string): Record<string, string> =>
+  count === 1 && ref ? { tab: "reports", report: ref } : { tab: "reports", key };
+
+const openReportsOn = (count: number, key: string) =>
+  count === 1 ? `1 open report on ${key}` : `${fmtInt(count)} open reports on ${key}`;
+
+/** A link into the Review queue's Reports tab: a modified click opens the address in a new
+ *  tab, a plain one moves there. */
+function ReportsLink({
+  query,
+  label,
+  children,
+}: {
+  query: Record<string, string>;
+  label?: string;
+  children: ReactNode;
+}) {
+  const navigate = useStore((s) => s.navigate);
+  return (
+    <Link
+      href={navigationHref("admin:review_queue", query)}
+      size="sm"
+      aria-label={label}
+      onClick={(e: MouseEvent) => {
+        if (isModifiedClick(e)) return;
+        e.preventDefault();
+        navigate("admin:review_queue", { query });
+      }}
+    >
+      {children}
+    </Link>
+  );
+}
+
+/** The open reports on a fact or a document, as the link to them. */
+function ReportCount({ count, reportId, itemKey }: { count: number; reportId: string | undefined; itemKey: string }) {
+  return (
+    <ReportsLink query={reportsQuery(count, reportId, itemKey)} label={openReportsOn(count, itemKey)}>
+      <span className="tabular-nums">{fmtInt(count)}</span>
+    </ReportsLink>
+  );
+}
+
+const DOCUMENT_HEADERS = [{ label: "Document" }, { label: "Count", width: "90px" }];
+
+/** The namespace's documents with an open incorrect or outdated report: each address opens
+ *  the document, and its count links to its reports. */
+function ReportedDocuments({ reports }: { reports: CuratorReports }) {
+  const openDocument = useStore((s) => s.openDocument);
+  if (reports.documents.length === 0) return null;
+  return (
+    <div className="mt-3">
+      <Table
+        aria-label="Reported documents"
+        size="sm"
+        headers={DOCUMENT_HEADERS}
+        rows={reports.documents.map((d) => ({
+          id: d.source_uri,
+          items: [
+            {
+              label: (
+                <Link
+                  component="button"
+                  type="button"
+                  data-row-open=""
+                  size="sm"
+                  weight="mono"
+                  className="min-w-0 max-w-full break-all text-left"
+                  onClick={() => openDocument(d.source_uri)}
+                >
+                  {d.source_uri}
+                </Link>
+              ),
+              overflowMode: "wrap",
+            },
+            { label: <ReportCount count={d.count} reportId={d.ref} itemKey={d.source_uri} /> },
+          ],
+        }))}
+      />
+      {/* The answer carries no total: a table as long as the tab asked for may be cut. */}
+      {reports.documents.length >= LISTED && (
+        <p className="mt-2 text-xs text-text-muted">The first {fmtInt(LISTED)} documents are listed.</p>
+      )}
+    </div>
+  );
+}
+
+const openCount = (reports: CuratorReports) => reports.missing + reports.incorrect + reports.outdated;
+
+/** Whether the answer's reports leave the card nothing to say: they were read, none is
+ *  open and nothing is unlisted. An answer with no reports says nothing either. */
+const noReports = (reports: CuratorReports | null | undefined) =>
+  !reports ||
+  (!reports.unavailable && openCount(reports) === 0 && reports.documents.length === 0 && reports.not_listed <= 0);
+
+/** The namespace's open reports in one line, with the way to the Reports tab: the counts by
+ *  kind and the oldest report's age, and how many reported items are not listed. Reports
+ *  that were not read show no number: a zero would read as no open report. */
+function ReportsLine({ reports }: { reports: CuratorReports }) {
+  const tab = <ReportsLink query={{ tab: "reports" }}>Open the Reports tab</ReportsLink>;
+  const code = reports.unavailable;
+  if (code && code !== "too_large")
+    return (
+      <Line>
+        {code === "unreadable" ? "The open reports could not be read." : "The open reports are not available."} {tab}
+      </Line>
+    );
+  if (!code && openCount(reports) === 0) return null;
+  return (
+    <Line>
+      {code && "Too many reported items to list here. "}
+      Open reports: {fmtInt(reports.incorrect)} incorrect, {fmtInt(reports.outdated)} outdated,{" "}
+      {fmtInt(reports.missing)} missing knowledge.{" "}
+      {parseChTime(reports.oldest_at) && (
+        <>
+          The oldest was filed <ListTime time={reports.oldest_at} />.{" "}
+        </>
+      )}
+      {tab}
+      {!code &&
+        reports.not_listed > 0 &&
+        (reports.not_listed === 1
+          ? " 1 reported item is not listed here."
+          : ` ${fmtInt(reports.not_listed)} reported items are not listed here.`)}
+    </Line>
+  );
+}
+
+/** One list of findings: each fact's key, which opens it, why it is listed in the server's
+ *  words, and what the reason counts. A pin candidate says under its reason the days it was
+ *  served on and the readers and sessions it was served to, and a section that leaves
+ *  findings out says which above its table. A key that did not open its fact says why under it.
+ *  A reported fact's count links to its report, or to its reports when it has several.
+ *  `reports` is the namespace's open reports, which the "Needs a second look" card alone
+ *  passes: its reported documents and its line are drawn under the findings, also when the
+ *  section itself lists nothing. `onServed`, which that card alone passes too, puts
+ *  "Served revisions" under each key: it opens the fact on the runs its revisions were served to.
+ *  `note` is drawn under the list. A section the answer does not hold draws nothing. */
+function FindingsCard({
+  title,
+  section,
+  onOpen,
+  onServed,
+  unopened,
+  note,
+  reports,
+}: {
+  title: string;
+  section: CuratorFindings | null | undefined;
+  onOpen: (finding: CuratorFinding) => void;
+  onServed?: (finding: CuratorFinding) => void;
+  unopened: Unopened | null;
+  note?: ReactNode;
+  reports?: CuratorReports | null;
+}) {
+  if (!section) return null;
+  return (
+    <Card title={title}>
+      {/* What a listed section leaves out, in the server's words. */}
+      {section.partial && !section.unavailable && (
+        <div className="mb-2">
+          <Line>{section.partial.title}</Line>
+        </div>
+      )}
+      {section.unavailable ? (
+        <Line>{reasonOf(section.unavailable)}</Line>
+      ) : section.items.length === 0 ? (
+        // An open report is something to do, and reports that were not read may hold one.
+        noReports(reports) && <Line>Nothing to do</Line>
+      ) : (
+        <Table
+          aria-label={title}
+          size="sm"
+          headers={HEADERS}
+          rows={section.items.map((f) => ({
+            // A fact can be listed under more than one reason.
+            id: `${f.memory_id}/${f.code}`,
+            items: [
+              {
+                label: (
+                  <div className="min-w-0">
+                    <Link
+                      component="button"
+                      type="button"
+                      data-row-open=""
+                      size="sm"
+                      weight="mono"
+                      className="min-w-0 max-w-full truncate text-left"
+                      onClick={() => onOpen(f)}
+                    >
+                      {f.memory_key}
+                    </Link>
+                    {onServed && (
+                      <div>
+                        <Link
+                          component="button"
+                          type="button"
+                          size="sm"
+                          aria-label={`Served revisions of ${f.memory_key}`}
+                          onClick={() => onServed(f)}
+                        >
+                          Served revisions
+                        </Link>
+                      </div>
+                    )}
+                    {unopened?.finding === f && (
+                      <div role="status" className="text-xs text-text-muted">
+                        {unopened.text}
+                      </div>
+                    )}
+                  </div>
+                ),
+                overflowMode: "wrap",
+              },
+              {
+                label: (
+                  <div className="min-w-0">
+                    <div>{f.title}</div>
+                    {f.code === "served_often" && <div className="text-xs text-text-muted">{servedLine(f)}</div>}
+                    {f.ref && <div className="break-all font-mono text-xs text-text-muted">{f.ref}</div>}
+                  </div>
+                ),
+                overflowMode: "wrap",
+              },
+              {
+                label:
+                  f.code === "problem_reported" && f.count > 0 ? (
+                    <ReportCount count={f.count} reportId={f.ref} itemKey={f.memory_key} />
+                  ) : f.count > 0 ? (
+                    <span className="tabular-nums">{fmtInt(f.count)}</span>
+                  ) : (
+                    <span className="text-text-muted">—</span>
+                  ),
+              },
+            ],
+          }))}
+        />
+      )}
+      {section.items.length >= LISTED && (
+        <p className="mt-2 text-xs text-text-muted">The first {fmtInt(LISTED)} are listed.</p>
+      )}
+      {reports && <ReportedDocuments reports={reports} />}
+      {reports && !noReports(reports) && (
+        <div className="mt-2">
+          <ReportsLine reports={reports} />
+        </div>
+      )}
+      {note}
+    </Card>
+  );
+}
+
+/**
+ * Curator: what in the namespace needs a person, one card per section of the report: the
+ * proposal queue in counts, the drafted answers that wait for review, each with the way to
+ * its review, the items under stewardship in counts with the weekly reminder,
+ * the facts that need a second look, the facts out of date, the startup budget, and the
+ * facts to pin or unpin. A finding's key opens the fact in the
+ * memory drawer, where it is edited, pinned or unpinned; the panel writes nothing.
+ *
+ * A key can be held by more than one agent, user or session, and the drawer reads and
+ * writes one of them. So a finding opens by its id: the fact's holder is read first, and
+ * the drawer opens on that holder's row.
+ *
+ * It reads once when it opens, for a role that reaches the report, and leads with whether
+ * the scheduled pass runs in the namespace. Any other role sees the role the report needs,
+ * under the newest pass the run list serves it: when it ran and how it ended. A deployment
+ * that does not serve the report says so in one line.
+ */
+export function CuratorPanel() {
+  const identity = useIdentity();
+  const inspect = useStore((s) => s.inspect);
+  const inspectedMemoryKey = useStore((s) => s.inspectedMemoryKey);
+  const reason = useOpReason("curator.status", identity.namespace);
+  // A pass's row is a run of the namespace, which a role below the report's can list.
+  const listsRuns = useOpReason("run.list", identity.namespace) === null;
+  const [newest, setNewest] = useState<PassFacts | null>(null);
+  const [status, setStatus] = useState<CuratorStatus | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [reload, setReload] = useState(0);
+  // The finding whose key was pressed last, in a new object at each press: its fact's
+  // holder is read, also when the same key is pressed again.
+  // `section` is the drawer section the fact opens on.
+  const [asked, setAsked] = useState<{ finding: CuratorFinding; section?: "served" } | null>(null);
+  const [unopened, setUnopened] = useState<Unopened | null>(null);
+  // Every finding on the panel is one row list, so the keys are one tab stop (lib/useRowNav).
+  // A reported document is a row of that list too. With no row drawn the arrow keys stay
+  // the page's.
+  const anyFinding =
+    [status?.flagged, status?.stale, status?.pin, status?.unpin].some((s) => s?.items.length) ||
+    !!status?.flagged?.reports?.documents.length;
+  const nav = useRowNav({ enabled: !inspectedMemoryKey && anyFinding });
+
+  useAbortableEffect(
+    (signal, live) => {
+      // What is held may be another role's answer, or a failed read's.
+      setStatus(null);
+      setError(null);
+      setAsked(null);
+      setUnopened(null);
+      if (reason) return;
+      curatorStatus({ org: identity.org, namespace: identity.namespace }, { limit: LISTED, signal })
+        .then((r) => live() && setStatus(r))
+        .catch((e: unknown) => live() && setError(e));
+    },
+    [identity.org, identity.namespace, reload, reason],
+  );
+
+  useAbortableEffect(
+    (signal, live) => {
+      setNewest(null);
+      if (!reason || !listsRuns) return;
+      listRunsPage(
+        { org: identity.org, namespace: identity.namespace },
+        { agent: PASS_AGENT, limit: 1, fields: ["run_id", "agent", "status", "started_at", "metadata"], signal },
+      )
+        .then((page) => {
+          // A caller's run can carry the curator's name: only a pass's id makes a row one.
+          const row = page.runs.find(isPassRun);
+          if (!live() || !row) return;
+          const outcome = row.metadata?.outcome;
+          setNewest({
+            startedAt: row.started_at,
+            status: row.status,
+            outcome: typeof outcome === "string" ? outcome : "",
+          });
+        })
+        // The line is an extra under the role the report needs: a failed read leaves that alone.
+        .catch(() => {});
+    },
+    [identity.org, identity.namespace, reason, listsRuns],
+  );
+
+  useAbortableEffect(
+    (signal, live) => {
+      if (!asked) return;
+      const { finding, section } = asked;
+      const say = (text: string) => live() && setUnopened({ finding, text });
+      // The row is only named here, so a high-sensitivity value is not read.
+      getMemoryById(identity.org, finding.memory_id, { signal, omit_high_value: true })
+        .then((row) => {
+          if (!live()) return;
+          // A restored copy keeps the id. The read answers no row for a deleted fact and for
+          // a live one whose copy the person also reads, and the copy's row when only the
+          // copy holds it: the line names none of them as the cause.
+          if (!row.found || row.namespace !== identity.namespace) say(UNOPENED);
+          else {
+            // The drawer unfolds the section named here and clears it.
+            useStore.setState({ inspectedSection: section });
+            inspect(row.memory_key, { agent: row.agent, userId: row.user_id, sessionId: row.session_id });
+          }
+        })
+        .catch((e: unknown) => say(`Couldn't open this fact: ${errorLine(e, { read: true })}`));
+    },
+    [asked],
+  );
+
+  if (reason)
+    return (
+      <div className="space-y-2">
+        {newest && <LastPass pass={newest} />}
+        <Line>{reason}</Line>
+      </div>
+    );
+  if (error)
+    return isOpAbsent(error) ? (
+      <Line>The curator's findings are not available on this deployment yet.</Line>
+    ) : (
+      <ListState kind="error" things="the curator's findings" error={error} onRetry={() => setReload((n) => n + 1)} />
+    );
+  if (status === null) return <Loading label="Loading the curator's findings" />;
+  const open = (finding: CuratorFinding, section?: "served") => {
+    setUnopened(null);
+    setAsked({ finding, section });
+  };
+  const list = { onOpen: open, unopened };
+  return (
+    <div ref={nav} className="space-y-4">
+      <ScheduledPass status={status} />
+      {status.proposals && <ProposalsCard proposals={status.proposals} />}
+      {status.drafts && <DraftedAnswersCard drafts={status.drafts} />}
+      {status.stewardship && <StewardshipCard section={status.stewardship} />}
+      <FindingsCard
+        title="Needs a second look"
+        section={status.flagged}
+        reports={status.flagged?.reports}
+        onServed={(finding) => open(finding, "served")}
+        {...list}
+      />
+      <FindingsCard
+        title="Out of date"
+        section={status.stale}
+        note={<CitingNote code={status.stale?.citing_unavailable ?? ""} />}
+        {...list}
+      />
+      {status.primer && <PrimerCard primer={status.primer} />}
+      <FindingsCard title="Worth pinning" section={status.pin} {...list} />
+      <FindingsCard title="Pins to remove" section={status.unpin} {...list} />
+    </div>
+  );
+}

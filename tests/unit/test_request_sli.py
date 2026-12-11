@@ -189,8 +189,10 @@ def test_the_codes_the_transports_record_through_a_name_are_the_caller_s() -> No
         "IDEMPOTENT_IN_PROGRESS",
         "IDEMPOTENT_CONFLICT",
         nr.unknown_result("nope", [])["structuredContent"]["code"],
-        _not_accessible_result("loom_memory_get", None, "n")["structuredContent"]["code"],
-        _not_accessible_result("loom_code_search", None, "code-x")["structuredContent"]["code"],
+        _not_accessible_result("loom_memory_get", None, "n", org="o")["structuredContent"]["code"],
+        _not_accessible_result("loom_code_search", None, "code-x", org="o")["structuredContent"][
+            "code"
+        ],
     }
     assert {c: sli.status_class(False, c, None) for c in codes} == dict.fromkeys(codes, "client")
 
@@ -231,8 +233,8 @@ async def test_a_refused_bearer_is_counted_once_on_each_transport(monkeypatch) -
     with pytest.raises(HTTPException):
         (await bearer.verify_bearer("not-a-jwt"))
     assert counter.calls == [
-        {"reason": "malformed", "loom.transport": "http"},
-        {"reason": "invalid", "loom.transport": "http"},
+        {"reason": "malformed", "loom.transport": "http", "loom.surface": "other"},
+        {"reason": "invalid", "loom.transport": "http", "loom.surface": "other"},
     ]
 
     # A token that cannot be checked yet is a 503, counted once, also on the
@@ -250,7 +252,8 @@ async def test_a_refused_bearer_is_counted_once_on_each_transport(monkeypatch) -
         with pytest.raises(HTTPException) as e:
             await check()
         assert e.value.status_code == 503
-    assert counter.calls == [{"reason": "unavailable", "loom.transport": "http"}] * 2
+    unavailable = {"reason": "unavailable", "loom.transport": "http", "loom.surface": "other"}
+    assert counter.calls == [unavailable] * 2
 
     counter.calls.clear()
 
@@ -265,8 +268,8 @@ async def test_a_refused_bearer_is_counted_once_on_each_transport(monkeypatch) -
     mcp_auth._token_refused(_Req(), _Resp(), {"id": 1}, TokenError("expired", reason="expired"))
     mcp_auth._reject_unauthenticated(_Req(), _Resp(), {"id": 2}, message="missing bearer token")
     assert counter.calls == [
-        {"reason": "expired", "loom.transport": "mcp"},
-        {"reason": "missing", "loom.transport": "mcp"},
+        {"reason": "expired", "loom.transport": "mcp", "loom.surface": "other"},
+        {"reason": "missing", "loom.transport": "mcp", "loom.surface": "other"},
     ]
 
 
@@ -296,14 +299,20 @@ async def test_a_missing_bearer_is_counted_on_every_http_route(monkeypatch) -> N
         with pytest.raises(HTTPException) as e:
             await refuse(request)
         assert e.value.status_code == 401
-    assert counter.calls == [{"reason": "missing", "loom.transport": "http"}] * len(refusals)
+    # The op endpoint's refusal is `op`: its verified twin writes a counted row.
+    missing = {"reason": "missing", "loom.transport": "http"}
+    assert counter.calls == [{**missing, "loom.surface": "op"}] + [
+        {**missing, "loom.surface": "other"}
+    ] * (len(refusals) - 1)
 
     # The token check counts a refused token, not a signed-out caller.
     counter.calls.clear()
     assert await routes.whoami(request) == {"authenticated": False}
     bad = Request({"type": "http", "headers": [(b"authorization", b"Bearer not-a-jwt")]})
     assert (await routes.whoami(bad))["authenticated"] is False
-    assert counter.calls == [{"reason": "invalid", "loom.transport": "http"}]
+    assert counter.calls == [
+        {"reason": "invalid", "loom.transport": "http", "loom.surface": "other"}
+    ]
 
 
 def test_mcp_refusals_before_dispatch_are_ledgered_as_the_token_alone(monkeypatch) -> None:
@@ -484,13 +493,10 @@ def test_an_http_refusal_naming_another_org_is_ledgered_in_the_token_s(monkeypat
         http._validate_payload(op, "r", {"org": "acme", "namespace": "n"}, eve)
     assert (bodies[-1]["org"], bodies[-1]["namespace"]) == ("eve-org", "-")
 
-    # A misspelled write argument, refused while the body is read.
-    class _Request:
-        async def json(self) -> dict:
-            return {"org": "acme", "namespace": "n", "memory_key": "k", "valu": "v"}
-
+    # A misspelled write argument, refused while the body is checked.
+    misspelled = {"org": "acme", "namespace": "n", "memory_key": "k", "valu": "v"}
     with pytest.raises(HTTPException):
-        asyncio.run(http._read_body(OPERATIONS_BY_NAME["memory.set"], _Request(), "r", eve))
+        http._checked_body(OPERATIONS_BY_NAME["memory.set"], "r", misspelled, eve)
     assert (bodies[-1]["org"], bodies[-1]["namespace"]) == ("eve-org", "-")
     # A code.* 422 also leaves a code-trace row, recorded the same way.
     traced: list[dict] = []
@@ -539,6 +545,20 @@ def test_lost_ledger_rows_are_counted_by_reason(monkeypatch) -> None:
     }
     # A caller's repeated refusals are no loss, so a loss alert never sees them.
     assert [p.value for p in meter.callbacks["loom.ledger.batch_repeats"](None)] == [7]
+
+
+def test_cache_evictions_are_counted_by_cache_name() -> None:
+    from server.core.ttl_cache import TtlCache
+    from server.observability import metrics_gauges
+
+    cache: TtlCache[str, int] = TtlCache(60.0, name="test.metric", maxsize=1)
+    cache.put("a", 1)
+    cache.put("b", 1)
+    meter = _Meter()
+    metrics_gauges._register_health_gauges(meter)
+    points = meter.callbacks["loom.cache.evictions"](None)
+    assert all(set(p.attributes) == {"cache"} for p in points)
+    assert ("test.metric", 1) in {(p.attributes["cache"], p.value) for p in points}
 
 
 def test_health_problems_need_no_clickhouse(monkeypatch) -> None:
@@ -1016,7 +1036,7 @@ def test_inside_a_batch_a_call_s_refusal_is_ledgered_once_but_each_handler_failu
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_test_batch_rows", op)
     monkeypatch.setattr(mcp_call, "_caller_defaults", _noop)
     monkeypatch.setattr(member_writes, "authorize_op", _noop)
-    monkeypatch.setattr("server.transport.gates._admitted", _noop)
+    monkeypatch.setattr("server.transport.gates.admitted", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
     monkeypatch.setattr(mcp_call, "_emit_mcp_event", record)
     monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", record)
@@ -1098,7 +1118,7 @@ def test_an_mcp_call_that_hid_a_row_unverified_is_the_server_s_and_the_next_star
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_test_hidden_lookup", op)
     monkeypatch.setattr(mcp_call, "_caller_defaults", _noop)
     monkeypatch.setattr(member_writes, "authorize_op", _noop)
-    monkeypatch.setattr("server.transport.gates._admitted", _noop)
+    monkeypatch.setattr("server.transport.gates.admitted", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
     monkeypatch.setattr(authz, "check_authorized", _unverified)
     eve = AuthInfo(
@@ -1250,6 +1270,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),
         ("server/memory/app/code_link_reads.py", "readable_namespaces", never),
+        # The memory is readable without guidance about its supporting source.
+        ("server/memory/app/use_guidance.py", "_readable_documents", never),
         ("server/code/app/repo_scope.py", "readable_repo_namespace", never),
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
@@ -1274,9 +1296,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/bisect.py", "_handle_bisect", cond),
         # (the default code namespace a test's churn reads: `identity: churn_unverified`)
         ("server/tracker/app/test_signal.py", "_code_namespace_authorized", cond),
-        # An id's holder or an in-use name: an unverified verdict marks.
+        # An id's holder, an in-use name or a soft-deleted namespace a caller registers
+        # again: an unverified verdict marks.
         ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
+        ("server/memory/app/handlers.py", "_history_namespace_of_id", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),
+        ("server/identity/app/registration.py", "namespace_claimable", cond),
         # The wording of a refusal another check decided.
         ("server/memory/app/decision_extract.py", "_readable_names", never),
         # (the ADMIN check refused the link; this picks 403 or NOT_A_TRACKER_NAMESPACE)
@@ -1287,11 +1312,25 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tasks/app/common.py", "_owner_check", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
+        # A copy rule run's audit row is served either way; this picks whether the
+        # counts of its source namespace are shown.
+        ("server/memory/app/copy_rule_audit.py", "readable_sources", never),
+        # A copy rule is listed either way; this picks whether the reason of its last
+        # run is shown.
+        ("server/memory/app/copy_rules.py", "_reason_readers", never),
+        # A requested run of a copy rule is made and answered either way; this picks
+        # whether the counts of its source namespace are shown.
+        ("server/memory/app/copy_rules.py", "_run_on_request", never),
         # One namespace of a tracker source: marked when the source is refused.
         ("server/tracker/app/sources.py", "_admits", never),
         # An unread grant refuses with a 503 (BACKEND_UNAVAILABLE), which the request's
         # row already counts as the server's.
         ("server/tasks/app/run.py", "_retract_run", never),
+        # (the report queue's role, which decides whose reports are listed)
+        ("server/knowledge/app/reports.py", "_administers", never),
+        # A worker registration the op's gate admitted the caller to read: list and
+        # inspect show it either way; this picks whether its binding is shown.
+        ("server/knowledge/app/sources.py", "_role", never),
     }
 
 
@@ -1752,7 +1791,7 @@ def test_a_call_served_on_its_default_namespace_counts_in_that_tenant(monkeypatc
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_code_repos", op)
     monkeypatch.setattr(mcp_call, "_caller_defaults", _noop)
     monkeypatch.setattr(member_writes, "authorize_op", _noop)
-    monkeypatch.setattr("server.transport.gates._admitted", _noop)
+    monkeypatch.setattr("server.transport.gates.admitted", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
     eve = AuthInfo(
         subject="eve",

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from server.core.embedding_space import fingerprint as embedding_space_fingerpri
 from server.core.model_work_gate import ModelWorkGate
 from server.core.provider_keys import install_provider_keys, provider_key, saved_key_presence
 from server.insights.api.models_provider_setup import ProviderSetupInput
+from server.insights.app import provider_coordinator as coordinator
 from server.insights.app import provider_runtime as runtime
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
@@ -29,9 +31,7 @@ def clean_runtime(monkeypatch: pytest.MonkeyPatch):
     gate = ModelWorkGate()
     monkeypatch.setattr(runtime, "get_model_work_gate", lambda: gate)
     monkeypatch.setattr(runtime, "_refresh_calibration", AsyncMock())
-    install_provider_keys({})
     yield
-    install_provider_keys({})
     runtime.llm_client.reset()
     runtime.embedder.reset()
 
@@ -608,3 +608,86 @@ def test_a_reset_to_the_environment_clears_a_refused_configuration(monkeypatch) 
     )
     runtime.apply_environment_configuration()
     assert runtime.refused_configuration() == ""
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_pass_reads_the_configurations_once(monkeypatch) -> None:
+    """Every process runs the pass every few seconds: the coordinator's step takes
+    the rows the pass read instead of reading the table again."""
+    reads = AsyncMock(return_value=[])
+    monkeypatch.setattr(runtime, "configurations", reads)
+    monkeypatch.setattr(coordinator, "configurations", reads)
+    retire = AsyncMock(return_value=0)
+    monkeypatch.setattr(coordinator, "retire_dead_here", retire)
+    monkeypatch.setattr(coordinator, "_is_leader", lambda: False)
+    passes = 0
+
+    async def one_pass(_seconds: float) -> None:
+        nonlocal passes
+        passes += 1
+        if passes > 1:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(runtime, "asyncio", SimpleNamespace(sleep=one_pass))
+    with pytest.raises(asyncio.CancelledError):
+        await runtime.refresh_loop()
+    assert reads.await_count == 1
+    retire.assert_awaited_once()  # the coordinator's step ran on that one read
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parent_state", ["active", "environment", None])
+async def test_a_discarded_change_reopens_on_the_parent_settings(monkeypatch, parent_state):
+    """The failed id committed again as its parent is the matching commit every
+    process holding it waits for; serving settings follow parent_id to the
+    parent's own rebuild recipe."""
+    from server.insights.domain.provider_setup import discarded_row
+
+    parent = prepared_serving_row() if parent_state else None
+    if parent_state == "environment":
+        space = setup_input().embedding
+        environment = {
+            **runtime.environment_settings(),
+            "embedding_provider": space.provider,
+            "embedding_model": space.model,
+            "embedding_dim": space.dimensions,
+            "embedding_base_url": space.base_url,
+            "embedding_send_dimensions": space.send_dimensions,
+        }
+        monkeypatch.setattr(
+            runtime, "environment_embedding", lambda: runtime._embedding_target(setup_input())
+        )
+        progress = json.loads(parent["progress"])
+        parent = {
+            **parent,
+            "state": "environment",
+            "envelope": "",
+            "progress": json.dumps(
+                {**progress, "action": "environment", "environment": json.dumps(environment)}
+            ),
+        }
+    failed = {
+        "config_id": str(uuid4()),
+        "parent_id": parent["config_id"] if parent else "00000000-0000-0000-0000-000000000000",
+        "state": "failed",
+        "envelope": "new-saved",
+        "progress": json.dumps({"phase": "rebuild", "cursor": 5, "recipe": {"views": "x"}}),
+        "error_code": "rebuild_rebuild_failed",
+        "created_at": "kept",
+        "version": 150,
+    }
+    rows = [failed, *([parent] if parent else [])]
+    monkeypatch.setattr(runtime, "configurations", AsyncMock(side_effect=lambda: rows))
+    monkeypatch.setattr(runtime, "open_configuration", Mock(return_value=setup_input()))
+    runtime.settings.code_search_vector_model_default = "prefix:512:old-model"
+    await runtime.load_active_configuration()
+    assert runtime.get_model_work_gate().closed
+    rows[:] = [discarded_row(failed, parent, 151), *([parent] if parent else [])]
+    await runtime.load_active_configuration()
+    assert not runtime.get_model_work_gate().closed
+    assert runtime._maintenance_config_id is None
+    assert runtime._applied_version == "151"
+    if parent_state:
+        assert runtime.settings.code_search_vector_model_default == "prefix:512:text-embedding-test"
+    if parent_state == "active":
+        runtime.open_configuration.assert_called_with("saved")

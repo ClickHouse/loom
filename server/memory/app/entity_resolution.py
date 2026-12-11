@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from typing import Any, cast
 
@@ -18,7 +18,12 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.errors import VectorInputTooLargeError
 from server.memory.api.models_search import SEARCH_ENTITY_FILTER_MAX
-from server.memory.domain.graph_quality import canonical_entity_text
+from server.memory.domain.graph_quality import (
+    canonical_entity_text,
+    identifier_key,
+    identifier_kind,
+    identifier_mismatch,
+)
 from server.observability import degradations
 
 _MIN_FUZZY_SCORE = 0.95
@@ -171,18 +176,21 @@ PreparedCandidate = tuple[str, str, int, int]
 class PreparedCandidates(list[PreparedCandidate]):
     """The prepared list plus two length indexes (positions bucketed by
     canonical length and by compact length) so a mention can visit only the
-    buckets its admissible window covers, and a lazy cache of character
-    multisets for the overlap bound. Behaves as a plain list."""
+    buckets its admissible window covers, a lazy cache of character
+    multisets for the overlap bound, and a lazy index of identifiers by
+    kind and identity key. Behaves as a plain list."""
 
     by_len: dict[int, list[int]]
     by_clen: dict[int, list[int]]
     _chars: dict[int, tuple[Counter[str], Counter[str]]]
+    _identities: dict[tuple[str, str], str] | None
 
     def __init__(self, items: Iterable[PreparedCandidate] = ()) -> None:
         super().__init__(items)
         self.by_len = {}
         self.by_clen = {}
         self._chars = {}
+        self._identities = None
         for pos, (_canon, _compact, c_len, c_clen) in enumerate(self):
             self.by_len.setdefault(c_len, []).append(pos)
             self.by_clen.setdefault(c_clen, []).append(pos)
@@ -197,6 +205,20 @@ class PreparedCandidates(list[PreparedCandidate]):
             got = (Counter(canon), Counter(compact))
             self._chars[pos] = got
         return got
+
+    def candidate_with_key(self, kind: str, key: str) -> str | None:
+        """The candidate of this kind with this identity key, the shortest (the
+        plain `src/x.py` over `/src/x.py`, `a/src/x.py` or `src/x.py:9`), the first in
+        sort order on a tie; the index is built on the first identifier-shaped mention."""
+        if self._identities is None:
+            self._identities = {}
+            for canon, _compact, _l, _cl in self:
+                if found := identifier_kind(canon):
+                    identity = (found, identifier_key(canon))
+                    held = self._identities.get(identity)
+                    if held is None or len(canon) < len(held):
+                        self._identities[identity] = canon
+        return self._identities.get((kind, key))
 
 
 def _prepare_candidates(candidates: Iterable[str]) -> PreparedCandidates:
@@ -308,6 +330,9 @@ def choose_canonical_candidate(
     The gate is intentionally conservative: a candidate must be very similar,
     the top score must dominate the runner-up, and the score distribution must
     be low-entropy. Ambiguous short names therefore become self-canonical.
+    An identifier joins a candidate of its kind with an equal identity key at any
+    score; otherwise the score gates decide, and `identifier_mismatch` can only
+    refuse their winner.
     """
 
     mention = canonical_entity_text(mention_text)
@@ -322,6 +347,9 @@ def choose_canonical_candidate(
         prepared = _prepare_candidates(cast("Sequence[str]", candidates))
     if any(c[0] == mention for c in prepared):
         return EntityResolutionDecision(mention, mention, 1.0, "exact")
+    kind = identifier_kind(mention)
+    if kind and (same := prepared.candidate_with_key(kind, identifier_key(mention))) is not None:
+        return EntityResolutionDecision(mention, same, 1.0, "fuzzy")
     m_compact = compact_entity_text(mention)
     m_len, m_clen = len(mention), len(m_compact)
     m_chars, m_cchars = Counter(mention), Counter(m_compact)
@@ -362,9 +390,41 @@ def choose_canonical_candidate(
         and (best_score - second) >= min_gap
         and entropy <= max_entropy
         and not _short_name_mismatch(mention, best)
+        and not identifier_mismatch(mention, best)
     ):
         return EntityResolutionDecision(mention, best, best_score, "fuzzy")
     return EntityResolutionDecision(mention, mention, 1.0, "self")
+
+
+def _redirected(
+    decision: EntityResolutionDecision, redirects: dict[str, str]
+) -> EntityResolutionDecision:
+    """Follow a flipped canonical, unless the gate keeps this mention apart from its new one."""
+    new_canonical = redirects.get(decision.canonical_text)
+    if new_canonical is None:
+        return decision
+    if identifier_mismatch(decision.mention_text, new_canonical):
+        return EntityResolutionDecision(decision.mention_text, decision.mention_text, 1.0, "self")
+    return replace(decision, canonical_text=new_canonical)
+
+
+def _decoration(text: str) -> int:
+    """How many characters a spelling has beyond its identifier key, a URL's scheme
+    aside: 2 for `a/src/x.py` and `src/x.py:9`, 1 for `/src/x.py` and `src/`, 0 for
+    `src/x.py` and for either scheme of a URL."""
+    plain = identifier_key(text).removeprefix("http://")
+    return len(text.removeprefix("https://").removeprefix("http://")) - len(plain)
+
+
+def _decorates(mention: str, canonical: str) -> bool:
+    """Whether the mention spells the canonical's identifier with some decoration, and
+    no less than the canonical's (`src/x.py:469` or `a/src/x.py` for `src/x.py`,
+    `src/x.py:9` for `a/src/x.py`, `src/` for `src`): evidence never renames a node onto
+    it. Between a URL's two schemes the evidence decides."""
+    if identifier_key(mention) != identifier_key(canonical):
+        return False
+    extra = _decoration(mention)
+    return extra > 0 and extra >= _decoration(canonical)
 
 
 async def resolve_entities_for_write(
@@ -419,9 +479,8 @@ async def resolve_entities_for_write(
             self_evidence[m_text] = max(
                 self_evidence.get(m_text, 0), int(row.get("evidence_count") or 0)
             )
-    # The rows are normalized once; ranking still receives the same sorted,
-    # distinct names and uses the same length and character-overlap indexes.
-    prepared_candidates = _prepare_canonical_candidates(candidates)
+    # Existing mappings need no candidate indexes. Prepare once for the first unseen mention.
+    prepared_candidates: PreparedCandidates | None = None
 
     decisions: list[EntityResolutionDecision] = []
     redirects: dict[str, str] = {}  # flipped canonical -> new canonical
@@ -431,8 +490,17 @@ async def resolve_entities_for_write(
             mapped = (
                 canonical_entity_text(str(existing.get("canonical_text") or mention)) or mention
             )
+            if mapped != mention and identifier_mismatch(mention, mapped):
+                # A stored merge the gate refuses heals here, before its evidence
+                # could flip the wrong canonical's whole cluster onto this mention.
+                decisions.append(EntityResolutionDecision(mention, mention, 1.0, "self"))
+                continue
             mention_evidence = int(existing.get("evidence_count") or 0) + 1
-            if mapped != mention and mention_evidence > self_evidence.get(mapped, 0):
+            if (
+                mapped != mention
+                and mention_evidence > self_evidence.get(mapped, 0)
+                and not _decorates(mention, mapped)
+            ):
                 # This observation tips the mention's direct attestation
                 # past its current canonical's: flip direction and re-point
                 # the old canonical's cluster below.
@@ -448,8 +516,14 @@ async def resolve_entities_for_write(
                 )
             )
             continue
+        if prepared_candidates is None:
+            prepared_candidates = _prepare_canonical_candidates(candidates)
         decision = choose_canonical_candidate(mention, prepared_candidates)
-        if decision.strategy == "fuzzy" and self_evidence.get(decision.canonical_text, 0) < 1:
+        if (
+            decision.strategy == "fuzzy"
+            and self_evidence.get(decision.canonical_text, 0) < 1
+            and not _decorates(mention, decision.canonical_text)
+        ):
             # The matched canonical was never directly observed as a
             # mention itself — the observed surface is the better-attested
             # variant, so it becomes the canonical.
@@ -459,6 +533,8 @@ async def resolve_entities_for_write(
             )
             continue
         decisions.append(decision)
+    if redirects:
+        decisions = [_redirected(d, redirects) for d in decisions]
 
     now = naive_utc_now()
     insert_rows: list[dict[str, Any]] = []
@@ -466,13 +542,12 @@ async def resolve_entities_for_write(
         if not decision.mention_text:
             continue
         existing = by_mention.get(decision.mention_text) or {}
-        canonical = redirects.get(decision.canonical_text, decision.canonical_text)
         insert_rows.append(
             {
                 "org": org,
                 "namespace": namespace,
                 "mention_text": decision.mention_text,
-                "canonical_text": canonical,
+                "canonical_text": decision.canonical_text,
                 "confidence": float(decision.confidence),
                 "strategy": decision.strategy,
                 "evidence_count": int(existing.get("evidence_count") or 0) + 1,
@@ -483,9 +558,10 @@ async def resolve_entities_for_write(
         )
     # Re-point every row in a flipped canonical's cluster (including the old
     # canonical's own self-row) so later lookups — and later sessions of the
-    # SAME ingest — resolve through the new canonical. The map is
-    # ReplacingMergeTree(version): every persisted column is mirrored from
-    # the fetched row; only canonical_text/confidence/updated_at change.
+    # SAME ingest — resolve through the new canonical; a member the gate keeps
+    # apart from it becomes its own canonical instead. The map is
+    # ReplacingMergeTree(version): every persisted column is mirrored from the
+    # fetched row but canonical_text, confidence, strategy and updated_at.
     if redirects:
         decided = {d.mention_text for d in decisions if d.mention_text}
         for row in rows:
@@ -494,14 +570,15 @@ async def resolve_entities_for_write(
             new_canonical = redirects.get(c_text)
             if not m_text or new_canonical is None or m_text in decided:
                 continue
+            refused = identifier_mismatch(m_text, new_canonical)
             insert_rows.append(
                 {
                     "org": org,
                     "namespace": namespace,
                     "mention_text": m_text,
-                    "canonical_text": new_canonical,
-                    "confidence": entity_similarity(m_text, new_canonical),
-                    "strategy": "fuzzy",
+                    "canonical_text": m_text if refused else new_canonical,
+                    "confidence": 1.0 if refused else entity_similarity(m_text, new_canonical),
+                    "strategy": "self" if refused else "fuzzy",
                     "evidence_count": int(row.get("evidence_count") or 0),
                     "created_at": row.get("created_at") or now,
                     "updated_at": now,
@@ -519,11 +596,7 @@ async def resolve_entities_for_write(
             )
         except Exception:  # noqa: BLE001 — a failed map write must not fail the ingest
             pass
-    return {
-        d.mention_text: redirects.get(d.canonical_text, d.canonical_text)
-        for d in decisions
-        if d.mention_text
-    }
+    return {d.mention_text: d.canonical_text for d in decisions if d.mention_text}
 
 
 async def lookup_canonical_entities(

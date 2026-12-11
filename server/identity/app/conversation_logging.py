@@ -38,5 +38,5 @@ async def set_conversation_logging(org: str, namespace: str, enabled: bool) -> N
         )
         row["conversation_logging_enabled"] = enabled
         row["updated_at"] = now
-        with identity_write():
+        with identity_write(org):
             await ch.insert("loom.namespaces", [row])

@@ -150,7 +150,7 @@ def test_the_pass_row_ticks_the_cost_counters_once(
     _cost.report_llm("gpt-4.1-mini", 1000, 100)
     sup._emit_pass_row("reflection_distill", acc, started=time.monotonic(), success=True)
     ((op, kw),) = ticks
-    assert op == "worker.reflection_distill.pass" and kw["namespace"] == "-"
+    assert op == "worker.reflection_distill.pass" and "namespace" not in kw
     assert kw["llm_input_tokens"] == 1000 and kw["llm_output_tokens"] == 100
     assert kw["cost_usd"] == emitter.events[0].upstream_cost_usd > 0
 

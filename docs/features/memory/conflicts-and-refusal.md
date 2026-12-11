@@ -53,7 +53,10 @@ refinement or a pinned refusal, only a conflict ([decisions](../tasks-and-decisi
 A `definition` row is identified by its key too, and is judged against no row under
 another key: no write-time verdict, no supersession by the value-update pass, the
 `newest_wins` named-fact path or a templated pair inside one batch, and no conflict mark.
-`memory.consolidate` never takes it and the conflict resolver never judges one. Its
+`memory.consolidate` never takes it and the conflict resolver never judges one. Two
+definitions under different keys that hold one name with different text are listed by
+`memory.definitions.disputes`, which prefers neither and marks no row
+([definitions that differ](../../concepts/identities-and-namespaces.md#definitions-that-differ)). Its
 namespace-wide row is revised only by a write of that row: a write of its key by another
 identity does not retire it, and a negative outcome's quarantine skips it. A
 `memory.bulk_set` entry whose value is byte-identical to a live row of the same agent and
@@ -64,7 +67,8 @@ into.
 No verdict on the write calls an LLM. The [conflict resolver](#the-conflict-resolver)
 judges flagged and nearby pairs afterwards.
 
-A pair on the namespace's allowlist is not flagged.
+A pair on the namespace's allowlist is not flagged while both rows hold the text it was
+allowed for ([what an exception binds](#what-an-exception-binds)).
 
 **Thresholds.** The conflict threshold comes from, in order: the memory type's
 `dedup_threshold`, the namespace's `conflict_threshold`, the embedder calibration (with
@@ -102,6 +106,14 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | `newest_wins`              | A templated substitution, or an update the conflict resolver is sure of, retires the older row as `superseded` (history kept). A write for a key retires every older live row with that key, whoever wrote it, except a definition's namespace-wide row. |
 | `append_only`              | Every write is an event: no merge, duplicate or conflict verdict. A same-key rewrite stays last-writer-wins. The writer owns dedup.                                                                                                                      |
 
+A `memory.bulk_set` reads the namespace's policy and conflict thresholds once per call,
+and again each time the call starts over, which happens only under the Postgres
+authority, when another write changed the namespace or one of its keys. Its verdicts,
+same-key marks and supersessions follow that read, so a change made during the call
+applies to them from the next call or the next start. When the read fails, each step
+reads them itself. The retirement of a row whose single-valued relation a new value
+closes reads the policy again when it runs.
+
 Superseded rows are served only to reads that pass `include_superseded=true` (or an
 `as_of` read of a time they held), and a served one names its successor. Under every
 policy, a row is retired only behind a row whose source stands at least as high
@@ -138,18 +150,145 @@ To change a pinned value, call `memory.update` (keeps the pin) or `memory.pin` (
 | `conflicts.allowlist_list`   | viewer | Pairs marked as known-distinct.                                                          |
 | `conflicts.allowlist_remove` | admin  | Remove a pair; it is flagged again on later writes.                                      |
 
-These are HTTP, SDK (`agent.conflicts.*`) and dashboard operations, not MCP tools.
+All five are HTTP, SDK (`agent.conflicts.*`) and dashboard operations. `conflicts.list`
+and `conflicts.resolve` are MCP tools too: the `all` toolset lists both, `readonly` lists
+`conflicts.list`, and every other toolset except `assistant` reaches them through
+`loom_op`.
+
+`conflicts.resolve` needs `admin`, with one exception: an agent of a workload trust
+settles the conflicts of its own namespace. It holds that namespace's owner grant, its
+token names the namespace as a writer's, and nobody may be at a dashboard for it. The
+exception holds while the owner grant is live. It reaches no namespace the agent was
+lent or granted, no restricted namespace and no other admin operation
+([bots and CI](../../operations/sso.md#bots-and-ci)).
 
 `conflicts.resolve(memory_id, decision)`:
 
-| Decision   | Effect                                                                                                                |
-| ---------- | --------------------------------------------------------------------------------------------------------------------- |
-| `revise`   | The chosen row wins: it returns to `active` and its peers are tombstoned.                                             |
-| `contract` | The chosen row is wrong: it is tombstoned and its peers return to `active`.                                           |
-| `allow`    | Both are distinct: every row returns to `active` and each key pair goes on the allowlist (`loom.conflict_allowlist`). |
+| Decision   | Effect                                                                                                                                                                    |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `revise`   | The chosen row wins: it returns to `active` and its peers are tombstoned.                                                                                                 |
+| `contract` | The chosen row is wrong: it is tombstoned and its peers return to `active`.                                                                                               |
+| `allow`    | Both are distinct: every row returns to `active` and each key pair goes on the allowlist (`loom.conflict_allowlist`).                                                     |
+| `confirm`  | Two definitions of one name disagree: the pair `memory_id` and `peer_id` name is recorded so, and no row changes ([a confirmed disagreement](#a-confirmed-disagreement)). |
 
-`reason` and `resolved_by` go to the audit trail. A resolve's tombstones are ordinary
-tombstones: `memory.restore` revives them within 14 days.
+`reason` goes to the audit trail, with `resolved_by` on a `revise` and a `contract`. An
+`allow` and a `confirm` are recorded under the caller's token: the pair's `allowed_by` is
+the token's actor, and a `resolved_by` in the request is ignored and named in
+`ignored_args`. A
+resolve's tombstones are ordinary tombstones: `memory.restore` revives them within 14
+days. A locked memory is never tombstoned: a `revise` or `contract` that would tombstone
+one answers 423 `LOCKED` and changes nothing, and `allow` still settles the pair.
+
+A resolve decides a row that `conflicts.list` shows. On a row that is not flagged, or on
+a proposal awaiting review, it answers `resolved: false` and changes nothing. Of the
+peers it writes the flagged ones only. A row keeps its `conflict_with` once its conflict
+is settled, so a peer settled earlier, revised since or still a proposal is neither
+tombstoned nor returned to `active`; `allow` still puts its pair on the allowlist. With
+`peer_id` the peer named must be flagged too, or the answer is `resolved: false`. The
+one exception is an `allow` that names a peer the row does not list in `conflict_with`,
+described below.
+
+The rows a resolve changes go in one insert, committed over the rows as the resolve read
+them. A change another call makes in between refuses it, and no row is written: the
+answer is `resolved: false` when a row no longer awaits a decision, 423 `LOCKED` when a
+row it would tombstone was locked, and 503 `ADMISSION_CONTENDED` when the change lands
+as the insert is committed. A refused resolve changes no memory and allowlists no pair,
+and a 503 can be retried as it is.
+
+`allow` writes its pairs once that insert is accepted. When the allowlist write fails,
+the call answers the error with the rows `active` and no pair: a retry answers
+`resolved: false`, and the next write that conflicts flags the rows again.
+
+An `allow` whose `peer_id` names a memory the row does not list in `conflict_with`
+settles no conflict. It is a decision that two definitions of one name both apply
+([definitions that differ](../../concepts/identities-and-namespaces.md#definitions-that-differ)),
+and it needs `admin` on the namespace from the token itself: an agent of a workload
+trust gets `resolved: false` for it on its own namespace, and nothing is recorded. It
+takes the two definitions' content hashes as `approved_sha256` and
+`peer_approved_sha256`, records the pair with both hashes and changes no row's status,
+or it refuses by name: 422 `VALIDATION_FAILED` when the two are not live definitions of
+the whole namespace that share a name and differ, or when no `reason` is given, and 409
+`PRECONDITION_FAILED` when a hash is not the definition's current one. A pair allowed
+while settling a conflict whose keys both start with `definition/` holds no hash and
+allows no definition dispute.
+
+### A confirmed disagreement
+
+A dispute between two definitions is derived at each read and reads `suspected` while no
+record covers the two texts as they read now. A `confirm` records that an administrator
+looked and that the two definitions `memory_id` and `peer_id` name disagree as they read
+now. It takes what the `allow` of two definitions takes (both content hashes as
+`approved_sha256` and `peer_approved_sha256`, a `reason`, and `admin` on the namespace
+from the token itself) and refuses on the same terms, in this order:
+
+- 422 `VALIDATION_FAILED` without `peer_id`, and for a peer the row lists in
+  `conflict_with`: a marked conflict is settled with `revise`, `contract` or `allow`;
+- `resolved: false` when the token holds no `admin` role on the namespace, or either id
+  names no live memory of it;
+- 422 when either row is no live definition of the whole namespace, when the two share
+  no name or say the same, when both declare one `applies_to` key with different values
+  (two alternatives are not a disagreement), and when no `reason` is given;
+- 409 `PRECONDITION_FAILED` with `current_sha256` and `peer_current_sha256` when a hash
+  is not the definition's current one;
+- 503 `OVERLOADED` with `retry_after_s: 30` while a live replica predates the record
+  ([rolling upgrades](../../architecture/rolling-upgrades.md)).
+
+The record is one row of `loom.conflict_allowlist` for the key pair. It holds the two
+hashes in `confirmed_sha256_a` and `confirmed_sha256_b` and no content hash, the token's
+actor and the reason. While both definitions still serve those hashes,
+`memory.definitions.disputes` reads the dispute as `confirmed` and serves the record
+under `confirmations`. An edit of either definition ends that: the dispute reads
+`suspected` again, and the record is served as not current until it is replaced or
+withdrawn.
+
+A confirmation prefers neither definition and settles nothing. It changes no memory,
+exempts no write from the conflict check, and is not an exception:
+`conflicts.allowlist_list` and a dispute's `exceptions` leave it out. A key pair holds
+one row, so a later decision replaces it: a `confirm` of the two definitions writes it
+again with the new actor, reason and time, an `allow` of them replaces it with a
+decision that both apply (and a `confirm` replaces that decision), and an `allow` that
+settles a marked conflict between rows under the same two keys replaces it with an
+exception by key. `conflicts.allowlist_remove` with the two keys withdraws it. Erasing
+the namespace removes it; erasing a user's data leaves it and its two digests, which
+name no user.
+
+### What an exception binds
+
+An `allow` is a decision about two texts. For each pair it records the content hash of
+the two values the server read when it settled the conflict, and the write check leaves
+a close row out only when the written value and that row's value are those two texts.
+A write that restates an allowed text stays exempt. An edit of either memory is judged
+again and, when it still conflicts, flagged again; an `allow` of that conflict binds the
+pair to the edited texts. An edit that lands between the resolve's read and its pair is
+judged again at its next write, because the pair holds the text the server read.
+
+A pair that holds no hash is an exception by key: it applies to any text under its two
+keys until an administrator removes it. An `allow` records no hash when:
+
+- both keys start with `definition/`;
+- either memory is labelled `high`, whose digest is not kept;
+- the allow reaches two rows under one key that hold different text;
+- the pair is already an exception by key;
+- the pair is bound to other texts that one writer's rows under the two keys still
+  hold, or the server could not check that. One exception serves every writer's rows
+  under its two keys, so a second pair of texts allowed under one key pair makes it an
+  exception by key.
+
+`conflicts.allowlist_list` serves `bound` on each pair, true for one that applies only
+to the texts it was allowed for, and serves no hash. Removing an exception makes the
+next write of either memory be checked again. Erasing a namespace removes its
+exceptions; erasing a user's data leaves an exception and its digests, which name no
+user.
+
+### Disputes on reads
+
+Two live definitions of one name that say different things are no conflict between
+rows: no write is flagged, and both stay `active`. `memory.definitions.disputes` lists
+them, and a `memory.search` hit that is one of them says so and carries the others
+([using retrieved guidance](history-and-provenance.md#using-retrieved-guidance)).
+Recency decides nothing between two definitions: neither replaces the other because it
+was written later. A dispute is compared inside one namespace, so definitions of one
+name in two namespaces are not compared.
 
 ```python
 from loom import Agent
@@ -186,6 +325,19 @@ one call to `LOOM_CONFLICT_RESOLVER_MODEL` (`gpt-6.1-sol`). Per pair:
 
 The judge sees when each note's statement holds and which session it comes from.
 
+A write made with a captured credential (a service-account token issued with
+`capture_origin` `claude-code` or `codex`) is stamped with that origin and the content hash
+it holds for; no request field sets it, a deferred `memory.set_from_messages` keeps the
+origin of the token that queued it, and a later revision by another writer, a restore, an
+import or a copy into another namespace reads as caller-written. The namespace's `captured_conflict_policy` adds to
+the policy above and never holds back what it does. Under `manual_review` (the default) it
+adds nothing. Under `resolver_update` the resolver also retires the older of two captured
+rows of the same agent and user when it judged an update of the same entity and attribute
+at `captured_conflict_confidence` (0.98 by default) or more, where the general policy would
+flag the pair or leave it; the order and [standing](#standing) checks above still apply,
+and an update between two sessions of the anonymous user still changes nothing. Its record
+carries `applied_policy` and both rows' origins.
+
 It also re-checks pairs flagged before it judged them, so a false flag is cleared once (a
 definition's flags excepted: it is never judged, only its dead flags released).
 A pinned row is never touched, a row that changed since it was judged is left to its
@@ -201,6 +353,23 @@ The dashboard's Review queue (`<server>/admin/review_queue`, `g r`) lists confli
 applies `conflicts.resolve`. Three more tabs appear when they have content: **Learnings**
 ([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved**
 (below) and **Exceptions** (the allowlist). See [the dashboard](../dashboard.md).
+
+The queue summary and `mentor.brief` report **conflicted rows**, grouped by whether a resolver
+judgement is owed, the resolver judged but left the conflict open, or only cosine similarity
+flagged the row. A row count is not a count of distinct pairs: a conflict can be linked in both
+directions or belong to a larger cluster. The summary separates authenticated plugin captures,
+caller-written rows, and rows with unknown provenance. The plugin's SessionStart notice uses the
+scoped `conflicts.list` count and links to that namespace's queue.
+
+**Show resolver suggestions** on the Conflicts tab reads the resolver's recent judgements and
+lists the flagged pairs it judged an update of one entity and attribute whose rows still hold
+the judged values. An admin accepts a page of them with `conflicts.bulk_accept` (up to 100
+pairs). Each pair is settled on its own, as `conflicts.resolve decision=revise` settles it,
+and only while both rows hold the revisions the person reviewed and are still flagged against
+each other. A pair the resolver would not retire itself (the peer's statement is the newer,
+both are dated to one day, the peer's [standing](#standing) is higher, or a person undid a
+retirement between them) answers `failed`, as a pinned, high-sensitivity or locked pair does;
+a pair that changed or was settled meanwhile answers `stale`.
 
 ### Automatic retirements
 
@@ -348,11 +517,50 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 | `memory.dedup_resolve`             | admin  | `keep_canonical`, `keep_duplicate` or `keep_both` for one pair, named by the `canonical_id` and `duplicate_id` that `memory.dedup_list` returns; `confirm_canonical_key` repeats the canonical row's key. |
 | `memory.dedup_collapse`            | writer | Every pair of a namespace (or key `prefix`) onto its canonical; no LLM; `dry_run` by default.                                                                                                             |
 | `memory.resolve_orphan_duplicates` | writer | Re-activate duplicates whose canonical is gone; `dry_run` to preview.                                                                                                                                     |
-| `memory.consolidate`               | writer | LLM-merge clusters of near-duplicates into one canonical each; `dry_run` to preview.                                                                                                                      |
+| `memory.consolidate`               | writer | LLM-merge clusters of near-duplicates into one canonical each; `dry_run` previews at the same LLM cost.                                                                                                   |
+| `memory.consolidate_apply`         | writer | Write the clusters chosen from a `memory.consolidate` `dry_run`, each as previewed and named by its `cluster_hash`; no LLM call.                                                                          |
 
 `keep_both` only clears the duplicate's tag, so a later write can flag the pair again.
 `memory.consolidate` makes one LLM call per cluster, skips rows younger than
 `min_age_seconds` (default one hour), and records lineage ([history and provenance](./history-and-provenance.md#lineage)).
+A `dry_run` call makes the same LLM call per cluster, writes no memory and records no
+consolidation run. A merging call asks the model again, so its merges can differ from the
+preview.
+
+`memory.consolidate` leaves alone a cluster one of whose keys a
+[required regression suite](../../architecture/regression-suites.md#a-batch-write) covers:
+it asks the model nothing for it, in a `dry_run` too, counts it in
+`clusters_checks_required` and, outside a `dry_run`, records a consolidation run with
+`status: skipped` and the reason `checks_required: a required regression suite covers
+<key>`. When the model names a summary key such a suite covers, the write is refused: the
+cluster is recorded as `failed` with the reason `checks_required`, counted in
+`clusters_checks_required` and in `clusters_failed`, and its memories stay as they were.
+
+To merge only the clusters a person read, preview with `dry_run`, choose, and send the
+chosen entries of `consolidated` to `memory.consolidate_apply` as they were answered, with
+the preview's `agent` and `user_id`. Each previewed entry carries a `cluster_hash` and its
+`members`: the key, id and content hash of each memory and the first 600 characters of
+its text (`value_truncated` marks a longer one). The apply asks no model. It writes the
+previewed summary and retires the members as a merging call does, with one embedding call
+for each summary, and records a consolidation run with no model and no tokens. A request
+holds at most 50 clusters, and each is answered with a `status`:
+
+| `status`          | `reason`                                                                   | Meaning                                                                                                                                                                                                 |
+| ----------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`         | none, or `members_left_live`                                               | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                      |
+| `already_applied` | none                                                                       | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                              |
+| `skipped`         | `changed`                                                                  | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review or labelled `high`. |
+| `skipped`         | `unsafe_merge`                                                             | The previewed text drops a date, quantity, identifier, name or negation a member states now.                                                                                                            |
+| `skipped`         | `checks_required`                                                          | A required regression suite covers one of the cluster's keys.                                                                                                                                           |
+| `skipped`         | `not_reached`                                                              | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                 |
+| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                  |
+
+A skipped cluster writes nothing and records no run: preview again to merge what the
+memories hold now. An edited merged text is never applied, since the hash binds the text
+the model wrote. A resend of a call that ended after it stored a summary and before it
+retired the members retires the ones still as previewed and writes no second summary.
+While one apply runs for a namespace, agent and user, a second answers 503 with
+`retry_after_s`.
 
 ## Refusal: the blacklist
 
@@ -366,6 +574,14 @@ A value its writer deleted is refused without a pattern
 that is, or contains, the deleted one. An extraction skips such a fact:
 `memory.set_from_messages` lists it in `refused` with the verdict `forgotten` and writes
 the other facts.
+
+A copy rule's run writes copies, not `memory.set` writes
+([run a rule](../namespaces-and-sharing.md#run-a-rule)). Each copy passes the blacklist
+(the memory is `refused` with `blacklisted`), the refusal of a deleted value (`refused`
+with `removed`), the hold of an unfinished erasure, the review fence and the lock on a row
+it would replace (`refused` with `held`). It does not pass conflict surfacing, duplicate
+detection or the pinned-peer check: the copy is a proposal, and the administrator who
+accepts it judges it against what the namespace holds.
 
 | Field          | Values                                                                             |
 | -------------- | ---------------------------------------------------------------------------------- |
@@ -444,9 +660,16 @@ bumps a one-row version watermark (`loom.blacklist_version`); replicas poll it e
 (`LOOM_BLACKLIST_CACHE_TTL_SECONDS`, 300 s). For up to one interval, another replica can
 still accept a newly refused value.
 
-The dashboard's Guardrails page (`<server>/admin/guardrails`) manages patterns, and each
-pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a person's
-data, use [erasure](./retention-and-erasure.md#erasure).
+The dashboard's Guardrails page (`<server>/admin/guardrails`) and the **Never save**
+section of Settings (`<server>/settings?tab=memory`) manage patterns. The add form's
+**Match as** adds a pattern as **Contains text** (`substring`, chosen when the form opens
+and after each add) or as **Regular expression** (`regex`), and each listed pattern names
+its type in the same words. The patterns Settings suggests are regular expressions, and
+choosing one sets that type. Two notes under the form state the matching rule above: text
+matches wherever it appears, capitals included; a regular expression is RE2 syntax of at
+most 256 characters; and a pattern is matched against the value as stored, its JSON text.
+Each pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a
+person's data, use [erasure](./retention-and-erasure.md#erasure).
 
 ## Settings
 
@@ -468,17 +691,25 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
 
 ## Limits
 
-- **A conflict is a flag, not a refusal.** Both rows are served until resolved. A reader
-  should prefer the later `valid_at`, or ask.
+- **A conflict is a flag, not a refusal.** Both rows are served until resolved, inside the
+  search's bound on the rows of one key (`LOOM_MEMORY_SEARCH_PER_KEY_CAP`): of a key with
+  more ranked rows than the bound, the best-ranked keep their places and, with a bound
+  above 1, the newest row the search ranked takes the last of them when rank alone leaves
+  it out. A place past `top_k`, and the key's other rows, are on later
+  [pages](./search-and-ask.md#paging). A reader should prefer the later `valid_at`, or
+  ask.
 - **Standing compares sources, not truth.** A true correction from a lower-standing
-  source waits for review beside the row it corrects. When two `active` rows state one
-  attribute with two values, `memory.ask` answers from the later-written row whatever
-  their sources; a flagged pair is left as it is.
+  source waits for review beside the row it corrects. When the rows `memory.ask` read
+  hold two `active` fact rows that state one single-valued attribute of one subject in
+  the same words with two short values, it answers from the later-written row whatever
+  their sources. A row the read did not serve takes no part, and a flagged pair is left
+  as it is.
 - **Fake embedders give string-similarity verdicts.** A checkout's fake embedder does not
   model meaning. With adaptivity off, re-bench the fallback thresholds after changing
   the embedder.
-- **`conflicts.resolve` is admin.** A writer settles its own contradiction with
-  `memory.update` on the peer the `next` hint names.
+- **`conflicts.resolve` is admin**, but for a workload trust's agent on its own
+  namespace. Any other writer settles its own contradiction with `memory.update` on the
+  peer the `next` hint names.
 - **A pattern matches values, not keys**, and a substring pattern is case-sensitive. On
   `memory.set`, `memory.update` and the bulk and extraction paths it reads the value's
   stored JSON text, so a non-ASCII character, a quote or a line break in the value is

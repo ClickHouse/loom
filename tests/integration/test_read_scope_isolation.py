@@ -37,14 +37,17 @@ import time
 import typing
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import httpx
 import pytest
 
+from server.knowledge.api.models_suites import SuiteCaseDraft
+from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration._eventually import wait_until
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit_sync, unique_org
 
 U, V, W = "user-u", "user-v", "user-w"
 _OK = {200, 404}
@@ -60,11 +63,79 @@ _UNBUILDABLE = {
 
 
 # Required fields whose name other ops use for another shape: filled only when the
-# required field has this container type (a schema's fields, a policy's rule).
-_SHAPED_HINTS: dict[str, tuple[type, Any]] = {
-    "fields": (list, [{"name": "canary"}]),
-    "actions": (list, ["memory.set"]),
-    "condition": (dict, {"op": "formerly", "within": "1h", "operation": "memory.set"}),
+# required field has one of these types (a schema's fields, a policy's rule, a skill
+# folder's files, a worker source's resources, an assigned source's selection word and
+# its host ids, a copy rule's conditions, a review's content hash, a worker upload's
+# text hash and type, a report's evidence references, a change list's earlier bound,
+# a schema check's declared columns, an amended period's two ends, a consolidation's
+# previewed clusters, a tune's selected drafts).
+_SHAPED_HINTS: dict[str, dict[type, Any]] = {
+    "fields": {list: [{"name": "canary"}]},
+    "actions": {list: ["memory.set"]},
+    "condition": {dict: {"op": "formerly", "within": "1h", "operation": "memory.set"}},
+    "files": {list: [{"path": "SKILL.md", "text": "canary"}]},
+    "selection": {list: [{"type": "resource", "id": "doc:canary"}], str: "selected"},
+    "items": {list: [{"id": "doc:canary"}]},
+    # knowledge.suites.publish: the gate refuses it before any rule on the document.
+    "memory_key_prefixes": {list: []},
+    "cases": {list: []},
+    # knowledge.suites.submit_results and results: a content hash is 64 hex characters,
+    # and the gate refuses a result set before any rule on it.
+    "content_sha256": {str: "a" * 64},
+    # stewardship.review: the hash of the content that was read, in the same shape. The
+    # gate refuses the review before the hash is compared with any memory.
+    "if_match_sha256": {str: "a" * 64},
+    # knowledge.corrections.apply: a plan's hash in the same shape. The gate refuses the
+    # apply before the hash is compared with any plan.
+    "approved_sha256": {str: "a" * 64},
+    "outcomes": {list: [{"case_id": "canary", "candidate": "pass"}]},
+    "config": {dict: {"model": "canary"}},
+    # knowledge.reports.evidence takes references; knowledge.source.worker_register takes
+    # its preview's evidence, one string.
+    "evidence": {list: ["run:canary"], str: "canary"},
+    # knowledge.suites.add_draft and dismiss_drafts: a case its model accepts, and an id
+    # of the shape the server issues, so the answer is the gate's.
+    "case": {SuiteCaseDraft: {"kind": "decline", "prompt": "canary"}},
+    "case_ids": {list: ["draft-0123456789ab"]},
+    # memory.copy_rule.set: one condition that selects, so its model accepts the body
+    # and the answer is the gate's.
+    "conditions": {CopyRuleConditions: {"key_prefix": "canary"}},
+    # knowledge.source.worker.put: a text hash is 64 hex characters and the text is one
+    # of two types, so its model accepts the body and the answer is the gate's.
+    "text_sha256": {str: "a" * 64},
+    "mime_type": {str: "text/plain"},
+    # memory.changes: a record time before every row the seed wrote, so the window
+    # holds V's keys and the answer is the scope's.
+    "since": {datetime: "2020-01-01T00:00:00+00:00"},
+    # knowledge.schema_checks.set: one declared column, so its model accepts the body and
+    # the answer is the gate's.
+    "objects": {list: [{"database": "canary", "table": "canary", "column": "canary"}]},
+    # memory.amend: its period's two ends as times, so its model accepts the body and the
+    # answer is the gate's (the period is over, which only the handler checks).
+    "valid_from": {datetime: "2020-01-01T00:00:00+00:00"},
+    "valid_to": {datetime: "2020-01-02T00:00:00+00:00"},
+    # memory.consolidate_apply: one cluster of two members in the shape a preview answers,
+    # so its model accepts the body and the answer is the gate's.
+    "clusters": {
+        list: [
+            {
+                "cluster_hash": "a" * 64,
+                "canonical_key": "canary",
+                "canonical_value": "canary",
+                "members": [
+                    {
+                        "memory_key": f"canary/{n}",
+                        "memory_id": f"canary-{n}",
+                        "content_sha256": "a" * 64,
+                    }
+                    for n in range(2)
+                ],
+            }
+        ]
+    },
+    # namespace.tune_apply: one draft named as namespace.tune answers it, so its model
+    # accepts the body and the answer is the gate's.
+    "proposals": {list: [{"target": "namespace.guide", "id": "0123456789abcdef"}]},
 }
 
 
@@ -91,8 +162,11 @@ def _saved_message_id(nonce: str) -> str:
 
 
 def _post(base: str, token: str, op: str, payload: dict[str, Any]) -> httpx.Response:
+    """The answer to `op`. A call the read scope refuses still draws the namespace's and
+    the credential's rate buckets, so a walk of refusals waits out its own pace."""
+    headers = {"Authorization": f"Bearer {token}"}
     with httpx.Client(base_url=base, timeout=60.0) as c:
-        return c.post(f"/v1/{op}", json=payload, headers={"Authorization": f"Bearer {token}"})
+        return past_rate_limit_sync(lambda: c.post(f"/v1/{op}", json=payload, headers=headers))
 
 
 def _mint(org: str, ns: str, *, subject: str = "", **claims: Any) -> str:
@@ -255,9 +329,36 @@ def tokens(seed: _Seed) -> dict[str, str]:
     }
 
 
+def _literal_without(annotation: Any, word: str) -> bool:
+    """Whether a field is a Literal, optional or not, also inside `Annotated`, that does
+    not list `word`. Any other annotation is sent the word, so a wrong body is a 422."""
+    origin = typing.get_origin(annotation)
+    if origin is typing.Annotated:
+        return _literal_without(typing.get_args(annotation)[0], word)
+    if origin is typing.Literal:
+        return word not in typing.get_args(annotation)
+    if origin is typing.Union:
+        members = [a for a in typing.get_args(annotation) if a is not type(None)]
+        return all(_literal_without(a, word) for a in members)
+    return False
+
+
 def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
     """A body for an input model aimed at V's rows. None when a required field
     cannot be synthesised."""
+    if model.__name__ == "ConflictsBulkAcceptInput":
+        return {
+            "org": seed.org,
+            "namespace": seed.ns,
+            "items": [
+                {
+                    "memory_id": seed.memory_ids_v[0],
+                    "peer_id": str(uuid.uuid4()),
+                    "memory_sha256": "a" * 64,
+                    "peer_sha256": "b" * 64,
+                }
+            ],
+        }
     hints: dict[str, Any] = {
         "org": seed.org,
         "namespace": seed.ns,
@@ -305,21 +406,40 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         "expected_generation": "0",
         "connection_id": str(uuid.uuid4()),
         "connection_generation": "1",
-        "selection": [{"type": "resource", "id": "doc:canary"}],
         "fingerprint": "a" * 64,
+        # A worker's claim: the gate refuses it before its handler runs, so no source
+        # need be assigned.
+        "readers": ["pages"],
+        "profile_digests": ["a" * 64],
+        # instance.export: the gate refuses it before the platform-admin check.
+        "orgs": [seed.org],
+        # The corrections ops: a reference to V's fact, and an id of the shape the server
+        # issues, so each model accepts the body and the answer is the gate's.
+        "inputs": [f"memory:{seed.memory_ids_v[0]}"],
+        "correction_id": "cor-0123456789abcdef0123-01",
     }
     out: dict[str, Any] = {}
     fields = model.model_fields
     for name, f in fields.items():
         if name == "memory_keys" and "memory_key" in fields:
             continue  # an op taking either names one key
+        if name == "run_id" and "request_id" in fields:
+            out[name] = "canary"  # an op taking either names a run
+            continue
+        if name == "key" and "report_id" in fields:
+            out[name] = "canary"  # an op taking either names an item by key
+            continue
+        if name == "namespace_scope" and _literal_without(f.annotation, hints[name]):
+            # context.pack names only a wider scope: unset, it reads the deployment's
+            # default scope
+            continue
         if name in hints:
             out[name] = hints[name]
         elif f.is_required() and name in _SHAPED_HINTS:
-            shape, value = _SHAPED_HINTS[name]
-            if typing.get_origin(f.annotation) is not shape:
+            shape = typing.get_origin(f.annotation) or f.annotation
+            if shape not in _SHAPED_HINTS[name]:
                 return None
-            out[name] = value
+            out[name] = _SHAPED_HINTS[name][shape]
         elif f.is_required():
             ann = f.annotation
             if ann is str:
@@ -1107,7 +1227,9 @@ async def _drain_queue(org: str, ns: str) -> None:
     ch = get_client()
     await ch.connect()  # the in-process client, on this test's event loop
     try:
-        rows = await q.claim_batch(limit=10, lease_seconds=120, org_filter=org, namespace_filter=ns)
+        rows = await q.claim_batch(
+            limit=10, lease_seconds=120, org_filter=org, namespace_filter=ns, exclude_orgs=()
+        )
         assert rows, "nothing was queued"
         for row in rows:
             await q.mark_done(row, written=await q.replay_row(row))

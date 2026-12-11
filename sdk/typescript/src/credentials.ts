@@ -116,7 +116,7 @@ interface NodeModules {
   childProcess: typeof import("node:child_process");
 }
 
-/** The Node built-ins, loaded synchronously where the runtime can, else undefined. */
+/** The Node built-ins, or undefined on a runtime without them (a browser, a worker). */
 function nodeNow(): NodeModules | undefined {
   const get = proc()?.getBuiltinModule;
   if (typeof get !== "function") return undefined;
@@ -130,34 +130,10 @@ function nodeNow(): NodeModules | undefined {
   return Object.values(mods).every(Boolean) ? (mods as NodeModules) : undefined;
 }
 
-let loaded: Promise<NodeModules | undefined> | undefined;
-
-/** The Node built-ins, or undefined on a runtime without them (a browser, a worker). */
-function node(): Promise<NodeModules | undefined> {
-  loaded ??= (async () => {
-    const now = nodeNow();
-    if (now) return now;
-    try {
-      const [fs, os, path, crypto, childProcess] = await Promise.all(
-        ["node:fs", "node:os", "node:path", "node:crypto", "node:child_process"].map(loadModule),
-      );
-      return { fs, os, path, crypto, childProcess } as NodeModules;
-    } catch {
-      return undefined;
-    }
-  })();
-  return loaded;
-}
-
-async function nodeOrThrow(): Promise<NodeModules> {
-  const mods = await node();
-  if (!mods) throw new LoomError("signing in with a stored login needs Node (node:fs)");
+function nodeOrThrow(): NodeModules {
+  const mods = nodeNow();
+  if (!mods) throw new LoomError("signing in with a stored login needs Node (process.getBuiltinModule)");
   return mods;
-}
-
-// A computed specifier, so a bundler never pulls a Node built-in into a browser build.
-function loadModule(name: string): Promise<unknown> {
-  return import(/* webpackIgnore: true */ /* @vite-ignore */ name);
 }
 
 /** `~/.loom`, where the Python SDK keeps it: HOME (USERPROFILE on Windows), else the OS's answer. */
@@ -233,7 +209,7 @@ let inProcess: Promise<unknown> = Promise.resolve();
 /** Run `fn` holding the credentials lock: this process's, then the lock directory. */
 function locked<T>(fn: (n: NodeModules) => Promise<T> | T): Promise<T> {
   const run = inProcess.then(async () => {
-    const n = await nodeOrThrow();
+    const n = nodeOrThrow();
     const release = await takeLockDir(n);
     try {
       return await fn(n);
@@ -609,7 +585,7 @@ async function exchange(
   timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<Answer> {
   const fetchFn = f ?? (globalThis.fetch as FetchFn | undefined);
-  if (!fetchFn) throw new LoomError("no fetch available: pass `fetch` (Node 18 and later have one)");
+  if (!fetchFn) throw new LoomError("no fetch available: pass `fetch`");
   const headers: Record<string, string> = { Accept: "application/json", ...init.headers };
   if (init.form) headers["Content-Type"] = "application/x-www-form-urlencoded";
   try {
@@ -681,6 +657,18 @@ async function endpoints(
   const r = await exchange(f, `${server}/.well-known/oauth-authorization-server`, {}, timeoutMs);
   if (r.status !== 200 && r.status !== 404) throw failed(r, "reading the server's sign-in endpoints");
   const meta = r.status === 200 ? json(r) : {};
+  const own = handedTo(r);
+  if (own) {
+    // An org host whose sign-in runs at the deployment's own host still serves its token
+    // and revocation endpoints, so a session signed in here keeps them.
+    if (signedIn)
+      return {
+        device_authorization_endpoint: "",
+        token_endpoint: `${server}/oauth/token`,
+        revocation_endpoint: `${server}/oauth/revoke`,
+      };
+    throw new LoomError(`sign in at ${own}: ${server} hands sign-in to it`);
+  }
   if (!("device_authorization_endpoint" in meta)) {
     // It signed this session in, so a previous build answered: ask again later.
     if (signedIn)
@@ -700,6 +688,18 @@ async function endpoints(
   return out as Endpoints;
 }
 
+/**
+ * The issuer a 404 for the sign-in metadata names (`authorization_server`): an org host
+ * that hands sign-in to its deployment's own host. "" for any other answer.
+ */
+function handedTo(r: Answer): string {
+  if (r.status !== 404) return "";
+  const body = parsed(r);
+  if (!body || typeof body !== "object" || Array.isArray(body)) return "";
+  const own = (body as Record<string, unknown>).authorization_server;
+  return typeof own === "string" ? own : "";
+}
+
 function hex(n: NodeModules, bytes: number): string {
   return n.crypto.randomBytes(bytes).toString("hex");
 }
@@ -710,7 +710,7 @@ function hex(n: NodeModules, bytes: number): string {
  * rejects when it is denied or expires (ten minutes). Answers what `whoami()` does.
  */
 export async function login(server?: string, opts: LoginOptions = {}): Promise<WhoAmI> {
-  const n = await nodeOrThrow();
+  const n = nodeOrThrow();
   const base = trimTrailingSlashes((server || envVar("LOOM_BASE_URL") || DEFAULT_SERVER).trim());
   const profile = opts.profile || defaultProfile();
   const echo = opts.echo ?? ((line: string) => console.log(line));
@@ -895,7 +895,7 @@ export async function accessToken(
 ): Promise<string> {
   const name = profile || defaultProfile();
   const refused = opts.refused ?? "";
-  let entry = entryFor(await nodeOrThrow(), name, opts.server);
+  let entry = entryFor(nodeOrThrow(), name, opts.server);
   if (!usable(entry, refused)) {
     try {
       entry = await locked((n) => refresh(n, opts.fetch, name, refused, opts.server));
@@ -922,7 +922,7 @@ async function forget(profile: string, session?: string): Promise<void> {
  */
 export async function logout(profile?: string, opts: CredentialOptions = {}): Promise<boolean> {
   const name = profile || defaultProfile();
-  const entry = read(await nodeOrThrow()).profiles[name];
+  const entry = read(nodeOrThrow()).profiles[name];
   if (!entry) return false;
   try {
     return await endSession(opts.fetch, entry);
@@ -935,7 +935,7 @@ export async function logout(profile?: string, opts: CredentialOptions = {}): Pr
 /** End a stored session at the server it signed in to; whether it confirmed. */
 async function endSession(f: FetchFn | undefined, entry: Entry): Promise<boolean> {
   try {
-    const meta = await endpoints(f, entry.server);
+    const meta = await endpoints(f, entry.server, true);
     const r = await exchange(f, meta.revocation_endpoint, {
       form: { token: entry.refresh_token || entry.access_token, client_id: CLIENT_ID },
     });
@@ -948,7 +948,7 @@ async function endSession(f: FetchFn | undefined, entry: Entry): Promise<boolean
 /** Who the profile's token says you are, as the server verifies it. */
 export async function whoami(profile?: string, opts: CredentialOptions = {}): Promise<WhoAmI> {
   const name = profile || defaultProfile();
-  const server = entryFor(await nodeOrThrow(), name).server;
+  const server = entryFor(nodeOrThrow(), name).server;
   const token = await accessToken(name, { ...opts, server }); // this server's token, or none
   const r = await exchange(opts.fetch, `${server}/v1/whoami`, { headers: { Authorization: `Bearer ${token}` } });
   if (r.status !== 200) throw failed(r, "asking the server who you are");
@@ -962,10 +962,7 @@ export async function whoami(profile?: string, opts: CredentialOptions = {}): Pr
  */
 export function signedInServer(profile: string): string | undefined {
   const n = nodeNow();
-  if (!n)
-    throw new LoomError(
-      "the `profile` option needs process.getBuiltinModule (Node 20.16 or later, 22.3 or later on Node 22)",
-    );
+  if (!n) throw new LoomError("the `profile` option needs Node (process.getBuiltinModule)");
   return read(n).profiles[profile]?.server;
 }
 
@@ -975,7 +972,7 @@ export async function storedLogin(
   profile?: string,
   opts: CredentialOptions = {},
 ): Promise<StoredLogin | undefined> {
-  const n = await node();
+  const n = nodeNow();
   const name = profile || defaultProfile();
   const entry = n ? read(n).profiles[name] : undefined;
   if (!entry || !sameServer(entry.server, server)) return undefined;
@@ -1020,8 +1017,8 @@ export class StoredLogin implements TokenProvider {
 }
 
 /** The first line of `~/.loom/token` (what `loom mint-token --save` writes), or undefined. */
-async function tokenFromFile(): Promise<string | undefined> {
-  const n = await node();
+function tokenFromFile(): string | undefined {
+  const n = nodeNow();
   if (!n) return undefined;
   let text: string;
   try {
@@ -1033,10 +1030,10 @@ async function tokenFromFile(): Promise<string | undefined> {
 }
 
 /**
- * The last two credentials a client looks for, decided on its first request
- * (the constructor cannot read files): the stored login of `LOOM_PROFILE`
- * (else `default`) when it signed in to `baseUrl`, else `~/.loom/token`, else
- * none, when the request goes out with no Authorization header.
+ * The last two credentials a client looks for, decided on its first request:
+ * the stored login of `LOOM_PROFILE` (else `default`) when it signed in to
+ * `baseUrl`, else `~/.loom/token`, else none, when the request goes out with
+ * no Authorization header.
  */
 export class LocalCredential implements TokenProvider {
   readonly origin: string;
@@ -1065,8 +1062,7 @@ export class LocalCredential implements TokenProvider {
 
   async token(refused = ""): Promise<string> {
     this.#found ??= (async () => {
-      const found =
-        (await storedLogin(this.#baseUrl, undefined, { fetch: this.#fetch })) ?? (await tokenFromFile()) ?? "";
+      const found = (await storedLogin(this.#baseUrl, undefined, { fetch: this.#fetch })) ?? tokenFromFile() ?? "";
       this.#chosen = found;
       return found;
     })();

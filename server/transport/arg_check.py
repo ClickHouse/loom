@@ -16,64 +16,35 @@ or above, audited, or marked ``writes``) refuses a key that is a close match
 for one of its fields (`refusal`): the caller meant that field, and the write
 it would have made is not the one it asked for. Every other unknown key is
 served and reported — a client a release behind the server keeps working.
+
+The names a call may carry (`known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`) are
+defined in `server.operations.arguments`, which `skill.check` reads too.
 """
 
 from __future__ import annotations
 
 import difflib
 import json
-from functools import lru_cache
 from typing import Any
 from urllib.parse import quote
 
-from pydantic import AliasChoices, AliasPath, BaseModel
+from pydantic import BaseModel
 
-# Keys the transports read off the raw arguments themselves (consumer,
-# traffic class, explain for the MCP lean shape, and the idempotency key MCP
-# pops before validation). Never "ignored".
-TRANSPORT_KEYS: frozenset[str] = frozenset(
-    {"consumer", "traffic_class", "explain", "_idempotency_key", "idempotency_key"}
-)
-# The identity tuple (and the run a call joins). The SDKs and the dashboard client
-# send it on every call whatever the op takes, so naming them on each answer
-# would be noise, not a lost write.
-IDENTITY_KEYS: frozenset[str] = frozenset(
-    {"org", "namespace", "agent", "user_id", "session_id", "run_id"}
-)
+from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
+
+
+def asks_namespace(op_name: str) -> bool:
+    """Whether MCP asks a call of `op_name` for its `namespace` instead of filling it: a
+    tracker op's names a tracker index, which no default fills (a code op's comes from the
+    connection's code scope or the code plane). The listed schema, `loom_op` help, the
+    validation feedback and the defaults fill read it."""
+    return op_name.startswith("tracker.")
+
 
 # difflib ratio at or above which an unknown key is read as a misspelling of
 # a field ("namepsace" → "namespace", "tag" → "tags", "memory_keys" →
 # "memory_key"). Below it the key is reported without a suggestion.
 CLOSE_MATCH_CUTOFF = 0.8
-
-
-def _alias_names(alias: Any) -> list[str]:
-    if isinstance(alias, str):
-        return [alias]
-    if isinstance(alias, AliasChoices):
-        out: list[str] = []
-        for choice in alias.choices:
-            out.extend(_alias_names(choice))
-        return out
-    if isinstance(alias, AliasPath):
-        first = alias.path[0] if alias.path else None
-        return [first] if isinstance(first, str) else []
-    return []
-
-
-@lru_cache(maxsize=2048)
-def known_fields(model: type[BaseModel]) -> frozenset[str] | None:
-    """Every key `model` reads at the top level — field names and their
-    aliases — or None when the model keeps extras itself (``extra='allow'``)
-    or refuses them (``extra='forbid'``), where nothing is silently lost."""
-    if model.model_config.get("extra") in ("allow", "forbid"):
-        return None
-    names: set[str] = set()
-    for name, info in model.model_fields.items():
-        names.add(name)
-        names.update(_alias_names(info.alias))
-        names.update(_alias_names(info.validation_alias))
-    return frozenset(names)
 
 
 def unknown_args(model: type[BaseModel], args: Any) -> list[str]:
@@ -113,8 +84,14 @@ def private_argument_names_fit(model: type[BaseModel], args: dict[str, Any]) -> 
     size. A name's `did_you_mean` copy and its percent-encoded header form can each add
     about as much again, so the budget limits the echo's order of size, not its exact
     bytes."""
+    return names_fit(unknown_args(model, args))
+
+
+def names_fit(names: list[str]) -> bool:
+    """Whether `names` can be echoed: each encodes as UTF-8, and together they stay within
+    `_PRIVATE_IGNORED_ARGUMENT_BYTES` of escaped JSON."""
     budget = _PRIVATE_IGNORED_ARGUMENT_BYTES
-    for name in unknown_args(model, args):
+    for name in names:
         size = bounded_json_string_size(name, budget - _NAME_SEPARATOR_BYTES)
         if size is None:
             return False
@@ -239,10 +216,38 @@ class ArgumentRefused:
         return dict(self._detail)
 
 
+# The fields that ask for an answer at another time. An op without one of them would
+# serve today's state and only name the field in `ignored_args`.
+PAST_TIME_FIELDS: tuple[str, ...] = ("known_as_of", "as_of", "as_of_basis")
+
+
+def past_time_refusal(op: Any, args: Any) -> dict[str, Any] | None:
+    """The 422 detail for a call that carries a non-null time field the op's input has no
+    field for, else None. Read and write ops alike: a time the op cannot honour is
+    refused, never dropped."""
+    if not isinstance(args, dict):
+        return None
+    known = known_fields(op.input_model, include_forbidden=True)
+    if known is None:
+        return None
+    named = [k for k in PAST_TIME_FIELDS if args.get(k) is not None and k not in known]
+    if not named:
+        return None
+    return {
+        "code": "PAST_TIME_UNSUPPORTED",
+        "message": (
+            f"{op.name} cannot answer for another time: it has no argument "
+            f"{', '.join(repr(k) for k in named)}. Send the call without "
+            f"{'it' if len(named) == 1 else 'them'} to read today's state."
+        ),
+        "unsupported_args": named,
+    }
+
+
 def named_argument_error(op: Any, args: Any) -> Any:
-    """The 422 a call must answer before validation, or None: a write's
-    misspelled argument."""
-    refused = refusal(op, ignored_block(op, args))
+    """The 422 a call must answer before validation, or None: a time field the op
+    cannot honour, or a write's misspelled argument."""
+    refused = past_time_refusal(op, args) or refusal(op, ignored_block(op, args))
     return ArgumentRefused(refused) if refused is not None else None
 
 

@@ -141,6 +141,13 @@ async def groups_of(org: str, principal: str) -> list[str]:
     return members.get(principal, [])
 
 
+async def groups_with_members(org: str) -> frozenset[str]:
+    """The `group:<id>` principals of the org that are live and have a member, from
+    the value `groups_of` reads: a deleted or empty group appears for no member."""
+    members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
+    return frozenset(group for groups in members.values() for group in groups)
+
+
 async def _load_groups(org: str) -> dict[str, list[str]]:
     from server.core.ch import get_client, own_write_reads
 
@@ -203,7 +210,7 @@ def _claim_limits(
             )
         )
     else:
-        own = max(auth.roles, key=lambda r: r.value, default=None)
+        own = max(auth.wielded_roles, key=lambda r: r.value, default=None)
         limits.append((own, "this token's claim must carry at least {role}"))
     return limits
 
@@ -228,6 +235,17 @@ def _capped(
     if None in ceilings:
         return None
     return min(ceilings, key=lambda r: r.value)  # type: ignore[union-attr]
+
+
+async def granted_role(org: str, subject: str, namespace: str) -> Role | None:
+    """The role `subject`'s grants give it on the shared collection `namespace`, read as
+    `roles` reads them (its own, its groups' and everyone's, there or on a collection
+    above), with no token to cap it. A failed read raises."""
+    collections = await tree(org)
+    if namespace not in collections.parent:
+        return None
+    maps = await _grant_maps(org, [subject, *await groups_of(org, subject), EVERYONE])
+    return _best(maps, collections.lineage(namespace))
 
 
 async def role(auth: AuthorizationClaims, org: str, namespace: str) -> Role | None:
@@ -333,19 +351,19 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
     """The gate for a collection: PermissionError unless the request holds
     `required_role` there. A platform admin (an operator's erasure or export)
     passes."""
-    from server.auth.authz import may_act_in_org
+    from server.auth import authz
     from server.auth.fail_closed import note_unreadable
 
     if auth.has_role(Role.PLATFORM_ADMIN):
         return
     # The same words whether or not the collection exists, so they confirm nothing.
     # "collection" comes from the reserved prefix this gate runs on, not from a lookup.
-    bare = PermissionError(
-        f"principal {auth.subject!r} cannot access the collection {org}/{namespace}"
-    )
+    words = f"principal {auth.subject!r} cannot access the collection {org}/{namespace}"
+    noted = authz.wielding_admits(auth)  # it passes any collection wielded
+    bare = PermissionError(authz.unwielded_note(words, noted, auth))
     # Another org's caller, and someone else's personal collection (which takes no grant),
     # get the short refusal: the advice below could not work for them.
-    if not may_act_in_org(auth, org):
+    if not authz.may_act_in_org(auth, org):
         raise bare
     try:
         have = await role(auth, org, namespace)
@@ -375,7 +393,12 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
     if auth.creator:
         notes.append(f"its creator must hold at least {role_name} there too")
     raise PermissionError(
-        # The gate knows no transport: the MCP screen says how its connection reaches the op.
-        f"{bare}: {', and '.join(notes)}; collection.list (or the dashboard's Library) lists "
-        "the ones you can read"
+        authz.unwielded_note(
+            # The gate knows no transport: the MCP screen says how its connection reaches
+            # the op.
+            f"{words}: {', and '.join(notes)}; collection.list (or the dashboard's Library) "
+            "lists the ones you can read",
+            noted,
+            auth,
+        )
     )

@@ -11,6 +11,32 @@
 {{- if and $enrollmentKey (eq $enrollmentKey .Values.inputs.proxyTlsSecret) }}
 {{- fail "enrollmentKeySecret and proxyTlsSecret must name separate Secrets" }}
 {{- end }}
+{{- $stateKey := .Values.inputs.stateKeySecret }}
+{{- $clientSecrets := .Values.inputs.clientSecrets | default list }}
+{{- if and $stateKey (eq $stateKey .Values.inputs.proxyTlsSecret) }}
+{{- fail "stateKeySecret and proxyTlsSecret must name separate Secrets" }}
+{{- end }}
+{{- /* A worker with an authorization block needs enrollment, so its key is mounted too. */}}
+{{- if and $stateKey (not $enrollmentKey) }}
+{{- fail "stateKeySecret needs enrollmentKeySecret" }}
+{{- end }}
+{{- if and $clientSecrets (not $stateKey) }}
+{{- fail "clientSecrets needs stateKeySecret" }}
+{{- end }}
+{{- $clientKeys := list }}
+{{- range $clientSecrets }}
+{{- if eq .secret $.Values.inputs.proxyTlsSecret }}
+{{- fail "a client secret and proxyTlsSecret must name separate Secrets" }}
+{{- end }}
+{{- /* A key is a file name in the credentials directory: it never replaces another file. */}}
+{{- if not (regexMatch "^client-[a-z0-9][a-z0-9-]{0,54}$" (toString .key)) }}
+{{- fail "a client secret key must match ^client-[a-z0-9][a-z0-9-]{0,54}$" }}
+{{- end }}
+{{- if has .key $clientKeys }}
+{{- fail "two client secrets share a key" }}
+{{- end }}
+{{- $clientKeys = append $clientKeys .key }}
+{{- end }}
 {{- $proxyName := printf "%s-proxy-%s" $name ($proxy | sha256sum | trunc 16) }}
 apiVersion: v1
 kind: ConfigMap
@@ -154,7 +180,8 @@ spec:
               - {key: vault-ca.pem, path: vault-ca.pem}
         - name: vault-token
           {{- if $enrollmentKey }}
-          {{- /* One worker-only directory holds the token and the enrollment key. */}}
+          {{- /* One worker-only directory holds the token, the enrollment key and, for a
+                 person's own authorization, the state key and the client secrets. */}}
           projected:
             defaultMode: 288
             sources:
@@ -168,6 +195,20 @@ spec:
                   optional: false
                   items:
                     - {key: enrollment-key.pem, path: enrollment-key.pem}
+              {{- if $stateKey }}
+              - secret:
+                  name: {{ $stateKey | quote }}
+                  optional: false
+                  items:
+                    - {key: state-key, path: state-key}
+              {{- end }}
+              {{- range $clientSecrets }}
+              - secret:
+                  name: {{ .secret | quote }}
+                  optional: false
+                  items:
+                    - {key: {{ .key }}, path: {{ .key }}}
+              {{- end }}
           {{- else }}
           secret:
             secretName: {{ .Values.inputs.vaultTokenSecret | quote }}

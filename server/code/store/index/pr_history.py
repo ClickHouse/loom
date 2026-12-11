@@ -247,13 +247,17 @@ class PrHistoryMixin(CodeRepoBase):
         limit: int = 5,
         offset: int = 0,
         within_head: bool = True,
+        before: datetime | None = None,
     ) -> list[dict[str, Any]]:
+        """The merged PRs that touched `paths`, newest first; with `before` (naive UTC),
+        only those merged before it."""
         if not paths:
             return []
+        where_before = "AND merged_at < {before:DateTime}" if before is not None else ""
         return await self._ch.query_all(
             f"""
             SELECT pr_number, title, author, labels, merged_at, files, assignees,
-                   body_excerpt, linked_issues, additions, deletions,
+                   body_excerpt, linked_issues, additions, deletions, merge_commit_sha,
                    -- mirrors code/domain/index/pr_signals.is_revert_pr
                    (match(title, '(?i)^\\s*revert\\b')
                     OR positionCaseInsensitive(body_excerpt, 'this reverts commit') > 0
@@ -261,11 +265,18 @@ class PrHistoryMixin(CodeRepoBase):
             FROM loom.code_pr_history FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND hasAny(files, {{paths:Array(String)}}) AND tombstoned_at IS NULL
-              {_head_bound(within_head)}
+              {_head_bound(within_head)} {where_before}
             ORDER BY merged_at DESC, pr_number DESC
             LIMIT {{limit:UInt32}} OFFSET {{offset:UInt32}}
             """,
-            {"org": org, "ns": ns, "paths": paths[:50], "limit": limit, "offset": offset},
+            {
+                "org": org,
+                "ns": ns,
+                "paths": paths[:50],
+                "limit": limit,
+                "offset": offset,
+                **({"before": before} if before is not None else {}),
+            },
         )
 
     async def pr_history_under(

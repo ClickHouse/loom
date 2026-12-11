@@ -255,7 +255,12 @@ async def check_orgs(orgs: Iterable[str]) -> None:
     from server.auth import tenancy
     from server.code.domain.index import repos
     from server.core import cell, pg_profile
-    from server.core.errors import BackendUnavailableError, ValidationError, WrongCellError
+    from server.core.errors import (
+        ORG_REFUSED,
+        BackendUnavailableError,
+        ValidationError,
+        WrongCellError,
+    )
     from server.settings import settings
 
     orgs = tuple(orgs)
@@ -286,7 +291,12 @@ async def check_orgs(orgs: Iterable[str]) -> None:
     for org in orgs:
         try:
             await tenancy.ensure_held(org, None)
-        except (WrongCellError, BackendUnavailableError, ValidationError) as e:
+        except (
+            WrongCellError,
+            BackendUnavailableError,
+            ValidationError,
+            *ORG_REFUSED,
+        ) as e:
             raise OrgNotHeld(f"refusing: {e.message}") from None
 
 

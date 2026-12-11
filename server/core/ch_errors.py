@@ -14,6 +14,7 @@ import re
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.core.errors import BackendUnavailableError, OverloadedError
+from server.settings import settings
 
 # Transient connection failures worth a reconnect-retry. NOT ClickHouseError:
 # semantic errors (syntax/permission/type) won't fix on retry. The aiohttp
@@ -30,6 +31,9 @@ _NETWORK_ERROR_MARK = "Network Error"
 # A coded vector column refuses a vector of another width with this code
 # (SIZES_OF_ARRAYS_DONT_MATCH); running the same INSERT again cannot pass.
 WIDTH_MISMATCH_CODE = 190
+# A statement names a table or a database that does not exist.
+UNKNOWN_TABLE_CODE = 60
+UNKNOWN_DATABASE_CODE = 81
 
 
 def is_transient_network_error(e: BaseException) -> bool:
@@ -91,6 +95,12 @@ def is_shared_memory_limit(e: BaseException) -> bool:
         and error_code(e) == 241
         and any(scope in str(e).lower() for scope in _SHARED_MEMORY)
     )
+
+
+def is_too_many_queries(e: BaseException) -> bool:
+    """ClickHouse already runs as many queries as it allows at once (202
+    TOO_MANY_SIMULTANEOUS_QUERIES): a state that passes, not a refusal of this statement."""
+    return isinstance(e, DatabaseError) and error_code(e) == 202
 
 
 def is_passing_state(e: BaseException) -> bool:
@@ -155,12 +165,15 @@ _ERROR_NAME = re.compile(r"\(([A-Z][A-Z0-9_]*)\) \(version ")
 
 _DRIVER_PREFIX_TEXT = r"Received ClickHouse exception, code: \d+, server response: "
 _DRIVER_PREFIX = re.compile("^" + _DRIVER_PREFIX_TEXT)
-# The server's own throwIf refusal (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO), as the
+# The server's own throwIf refusal (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO), as the HTTP
 # driver relays it with or without the exception-code header.
 _THROW_IF_START = re.compile(
     rf"(?:{_DRIVER_PREFIX_TEXT}|HTTP driver received HTTP status \d+, server response: )"
     r"Code: 395\. DB::Exception: "
 )
+# As the chDB backend raises the engine's error (Loom Lite): with no prefix. Only there,
+# so on a server a refusal still needs the driver's prefix.
+_CHDB_THROW_IF_START = re.compile(r"Code: 395\. DB::Exception: ")
 # What follows the thrown message: its `.` or `:`, then the server's suffix or the end.
 _THROW_IF_END = re.compile(r"[.:](?:\s|$)")
 
@@ -195,7 +208,7 @@ def is_throw_if_refusal(e: BaseException, message: str) -> bool:
     if not isinstance(e, DatabaseError) or e.code not in (None, 395):
         return False
     text = str(e)
-    start = _THROW_IF_START.match(text)
+    start = (_CHDB_THROW_IF_START if settings.storage == "chdb" else _THROW_IF_START).match(text)
     if start is None or not text.startswith(message, start.end()):
         return False
     return _THROW_IF_END.match(text, start.end() + len(message)) is not None
@@ -219,6 +232,7 @@ __all__ = [
     "is_shared_memory_limit",
     "is_replica_bound_error",
     "is_throw_if_refusal",
+    "is_too_many_queries",
     "is_transient_network_error",
     "is_unknown_quantized_setting",
     "strip_quantized_setting",

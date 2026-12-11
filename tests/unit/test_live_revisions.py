@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.store.reads import RowKey, live_revisions
 from tests.unit.ch_fake import RecordingCH
@@ -162,3 +163,47 @@ async def test_each_shape_returns_the_rows_of_the_joined_form(
             ch=memory,  # type: ignore[arg-type]
         )
         assert _revisions(rows, "memory_id") == _revisions(joined, "id") == expected
+
+
+def _shared(
+    mid: str, key: str, value: str, *, sensitivity: str = "", status: str = "active"
+) -> str:
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, value, version, sensitivity, status, created_at, updated_at) VALUES "
+        f"('o', 'n', 'a', '-', '-', '{key}', '{mid}', '{value}', 1, '{sensitivity}', "
+        f"'{status}', '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_each_row_carries_its_status_and_the_rule_that_withheld_its_hash(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """A high-sensitivity row and a row over the bound come back with no hash and the
+    rule that left it out; a row inside the bound is hashed as memory.get serves it; and
+    each row carries its stored status, so a caller can tell a superseded row apart."""
+    db = KeptCH(tmp_path_factory.mktemp("live-revisions-hash"), ddl("memory"))
+    db.create(
+        _shared(A1, "secret", "Short secret.", sensitivity="high"),
+        _shared(A2, "long", "A value of more than sixteen bytes."),
+        _shared(A3, "plain", "Plain text."),
+        _shared(A4, "old", "Old text.", status="superseded"),
+    )
+    rows = await live_revisions(
+        "o",
+        "n",
+        scope=WHOLE_NAMESPACE,
+        memory_ids=[],
+        identities=[("a", "-", "-", key) for key in ("secret", "long", "plain", "old")],
+        hash_max_bytes=16,
+        ch=db,  # type: ignore[arg-type]
+    )
+    read = {r["memory_key"]: (r["hash_withheld"], r["status"], r["content_sha256"]) for r in rows}
+    assert read == {
+        "secret": ("high", "active", ""),
+        "long": ("size", "active", ""),
+        "plain": ("", "active", served_content_sha256("Plain text.")),
+        "old": ("", "superseded", served_content_sha256("Old text.")),
+    }
+    assert all({"sensitivity", "value_len", "redacted"}.isdisjoint(r) for r in rows)

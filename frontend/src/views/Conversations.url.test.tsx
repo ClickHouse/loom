@@ -1,6 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getConversationThread } from "../api";
 import { getBrief } from "../api/briefs";
 import { useStore } from "../lib/state";
 import { Conversations } from "./Conversations";
@@ -78,6 +79,26 @@ describe("Conversations keeps the open thread in its URL", () => {
     render(<Conversations />);
     const dialog = await screen.findByRole("dialog", { name: "Deploy chat" });
     expect(await within(dialog).findByText("ship it")).toBeInTheDocument();
+  });
+
+  // Fails when the close leaves `?namespace=other` behind: the next thread opened on the
+  // page would be addressed, and after a reload read, in the namespace the page does not show.
+  it("closing a thread read in another namespace makes the entry the page's again", async () => {
+    history.replaceState({ loomNamespace: "ns" }, "", "/memories?namespace=ns");
+    useStore.setState({ view: "memories" });
+    useStore.getState().openConversationThread("t-7", "other");
+    render(<Conversations />);
+    const dialog = await screen.findByRole("dialog", { name: "Deploy chat" });
+    expect(location.search).toBe("?namespace=other&thread=t-7");
+    expect(vi.mocked(getConversationThread).mock.calls[0][0]).toMatchObject({ namespace: "other" });
+    await userEvent.click(within(dialog).getByRole("button", { name: /close/i }));
+    await waitFor(() => expect(location.search).toBe("?namespace=ns"));
+    expect(history.state).toMatchObject({ loomNamespace: "ns", loomThread: null });
+    // A thread of the page's own, opened next, is addressed and read in the page's namespace.
+    await userEvent.click(await screen.findByRole("button", { name: /^Deploy chat/ }));
+    await screen.findByRole("dialog", { name: "Deploy chat" });
+    expect(location.search).toBe("?namespace=ns&thread=t-7");
+    expect(vi.mocked(getConversationThread).mock.calls.at(-1)?.[0]).toMatchObject({ namespace: "ns" });
   });
 
   it("opens the pinned handoff in Conversations after a reload", async () => {

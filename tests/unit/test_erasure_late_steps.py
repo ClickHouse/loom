@@ -81,6 +81,38 @@ def test_query_history_registration_leaves_with_its_namespace(monkeypatch) -> No
 
 
 @pytest.mark.parametrize(
+    ("namespace", "scope"),
+    [
+        ("a", "(namespace = {ns:String} OR from_namespace = {ns:String})"),
+        (["a", "b"], "(namespace IN {ns:Array(String)} OR from_namespace IN {ns:Array(String)})"),
+    ],
+    ids=["one namespace", "a list"],
+)
+def test_copy_rules_leave_with_their_destination_and_with_their_source(
+    namespace: Any, scope: str
+) -> None:
+    """A rule and its last run are deleted when the erased namespace stores the rule or
+    is the one it reads, in one org, each table counted and deleted by the same
+    predicate, tombstones included: the run rows first, and the step answers both
+    counts."""
+    ch = _StubCH(count=3)
+    assert asyncio.run(ledger_steps.delete_copy_rules_by_namespace("o", namespace, ch=ch)) == 6
+    tables = ["loom.memory_copy_rule_runs", "loom.memory_copy_rules"]
+    assert _tables(ch) == tables
+    assert [sql.split("FROM ")[1].split()[0] for sql, _ in ch.counts] == tables
+    for (counted, _), (sql, params) in zip(ch.counts, ch.commands, strict=True):
+        assert " DELETE" in sql
+        for statement in (counted, sql):
+            assert f"org = {{org:String}} AND {scope}" in statement
+            assert "tombstoned_at" not in statement and " FINAL" not in statement
+        assert (params["org"], params["ns"]) == ("o", namespace)
+    assert saga_steps.NAMESPACE_STEPS[-1] == (
+        "copy_rules.delete",
+        ledger_steps.delete_copy_rules_by_namespace,
+    )
+
+
+@pytest.mark.parametrize(
     ("fn", "tables"),
     [
         (ledger_steps.delete_search_trace_log_by_namespace, ["loom.search_trace_log"]),
@@ -96,6 +128,15 @@ def test_query_history_registration_leaves_with_its_namespace(monkeypatch) -> No
             ["loom.learnings_supporters", "loom.learnings_queue"],
         ),
         (ledger_steps.delete_namespace_guides_by_namespace, ["loom.namespace_guides"]),
+        (ledger_steps.delete_skills_by_namespace, ["loom.skills"]),
+        (
+            ledger_steps.delete_knowledge_suites_by_namespace,
+            [
+                "loom.knowledge_suites",
+                "loom.knowledge_suite_results",
+                "loom.knowledge_suite_drafts",
+            ],
+        ),
         (ledger_steps.delete_consolidation_runs_by_namespace, ["loom.consolidation_runs"]),
         (ledger_steps.delete_projection_failures_by_namespace, ["loom.memory_projection_failures"]),
     ],

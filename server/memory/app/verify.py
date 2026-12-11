@@ -10,7 +10,12 @@ Rules, all enforced here rather than trusted from the body:
   * Under auth the actor is derived from the token: `human:<subject>`, or
     `process:<subject>` for a service account. The body's `actor` is ignored.
     An agent therefore cannot mark its own write `human:`.
-  * Without auth (dev mode) the body must supply a well-formed actor.
+  * Without auth (dev mode) the body must supply a well-formed actor. On a
+    single-user server only this machine reaches, a call from the HTTP op
+    transport that names none attests as the one user, `human:you`
+    (`server.auth.single_user.single_user_person`). `human:you` is the only
+    `human:` actor accepted there, and only from that call: over MCP an agent
+    cannot attest as a person, and the one user attests as no other.
   * The caller must hold WRITER on the row's namespace: by (namespace, key)
     checked before the lookup; by memory_id, the namespace holding the id is the
     one the caller can write (`id_namespace.namespace_for_id`), and a row it
@@ -35,16 +40,17 @@ from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
 
-from server.auth.authz import row_in_scope
+from server.auth.authz import row_in_scope, unwielded_note, wielding_admits_read
 from server.auth.context import current_auth
+from server.auth.single_user import single_user_person, single_user_subject
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import PreconditionFailedError
+from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.domain import trust
-from server.memory.store.rows import version_over
+from server.memory.store.rows import identity_key, version_over
 from server.operations.base import Role
 
 if TYPE_CHECKING:
@@ -58,6 +64,17 @@ def _actor_for_caller(requested: str) -> str:
     if auth is not None and auth.subject:
         return trust.actor_for(auth.subject, is_service_account=bool(auth.is_service_account))
     actor = (requested or "").strip()
+    person = single_user_person()
+    you = trust.actor_for(person, is_service_account=False) if person else ""
+    if not actor and you:
+        actor = you
+    if actor.startswith(trust.HUMAN_PREFIX) and actor != you and single_user_subject():
+        raise AuthInsufficientError(
+            f"On this single-user server only {you!r} verifies as a person."
+            if you
+            else "Verifying as a person needs the single user's own call over HTTP from "
+            "this machine."
+        )
     if not trust.is_valid_actor(actor):
         raise HTTPException(
             status_code=422,
@@ -139,7 +156,16 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
     ):
         raise HTTPException(
             status_code=403,
-            detail={"code": "FORBIDDEN", "message": f"no access to namespace {input.namespace!r}"},
+            detail={
+                "code": "FORBIDDEN",
+                "message": unwielded_note(
+                    f"no access to namespace {input.namespace!r}",
+                    await wielding_admits_read(
+                        current_auth(), Role.WRITER, input.org, input.namespace
+                    ),
+                    current_auth(),
+                ),
+            },
         )
     row = await _resolve_row(input)
     if row is None:
@@ -198,7 +224,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
     # embeddings mirror (a FINAL read of the row's vector plus a second committed insert,
     # best-effort by contract) runs after this answer on the request's loop, and the next
     # embedding write covers a loss. Three chained round trips (~11 s p50) become one.
-    _schedule_mirror(row, verified=not input.revoke)
+    _schedule_mirror(row, verified=not input.revoke, version=version, content_sha256=sha)
 
     after = trust.verification_state(actor, verified_sha, sha)
     log.info(
@@ -224,16 +250,21 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
     )
 
 
-def _schedule_mirror(row: MemoryRow, *, verified: bool) -> None:
+def _schedule_mirror(row: MemoryRow, *, verified: bool, version: int, content_sha256: str) -> None:
     """Run the embeddings mirror after the response (drained at shutdown)."""
     from server.memory.app import after_write
 
     after_write.schedule(
-        _mirror_verified_to_embeddings(row, verified=verified), name="memory.verify.mirror"
+        _mirror_verified_to_embeddings(
+            row, verified=verified, version=version, content_sha256=content_sha256
+        ),
+        name="memory.verify.mirror",
     )
 
 
-async def _mirror_verified_to_embeddings(row: MemoryRow, *, verified: bool) -> None:
+async def _mirror_verified_to_embeddings(
+    row: MemoryRow, *, verified: bool, version: int, content_sha256: str
+) -> None:
     """Re-emit the key's live embedding rows with `verified` set so trust-aware ranking
     sees the attestation: every column and the stored vectors carried (no re-embed).
     Best-effort: the attestation on loom.memory is the source of truth; a miss here
@@ -244,15 +275,20 @@ async def _mirror_verified_to_embeddings(row: MemoryRow, *, verified: bool) -> N
     if not is_embedded(row.memory_type, row.sensitivity):  # a 'high' head keeps no vector
         return
     try:
-        await memory_repo.reemit_embedding_rows_for_key(
-            row.org,
-            row.namespace,
-            row.agent,
-            row.user_id,
-            row.session_id,
-            row.memory_key,
+        key = identity_key(row)
+        await memory_repo.reemit_embedding_rows_for_keys(
+            [
+                (
+                    key,
+                    {
+                        "verified": 1 if verified else 0,
+                        "version": version,
+                        "expires_at": row.expires_at,
+                    },
+                )
+            ],
             ch=get_client(),
-            verified=1 if verified else 0,
+            of_content={key: content_sha256},
         )
     except Exception as e:  # noqa: BLE001 — the ranking mirror is best-effort
         log.warning("memory.verify: embedding mirror failed (non-fatal): %s", e)

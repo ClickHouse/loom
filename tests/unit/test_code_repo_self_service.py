@@ -24,7 +24,7 @@ from server.code.api.models_repos import (
     CodeRepoAddInput,
     CodeRepoRemoteBranchesInput,
 )
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import AuthInsufficientError, RepoQuotaError, ValidationError
 from server.operations.base import Role
 
 # The scalar code repository these tests model (none is configured by default).
@@ -371,11 +371,44 @@ async def test_code_repo_add_refusals_are_sentences(plane, monkeypatch: pytest.M
     monkeypatch.setattr(reg, "remote_has_branch", no_remote_job)
     monkeypatch.setattr(reg, "remote_branches", no_remote_job)
     for branch in ("main", ""):  # a blank branch would ask the remote for its default
-        with pytest.raises(ValidationError) as ei:
+        with pytest.raises(RepoQuotaError) as quota:
             await admin.handle_code_repo_add(
                 CodeRepoAddInput(org=ORG, repo="acme/fourth", branch=branch, branches=["dev"])
             )
-        assert ei.value.to_detail()["code"] == "REPO_QUOTA"
+        assert quota.value.to_detail()["code"] == "REPO_QUOTA"
+
+
+@pytest.mark.asyncio
+async def test_an_orgs_own_repo_limit_replaces_the_cap_and_is_checked_again_before_the_register(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`/v1/admin/tenant_quota.set` (unit `code_repos`) lifts one org past
+    `code_self_service_max_repos`; another add that takes the last place while this one
+    asks the remote leaves it refused, with nothing registered."""
+    from server.core import org_quota
+
+    org_quota.reset()
+    org_quota.set_limit(ORG, org_quota.CODE_REPOS, 4)
+    plane.ch.count = 3
+    real_remote = reg.remote_has_branch
+    asked: list[int] = []
+
+    async def another_add_lands(*a: Any, **kw: Any) -> str:
+        asked.append(plane.ch.count)  # 3 of 4: past the first check
+        plane.ch.count = 4
+        return await real_remote(*a, **kw)
+
+    monkeypatch.setattr(reg, "remote_has_branch", another_add_lands)
+    try:
+        with pytest.raises(RepoQuotaError) as quota:
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(org=ORG, repo="acme/fourth", branch="main")
+            )
+        assert quota.value.status_code == 409 and quota.value.extra["limit"] == 4
+        assert asked == [3]
+        assert not [t for t, _ in plane.ch.inserted if t == "loom.code_repos"]
+    finally:
+        org_quota.reset()
 
 
 @pytest.mark.asyncio
@@ -400,6 +433,41 @@ async def test_code_repo_add_is_refused_without_the_sandbox(plane, monkeypatch, 
         assert "ask the operator" in detail["message"]
         assert ("LOOM_CODE_REPOS_JSON" in detail["message"]) == (not required)
     assert plane.ch.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_an_ssh_remote_is_refused_before_any_job_where_the_macos_sandbox_runs(
+    plane, monkeypatch
+) -> None:
+    """Under the macOS profile ssh cannot look its own user up, so an add, a branch of an
+    ssh entry and the branch list are refused with the reason, before a remote job and
+    with nothing registered."""
+    from server.code.app.index import sandbox
+
+    ssh = "git@github.com:acme/widgets.git"
+    monkeypatch.setattr(sandbox, "_SEATBELT", False)  # registered where bwrap runs
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=ssh, branch="main"))
+    registered = list(plane.ch.inserted)
+    monkeypatch.setattr(sandbox, "_SEATBELT", True)
+
+    async def no_remote_job(*_a: Any, **_k: Any) -> str:
+        raise AssertionError("an unreachable remote runs no job")
+
+    monkeypatch.setattr(reg, "remote_has_branch", no_remote_job)
+    monkeypatch.setattr(reg, "remote_branches", no_remote_job)
+    for call in (
+        admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=f"{ssh[:-4]}2", branch="main")),
+        admin.handle_code_repo_remote_branches(CodeRepoRemoteBranchesInput(org=ORG, repo=ssh)),
+        admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="dev")
+        ),
+    ):
+        with pytest.raises(ValidationError) as ei:
+            await call
+        detail = ei.value.to_detail()
+        assert detail["code"] == "REMOTE_REFUSED"
+        assert detail["message"] == sandbox.SEATBELT_SSH_REFUSAL
+    assert plane.ch.inserted == registered
 
 
 @pytest.mark.asyncio
@@ -1452,6 +1520,7 @@ async def test_a_remote_check_runs_in_the_sandbox_without_the_servers_ssh_identi
 
     monkeypatch.setenv("SSH_AUTH_SOCK", "/run/user/1000/agent.sock")
     monkeypatch.setattr(sandbox, "sandbox_available", lambda: True)
+    monkeypatch.setattr(sandbox, "_SEATBELT", False)  # bwrap's mounts, on any host
     monkeypatch.setattr(sandbox, "_seccomp_fd", lambda: os.open(os.devnull, os.O_RDONLY))
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _exec)
     monkeypatch.setattr(sandbox, "_result", _result)

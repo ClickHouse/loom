@@ -133,7 +133,19 @@ class OpCapability(BaseModel):
     mcp_tool: str
     mcp_tier: Literal["core", "code", "extended", "hidden"]
     required_role: str
+    # The p99 latency target the op is built to: the build's own, the same on every
+    # deployment.
     budget_p99_ms: int
+    # Additive: the p99 target of each request shape the op prices apart; a request of no
+    # shape listed here is priced at `budget_p99_ms`.
+    shape_budgets_p99_ms: dict[str, int] = Field(default_factory=dict)
+    # Additive: this deployment's p99 target for requests of the consumer this one resolves
+    # to, the declared budget after its overrides and `latency_budget_multiplier`. 0 or less
+    # (an override of 0, or a multiplier of 0 or below) or absent (an older build): none
+    # usable, read `budget_p99_ms`.
+    held_budget_ms: int = 0
+    # Additive: `held_budget_ms` for each of `shape_budgets_p99_ms`.
+    held_shape_budgets_ms: dict[str, int] = Field(default_factory=dict)
     idempotent: bool
     audit: bool
     request_fields: list[str] = Field(default_factory=list)
@@ -146,7 +158,9 @@ class OpCapability(BaseModel):
 class OpsCapabilitiesOutput(BaseModel):
     """Every served operation with its required role, latency budget,
     request fields and MCP tier, and the build that serves them. A client
-    reads `request_fields[op]` once instead of probing a route with a 404."""
+    reads `request_fields[op]` once instead of probing a route with a 404, and
+    sets its timeout for an op with headroom above `held_budget_ms`, the p99
+    target the deployment holds its requests to."""
 
     # The git commit the serving image was built from; empty in a source run.
     build_commit: str = ""
@@ -180,7 +194,8 @@ class OpsIncidentsInput(BaseModel):
 
 
 class OpsIncident(BaseModel):
-    # `readiness` (a check this server must pass to take traffic, such as `clickhouse`),
+    # `readiness` (a check this server must pass to take traffic, such as `clickhouse`,
+    # also listed when this server's own `SELECT 1` fails),
     # `provider` (an embedder, model, reranker or other dependency whose last call this
     # server made failed), `worker` (a background loop with failed passes in a row) or
     # `requests` (the org's calls of one SLO class failing on the server's side).

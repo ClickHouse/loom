@@ -20,6 +20,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import SENTINEL, named, names_session
+from server.core.past_time import Coverage
+from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.tasks.domain.budgets import BudgetKind
@@ -184,7 +186,8 @@ class RunCompleteInput(BaseModel):
     # Wall-clock override; 0 = computed from started_at.
     duration_ms: int = Field(default=0, ge=0)
     # Key/values merged into the run's stored metadata; keys given here win, except
-    # `session_run`, which only the server writes (one sent is dropped).
+    # `session_run`, which only the server writes (one sent is dropped), and `retain`,
+    # which the close sets to the retain mode it applied.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
     # RunReflection). Omit when nothing reusable was learned.
@@ -354,6 +357,8 @@ class RunGradeProposal(BaseModel):
     memory_key: str
     # Always `reject`: no policy accepts a proposal.
     decision: Literal["accept", "reject"]
+    # The graded passes and fails of the proposal's current text, as `memory.proposals`
+    # counts them: the runs that started at or after that text was first written.
     passes: int
     fails: int
 
@@ -414,14 +419,102 @@ class RunGetOutput(BaseModel):
 
 
 class RunRelianceInput(BaseModel):
-    """What run `run_id` was served, at which revisions, and what its client reported relying on.
+    """What run `run_id`, or the one request `request_id`, was served, at which revisions, and
+    what the run's client reported relying on.
 
     Each item has one state."""
 
     org: str
     namespace: str
-    # The run whose reads and report are listed.
-    run_id: str = Field(min_length=1, max_length=128)
+    # The run whose reads and report are listed. Send it or `request_id`, not both.
+    run_id: str = Field(default="", max_length=128)
+    # List what this one request served instead of a run: the id its answer carried.
+    # Every item is `returned`; a request has no report.
+    request_id: str = Field(default="", max_length=128)
+    # Also list what the run was served from these namespaces (`@me` is the end user's
+    # personal collection). Each must be one the caller may read as a viewer, else the
+    # call is refused (403). Empty: the run's namespace alone. Not with `request_id` or
+    # `include_content`.
+    namespaces: NamedNamespaces = Field(default_factory=list)
+    # True adds, to each revision, the text the run was served where the history still
+    # holds it (`match`, `served`) and, to each item, what it says now (`now`); at most
+    # 200 items. Default false: identifiers only.
+    include_content: bool = False
+    # Only the items with these keys (memory keys, document URIs, skill names), at most
+    # 200; empty lists every item. Reaches an item a long run's answer cut.
+    keys: list[str] = Field(default_factory=list, max_length=200)
+
+    @model_validator(mode="after")
+    def _one_label(self) -> RunRelianceInput:
+        if bool(self.run_id) == bool(self.request_id):
+            raise ValueError("send exactly one of run_id and request_id")
+        if self.namespaces and self.request_id:
+            raise ValueError(
+                "namespaces lists a run's reads in other namespaces inside the run's "
+                "window, which a request does not have; send request_id without namespaces"
+            )
+        if self.namespaces and self.include_content:
+            raise ValueError(
+                "include_content reads the text of the run's own namespace; send it "
+                "without namespaces"
+            )
+        return self
+
+
+class RunReliancePassage(BaseModel):
+    # The chunk's index in its document.
+    chunk_idx: int
+    # The chunk's text as stored at the ingestion the run was served.
+    text: str
+
+
+class RunRelianceServed(BaseModel):
+    """What the history holds of one revision a run was served."""
+
+    # A memory's value or a skill's body; null when it is withheld, redacted, or the
+    # item is a document (its text is in `passages`).
+    value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    # A document: the passages the run was served, in ingestion and chunk order.
+    passages: list[RunReliancePassage] = Field(default_factory=list)
+    # A document: the run read the whole document; knowledge.get with `revision` returns it.
+    whole_document: bool = False
+    # Why `value` is null though a revision is held: `refused` (the text matches a
+    # deletion), `high` (the key held a high-sensitivity version: read it by key with
+    # memory.get and `version`, which is audited). "" when the value is returned.
+    withheld: Literal["", "refused", "high"] = ""
+    # Set when the revision was redacted or anonymized: the marker stands for the text.
+    redacted_at: datetime | None = None
+    redaction_reason: str = ""
+    # The stored version, as decimal text; a document's revision number.
+    version: str = ""
+    # When that version was recorded.
+    recorded_at: datetime | None = None
+    # A memory's writer and source class.
+    actor: str = ""
+    source_class: str = ""
+    status: str = ""
+    # When the content starts and stops holding, and where the start came from.
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    valid_basis: str | None = None
+    # Against today: `current` (unchanged), `changed`, `deleted`.
+    since: Literal["current", "changed", "deleted"] | None = None
+    # When the next version replaced it; null while it is the newest.
+    superseded_at: datetime | None = None
+
+
+class RunRelianceNow(BaseModel):
+    """What an item says today, beside what a run was served."""
+
+    # False when today's read serves nothing for the item.
+    found: bool = False
+    # Today's version, as decimal text; a document's or a skill's revision number.
+    version: str = ""
+    recorded_at: datetime | None = None
+    # Today's value, only for an item that changed since; null otherwise.
+    value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    # `high`: today's value is not returned here; read it by key with memory.get.
+    withheld: Literal["", "high"] = ""
 
 
 class RunRelianceRevision(BaseModel):
@@ -430,13 +523,27 @@ class RunRelianceRevision(BaseModel):
     # above 2^53. A document's revision number. Empty: the record holds the content by
     # its hash alone.
     versions: list[str] = Field(default_factory=list)
+    # True when every read that served this revision carried a time field (known_as_of,
+    # as_of, version or revision): the run read it as recorded at another time, so it
+    # was not necessarily the current revision then.
+    past_time: bool = False
+    # With `include_content`: how the history names the revision. `hash`: by the
+    # content hash the read held. `version`: by the stored version. `nearest_version`:
+    # the newest stored version at or below it. `none`: not retained, removed or
+    # withheld from this read; `served` is then absent. Null without `include_content`.
+    match: Literal["hash", "version", "nearest_version", "none"] | None = None
+    # With `include_content` and a `match` other than `none`: the revision as held.
+    served: RunRelianceServed | None = None
 
 
 class RunRelianceItem(BaseModel):
-    # `memory` or `document`. A plain string: a reader of a stored value takes one it
-    # does not know.
+    # The namespace that holds the item: the run's, or one the call named. Empty only
+    # in an answer of a build that does not send it: the item is then the run's.
+    namespace: str = ""
+    # `memory`, `document` or `skill`. A plain string: a reader of a stored value takes
+    # one it does not know.
     kind: str
-    # The memory key, or the document's source URI.
+    # The memory key, the document's source URI, or the skill's name.
     key: str
     # One of the four states; `items` says what each means.
     state: RelianceState
@@ -445,10 +552,13 @@ class RunRelianceItem(BaseModel):
     revisions: list[RunRelianceRevision] = Field(default_factory=list)
     # The newest receipt of the item, ISO UTC; empty for `not_recorded`.
     last_served_at: str = ""
+    # With `include_content`: what the item says today. Null without it.
+    now: RunRelianceNow | None = None
 
 
 class RunRelianceOutput(BaseModel):
-    # False when the namespace holds no run with this id; `items` is then empty.
+    # False when the namespace holds no run with this id, or no receipt of the request
+    # id; `items` is then empty.
     found: bool
     # One entry per item: `returned` (served, not reported), `reported` (the client's
     # claim, for an item the record holds), `reported_and_served` (the claim names a
@@ -456,11 +566,17 @@ class RunRelianceOutput(BaseModel):
     # items first, in the order reported; then the others, last served first.
     items: list[RunRelianceItem] = Field(default_factory=list)
     # True when the answer is cut: it keeps every reported item, then the items served
-    # most recently, 500 recorded items in all, and the 32 highest recorded (content hash,
-    # version) pairs of each. A version read with and without its hash is two pairs, and a
-    # receipt that names no revision is one: an item past its 32 pairs can list fewer than
-    # 32 versions, or every version the record holds.
+    # most recently, 500 recorded items in all (200 with `include_content`), and the 32
+    # highest recorded (content hash, version) pairs of each. A version read with and
+    # without its hash is two pairs, and a receipt that names no revision is one: an
+    # item past its 32 pairs can list fewer than 32 versions, or every version the
+    # record holds. `keys` reaches an item a cut answer left out.
     truncated: bool = False
+    # What the answer covers and every reason it may be incomplete: a run with no
+    # receipt is never `complete`, so an empty list is not read as "nothing was served".
+    # An id that is not found carries one too, never complete. Null only from a build
+    # that does not send it.
+    coverage: Coverage | None = None
 
 
 class RunListInput(BaseModel):
@@ -498,6 +614,12 @@ class RunListInput(BaseModel):
     # `ungraded` / `graded` / a verdict (`pass`, `fail`);
     # "" = every run.
     grade: Literal["", "ungraded", "graded", "pass", "fail"] = ""
+    # Only the runs whose read receipts name this item: a memory key, a document's
+    # source URI or a skill's name, by `served_kind`. "" is no filter. A run opened
+    # inside an MCP session is found through its session's run.
+    served_key: str = Field(default="", max_length=2048)
+    # What `served_key` names; default `memory`.
+    served_kind: Literal["memory", "document", "skill"] = "memory"
     # The output fields the caller reads (a whitelist
     # resolved against the row model; an unknown name is a 422); unset, every
     # field. Every list operation is projectable.
@@ -510,3 +632,6 @@ class RunListOutput(BaseModel):
     runs: list[RunRow]
     # How many runs match the filters; null on a full page after the first.
     total: int | None = None
+    # With `served_key`: what the receipts cover, with a `cut` gap past 1,000 runs.
+    # Null without it.
+    coverage: Coverage | None = None

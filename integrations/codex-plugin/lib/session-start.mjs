@@ -197,17 +197,24 @@ export function notIndexedLine(remotes = [], entry = null) {
 /** Why the caller may not read an index (the lookup's `refusedRow`), as the
  *  server answered it: the token does not name the namespace, the principal
  *  is not a reader (with how the namespace is joined, or that a request is
- *  pending), or the index is closed to it. */
+ *  pending), or the index is closed to it or the listing could not read the
+ *  grants (no reason). A delegated token is refused by
+ *  the grants of the account that created it, so its line names that account
+ *  and none of the token's own standing, which is not what the server
+ *  refused it by. */
 export function refusalWords(refused) {
   if (refused.reason === "token_scope") return "this session's token does not name that namespace";
   if (refused.reason !== "not_member") return "this session's principal may not read it";
+  const who = refused.delegated ? "the account that created this session's token" : "this session's principal";
   const how =
-    refused.standing === "pending"
+    refused.standing === "pending" && !refused.delegated
       ? "a request to join is pending"
       : refused.joinPolicy === "open"
         ? "the namespace is open to join"
-        : "a maintainer approves readers";
-  return `this session's principal is not a reader of it (${how})`;
+        : refused.joinPolicy === "closed"
+          ? "the namespace is closed: a maintainer adds readers"
+          : "a maintainer approves readers";
+  return `${who} is not a reader of it (${how})`;
 }
 
 /** How far an index that is being built has come: its stage, and the share

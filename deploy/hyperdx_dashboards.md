@@ -286,12 +286,16 @@ boundary change silently mixes both; prefer the mean across such a change.
 
 `loom.transport` separates agent traffic (`mcp`) from the dashboard (`http`) —
 the question worth asking is whether agents see different behaviour than the UI.
+`loom.status_class` says whose fault a failure was: `client` (a refusal the caller
+caused) or `server`. A success answered as if refused, because a read it needed failed,
+is a `server` row too.
 
 ```sql
 SELECT Attributes['loom.operation'] AS op,
        Attributes['loom.transport'] AS transport,
-       sum(d)                                        AS calls,
-       sumIf(d, Attributes['success'] = 'false')     AS errors
+       sum(d)                                                    AS calls,
+       sumIf(d, Attributes['loom.status_class'] = 'server')     AS server_errors,
+       sumIf(d, Attributes['loom.status_class'] = 'client')     AS refusals
 FROM (
     -- per-series step: reads cumulative and delta rows alike
     SELECT Attributes,
@@ -305,6 +309,11 @@ FROM (
 )
 GROUP BY op, transport HAVING calls > 0 ORDER BY calls DESC
 ```
+
+The error codes are on `loom.request.errors`, by `loom.error_code`, `loom.transport` and
+`loom.status_class`, with no operation: read it with the same step query and
+`MetricName = 'loom.request.errors'`, grouped by `Attributes['loom.error_code']`. A
+code per operation is in `loom_telemetry.sli_minute` and `loom.agent_events`.
 
 Expect `grants.list` / `namespace.list_mine` / `cost.budget_status` to dominate —
 that is the dashboard polling, not user traffic. Filter them out when
@@ -322,15 +331,14 @@ GROUP BY MetricName ORDER BY MetricName
 ```
 
 Four single-stat tiles: `loom.embed.pending` (worker backlog — non-zero means
-accepted-but-unsearchable memories), `loom.vectors.total` (brute-force scan cost grows
-with it), `loom.ch.mutations_pending` (a stuck `ALTER`),
+accepted-but-unsearchable memories), `loom.vectors.stored_rows` (the rows a brute-force scan
+reads; its cost grows with them), `loom.ch.mutations_pending` (a stuck `ALTER`),
 `loom.langfuse.breaker` (0 closed / 1 half-open / 2 open).
 
 ### Spend and token burn
 
 ```sql
-SELECT Attributes['loom.namespace'] AS ns,
-       Attributes['loom.operation'] AS op,
+SELECT Attributes['loom.operation'] AS op,
        round(sum(d), 6) AS cost_usd
 FROM (
     -- per-series step: reads cumulative and delta rows alike
@@ -343,8 +351,12 @@ FROM (
       AND TimeUnix > now() - INTERVAL 24 HOUR
     WINDOW w AS (PARTITION BY ResourceAttributes, Attributes, StartTimeUnix ORDER BY TimeUnix)
 )
-GROUP BY ns, op HAVING cost_usd > 0 ORDER BY cost_usd DESC
+GROUP BY op HAVING cost_usd > 0 ORDER BY cost_usd DESC
 ```
+
+The spend metrics carry no namespace. Spend per tenant is `cost.summary`, which reads
+`loom.agent_cost_rollup_daily`
+([cost and usage](../docs/features/observability/cost-and-usage.md#costsummary)).
 
 Swap `loom.cost.usd` for `loom.tokens` and group by `Attributes['kind']`
 (`embed` / `llm_input` / `llm_output`). `loom.agent_events.upstream_cost_usd`
@@ -413,25 +425,44 @@ reached:
 -- Total per series, NOT a windowed delta. loom.memory.writes is CUMULATIVE by
 -- default and re-exports the same value every minute, so a
 -- windowed delta is 0 for any series that did not change inside the window.
--- Combined with `HAVING > 0` that hides exactly the namespaces this panel exists
+-- Combined with `HAVING > 0` that hides exactly the outcomes this panel exists
 -- to surface: one blacklisted write 20 hours ago exports Value=1 forever,
 -- deltas to 0, and disappears — indistinguishable from no traffic. With delta
 -- rows (AggregationTemporality = 1) the total is the sum of the increments.
-SELECT Attributes['outcome']        AS outcome,
-       Attributes['loom.namespace'] AS ns,
-       if(any(AggregationTemporality) = 1, sum(Value), max(Value)) AS writes_total
-FROM default.otel_metrics_sum
-WHERE MetricName = 'loom.memory.writes'
-  AND TimeUnix > now() - INTERVAL 24 HOUR
-GROUP BY outcome, ns
+SELECT outcome, sum(total) AS writes_total
+FROM (
+    SELECT Attributes['outcome'] AS outcome,
+           if(any(AggregationTemporality) = 1, sum(Value), max(Value)) AS total
+    FROM default.otel_metrics_sum
+    WHERE MetricName = 'loom.memory.writes'
+      AND TimeUnix > now() - INTERVAL 24 HOUR
+    GROUP BY outcome, ResourceAttributes['service.instance.id']
+)
+GROUP BY outcome
 ORDER BY writes_total DESC
 ```
 
-`writes_total` counts from the exporting process's start, so it resets on
-redeploy — read it as "what has this namespace done since the last restart",
+`writes_total` counts from each exporting process's start, so it resets on
+redeploy — read it as "what the deployment has done since the last restart",
 and use a time-series tile if you need rate. For a windowed count prefer the
 `increase` aggregation in a builder tile, which is reset-aware, over hand-rolled
 `max - min`.
+
+The metric carries no namespace. One namespace's writes are its `memory.set` rows in
+`loom.agent_events`, a refusal by its error code (`PINNED_CONFLICT`, `BLACKLISTED`,
+`CHAR_LIMIT_EXCEEDED`, `PRECONDITION_FAILED`):
+
+```sql
+SELECT if(success, 'ok', error_code) AS outcome, count() AS writes
+FROM loom.agent_events
+WHERE org = 'my-org' AND namespace = 'my-namespace'
+  AND operation = 'memory.set' AND ts > now() - INTERVAL 24 HOUR
+GROUP BY outcome
+ORDER BY writes DESC
+```
+
+The row outcomes of the batch write path (`memory.bulk_set`, `memory.set_from_messages`,
+`memory.import`) are counted only deployment-wide.
 
 Outcome is an eleven-value enum set in `memory/app/set_commit.count_write`:
 
@@ -671,11 +702,15 @@ vs clickstack.delete_user) is the long-tail of the cascade.
 
 | Name               | Query bar                                                                                                   |
 | ------------------ | ----------------------------------------------------------------------------------------------------------- |
-| Loom errors        | `SeverityText:ERROR service.name:loom`                                                                      |
+| Loom errors        | `SeverityText:ERROR service.name:<service>`                                                                 |
 | Call spans only    | `SpanAttributes['loom.call.root']:true`                                                                     |
 | One tenant         | `SpanAttributes['loom.namespace']:eng-tooling`                                                              |
 | One user           | `enduser.id:<your-user-id>`                                                                                 |
 | Slow knowledge.add | `SpanAttributes['loom.call.root']:true SpanAttributes['loom.operation']:knowledge.add Duration:>1000000000` |
+
+`<service>` is the pods' `service.name`: `<fullname>.<namespace>` for a Helm release, or
+its `otelServiceName`, and `loom` outside the chart. With another name the search matches
+nothing whatever is logged.
 
 "Loom errors" is empty until something actually logs at ERROR — the
 handler is attached at INFO, so a healthy service shows only
@@ -723,23 +758,33 @@ provisioned, find its id with `clickstack_search_dashboards` by the spec's
 `name` and save over it. Do not edit tiles in the UI
 without changing the JSON — the JSON is what the next person will rebuild from.
 
+The code-tier tiles count entries, never which entry, and each computes its
+PrometheusRule's condition at the chart's default floors, so its alert compares one value
+with a fixed threshold. A board saved from an earlier spec may carry the alerts "code
+index stale", "compiler tier stale", "code tier lag", "code tier failing" and "code index
+content drift" on tiles that no longer read data; delete them by name before saving the
+new ones, since a saved alert outlives its tile.
+
 What the tiles answer, in the order they sit on the board:
 
-| Tile                                                                | Question it answers                                                                           | Signal                                                                                                                                                                   |
-| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Fast-tier index age, compiler-tier age (C++, Python), PR-cursor age | Is the index current, per namespace?                                                          | `loom.code.index_age_seconds`, `loom.code.scip_age_seconds`, `loom.code.scip_py_age_seconds`, `loom.code.pr_cursor_age_seconds` gauges, attribute `loom.namespace`       |
-| Tier lag (s), by namespace and tier                                 | Has every tier reached new merges, and since when not?                                        | `loom.code.tier_lag_seconds{tier}`: age of the oldest commit the tier has not reached; alert "code tier lag" at 1800 s                                                   |
-| Files the indexer could not process                                 | Is anything being dropped at ingest?                                                          | `loom.code.files_errored` gauge; the same number `code.coverage` and the dashboard's Health page show                                                                    |
-| Code ops per 5 min; p50/p95/p99 per op                              | Who is calling what, and is each op inside its `budget_p99_ms`?                               | call roots (`loom.call.root=true`) with `loom.operation LIKE 'code.%'`                                                                                                   |
-| Where code.callers spends its time                                  | Which leg is slow: resolve, dispatch, edge walk?                                              | child spans `code.<op>.<leg>`                                                                                                                                            |
-| Failed code calls                                                   | Which code calls ended in an error, refusal, or timeout?                                      | `loom.call.outcome` on call roots (`loom.call.root=true`), grouped by operation and outcome                                                                              |
-| Share of answers served from a stale index                          | How often did an agent get an answer more than `LOOM_CODE_STALE_AFTER_COMMITS` behind master? | `loom.code.stale` span attribute                                                                                                                                         |
-| Abstain / ambiguous rate by op                                      | Is the index refusing more than usual?                                                        | `loom.code_search_trace`, benches filtered out by `consumer`                                                                                                             |
-| code.search top cosine similarity                                   | The flagship retrieval-quality line, code edition                                             | `loom.search.top_similarity{loom.operation='code.search'}` — populated from the response-level `top_similarity` because code hits carry RRF scores, not cosine distances |
-| Worker passes by outcome; consecutive failures                      | Are the code workers running and succeeding?                                                  | `loom.worker.passes{worker,outcome}`, `loom.worker.consecutive_failures{worker}` (metric attributes are unprefixed; spans carry `loom.worker`)                           |
-| Token shunt hits, passes, tokens saved                              | Is the Claude Code plugin's shunt actually saving tokens in production?                       | `loom.code_search_outcome` actions `shunt_hit` / `shunt_pass`, column `tokens_saved`                                                                                     |
-| Feedback loop: outcomes per traced answer                           | Is anyone closing the loop?                                                                   | `code_search_trace ⋈ code_search_outcome` on `trace_run_id`, by consumer                                                                                                 |
-| Code-plane LLM spend by stage                                       | What do describe, summary, answer, expand and rerank cost?                                    | `gen_ai.usage.cost` on `llm.code_*` generation spans                                                                                                                     |
+| Tile                                                     | Question it answers                                                                           | Signal                                                                                                                                                                       |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Entries behind, by tier                                  | Is a tier falling behind the branches it follows on many entries?                             | `loom.code.tiers_behind` over `loom.code.tiers_measured`, past the entry and org floors; alert "code tiers behind" (`LoomCodeTiersBehind`)                                   |
+| Entries with no known lag, by tier                       | Can the behind tile see every entry?                                                          | `loom.code.tiers_unmeasured` over `loom.code.tier_entries`; alert "code tier lags unmeasured" (`LoomCodeTierLagsUnmeasured`)                                                 |
+| Failing entries, operator-side or shared causes, by tier | Are many entries failing a tier for a cause the operator owns or may own?                     | `loom.code.tiers_failing{owner=~"operator\|shared"}` over `loom.code.tier_entries`; alert "code tiers failing" (`LoomCodeTiersFailing`)                                      |
+| Failing entries by tier, owner and kind                  | Which kind fails, and across how many orgs?                                                   | `loom.code.tiers_failing` by `owner` and `kind`, beside `loom.code.tiers_failing_orgs` over `loom.code.tier_orgs`; `code.repos` and `/v1/health` name each entry and its fix |
+| Entries with stale files                                 | Is content drift outpacing repair?                                                            | `loom.code.entries_with_stale_files` over ingest's `loom.code.tier_entries`; alert "code index content drift"                                                                |
+| Memory links behind                                      | Do memory links follow the index?                                                             | `loom.memory.code_link_repos_behind` beside `loom.memory.code_link_repos`                                                                                                    |
+| Code ops per 5 min; p50/p95/p99 per op                   | Who is calling what, and is each op inside its `budget_p99_ms`?                               | call roots (`loom.call.root=true`) with `loom.operation LIKE 'code.%'`                                                                                                       |
+| Where code.callers spends its time                       | Which leg is slow: resolve, dispatch, edge walk?                                              | child spans `code.<op>.<leg>`                                                                                                                                                |
+| Failed code calls                                        | Which code calls ended in an error, refusal, or timeout?                                      | `loom.call.outcome` on call roots (`loom.call.root=true`), grouped by operation and outcome                                                                                  |
+| Share of answers served from a stale index               | How often did an agent get an answer more than `LOOM_CODE_STALE_AFTER_COMMITS` behind master? | `loom.code.stale` span attribute                                                                                                                                             |
+| Abstain / ambiguous rate by op                           | Is the index refusing more than usual?                                                        | `loom.code_search_trace`, benches filtered out by `consumer`                                                                                                                 |
+| code.search top cosine similarity                        | The flagship retrieval-quality line, code edition                                             | `loom.search.top_similarity{loom.operation='code.search'}` — populated from the response-level `top_similarity` because code hits carry RRF scores, not cosine distances     |
+| Worker passes by outcome; consecutive failures           | Are the code workers running and succeeding?                                                  | `loom.worker.passes{worker,outcome}`, `loom.worker.consecutive_failures{worker}` (metric attributes are unprefixed; spans carry `loom.worker`)                               |
+| Token shunt hits, passes, tokens saved                   | Is the Claude Code plugin's shunt actually saving tokens in production?                       | `loom.code_search_outcome` actions `shunt_hit` / `shunt_pass`, column `tokens_saved`                                                                                         |
+| Feedback loop: outcomes per traced answer                | Is anyone closing the loop?                                                                   | `code_search_trace ⋈ code_search_outcome` on `trace_run_id`, by consumer                                                                                                     |
+| Code-plane LLM spend by stage                            | What do describe, summary, answer, expand and rerank cost?                                    | `gen_ai.usage.cost` on `llm.code_*` generation spans                                                                                                                         |
 
 Joining a Langfuse trace to its loom row: `code_search_trace.otel_trace_id`
 is the 32-hex OTel trace id, which Langfuse shows as the trace id, and

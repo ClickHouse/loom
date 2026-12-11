@@ -1,6 +1,7 @@
-"""`loom login | logout | whoami | call | token | connect | pointers | curator`: use the
-dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it with only
-the SDK installed; the server's `loom` command hands these commands to it.
+"""`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
+copy-rule | proposals | history | corrections | worklist | memory | namespace`:
+use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
+with only the SDK installed; the server's `loom` command hands these commands to it.
 
 `loom call` reaches the whole API with the stored session (or LOOM_API_KEY):
 
@@ -18,10 +19,53 @@ block to put above it (`loom pointers --help`).
 `loom curator status` reports a namespace's proposal queue and the facts that need a
 second look (`loom curator --help`).
 
+`loom skill list` and `loom skill show` read the skills the server holds,
+`loom skill check <dir>` checks a skill folder against the server's package rules,
+`loom skill save <dir>` saves one as a namespace's draft, `loom skill delete` deletes
+a revision or a whole skill, `loom skill pull` writes a published skill to a folder and
+`loom skill status` compares such folders with the server (`loom skill --help`).
+
+`loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`
+proposes each new match; `loom copy-rule schedule <rule_id>` stores the owner's consent
+that the rule runs unattended at the revision previewed, and `loom copy-rule list`
+prints a namespace's rules with their schedules (`loom copy-rule --help`).
+
+`loom proposals list` prints a namespace's pending proposals, `loom proposals show`
+prints one whole with the hash of that read, and `loom proposals accept` and
+`loom proposals reject` decide by that hash (`loom proposals --help`).
+
+`loom history get <memory_key>` reads what a key held at another time and prints what
+the answer covers (`loom history --help`).
+
+`loom corrections list` prints a namespace's corrections with the interrupted ones
+marked, `loom corrections show` prints one with its inputs and the review calls the
+caller may make, `loom corrections cancel` ends an open one with a reason, and
+`loom corrections accept` publishes a change plan named by its hash
+(`loom corrections --help`).
+
+`loom worklist` prints what waits for a person's decision in a namespace, by kind, and
+with `--kind` one kind's rows (`loom worklist --help`).
+
+`loom memory apply` previews one change over a set of memories, with the pinned and
+verified rows counted, saves the rows that would change as a plan file with `--out`, and
+applies a plan file with `--from` and `--apply`. `loom memory consolidate` previews the
+merges of one agent's near-duplicate memories to a file with `--out`, and merges the
+clusters named with `--apply <file> --only <hash>` (`loom memory --help`).
+
+`loom namespace list` prints the namespaces you reach and whether each is in your
+sessions (`loom namespace --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). A path starting with `/` is sent as
 given: GET without a body, POST with one. `key=value` sends text as it is;
 `key:=json` sends a JSON value (`top_k:=5`, `tags:='["a"]'`, `pinned:=true`).
+`--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so
+the run lists what the call read; it adds nothing to the body and filters nothing.
+
+A command declares session protection when its standard output is a terminal and it
+does not run as a workload agent, so the worker source operations answer a person at a
+terminal. A host that sets LOOM_SESSION_PROTECTION decides instead: `v1` declares, with
+output piped too, and any other non-empty value does not.
 """
 
 from __future__ import annotations
@@ -37,11 +81,48 @@ from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 
-from loom import cli_curator, credentials
+from loom import (
+    cli_copy_rule,
+    cli_corrections,
+    cli_curator,
+    cli_history,
+    cli_memory,
+    cli_namespace,
+    cli_proposals,
+    cli_skill,
+    cli_worklist,
+    credentials,
+)
+from loom.cli_declaration import (
+    WITHHELD_HINT,
+    agent_options,
+    answer_hint,
+    refusal_hint,
+    scope,
+)
 from loom.errors import BackendUnavailable, LoomError
 from loom.ops import OPS
+from loom.run import run_header
+from loom.session_protection import SessionProtectionUnavailable
 
-COMMANDS = ("login", "logout", "whoami", "call", "token", "connect", "pointers", "curator")
+COMMANDS = (
+    "login",
+    "logout",
+    "whoami",
+    "call",
+    "token",
+    "connect",
+    "pointers",
+    "curator",
+    "skill",
+    "copy-rule",
+    "proposals",
+    "history",
+    "corrections",
+    "worklist",
+    "memory",
+    "namespace",
+)
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
 
@@ -56,6 +137,12 @@ def _field(pair: str) -> tuple[str, Any]:
         return key[:-1], json.loads(raw)
     except ValueError as e:
         raise argparse.ArgumentTypeError(f"{key[:-1]}: not JSON: {raw!r}") from e
+
+
+def _run_id(value: str) -> str:
+    if not run_header(value):
+        raise argparse.ArgumentTypeError("a run id is printable ASCII and not blank")
+    return value
 
 
 def _body(args: argparse.Namespace) -> dict[str, Any] | None:
@@ -95,6 +182,7 @@ async def _call(args: argparse.Namespace) -> Any:
         "loom-cli",
         base_url=_server(args),
         profile=args.profile,
+        **agent_options(),
     )
     try:
         if not args.target.startswith("/"):
@@ -104,6 +192,13 @@ async def _call(args: argparse.Namespace) -> Any:
             agent.namespace = args.namespace or (
                 claims.namespaces[0] if claims and claims.namespaces else "local"
             )
+            label = run_header(args.run_id)
+            if label:
+                # The transport's hook is what labels a call the SDK makes inside a run.
+                async def labelled(_path: str, _payload: dict[str, Any]) -> dict[str, str]:
+                    return label
+
+                agent.transport.before_post = labelled
             return await agent.call(args.target, body or {})
         method = args.method or ("POST" if body is not None else "GET")
         resp = await agent.transport.request(method, args.target, json=body)
@@ -119,7 +214,9 @@ async def _token(args: argparse.Namespace) -> Any:
     """`loom token create | list | revoke` with the stored session."""
     from loom.agent import Agent
 
-    agent = Agent("", "", "loom-cli", base_url=_server(args), profile=args.profile)
+    agent = Agent(
+        "", "", "loom-cli", base_url=_server(args), profile=args.profile, **agent_options()
+    )
     try:
         if args.action == "list":
             return await agent.account.tokens()
@@ -138,7 +235,9 @@ async def _connect(args: argparse.Namespace) -> str:
     callback receives the binding cookie set by the authenticated start route."""
     from loom.agent import Agent
 
-    agent = Agent("", "", "loom-cli", base_url=_server(args), profile=args.profile)
+    agent = Agent(
+        "", "", "loom-cli", base_url=_server(args), profile=args.profile, **agent_options()
+    )
     try:
         answer = await agent.client.connection.list()
         kind = _CONNECT_KINDS[args.provider]
@@ -203,7 +302,12 @@ async def _pointers(args: argparse.Namespace) -> str:
 
     prompt = sys.stdin.read()
     agent = Agent(
-        args.org or "", args.namespace, "loom-cli", base_url=_server(args), profile=args.profile
+        args.org or "",
+        args.namespace,
+        "loom-cli",
+        base_url=_server(args),
+        profile=args.profile,
+        **agent_options(),
     )
     try:
         if not args.org:
@@ -346,7 +450,13 @@ def _list_ops() -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    """Run one parsed command: prints the answer, returns the exit code."""
+    """Run one parsed command: prints the answer, returns the exit code. The command
+    runs inside its declaration scope, so every agent it builds declares or none does."""
+    with scope():
+        return _run(args)
+
+
+def _run(args: argparse.Namespace) -> int:
     try:
         if args.cmd == "login":
             credentials.login(
@@ -372,6 +482,23 @@ def run(args: argparse.Namespace) -> int:
                 print(block)
         elif args.cmd == "curator":
             print(cli_curator.run(args, _server(args)))
+        elif args.cmd == "skill":
+            return cli_skill.run(args, _server(args))
+        elif args.cmd == "copy-rule":
+            if out := cli_copy_rule.run(args, _server(args)):
+                print(out)
+        elif args.cmd == "proposals":
+            return cli_proposals.run(args, _server(args))
+        elif args.cmd == "history":
+            return cli_history.run(args, _server(args))
+        elif args.cmd == "corrections":
+            return cli_corrections.run(args, _server(args))
+        elif args.cmd == "worklist":
+            return cli_worklist.run(args, _server(args))
+        elif args.cmd == "memory":
+            return cli_memory.run(args, _server(args))
+        elif args.cmd == "namespace":
+            print(cli_namespace.run(args, _server(args)))
         elif args.list:
             _list_ops()
         else:
@@ -384,20 +511,38 @@ def run(args: argparse.Namespace) -> int:
             result = asyncio.run(_call(args))
             if result is not None:
                 print(json.dumps(result, indent=2, default=str))
-    except (LoomError, httpx.HTTPError, ValueError, OSError) as e:
-        if args.cmd == "connect":
-            print(
-                "loom connect: could not read your provider dashboard link. "
-                "Check your server and sign-in with `loom login`.",
-                file=sys.stderr,
-            )
-            return 1
-        print(f"loom {args.cmd}: {e}", file=sys.stderr)
-        for err in getattr(e, "detail", {}).get("errors") or []:
-            where = ".".join(str(part) for part in err.get("loc", []))
-            print(f"  {where}: {err.get('msg', err)}", file=sys.stderr)
+            if hint := answer_hint(args.target, result):
+                print(hint, file=sys.stderr)
+    # A declared command's capsule withholds an answer it cannot observe.
+    except (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUnavailable) as e:
+        _report(args.cmd, e)
         return 1
     return 0
+
+
+def _report(cmd: str, e: Exception) -> None:
+    """Why a command failed, on standard error: one line, then what the refusal's detail
+    adds, then the hint of a call refused for want of a declaration."""
+    if cmd == "connect":
+        print(
+            "loom connect: could not read your provider dashboard link. "
+            "Check your server and sign-in with `loom login`.",
+            file=sys.stderr,
+        )
+        return
+    print(f"loom {cmd}: {e}", file=sys.stderr)
+    if isinstance(e, SessionProtectionUnavailable):
+        print(WITHHELD_HINT, file=sys.stderr)
+    detail = getattr(e, "detail", {})
+    reason = detail.get("reason")
+    if isinstance(reason, str) and reason:
+        # The detail's `reason`: on a refused resolve the code a script reads.
+        print(f"  reason: {reason}", file=sys.stderr)
+    for err in detail.get("errors") or []:
+        where = ".".join(str(part) for part in err.get("loc", []))
+        print(f"  {where}: {err.get('msg', err)}", file=sys.stderr)
+    if hint := refusal_hint(str(getattr(e, "code", ""))):
+        print(hint, file=sys.stderr)
 
 
 def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
@@ -436,11 +581,27 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
             p.add_argument("--org", help="org for an op (default: the token's)")
             p.add_argument("--namespace", help="namespace for an op (default: the token's first)")
             p.add_argument("--method", choices=("GET", "POST"), help="for a /path")
+            p.add_argument(
+                "--run-id",
+                type=_run_id,
+                help="label an op call with this run (the X-Loom-Run-Id header)",
+            )
             p.add_argument("--list", action="store_true", help="list every op and its role")
     _token_parser(sub)
     _connect_parser(sub)
     _pointers_parser(sub)
-    cli_curator.add_parser(sub)
+    for command in (
+        cli_curator,
+        cli_skill,
+        cli_copy_rule,
+        cli_proposals,
+        cli_history,
+        cli_corrections,
+        cli_worklist,
+        cli_memory,
+        cli_namespace,
+    ):
+        command.add_parser(sub)
     # Fields may follow options (`--namespace x query=…`), which argparse
     # leaves over; anything else left over is a mistake.
     args, extra = parser.parse_known_args(argv)
@@ -458,6 +619,8 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
             parser.error("--wait applies only with --org")
         if not math.isfinite(args.wait) or args.wait < 0:
             parser.error("--wait is a number of seconds, 0 or more")
+    if args.cmd == "call" and args.run_id is not None and (args.target or "").startswith("/"):
+        parser.error("--run-id labels an op call, not a /path")
     if args.cmd == "call":
         try:
             args.body = _body(args)

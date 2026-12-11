@@ -16,6 +16,7 @@ from typing import Any, Literal, TypeGuard
 
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
+from server.core import org_quota
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
@@ -34,7 +35,7 @@ from server.knowledge.api.models_knowledge import (
     MoveReason,
     _KnowledgeMoveResult,
 )
-from server.knowledge.app import ingest_jobs, ingest_run, writes
+from server.knowledge.app import chunk_writes, ingest_jobs, ingest_run, writes
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import blobs
 from server.knowledge.store import chunks as chunks_repo
@@ -77,6 +78,8 @@ class _Copy:
     tables: list[dict[str, Any]]
     # The embedding models of the chunks it copied: its take-back retires each.
     models: list[str]
+    # What its row's insert counted on the org's tally: its take-back counts it off.
+    sources_added: int
 
 
 async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutput:
@@ -217,6 +220,8 @@ async def _move(doc: DocumentRow | None, dst: str, started: int, moved: set[str]
         reason = "exists"
     except DocumentErased:  # under the Postgres authority: an erasure removed it meanwhile
         reason = "erased"
+        # The copy taken back may have left its vectors in the index where it went.
+        await chunk_writes.reset_after_erasure(org, dst)
     finally:
         if uri in moved:
             # Its tombstone is in: the move is made, whatever ends this call. Outside the
@@ -276,6 +281,8 @@ async def _claimed(
         # Taken back before the delete: the document stays where it was.
         if copy is not None:
             await _take_back_held(copy)
+            if erased:  # the copy's vectors may be in the index where it went
+                await chunk_writes.reset_after_erasure(org, dst)
         return "erased" if erased else "busy"
     # Run to its end, with what it settles, however the request or the claims end
     # meanwhile: a tombstone that lands is a move made, and a refused one takes the copy
@@ -346,7 +353,8 @@ async def _copy(
     revision = writes.next_revision(there)
     catalogs = await datasets_repo.at_version(doc.org, doc.namespace, doc.source_uri, doc.version)
     models = await chunks_repo.embedding_models(doc.org, doc.namespace, doc.source_uri)
-    copy = _Copy(doc, dst, version, _tables_of(catalogs, dst, version), models)
+    tables = _tables_of(catalogs, dst, version)
+    copy = _Copy(doc, dst, version, tables, models, documents_repo.new_source(there))
     # The mover is the actor of every row the move writes; the author, the content's
     # class and the ingest time stay, as the move rewrites no content.
     row = documents_repo.build_document_row(
@@ -359,7 +367,7 @@ async def _copy(
         **originals,
     )
     try:
-        landed = await chunks_repo.copy_revision(
+        landed = await chunk_writes.copy_revision(
             doc.org,
             doc.namespace,
             doc.source_uri,
@@ -382,7 +390,16 @@ async def _copy(
                 raise _TakenBack
         await datasets_repo.insert_catalog(copy.tables)
         try:
-            await documents_repo.insert_one(row, over=over, retire_older=True, chunked=True)
+            # The source is deleted next: the move adds no source, so it is admitted
+            # whatever the org holds.
+            with org_quota.retiring(1):
+                await documents_repo.insert_one(
+                    row,
+                    over=over,
+                    sources_added=copy.sources_added,
+                    retire_older=True,
+                    chunked=True,
+                )
         except PublicationPending:
             pass  # committed: the delivery worker publishes it
         # Under the ClickHouse authority `over` is not checked: a write there since
@@ -428,6 +445,7 @@ async def _delete_source(doc: DocumentRow) -> None:
                 doc, version=documents_repo.version_past(doc.version), superseded_at=naive_utc_now()
             ),
             over=doc.version,
+            sources_added=-documents_repo.live_source(doc),
             retire_older=True,
         )
     except PublicationPending:
@@ -463,12 +481,18 @@ async def _take_back_held(copy: _Copy) -> None:
 
 async def _remove_copy(copy: _Copy) -> None:
     """Remove what a move wrote where it goes: its row (and under the Postgres authority
-    its commit), its chunks and its tables. Its originals stay for the sweep."""
+    its commit), its chunks and its tables, and under the ClickHouse authority count its
+    source off the org's tally when its row landed and the source is not live after the
+    delete. Its originals stay for the sweep."""
     org, dst, uri, version = copy.doc.org, copy.dst, copy.doc.source_uri, copy.version
     # The chunks are retired first, in one statement that ends inside the claims' TTL, so
     # a later move reads the copy short (failure-and-recovery.md, "Knowledge move").
     await chunks_repo.retire_versions(
         org, dst, [(uri, version)], embedding_models=copy.models, when=naive_utc_now()
+    )
+    # Read while the row is still there: a copy over a live row took nothing.
+    counted = copy.sources_added > 0 and await documents_repo.head_is_counted(
+        org, dst, uri, version
     )
     await documents_repo.drop_committed(org, dst, uri, version)
     await restore_repo.delete_row(org, dst, uri, version)
@@ -476,6 +500,8 @@ async def _remove_copy(copy: _Copy) -> None:
     await datasets_repo.forget(org, dst, [uri], only=version)
     for t in copy.tables:
         await datasets_repo.forget_snapshot(t)
+    if counted:  # last, once nothing of the copy serves
+        await documents_repo.count_off(org, dst, uri, version)
 
 
 async def _store_originals(doc: DocumentRow, dst: str) -> dict[str, Any]:

@@ -40,13 +40,29 @@ or credential syntax stops the worker; invalid proxy TLS files stop nginx.
   token, mode `0440`, group `10001`. Set it together with `"enrollment": true`
   in `config.json`; the worker refuses to start with enrollment on and no key.
   It must not be the proxy TLS Secret.
+- `inputs.stateKeySecret` (optional): `state-key`, the key a worker needs when a
+  profile has an
+  [authorization block](../README.md#a-persons-own-authorization). Worker only,
+  read-only at `/run/loom-source-worker/credentials/state-key`, mode `0440`,
+  group `10001`. It needs `inputs.enrollmentKeySecret` and must not be the proxy
+  TLS Secret.
+- `inputs.clientSecrets` (optional): at most 64 entries
+  `{secret: <Secret name>, key: <file name>}`, one for each client secret a
+  block names with `client_secret_file`. The key is the file name, matching
+  `^client-[a-z0-9][a-z0-9-]{0,54}$`, and is mounted at
+  `/run/loom-source-worker/credentials/<key>` with the same mode and group. It
+  needs `inputs.stateKeySecret`; no two entries share a key, and none names the
+  proxy TLS Secret.
 
 Use the [worker config and grant contract](../README.md). Set `transport:
 tls_proxy_unix` in the worker config. Mount the Vault CA bundle and set
 `vault.custom_ca` when the worker must trust that bundle instead of the bundled
 public CA set (certifi). The chart requires the `vault-ca.pem` key even when the
 worker uses the bundled set. Give the Vault token only read authority on the
-worker's dedicated KV v2 connection prefix. The worker reads the token from the
+worker's dedicated KV v2 connection prefix, or for a worker with an
+authorization block the
+[capabilities its README lists](../README.md#a-persons-own-authorization). The
+worker reads the token from the
 mounted file, not an environment variable. Neither Loom nor nginx gets this
 token or the upstream credentials.
 
@@ -83,7 +99,9 @@ upstream service. A client still needs mTLS and a signed grant for each read.
   one TCP port per peer. Use `network.httpsPods` for in-cluster peers such as
   Vault, with the target port the CNI sees. The worker refuses an MCP endpoint
   unless every address it resolves to is globally routable, so allow MCP
-  endpoints through `network.httpsCidrs`. Use the smallest CIDRs and keep them
+  endpoints through `network.httpsCidrs`. List there the address range of each
+  authorization block's token endpoint too: it is the one address of a block the
+  worker calls. Use the smallest CIDRs and keep them
   in sync with endpoint DNS. These rules match IPs and ports, not TLS names or
   HTTP paths. The worker's approved profile and certificate checks are separate.
 
@@ -96,6 +114,52 @@ infrastructure controls for node-local and metadata paths the CNI cannot
 isolate. Do not permit broad policies or service-mesh injection in this
 namespace. NetworkPolicy applies to the whole Pod, not individual containers;
 nginx shares its egress policy but has no Vault token or worker config mount.
+
+## The sync deployment
+
+`sync.enabled: true` renders a second Deployment, the
+[sync worker](../README.md#running-the-sync-worker), with its own
+ServiceAccount and NetworkPolicy. It is independent of `enabled`: either
+workload runs without the other. The sync Pod has one container, no Service, no
+proxy and no ingress rule: it listens to nothing. It runs as UID/GID `10001`
+with no Linux capabilities and a read-only root filesystem, and writes no file.
+
+- `sync.image`: the worker image, an `@sha256:` reference.
+- `sync.inputs.configMap`: `config.json`, the worker's settings, and the CA
+  roots when `loom_ca_file` names them. Read-only at
+  `/etc/loom-source-sync/settings`, so the settings name
+  `/etc/loom-source-sync/settings/<key>`.
+- `sync.inputs.profilesConfigMap`: one key a profile, each named `<name>.json`.
+  Read-only at `/etc/loom-source-sync/profiles`, the settings' `profiles_dir`.
+- `sync.inputs.tokenSecret`: `loom-token`, the service account's token.
+  Read-only at `/run/loom-source-sync/credentials/loom-token`, mode `0440`,
+  group `10001`: the settings' `loom_token_file`.
+- `sync.inputs.credentialsSecret` (optional): the readers' credential files,
+  one key a file, beside the token in `/run/loom-source-sync/credentials`. A
+  profile's `credential_file` names one of them.
+- `sync.network.dns`, `sync.network.httpsPods` and `sync.network.httpsCidrs`:
+  the Pod's resolvers and its only egress destinations, under the rules of
+  [Network boundary](#network-boundary). Allow Loom and each profile's origin.
+
+The worker rereads the token file before each request, so a same-name token
+update follows kubelet projection latency. It reads the settings and the
+profiles when it starts: use versioned ConfigMap names and update the
+references to roll a change. The Pod's termination grace period is 150 seconds,
+above the worker's wait for one answer from Loom, so a stop ends after the
+request to Loom in flight, and a wait for a rate limit ends at once. A turn that
+is reading its upstream goes on until its next request to Loom; one that
+outlasts the grace period is cut with the Pod, and a read holds no write.
+`loom-source-sync --check` in the same image prints the digest of each mounted
+profile.
+
+The [sync fixture](examples/sync-values.yaml) is for lint and render only:
+
+```sh
+helm lint --strict "$chart" --kube-version 1.30.0 -f "$chart/examples/sync-values.yaml"
+helm template source-worker "$chart" --kube-version 1.30.0 \
+  -f "$chart/examples/sync-values.yaml" > sync.yaml
+kubeconform -strict -summary -kubernetes-version 1.30.0 sync.yaml
+```
 
 ## Hosted qualification
 
@@ -133,7 +197,7 @@ Record the exact chart revision, tool versions, CNI, image digests and checks.
 
 - **Missing input object, missing key, bad token permissions or invalid proxy TLS.** No ready endpoints. No fallback listener or credentials.
 - **Runtime mounts.** Worker socket directory `10001:10001` mode `0700`, socket `0600`, Vault file mode `0440`; no token in proxy or Loom and no service-account token in either container.
-- **Approved caller, trusted client certificate and valid signed grant.** Bodyless HTTP/1.1 `POST /v1/live` and `POST /v1/check-access` work; only the live response has content. With `inputs.enrollmentKeySecret` and enrollment on, `POST /v1/enroll` with the body `{}` returns a statement. Responses carry `Cache-Control: no-store`.
+- **Approved caller, trusted client certificate and valid signed grant.** Bodyless HTTP/1.1 `POST /v1/live`, `POST /v1/check-access` and `POST /v1/list` work; of the two reads only the live response has content. With `inputs.enrollmentKeySecret` and enrollment on, `POST /v1/enroll` with the body `{}` returns a statement. Responses carry `Cache-Control: no-store`.
 - **No or untrusted client certificate; wrong server name or CA; plaintext; forged or missing grant.** No protected result; no caller TLS bypass or plaintext route.
 - **Extra headers, a read body, an enrollment body other than two bytes, transfer encoding or unlisted method/path.** Proxy forwards only the grant and fixed upstream Host, plus the enrollment body's type and length; rejects disallowed requests without an upstream read.
 - **Same labels in a different namespace, wrong caller labels, unapproved TCP destination/port, and unauthorized DNS.** Policy blocks them. The approved DNS, Vault and MCP destinations still work.

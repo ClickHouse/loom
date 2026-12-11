@@ -116,7 +116,7 @@ def _apply_top_k_ceiling(input: Any) -> tuple[Any, int]:
         return input, 0
     role = auth.effective_role(input.org, input.namespace)
     if role is None:
-        role = max(auth.roles) if auth.roles else None
+        role = max(auth.wielded_roles, default=None)
     if role is None or role >= Role.ADMIN:
         return input, 0
     if role >= Role.WRITER:
@@ -126,6 +126,20 @@ def _apply_top_k_ceiling(input: Any) -> tuple[Any, int]:
     if ceiling <= 0 or int(getattr(input, "top_k", 0) or 0) <= ceiling:
         return input, 0
     return input.model_copy(update={"top_k": ceiling}), ceiling
+
+
+def _settle_taken_up(input: MemorySearchInput) -> MemorySearchInput:
+    """A `taken_up` request reads as `all_mine` where that is the deployment default:
+    that read already covers every namespace the caller reads, so the caller reads no
+    less and the hits are in `results`."""
+    from server.settings import settings
+
+    if (
+        input.namespace_scope == "taken_up"
+        and settings.memory_search_default_namespace_scope == "all_mine"
+    ):
+        return input.model_copy(update={"namespace_scope": "all_mine"})
+    return input
 
 
 async def _resolve_search_input(
@@ -168,6 +182,7 @@ async def _resolve_search_input(
         input = input.model_copy(
             update={"namespace_scope": _scope_settings.memory_search_default_namespace_scope}
         )
+    input = _settle_taken_up(input)
 
     # Read scope: resolve the request's read_scope against the token's claim and turn it into
     # the user/session predicates every leg's WHERE carries. Runs before the fan-out so the

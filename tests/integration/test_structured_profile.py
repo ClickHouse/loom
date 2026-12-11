@@ -270,9 +270,7 @@ async def test_erasing_a_user_removes_their_profile(
     assert _read(base, admin, ns, "carol")["status"] == "ready"
 
     org_admin = mint_test_token(org=ORG, namespaces=["*"], roles=["org_admin", "admin", "writer"])
-    async with Agent(
-        org=ORG, namespace=ns, agent="ops", base_url=base, timeout_s=60.0, api_key=org_admin
-    ) as a:
+    async with Agent(org=ORG, namespace=ns, agent="ops", base_url=base, api_key=org_admin) as a:
         result = await a.erasure.request_user_id("carol", requester="ops@example.com")
     assert result["status"] == "completed"
 

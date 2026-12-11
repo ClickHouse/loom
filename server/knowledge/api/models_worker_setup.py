@@ -1,7 +1,8 @@
 """Source worker setup: for a collection administrator, the operator's provisioned
-profiles and the collection's approval of one; for a collection member, linking their
-own worker account; for a collection writer, previewing and registering a worker source
-on that account."""
+profiles and the collection's approval of one; for a collection member, the approved
+profiles with their own account on each, linking that account, and linking it to a
+team worker source, and disconnecting it; for a collection writer, previewing and
+registering a worker source on that account."""
 
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -22,10 +23,14 @@ from server.knowledge.domain.mcp_worker_setup import (
     ReaderPolicy,
     checked_worker_selection,
 )
-from server.knowledge.domain.mcp_worker_source import WorkerMode
+from server.knowledge.domain.mcp_worker_source import NO_DECLARATION, WorkerMode
 from server.tracker.domain.sources import SOURCE_NAME_RE
 
 _ScopeName = Annotated[str, StringConstraints(min_length=1, max_length=255)]
+# A sign-in subject or email: Postgres text cannot hold a control character.
+_Subject = Annotated[
+    str, StringConstraints(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f\x7f]+$")
+]
 _ProfileDigest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 # The registry's source name rule, already in its stored form.
 _SourceName = Annotated[str, StringConstraints(pattern=f"^{SOURCE_NAME_RE.pattern}$")]
@@ -91,12 +96,81 @@ class WorkerProfilesOutput(BaseModel):
     status: Literal["ok", "denied", "unavailable"] = Field(
         description=(
             "`ok` carries the page; `denied` when the caller cannot set up this collection;"
-            " `unavailable` when the deployment provisions no source workers."
+            " `unavailable` when the deployment provisions no source workers." + NO_DECLARATION
         )
     )
     profiles: list[WorkerProfileChoice] = Field(
         default_factory=list,
         description="Provisioned profiles and approvals of removed ones, by worker and digest.",
+    )
+    next_page: WorkerProfileCursor | None = Field(
+        default=None, description="Cursor of the next page; none on the last."
+    )
+
+
+class WorkerAccountsInput(BaseModel):
+    """List the worker profiles the collection approves, with the caller's own account."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: _ScopeName = Field(description="Organization that owns the collection.")
+    namespace: _ScopeName = Field(description="Collection whose approved profiles are read.")
+    limit: Annotated[int, Field(ge=1, le=MAX_WORKER_PROFILE_PAGE, strict=True)] = Field(
+        default=20, description="Profiles per page, 1 to 50; 20 by default."
+    )
+    after: WorkerProfileCursor | None = Field(
+        default=None, description="The previous page's `next_page`; omit for the first page."
+    )
+
+
+class WorkerAccountChoice(BaseModel):
+    worker_id: UUID = Field(description="Opaque worker identifier.")
+    profile_digest: _ProfileDigest = Field(description="Opaque profile digest.")
+    approved_modes: list[WorkerMode] = Field(
+        description="Modes the collection approves that the operator still allows."
+    )
+    approved_team_access: bool = Field(
+        description="Whether the collection approves team reads that the operator still allows."
+    )
+    enrollment_configured: bool = Field(description="Whether the worker can enroll accounts.")
+    authorization: Literal["person", "operator"] = Field(
+        description=(
+            "Who creates an account on this profile: `person`, by connecting it in a browser;"
+            " `operator`, by provisioning a connection to enroll."
+        )
+    )
+    connect_url: str | None = Field(
+        default=None,
+        description=(
+            "Where a person connects their account for a `person` profile; none otherwise."
+        ),
+    )
+    account_linked: bool = Field(
+        description="Whether the caller has a linked account on this profile here."
+    )
+    connection_id: UUID | None = Field(
+        default=None,
+        description=(
+            "The caller's account on this profile: the linked one written last, else the one"
+            " written last; none without one."
+        ),
+    )
+    connection_generation: _Generation = Field(
+        description="Exact decimal generation of that account; 0 when there is none."
+    )
+
+
+class WorkerAccountsOutput(BaseModel):
+    status: Literal["ok", "denied", "unavailable"] = Field(
+        description=(
+            "`ok` carries the page; `denied` when the caller cannot read this collection's"
+            " worker setup; `unavailable` when the deployment provisions no source workers."
+            + NO_DECLARATION
+        )
+    )
+    profiles: list[WorkerAccountChoice] = Field(
+        default_factory=list,
+        description="Approved, still provisioned profiles, by worker and digest.",
     )
     next_page: WorkerProfileCursor | None = Field(
         default=None, description="Cursor of the next page; none on the last."
@@ -128,7 +202,7 @@ class WorkerApproveOutput(BaseModel):
         description=(
             "`ok` carries the new generation; `stale`: the approval changed since it was"
             " read, so read it again and retry; `denied`: the caller cannot make this"
-            " change; `unavailable`: no source workers are provisioned."
+            " change; `unavailable`: no source workers are provisioned." + NO_DECLARATION
         )
     )
     approval_generation: _Generation | None = Field(
@@ -158,7 +232,7 @@ class WorkerEnrollOutput(BaseModel):
         description=(
             "`ok`: the account is linked; `denied`: it cannot be linked here; `overloaded`"
             " (enrollment busy) and `timeout` may be retried; `unavailable`: this"
-            " collection's profile cannot enroll accounts now."
+            " collection's profile cannot enroll accounts now." + NO_DECLARATION
         )
     )
     connection_id: UUID | None = Field(
@@ -166,6 +240,111 @@ class WorkerEnrollOutput(BaseModel):
     )
     connection_generation: _Generation | None = Field(
         default=None, description="Its exact decimal generation when `status` is `ok`."
+    )
+
+
+class WorkerLinkInput(BaseModel):
+    """Link the caller's own enrolled worker account to a collection's team worker source."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: _ScopeName = Field(description="Organization that owns the collection.")
+    namespace: _ScopeName = Field(description="Collection the source is registered in.")
+    name: _SourceName = Field(description="Name of the team worker source to read.")
+    connection_id: UUID = Field(
+        description=(
+            "Opaque ID of the caller's worker account enrolled in this collection, on the"
+            " source's worker and profile."
+        )
+    )
+
+
+class WorkerLinkOutput(BaseModel):
+    status: Literal["ok", "denied", "overloaded", "unavailable"] = Field(
+        description=(
+            "`ok`: the caller reads the source live through that account; `denied`: the"
+            " caller, the source or the account cannot be linked here; `overloaded`: a"
+            " writer holds a row it reads, so retry; `unavailable`: the deployment has no"
+            " source workers or serves no team reads." + NO_DECLARATION
+        )
+    )
+    link_generation: _Generation | None = Field(
+        default=None, description="Exact decimal generation of the link when `status` is `ok`."
+    )
+
+
+class WorkerUnlinkInput(BaseModel):
+    """Unlink a reader's worker account from a worker source.
+
+    The caller's own link, or, for a collection administrator, any reader's."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: _ScopeName = Field(description="Organization that owns the collection.")
+    namespace: _ScopeName = Field(description="Collection the source is registered in.")
+    name: _SourceName = Field(description="Name of the worker source.")
+    reader: _Subject | None = Field(
+        default=None,
+        description=(
+            "Any verified spelling of the reader to unlink (sign-in subject or email); omit"
+            " for the caller. Another reader needs a collection administrator."
+        ),
+    )
+
+
+class WorkerUnlinkOutput(BaseModel):
+    status: Literal["ok", "denied", "overloaded", "unavailable"] = Field(
+        description=(
+            "`ok`: none of the links the caller may end is active, whether or not one was"
+            " removed;"
+            " `denied`: the caller cannot unlink that reader here, or no worker source has"
+            " the name; `overloaded`: another write to the link landed first, so retry;"
+            " `unavailable`: no source workers are provisioned." + NO_DECLARATION
+        )
+    )
+
+
+class WorkerDisconnectInput(BaseModel):
+    """Disconnect the caller's own worker accounts on one profile of a collection.
+
+    Loom stops reading through them at once; the worker then deletes a token the caller
+    authorized. No stored copy is deleted."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: _ScopeName = Field(description="Organization that owns the collection.")
+    namespace: _ScopeName = Field(description="Collection the accounts are linked in.")
+    worker_id: UUID = Field(description="Worker of the profile, as the accounts list names it.")
+    profile_digest: _ProfileDigest = Field(description="Digest of the profile.")
+
+
+class WorkerDisconnectOutput(BaseModel):
+    status: Literal["ok", "denied", "overloaded", "unavailable"] = Field(
+        description=(
+            "`ok`: Loom reads through none of the caller's accounts on the profile;"
+            " `denied`: the caller cannot disconnect here; `overloaded`: a writer holds an"
+            " account row, so retry; `unavailable`: no source workers are provisioned."
+            + NO_DECLARATION
+        )
+    )
+    accounts: int = Field(
+        default=0,
+        description="The caller's accounts found on the profile here, active or not.",
+    )
+    credential: Literal["deleted", "kept", "pending", "none"] = Field(
+        default="none",
+        description=(
+            "`deleted`: the worker deleted the stored token; `kept`: the credential is one"
+            " an operator wrote, which stays with them; `pending`: the worker has not"
+            " confirmed every account, so call again; `none`: no account was found."
+        ),
+    )
+    copies: Literal["kept", "none"] = Field(
+        default="none",
+        description=(
+            "`kept`: an active source reads through one of the accounts, and its stored"
+            " copies are kept until the source is retired; `none` otherwise."
+        ),
     )
 
 
@@ -196,13 +375,21 @@ class WorkerSourceSetup(BaseModel):
     )
     team_access: bool = Field(
         default=False,
-        description="Let other members read through their own accounts; `true` answers"
-        " `unavailable`, since no operation links a team reader.",
+        description="Let other members read a `live` source through their own linked"
+        " accounts; `unavailable` for another mode or while the deployment serves no team"
+        " reads.",
     )
     selection: list[ResourceIdentity] = Field(
         min_length=1,
         max_length=MAX_SETUP_RESOURCES,
         description="The exact resources the source reads, in order: 1 to 240 distinct ids.",
+    )
+    replaces: UUID | None = Field(
+        default=None,
+        description="The ID of the caller's own source of this name whose selection this"
+        " replaces (`worker.source_id` on its list entry); every other field must be the"
+        " source's own, and the source keeps its ID and the copies of the resources that"
+        " stay.",
     )
 
     @model_validator(mode="after")
@@ -227,15 +414,18 @@ WorkerRegisterStatus = Literal["ok", "denied", "name_taken", "stale", "overloade
 class WorkerPreviewOutput(BaseModel):
     status: WorkerPreviewStatus = Field(
         description=(
-            "`ok` carries the preview; `denied`: the caller cannot register it here or the"
-            " account cannot read every resource; `name_taken`: a source holds the name;"
+            "`ok` carries the preview; `denied`: the caller cannot register it here, the"
+            " account cannot read every resource, or `replaces` names no source of the"
+            " caller's with these fields; `name_taken`: a source holds the name;"
             " `overloaded` (another selection check on the worker runs in this process, or the"
             " worker is at capacity) and `timeout` may be retried; `unavailable`: the"
-            " deployment, approval, mode or team access cannot serve it now."
+            " deployment, approval, mode or team access cannot serve it now." + NO_DECLARATION
         )
     )
     reader_policy: ReaderPolicy | None = Field(
-        default=None, description="Who reads through the source: `owner_only`, the caller."
+        default=None,
+        description="Who reads through the source: `owner_only`, the caller alone;"
+        " `current_team_access`, also each member who links their own account.",
     )
     stores_copy: bool | None = Field(default=None, description="Whether Loom stores a copy.")
     disclosure: str | None = Field(default=None, description="What the mode reads and keeps.")
@@ -248,6 +438,25 @@ class WorkerPreviewOutput(BaseModel):
     )
     expires_at: int | None = Field(
         default=None, description="Unix seconds when the evidence expires; register before."
+    )
+    adds: int | None = Field(
+        default=None, description="With `replaces`: resources the new selection adds."
+    )
+    removes: int | None = Field(
+        default=None, description="With `replaces`: resources the new selection drops."
+    )
+    keeps: int | None = Field(
+        default=None, description="With `replaces`: resources both selections hold."
+    )
+    team_links_end: bool | None = Field(
+        default=None,
+        description="With `replaces`: whether each member who linked the source must link"
+        " it again, which a team source's replacement asks.",
+    )
+    retiring: int | None = Field(
+        default=None,
+        description="With `replaces`: stored copies the new selection does not hold, which"
+        " the source's next turn removes.",
     )
 
 
@@ -265,11 +474,24 @@ class WorkerRegisterInput(WorkerSourceSetup):
 class WorkerRegisterOutput(BaseModel):
     status: WorkerRegisterStatus = Field(
         description=(
-            "`ok` carries the new source; `stale`: the preview no longer holds or its evidence"
-            " expired, so preview again; `name_taken`: a source holds the name; `overloaded`:"
+            "`ok` carries the source; `stale`: the preview no longer holds, its evidence"
+            " expired or the source changed since, so preview again; `name_taken`: a source"
+            " holds the name; `overloaded`:"
             " another change to the collection's sources is running, or a writer holds the"
             " account or approval row, so retry; `denied` and `unavailable` as for the preview."
+            + NO_DECLARATION
         )
     )
-    source_id: UUID | None = Field(default=None, description="The new source's ID on `ok`.")
-    name: str | None = Field(default=None, description="The new source's name on `ok`.")
+    source_id: UUID | None = Field(
+        default=None, description="The source's ID on `ok`: the held one for a replacement."
+    )
+    name: str | None = Field(default=None, description="The source's name on `ok`.")
+    copies: str | None = Field(
+        default=None,
+        description="With `replaces`, what the change does to the stored copies: `retiring`"
+        " (the next turn removes `retiring` of them), `kept` or `none` (nothing is stored).",
+    )
+    retiring: int | None = Field(
+        default=None,
+        description="With `replaces`: stored copies the new selection does not hold.",
+    )

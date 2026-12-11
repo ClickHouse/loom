@@ -187,4 +187,52 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
             "the plugins' `LOOM_PROMPT_PACK_MIN_CONF` should pick a value on the new scale."
         ),
     ),
+    DefaultChange(
+        version="1.5.0",
+        name="namespace_autoregister_skip_prefixes",
+        old="namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.",
+        new="namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship.",
+        why=(
+            "A refused `stewardship.assign` on a name nobody registered no longer registers "
+            "the namespace: assigning a steward is an act on a namespace, as a grant is. A "
+            "deployment that sets the variable keeps its own list and should add "
+            "`stewardship.`."
+        ),
+    ),
+    DefaultChange(
+        version="1.5.0",
+        name="pg_pool_min_size",
+        old=2,
+        new=0,
+        why=(
+            "A process opens its pooled Postgres connections when it first needs them, so "
+            "a cell's connection budget counts the most each process can open, not the "
+            "ones it keeps idle. The first statement after an idle spell pays the connect."
+        ),
+    ),
+    DefaultChange(
+        version="1.5.0",
+        name="observe_skip_tools",
+        old=(
+            "mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,"
+            "loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,"
+            "ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,"
+            "TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree"
+        ),
+        new=(
+            "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,"
+            "loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,"
+            "loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,"
+            "ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,"
+            "ExitPlanMode,EnterWorktree,ExitWorktree"
+        ),
+        why=(
+            "Claude Code names this plugin's tools mcp__plugin_clickhouse-loom_loom__*, "
+            "which mcp__plugin_loom* does not match. mcp__plugin_loom* stays, so "
+            "mcp__plugin_loom_loom__* from the Codex plugin and from a Claude Code "
+            "install recorded as loom@loom is still stored content-less. A deployment "
+            "that sets LOOM_OBSERVE_SKIP_TOOLS keeps its own list and should add "
+            "mcp__plugin_clickhouse-loom*."
+        ),
+    ),
 )

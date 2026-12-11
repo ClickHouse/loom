@@ -186,12 +186,41 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "memory_schema.register",
         "memory_schema.propose",
         "memory_schema.approve",
+        "namespace.worklist",  # served rows carry no user or session to narrow the counts by
+        "namespace.findings_history",  # a stored count has no user or session to narrow by
+        "namespace.tune_apply",  # the guide and the categories are the whole namespace's
+        "knowledge.suites.get",  # a suite row carries no user: a case is the namespace's
+        "knowledge.suites.list",
+        "knowledge.suites.publish",
+        "knowledge.suites.results",  # a result set carries no user either
+        "knowledge.suites.submit_results",
+        "knowledge.suites.add_draft",  # nor does a draft: it is the namespace's
+        "knowledge.suites.dismiss_drafts",
     ],
 )
 def test_ops_that_cannot_bound_their_answer_are_refused(name: str) -> None:
     assert name in OPERATIONS_BY_NAME
     with pytest.raises(AuthInsufficientError):
         gates.read_scope(OPERATIONS_BY_NAME[name], PINNED, SimpleNamespace())
+
+
+async def test_a_narrowed_token_is_refused_the_dispute_read() -> None:
+    """Every claim is a namespace-wide row, which a token bounded to one user never
+    reads: the op is refused at admission, and both statements of its locate still bind
+    the scope, so a narrowed scope that reached one would match no row."""
+    from server.memory.store.definition_claims import definition_claims, definition_heads
+
+    with pytest.raises(AuthInsufficientError):
+        gates.read_scope(
+            OPERATIONS_BY_NAME["memory.definitions.disputes"], PINNED, SimpleNamespace()
+        )
+    ch = _CH()
+    assert await definition_heads("o", "n", scope=U1, limit=501, ch=ch) == []
+    _bound_to_u1(ch)
+    ch = _CH()
+    head = ("00000000-0000-0000-0000-000000000001", 1)
+    assert await definition_claims("o", "n", scope=U1, heads=[head], names_max=16384, ch=ch) == []
+    _bound_to_u1(ch)
 
 
 def test_a_read_naming_another_user_is_refused_at_admission() -> None:
@@ -339,10 +368,18 @@ def test_the_gate_refuses_an_unpinned_own_user_token_on_an_unscoped_op() -> None
 
 def _readers() -> list[Any]:
     from server.memory.app import curation, profile_search
-    from server.memory.store import conflicts, history, reads, session_briefs
+    from server.memory.store import (
+        conflicts,
+        definition_claims,
+        history,
+        reads,
+        session_briefs,
+        worklist,
+    )
     from server.tasks.store import runs
 
     return [
+        worklist.ranked,
         reads.live_tally,
         reads.identity_tally,
         runs.run_tally,
@@ -356,6 +393,8 @@ def _readers() -> list[Any]:
         conflicts.list_conflicted,
         conflicts.count_review,
         conflicts.conflicted_keys,
+        definition_claims.definition_claims,
+        definition_claims.definition_heads,
         session_briefs.current,
         session_briefs.by_revision,
         session_briefs.listing,
@@ -448,6 +487,26 @@ async def test_history_conflicts_and_briefs_carry_the_scope() -> None:
     await session_briefs.by_revision(ch, "o", "n", "b", 2, scope=U1)
     await session_briefs.listing(ch, "o", "n", scope=U1)
     _bound_to_u1(ch)
+
+
+async def test_the_worklist_ranking_bounds_both_reads_of_memory() -> None:
+    """The waiting rows and the copies whose served reads are summed: a scope on one
+    alone would count another user's reads on this user's key."""
+    from datetime import date
+
+    from server.memory.store import worklist
+
+    ch = _CH()
+    await worklist.ranked("o", "n", date(2026, 1, 1), 5, scope=U1, ch=ch)
+    _bound_to_u1(ch)
+    ((sql, _params),) = ch.calls
+    # Each read is a subquery; its own WHERE ends where the subquery is named.
+    reads = [read.split(") AS ")[0] for read in sql.split("FROM loom.memory FINAL")[1:]]
+    assert len(reads) == 2
+    assert all("user_id = {scope_uid:String}" in read for read in reads), sql
+    ch = _CH()
+    await worklist.ranked("o", "n", date(2026, 1, 1), 5, scope=WHOLE_NAMESPACE, ch=ch)
+    assert "scope_uid" not in ch.calls[0][0]
 
 
 async def test_policy_decisions_carry_the_scope() -> None:
@@ -572,9 +631,14 @@ async def test_the_review_badge_counts_are_cached_per_scope() -> None:
         seen.append(scope)
         return (7, 2) if scope is WHOLE_NAMESPACE else (1, 0)
 
+    # Without `backlog` the count reads no split.
     repo = SimpleNamespace(count_review=count_review)
-    assert await conflicts_ops._review_counts_cached(repo, "o", "n", WHOLE_NAMESPACE) == (7, 2)
-    assert await conflicts_ops._review_counts_cached(repo, "o", "n", U1) == (1, 0)
+    assert await conflicts_ops._review_counts_cached(repo, "o", "n", WHOLE_NAMESPACE) == (
+        7,
+        2,
+        None,
+    )
+    assert await conflicts_ops._review_counts_cached(repo, "o", "n", U1) == (1, 0, None)
     assert seen == [WHOLE_NAMESPACE, U1]
     conflicts_ops.reset_conflicts_count_cache()
 
@@ -791,7 +855,7 @@ async def _verdict(rows: list[dict[str, Any]], value: str, user_id: str = "u1") 
         resolved_threshold=0.85,
         resolved_duplicate_threshold=0.9,
         resolved_policy="flag",
-        allowlisted_keys=set(),
+        allowlisted_keys={},
     )
 
 

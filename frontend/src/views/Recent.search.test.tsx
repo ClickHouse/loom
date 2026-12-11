@@ -1,7 +1,9 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { MemoryDetail, MemoryListEntry, MyNamespaceEntry, WhoAmI } from "../api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MemoryListEntry, MyNamespaceEntry, WhoAmI } from "../api";
+import { ApiError } from "../lib/errors";
+import { SENSITIVE_LABEL } from "../lib/format";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { Recent } from "./Recent";
@@ -17,13 +19,19 @@ const entry = (memory_key: string): MemoryListEntry => ({
   memory_type: "semantic",
   confidence: 1,
   version: 1,
+  version_text: "1",
   created_at: "2026-09-18T09:00:00Z",
   expires_at: null,
   pinned: false,
   tags: [],
   agent: "claude-desktop",
+  user_id: "user",
+  session_id: "one",
   value: `value of ${memory_key}`,
 });
+
+// A ranked hit as the server names its row: writer in full and the revision it was read at.
+const writer = { agent: "claude-desktop", user_id: "user", session_id: "one", version: 1, version_text: "1" };
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -37,6 +45,11 @@ vi.mock("../api", async (importOriginal) => {
         : { entries: [entry("coffee_pref"), entry("tea_pref")], total: 2, today: 2, truncated: false },
     ),
     bulkGetMemories: vi.fn(async () => ({ results: {}, missing: [] })),
+    // The selection's review: a test that previews fails on a call it did not expect.
+    applyMemories: vi.fn(async () => {
+      throw new Error("no preview was expected");
+    }),
+    getMemory: vi.fn(),
     listConflicts: vi.fn(async () => ({ rows: [] })),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
     listMine: vi.fn(async () => []),
@@ -44,6 +57,7 @@ vi.mock("../api", async (importOriginal) => {
     searchMemory: vi.fn(async () => ({
       results: [
         {
+          ...writer,
           memory_key: "coffee_pref",
           memory_type: "semantic",
           content_excerpt: "prefers oat milk in coffee",
@@ -59,7 +73,7 @@ vi.mock("../api", async (importOriginal) => {
     })),
   };
 });
-import { bulkGetMemories, conflictKeys, listMemories, searchMemory } from "../api";
+import { applyMemories, bulkGetMemories, conflictKeys, getMemory, listMemories, searchMemory } from "../api";
 
 const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   namespace,
@@ -106,7 +120,7 @@ describe("Recent search why-line", () => {
     await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
     const [, query, opts] = must(vi.mocked(searchMemory).mock.calls.at(-1), "last searchMemory call");
     expect(query).toBe("milk");
-    expect(opts).toMatchObject({ top_k: 50, explain: true, legs: ["memory"] }); // Memory legs only
+    expect(opts).toMatchObject({ top_k: 50, explain: true, legs: ["memory"], bodies: "excerpt" });
 
     // The hit that did not match carries no button and no score; the ranked one shows its
     // scores inside its open button, so they open the row and are read with it.
@@ -131,6 +145,709 @@ describe("Recent search why-line", () => {
     // One count, in the toolbar; no summary line or Results heading on screen.
     expect(screen.getByLabelText("Search and filters")).toHaveTextContent("1 match");
     expect(screen.queryByRole("heading", { name: /Results/ })).toBeNull();
+  });
+});
+
+describe("Recent search with one key written by two sessions", () => {
+  const written = (session_id: string, over: Partial<MemoryListEntry> = {}): MemoryListEntry => ({
+    ...entry("deploy_note"),
+    user_id: "user",
+    session_id,
+    value: `note of session ${session_id}`,
+    ...over,
+  });
+  const ranked = (session_id: string, over: Record<string, unknown> = {}) => ({
+    memory_key: "deploy_note",
+    memory_type: "semantic",
+    content_excerpt: `note of session ${session_id}`,
+    distance: 0.3,
+    similarity: 0.7,
+    rank_score: 0.8,
+    confidence: 0.9,
+    agent: "claude-desktop",
+    user_id: "user",
+    session_id,
+    version: 1,
+    version_text: "1",
+    use_guidance: { next_step: "validate_lead", reasons: [] },
+    ...over,
+  });
+  const feed = (...entries: MemoryListEntry[]) =>
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => ({
+      entries: opts?.contains ? [] : entries,
+      total: entries.length,
+      today: entries.length,
+      truncated: false,
+    }));
+  const search = async () => {
+    render(<Recent />);
+    await waitFor(() => expect(listMemories).toHaveBeenCalled());
+    await userEvent.type(screen.getByLabelText("Search memories"), "deploy");
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetNamespaceRoleCache();
+    useStore.setState({
+      authed: true,
+      whoami: admin,
+      myNamespaces: [row("alice", "admin")],
+      identity: { org: "dev", namespace: "alice", agent: "loom-ui" },
+      view: "memories",
+      // No row is open: a test that reads what a card opened reads its own click.
+      inspectedMemoryKey: null,
+      inspectedAgent: "",
+      inspectedOwner: null,
+      inspectedScope: null,
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  });
+
+  it("opens and selects a foreign hit's preview in its own namespace, not the page's", async () => {
+    // The same key and writer in the page's namespace and in bob's: the ranked hit is bob's.
+    const home = written("one", { value: "home note" });
+    const away = written("one", { value: "bob note", version: 2, version_text: "2" });
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => {
+      const bob = (id as { namespace: string }).namespace === "bob";
+      return {
+        entries: opts?.contains ? [] : [bob ? away : home],
+        total: 1,
+        today: 1,
+        truncated: false,
+      };
+    });
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { namespace: "bob", version: 2, version_text: "2" })],
+      embedding_model: "fake",
+    } as never);
+    useStore.setState({ myNamespaces: [row("alice", "admin"), row("bob", "writer")] });
+    await search();
+
+    const open = await screen.findByRole("button", { name: /deploy_note/ });
+    await screen.findByText("bob note");
+    await userEvent.click(open);
+    expect(useStore.getState().inspectedScope).toEqual({ namespace: "bob", exact: true });
+  });
+
+  it("marks only the opened row active when two namespaces hold the same key, agent, user and session", async () => {
+    const home = written("one", { value: "home note", status: "conflicted" });
+    const away = written("one", { value: "bob note", version: 2, version_text: "2" });
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => ({
+      entries: opts?.contains ? [] : [(id as { namespace: string }).namespace === "bob" ? away : home],
+      total: 1,
+      today: 1,
+      truncated: false,
+    }));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one"), ranked("one", { namespace: "bob", version: 2, version_text: "2" })],
+      embedding_model: "fake",
+    } as never);
+    // The page namespace's row is conflicted; bob's row of that key is not.
+    useStore.setState({ myNamespaces: [row("alice", "admin"), row("bob", "writer")] });
+    await search();
+
+    await screen.findByText("bob note");
+    const rows = await screen.findAllByRole("button", { name: /deploy_note/ });
+    expect(rows).toHaveLength(2);
+    await waitFor(() => expect(screen.getAllByText("Conflicted")).toHaveLength(1));
+    await userEvent.click(rows[1]!);
+    expect(useStore.getState().inspectedScope).toEqual({ namespace: "bob", exact: true });
+    expect(document.querySelectorAll("[data-active]")).toHaveLength(1);
+  });
+
+  it("judges a ranked preview by its own status when another writer in the namespace holds the conflict", async () => {
+    // Two writers hold the key in the page's namespace: session two's row is conflicted,
+    // session one's is not, and only session one is ranked.
+    feed(written("one"), written("two", { status: "conflicted" }));
+    vi.mocked(searchMemory).mockResolvedValue({ results: [ranked("one")], embedding_model: "fake" } as never);
+    vi.mocked(conflictKeys).mockResolvedValue(["deploy_note"]);
+    await search();
+
+    await screen.findByText("note of session one");
+    expect(screen.queryByText("Conflicted")).toBeNull();
+  });
+
+  it("builds a foreign hit's bulk identity in its own namespace, and holds it to that namespace's role", async () => {
+    const away = written("one", { value: "bob note", version: 2, version_text: "2" });
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => ({
+      entries: opts?.contains || (id as { namespace: string }).namespace !== "bob" ? [] : [away],
+      total: 1,
+      today: 1,
+      truncated: false,
+    }));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { namespace: "bob", version: 2, version_text: "2" })],
+      embedding_model: "fake",
+    } as never);
+    vi.mocked(getMemory).mockResolvedValue({ found: false } as never);
+    // A writer in alice and a viewer in bob: the page may pin, bob's row may not be.
+    useStore.setState({
+      whoami: { ...admin, roles: [] },
+      myNamespaces: [row("alice", "writer"), row("bob", "viewer")],
+    });
+    await search();
+    const box = await screen.findByLabelText("Select deploy_note");
+    await userEvent.click(box);
+    await userEvent.click(await screen.findByRole("button", { name: "Pin" }));
+    await waitFor(() => expect(screen.getByLabelText("Select deploy_note")).not.toBeChecked());
+    expect(getMemory).not.toHaveBeenCalled();
+
+    // The same selection as a writer in bob reads the row in bob.
+    // A role change runs the search again; select once it has answered, or its rows reset the selection.
+    act(() => useStore.setState({ myNamespaces: [row("alice", "writer"), row("bob", "writer")] }));
+    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText(/finding related/)).toBeNull());
+    await userEvent.click(screen.getByLabelText("Select deploy_note"));
+    // The first bulk pin may still be settling: a click while it is busy does nothing.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Pin" })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: "Pin" }));
+    await waitFor(() => expect(getMemory).toHaveBeenCalled());
+    expect(getMemory).toHaveBeenCalledWith(expect.objectContaining({ namespace: "bob" }), "deploy_note");
+  });
+
+  // Fails when a ticked hit of a namespace the caller cannot write is sent in a preview:
+  // its refusal would take every other writer's preview with it.
+  it("reviews a foreign hit its namespace's role cannot write as refused, and sends no call for it", async () => {
+    const away = written("one", { value: "bob note", version: 2, version_text: "2" });
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => ({
+      entries: opts?.contains || (id as { namespace: string }).namespace !== "bob" ? [] : [away],
+      total: 1,
+      today: 1,
+      truncated: false,
+    }));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { namespace: "bob", version: 2, version_text: "2" })],
+      embedding_model: "fake",
+    } as never);
+    useStore.setState({
+      whoami: { ...admin, roles: [] },
+      myNamespaces: [row("alice", "writer"), row("bob", "viewer")],
+    });
+    await search();
+    await userEvent.click(await screen.findByLabelText("Select deploy_note"));
+    await userEvent.click(await screen.findByRole("button", { name: "Delete…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete 1 memory" }, { timeout: 5000 });
+    fireEvent.change(within(dialog).getByLabelText("Reason"), { target: { value: "stale" } });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
+    expect(await within(dialog).findByText(/^Refused: Needs writer on bob/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("status")).toHaveTextContent("1 selected: 0 will be deleted, 1 refused");
+    expect(applyMemories).not.toHaveBeenCalled();
+  });
+
+  // Fails when a hit of a namespace where the server decides (a `*` claim that names no
+  // grant there) is called refused without the server being asked.
+  it("previews a foreign hit whose namespace's role the server decides", async () => {
+    const away = written("one", { value: "bob note", version: 2, version_text: "2" });
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => ({
+      entries: opts?.contains || (id as { namespace: string }).namespace !== "bob" ? [] : [away],
+      total: 1,
+      today: 1,
+      truncated: false,
+    }));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { namespace: "bob", version: 2, version_text: "2" })],
+      embedding_model: "fake",
+    } as never);
+    vi.mocked(applyMemories).mockResolvedValueOnce({
+      dry_run: true,
+      matched: 1,
+      applied: 0,
+      would_apply: 1,
+      refused: 0,
+      noop: 0,
+      failed: 0,
+      truncated: false,
+      rows: [{ memory_key: "deploy_note", status: "would_apply", version_text: "2", detail: "" }],
+    });
+    useStore.setState({
+      whoami: { ...admin, roles: [], namespaces: ["*"] },
+      myNamespaces: [row("alice", "writer")],
+    });
+    await search();
+    await userEvent.click(await screen.findByLabelText("Select deploy_note"));
+    await userEvent.click(await screen.findByRole("button", { name: "Delete…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete 1 memory" }, { timeout: 5000 });
+    fireEvent.change(within(dialog).getByLabelText("Reason"), { target: { value: "stale" } });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
+    expect(await within(dialog).findByText("Will delete")).toBeInTheDocument();
+    expect(applyMemories).toHaveBeenCalledExactlyOnceWith(
+      { org: "dev", namespace: "bob" },
+      expect.objectContaining({ agent: "claude-desktop", target: { keys: ["deploy_note"] }, dry_run: true }),
+    );
+  });
+
+  it("keeps both rows of the key on screen and gives the guidance to the ranked one only", async () => {
+    // Both rows hold the typed word, so both stay; only session one's was ranked.
+    const both = [written("one"), written("two")];
+    vi.mocked(listMemories).mockResolvedValue({ entries: both, total: 2, today: 2, truncated: false });
+    vi.mocked(searchMemory).mockResolvedValue({ results: [ranked("one")], embedding_model: "fake" } as never);
+    await search();
+
+    await screen.findByText("note of session one");
+    expect(screen.getByText("note of session two")).toBeInTheDocument();
+    const why = await screen.findAllByRole("button", { name: "Why this result" });
+    expect(why).toHaveLength(2);
+    const cardOf = (b: HTMLElement) => b.closest("[data-memory-key]") as HTMLElement;
+    // The ranked row says why it was ranked; its namesake only that it holds the word.
+    const ofSession = (text: string) => why.find((b) => cardOf(b).textContent?.includes(text)) as HTMLElement;
+    await userEvent.click(ofSession("note of session two"));
+    expect(await screen.findByTestId("search-why")).toHaveTextContent('Contains "deploy"');
+    expect(screen.getByTestId("search-why")).not.toHaveTextContent("Suggested use");
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(ofSession("note of session one"));
+    expect(await screen.findByTestId("search-why")).toHaveTextContent("Suggested use: validate lead");
+    expect(screen.getAllByTestId("search-score")).toHaveLength(1);
+  });
+
+  // Fails when the Memories list shows a disputed definition only inside "Why this result".
+  it("shows the chip on a ranked row's meta line", async () => {
+    feed(written("one"));
+    const use_guidance = {
+      next_step: "clarify_dispute",
+      reasons: ["dispute_unresolved"],
+      dispute: "unresolved",
+      definition_dispute: {
+        state: "suspected",
+        names: ["active user"],
+        applies_to: {},
+        others: [
+          {
+            memory_key: "definition/active-user-finance",
+            memory_id: "m-2",
+            content_sha256: "b".repeat(64),
+            actor: "human:dana@example.com",
+            term: "Active User",
+            applies_to: {},
+            body: "Signed in during the last 90 days.",
+          },
+        ],
+        incomplete: false,
+      },
+    };
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { use_guidance })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+    const card = (await screen.findByText("note of session one")).closest("[data-memory-key]") as HTMLElement;
+    expect(await within(card).findByText("Disputed")).toBeInTheDocument();
+    expect(within(card).getByTestId("search-score")).toBeInTheDocument();
+    // The row holds the badge alone: the other definitions are behind "Why this result".
+    expect(within(card).queryByRole("button", { name: /^Other definitions/ })).toBeNull();
+    await userEvent.click(within(card).getByRole("button", { name: "Why this result" }));
+    const why = await screen.findByTestId("search-why");
+    expect(within(why).getByRole("button", { name: "Other definitions (1)" })).toBeInTheDocument();
+  });
+
+  it("keeps a ranked row visible but gives it no guidance or score when its revision is not the hit's", async () => {
+    const oldVersion = "1800000000000000000";
+    const newVersion = "1800000000000000002";
+    expect(Number(oldVersion)).toBe(Number(newVersion));
+    feed(written("one", { version: Number(newVersion), version_text: newVersion }));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { version: Number(oldVersion), version_text: oldVersion })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    await screen.findByText("note of session one");
+    expect(screen.queryByRole("button", { name: "Why this result" })).toBeNull();
+    expect(screen.queryByTestId("search-score")).toBeNull();
+  });
+
+  it("does the same for a hit or row that names no revision", async () => {
+    for (const gone of ["hit", "row"] as const) {
+      cleanup();
+      feed(written("one", gone === "row" ? { version_text: undefined } : {}));
+      vi.mocked(searchMemory).mockResolvedValue({
+        results: [ranked("one", gone === "hit" ? { version_text: undefined } : {})],
+        embedding_model: "fake",
+      } as never);
+      await search();
+      await screen.findByText("note of session one");
+      expect(screen.queryByTestId("search-score"), gone).toBeNull();
+      expect(screen.queryByRole("button", { name: "Why this result" }), gone).toBeNull();
+    }
+  });
+
+  it("ranks no loaded row of the key a hit without its writer names", async () => {
+    feed(written("one"), written("two"));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { user_id: undefined, session_id: undefined })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByText("note of session one")).toBeNull());
+    expect(screen.queryByText("note of session two")).toBeNull();
+    expect(screen.queryByTestId("search-score")).toBeNull();
+  });
+
+  it("gives a resolved incomplete hit's row its scores and guidance", async () => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => ({
+      entries: opts?.prefix ? [written("one")] : [],
+      total: 1,
+      today: 0,
+      truncated: false,
+      namespace_version: "1",
+    }));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { user_id: undefined, session_id: undefined })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    await screen.findByText("note of session one");
+    expect(await screen.findByTestId("search-score")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Why this result" }));
+    expect(await screen.findByTestId("search-why")).toHaveTextContent("Suggested use: validate lead");
+  });
+
+  it("keeps ranking in progress until a hit's writer is resolved, then shows the resolved row", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => {
+      if (opts?.prefix) {
+        await gate;
+        return { entries: [written("one")], total: 1, today: 0, truncated: false, namespace_version: "1" };
+      }
+      return { entries: opts?.contains ? [written("two")] : [], total: 1, today: 0, truncated: false };
+    });
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { user_id: undefined, session_id: undefined })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    await screen.findByText("note of session two");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.getByText(/finding related/)).toBeInTheDocument();
+    expect(screen.queryByText("note of session one")).toBeNull();
+    release();
+    await screen.findByText("note of session one");
+    await waitFor(() => expect(screen.queryByText(/finding related/)).toBeNull());
+  });
+
+  const gatedPrefix = (loaded: MemoryListEntry[], resolved: MemoryListEntry) => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => {
+      if (opts?.prefix) {
+        await gate;
+        return { entries: [resolved], total: 1, today: 0, truncated: false, namespace_version: "1" };
+      }
+      return { entries: opts?.contains ? [] : loaded, total: loaded.length, today: 0, truncated: false };
+    });
+    return release;
+  };
+
+  it("shows an already-held ranked row at once while another hit's preview is still read", async () => {
+    const release = gatedPrefix([written("one"), written("two")], written("three"));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one"), ranked("three", { user_id: undefined, session_id: undefined })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    await waitFor(() => expect(screen.queryByText("note of session two")).toBeNull());
+    expect(screen.getByText("note of session one")).toBeInTheDocument();
+    expect(screen.getByText(/finding related/)).toBeInTheDocument();
+    release();
+    await screen.findByText("note of session three");
+    await waitFor(() => expect(screen.queryByText(/finding related/)).toBeNull());
+  });
+
+  it("does not keep the unfiltered list while the only hit's preview is read", async () => {
+    const release = gatedPrefix([written("two")], written("one"));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { user_id: undefined, session_id: undefined })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    await waitFor(() => expect(screen.queryByText("note of session two")).toBeNull());
+    expect(screen.getByText(/finding related/)).toBeInTheDocument();
+    release();
+    await screen.findByText("note of session one");
+  });
+
+  it("shows neither the empty state nor the low-confidence note while a hit's preview is still read", async () => {
+    const release = gatedPrefix([], written("one"));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { user_id: undefined, session_id: undefined })],
+      abstain: true,
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    await screen.findByText(/finding related/);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.queryByText(/No memories match/)).toBeNull();
+    expect(screen.queryByText(/Low confidence/)).toBeNull();
+    release();
+    await screen.findByText("note of session one");
+    expect(screen.getByText(/Low confidence/)).toBeInTheDocument();
+  });
+
+  it("finds a ranked row's preview past pages the server caps below the page size", async () => {
+    const all = [
+      ...Array.from({ length: 10 }, (_, i) => written(`other${i}`)),
+      written("one", { sensitivity: "high", version: 2, version_text: "2", value: null }),
+      ...Array.from({ length: 4 }, (_, i) => written(`late${i}`)),
+    ];
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => {
+      if (!opts?.prefix)
+        return { entries: opts?.contains ? [] : [written("two")], total: 1, today: 0, truncated: false };
+      const offset = opts.offset ?? 0;
+      return {
+        entries: all.slice(offset, offset + 10),
+        total: all.length,
+        today: 0,
+        truncated: false,
+        namespace_version: "1",
+      };
+    });
+    vi.mocked(searchMemory).mockResolvedValue({ results: [ranked("one")], embedding_model: "fake" } as never);
+    await search();
+    expect(await screen.findByText(SENSITIVE_LABEL)).toBeInTheDocument();
+  });
+
+  it("reads the previews of several unseen hits a few at a time", async () => {
+    const keys = Array.from({ length: 12 }, (_, i) => `hit${i}`);
+    let running = 0;
+    let peak = 0;
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => {
+      if (!opts?.prefix) return { entries: [], total: 0, today: 0, truncated: false };
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running--;
+      return { entries: keys.map((k) => written(k)), total: 12, today: 0, truncated: false };
+    });
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: keys.map((k) => ranked(k)),
+      embedding_model: "fake",
+    } as never);
+    await search();
+    await screen.findByText(`note of session ${keys[11]}`);
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(vi.mocked(listMemories).mock.calls.filter(([, , o]) => o?.prefix)).toHaveLength(12);
+  });
+
+  it("pages past a page whose rows the server read but no longer serves", async () => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => {
+      if (!opts?.prefix)
+        return { entries: opts?.contains ? [] : [written("two")], total: 1, today: 0, truncated: false };
+      const offset = opts.offset ?? 0;
+      const entries =
+        offset === 0 ? [] : [written("one", { sensitivity: "high", version: 2, version_text: "2", value: null })];
+      return {
+        entries,
+        rows_read: offset === 0 ? 10 : 1,
+        total: 11,
+        today: 0,
+        truncated: offset === 0,
+        namespace_version: "1",
+      };
+    });
+    vi.mocked(searchMemory).mockResolvedValue({ results: [ranked("one")], embedding_model: "fake" } as never);
+    await search();
+    expect(await screen.findByText(SENSITIVE_LABEL)).toBeInTheDocument();
+  });
+
+  it("uses a list preview when an unloaded ranked writer's row becomes high sensitivity", async () => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => {
+      const entries = opts?.prefix
+        ? [written("one", { sensitivity: "high", version: 2, version_text: "2", value: null })]
+        : opts?.contains
+          ? []
+          : [written("two")];
+      return { entries, total: entries.length, today: 0, truncated: false };
+    });
+    vi.mocked(searchMemory).mockResolvedValue({ results: [ranked("one")], embedding_model: "fake" } as never);
+    await search();
+    expect(await screen.findByText(SENSITIVE_LABEL)).toBeInTheDocument();
+    expect(listMemories).toHaveBeenCalledWith(
+      expect.objectContaining({ user_id: "user", session_id: "one" }),
+      expect.any(Number),
+      expect.objectContaining({ agent: "claude-desktop", prefix: "deploy_note" }),
+    );
+    expect(bulkGetMemories).not.toHaveBeenCalled();
+    expect(getMemory).not.toHaveBeenCalled();
+    expect(screen.queryByText("note of session one")).toBeNull();
+  });
+  it("shows a ranked chunk's excerpt, which the server serves only when the search asks for one", async () => {
+    // The real server clears `content_excerpt` on every hit under bodies "none".
+    vi.mocked(searchMemory).mockImplementation((async (_id: unknown, _q: string, opts?: { bodies?: string }) => ({
+      results: [
+        ranked("one", {
+          memory_key: "chunk:abc",
+          source: "chunk",
+          agent: undefined,
+          user_id: undefined,
+          session_id: undefined,
+          content_excerpt: opts?.bodies === "none" ? "" : "the deploy runs at noon",
+        }),
+      ],
+      embedding_model: "fake",
+    })) as never);
+    await search();
+
+    expect(await screen.findByText("the deploy runs at noon")).toBeInTheDocument();
+    // A chunk has no writer or revision, so it is neither a box nor part of Select All.
+    expect(screen.queryByRole("checkbox", { name: "Select chunk:abc" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /select all/i })).toBeNull();
+  });
+
+  it("leaves a chunk preview out of Select All beside a writable hit", async () => {
+    feed(written("one"));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [
+        ranked("one"),
+        ranked("one", {
+          memory_key: "chunk:abc",
+          source: "chunk",
+          agent: undefined,
+          user_id: undefined,
+          session_id: undefined,
+          content_excerpt: "the deploy runs at noon",
+        }),
+      ],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    await screen.findByText("the deploy runs at noon");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select deploy_note" }));
+    expect(screen.queryByRole("checkbox", { name: "Select chunk:abc" })).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "Select all 1 on this page" })).toBeInTheDocument();
+  });
+
+  it("joins a ranked hit to its listed row when both carry the placeholder writer", async () => {
+    const shared = written("-", { agent: "-", user_id: "-", value: "namespace-wide note" });
+    feed(shared);
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("-", { agent: "-", user_id: "-", content_excerpt: "namespace-wide note" })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    expect(await screen.findByRole("button", { name: "Why this result" })).toBeInTheDocument();
+    expect(screen.getAllByText("namespace-wide note")).toHaveLength(1);
+  });
+
+  it("shows a rank-only hit that carries the placeholder writer", async () => {
+    feed();
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => ({
+      entries: opts?.prefix ? [written("-", { agent: "-", user_id: "-", value: "namespace-wide note" })] : [],
+      total: opts?.prefix ? 1 : 0,
+      today: 0,
+      truncated: false,
+      namespace_version: "1",
+    }));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("-", { agent: "-", user_id: "-", content_excerpt: "" })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+
+    expect(await screen.findByText("namespace-wide note")).toBeInTheDocument();
+  });
+
+  // A chunk preview names no writer, so the drawer could only read its key under the page's
+  // namespace: the card opens nothing, from this namespace or another, and says so.
+  it("opens no drawer for a chunk preview and says why; the fact hit beside it opens", async () => {
+    feed(written("one"));
+    const chunk = {
+      source: "chunk",
+      agent: undefined,
+      user_id: undefined,
+      session_id: undefined,
+    };
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [
+        ranked("one"),
+        ranked("one", { ...chunk, memory_key: "chunk:s1:0", namespace: "bob", content_excerpt: "bob deploys at noon" }),
+        ranked("one", { ...chunk, memory_key: "chunk:s2:4", content_excerpt: "alice deploys at one" }),
+      ],
+      embedding_model: "fake",
+    } as never);
+    useStore.setState({ myNamespaces: [row("alice", "admin"), row("bob", "writer")] });
+    await search();
+
+    await screen.findByText("bob deploys at noon");
+    for (const key of ["chunk:s1:0", "chunk:s2:4"]) {
+      const card = screen.getByRole("button", { name: key });
+      expect(card).toHaveAttribute("aria-disabled", "true");
+      expect(card).toHaveAccessibleDescription(/Preview only: this passage has no memory of its own to open\./);
+      await userEvent.click(card);
+      card.focus();
+      await userEvent.keyboard("{Enter}");
+      expect(useStore.getState().inspectedMemoryKey).toBeNull();
+    }
+    expect(getMemory).not.toHaveBeenCalled();
+    // The fact hit opens as its writer's row, in the namespace it was read in.
+    const fact = screen.getByRole("button", { name: "deploy_note" });
+    expect(fact).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(fact);
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "deploy_note",
+      inspectedAgent: "claude-desktop",
+      inspectedOwner: { user_id: "user", session_id: "one" },
+      inspectedScope: { namespace: "alice", exact: true },
+    });
+  });
+
+  // A namespace-wide row (`-`) and a shared one (`_shared`) name no writer to hold the read
+  // to, so they open by key: in the namespace the hit was read in, never the page's.
+  it.each([
+    ["-", "namespace-wide note"],
+    ["_shared", "shared note"],
+  ])("opens another namespace's %s hit in that namespace", async (agent, value) => {
+    const away = written("-", { agent, user_id: "-", value });
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => {
+      const bob = (id as { namespace: string }).namespace === "bob" && !!opts?.prefix;
+      return { entries: bob ? [away] : [], total: bob ? 1 : 0, today: 0, truncated: false, namespace_version: "1" };
+    });
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("-", { agent, user_id: "-", namespace: "bob", content_excerpt: value })],
+      embedding_model: "fake",
+    } as never);
+    useStore.setState({ myNamespaces: [row("alice", "admin"), row("bob", "writer")] });
+    await search();
+
+    await screen.findByText(value);
+    await userEvent.click(screen.getByRole("button", { name: "deploy_note" }));
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "deploy_note",
+      inspectedAgent: agent,
+      inspectedScope: { namespace: "bob", exact: false },
+    });
+  });
+
+  it("opens the page's own namespace-wide row by key in the page's namespace", async () => {
+    feed(written("-", { agent: "-", user_id: "-", value: "namespace-wide note" }));
+    render(<Recent />);
+    await userEvent.click(await screen.findByRole("button", { name: "deploy_note" }));
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "deploy_note",
+      inspectedAgent: "-",
+      inspectedOwner: null,
+      inspectedScope: { namespace: "alice", exact: false },
+    });
   });
 });
 
@@ -203,6 +920,7 @@ describe("Recent search after a local write", () => {
         : { entries: [entry("milk_note"), entry("oat_pref"), entry("old_pref")], total: 3, today: 0, truncated: false },
     );
     const hit = (memory_key: string) => ({
+      ...writer,
       memory_key,
       memory_type: "semantic",
       content_excerpt: memory_key,
@@ -237,19 +955,18 @@ describe("Recent search after a local write", () => {
 
   it("while a write ranks again, keeps no hit read from outside the page before the write", async () => {
     let written = false;
-    vi.mocked(listMemories).mockResolvedValue({ entries: [entry("milk_note")], total: 1, today: 0, truncated: false });
-    onTestFinished(() => {
-      vi.mocked(bulkGetMemories).mockImplementation(async () => ({ results: {}, missing: [] }));
-    });
-    vi.mocked(bulkGetMemories).mockImplementation(async (_id, keys) => ({
-      results: Object.fromEntries(keys.map((k) => [k, { ...entry(k), value: k } as unknown as MemoryDetail])),
-      missing: [],
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => ({
+      entries: [entry(opts?.prefix || "milk_note")],
+      total: 1,
+      today: 0,
+      truncated: false,
     }));
     vi.mocked(searchMemory).mockImplementation(async () => {
       if (written) return new Promise(() => {}) as never;
       return {
         results: [
           {
+            ...writer,
             memory_key: "far_pref",
             memory_type: "semantic",
             content_excerpt: "far_pref",
@@ -276,24 +993,20 @@ describe("Recent search after a local write", () => {
 
   it("a failed re-rank that kept nothing still forgets its ranking for the next run", async () => {
     let phase = 0;
-    onTestFinished(() => {
-      vi.mocked(bulkGetMemories).mockImplementation(async () => ({ results: {}, missing: [] }));
-    });
     vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
-      opts?.contains || phase < 2
-        ? { entries: [entry("milk_note")], total: 1, today: 0, truncated: false }
-        : { entries: [entry("milk_note"), entry("far_pref")], total: 2, today: 0, truncated: false },
+      opts?.prefix
+        ? { entries: [entry(opts.prefix)], total: 1, today: 0, truncated: false }
+        : opts?.contains || phase < 2
+          ? { entries: [entry("milk_note")], total: 1, today: 0, truncated: false }
+          : { entries: [entry("milk_note"), entry("far_pref")], total: 2, today: 0, truncated: false },
     );
-    vi.mocked(bulkGetMemories).mockImplementation(async (_id, keys) => ({
-      results: Object.fromEntries(keys.map((k) => [k, { ...entry(k), value: k } as unknown as MemoryDetail])),
-      missing: [],
-    }));
     vi.mocked(searchMemory).mockImplementation(async () => {
       if (phase === 1) throw new Error("search down");
       if (phase === 2) return new Promise(() => {}) as never;
       return {
         results: [
           {
+            ...writer,
             memory_key: "far_pref",
             memory_type: "semantic",
             content_excerpt: "far_pref",
@@ -396,6 +1109,7 @@ describe("Recent search after a local write", () => {
         : { entries: [entry("milk_note"), entry("oat_pref")], total: 2, today: 0, truncated: false },
     );
     const hit = (memory_key: string) => ({
+      ...writer,
       memory_key,
       memory_type: "semantic",
       content_excerpt: memory_key,
@@ -437,6 +1151,7 @@ describe("Recent search after a local write", () => {
         : { entries: [entry("milk_note"), entry("oat_pref")], total: 2, today: 0, truncated: false },
     );
     const hit = (memory_key: string) => ({
+      ...writer,
       memory_key,
       memory_type: "semantic",
       content_excerpt: memory_key,
@@ -463,6 +1178,29 @@ describe("Recent search after a local write", () => {
     });
     await waitFor(() => expect(screen.queryByText("oat_pref")).toBeNull());
     expect(screen.getByText("milk_note")).toBeInTheDocument();
+  });
+
+  it.each([
+    [false, "Search failed (The namespace is too large to search whole.)."],
+    [true, "Ranked search failed (The namespace is too large to search whole.); showing the keyword matches only."],
+  ])("says why a refused ranked search shows what it shows (keyword rows: %s)", async (keyword, line) => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.contains
+        ? keyword
+          ? { entries: [entry("milk_note")], total: 1, today: 0, truncated: false }
+          : { entries: [], total: 0, today: 0, truncated: false }
+        : { entries: [entry("milk_note"), entry("oat_pref")], total: 2, today: 0, truncated: false },
+    );
+    vi.mocked(searchMemory).mockRejectedValue(
+      new ApiError({ status: 422, code: "SCOPE_TOO_LARGE", message: "The namespace is too large to search whole." }),
+    );
+    render(<Recent />);
+    await screen.findByText("oat_pref");
+    await userEvent.type(screen.getByLabelText("Search memories"), "milk");
+    expect(await screen.findByText(line, {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.queryByText("oat_pref")).toBeNull();
+    if (keyword) expect(screen.getByText("milk_note")).toBeInTheDocument();
+    else expect(screen.queryByText(/No memories match/)).toBeNull();
   });
 
   it("searches again after a write here, so a deleted or pinned hit shows as it now is", async () => {
@@ -671,6 +1409,7 @@ describe("Recent search finds every row that names the word", () => {
     vi.mocked(searchMemory).mockImplementation(async () => ({
       results: [
         {
+          ...writer,
           memory_key: "coffee_pref",
           memory_type: "semantic",
           content_excerpt: "prefers oat milk in coffee",
@@ -698,8 +1437,9 @@ describe("Recent search finds every row that names the word", () => {
         ? { entries: [entry("azure_new"), entry("coffee_pref")], total: 146, today: 1, truncated: false }
         : { entries: [entry("coffee_pref"), entry("tea_pref")], total: 2, today: 2, truncated: false },
     );
-    // tea_pref is ranked and holds no "Azure": the one row that shows a score.
+    // coffee_pref and tea_pref are ranked; azure_new holds the word and is not.
     const ranked = (key: string, similarity: number) => ({
+      ...writer,
       memory_key: key,
       memory_type: "semantic",
       content_excerpt: "",
@@ -723,11 +1463,13 @@ describe("Recent search finds every row that names the word", () => {
       "keyword list call",
     );
     expect(kw[2]).toMatchObject({ contains: "Azure" });
-    // A keyword row shows no score, a ranked hit that holds the text (coffee_pref) included;
-    // the ranked-only row does.
+    // A row that holds the text and was not ranked shows no score; the ranked rows do, the
+    // one that holds the text too (coffee_pref) included.
     const scores = await screen.findAllByTestId("search-score", undefined, { timeout: 3000 });
-    expect(scores).toHaveLength(1);
-    expect(scores[0].closest("[data-memory-key]")).toHaveAttribute("data-memory-key", "tea_pref");
+    expect(scores.map((n) => n.closest("[data-memory-key]")?.getAttribute("data-memory-key")).sort()).toEqual([
+      "coffee_pref",
+      "tea_pref",
+    ]);
     expect(screen.getAllByRole("button", { name: "Why this result" })).toHaveLength(3);
     await userEvent.click(screen.getAllByRole("button", { name: "Why this result" })[0]);
     expect(await screen.findByTestId("search-why")).toHaveTextContent('Contains "Azure"');
@@ -747,6 +1489,7 @@ describe("Recent search finds every row that names the word", () => {
             resolve({
               results: [
                 {
+                  ...writer,
                   memory_key: "tea_pref",
                   memory_type: "semantic",
                   content_excerpt: "green tea",
@@ -815,5 +1558,58 @@ describe("Recent search finds every row that names the word", () => {
     expect(await screen.findByTestId("search-why")).toHaveTextContent("similarity 0.70");
     // No row holds the word: the count is the ranked matches alone.
     expect(screen.getByText(/^\d+ match(es)?$/).closest("[aria-live]")).not.toBeNull();
+  });
+});
+
+describe("Recent search with a hit that names no session", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetNamespaceRoleCache();
+    useStore.setState({
+      authed: true,
+      whoami: admin,
+      myNamespaces: [row("alice", "admin")],
+      identity: { org: "dev", namespace: "alice", agent: "loom-ui" },
+      view: "memories",
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  });
+
+  it("does not rank or show another user's loaded row of the same key", async () => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.contains
+        ? { entries: [], total: 0, today: 0, truncated: false }
+        : { entries: [entry("coffee_pref"), entry("tea_pref")], total: 2, today: 2, truncated: false },
+    );
+    vi.mocked(searchMemory).mockResolvedValueOnce({
+      results: [
+        {
+          agent: "claude-desktop",
+          user_id: "other",
+          version: 1,
+          version_text: "1",
+          memory_key: "coffee_pref",
+          memory_type: "semantic",
+          content_excerpt: "prefers oat milk in coffee",
+          distance: 0.3,
+          similarity: 0.7,
+          rank_score: 0.8,
+          confidence: 0.9,
+        },
+      ],
+      embedding_model: "fake",
+    } as never);
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+
+    await userEvent.type(screen.getByLabelText("Search memories"), "milk");
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
+
+    // The loaded row is user "user"'s; the hit is user "other"'s and is not resolved.
+    await waitFor(() => expect(screen.queryByText("coffee_pref")).toBeNull());
+    expect(screen.queryByText("tea_pref")).toBeNull();
   });
 });

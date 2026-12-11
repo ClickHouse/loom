@@ -16,7 +16,7 @@ import pytest
 from tests import end_user_issuer
 from tests.integration._eventually import ACL_OPS, acl_change_adopted, wait_until
 from tests.integration._resources import unique_org
-from tests.integration._sources import retirement, seed_source
+from tests.integration._sources import CONFIG, NAME, retirement, seed_source
 
 pytestmark = pytest.mark.slow
 
@@ -668,6 +668,53 @@ def test_a_deleted_collection_retires_its_document_sources(gw: Gateway, ch_clien
     seed_source(ch_client, gw.org, col)
     assert gw.ok("alice", "collection.delete", {"namespace": col})["deleted"] is True
     assert retirement(ch_client, gw.org, col) == [(False, "")]
+
+
+def test_two_people_keep_private_collections_and_share_one(gw: Gateway, ch_client: Any) -> None:
+    tag = uuid.uuid4().hex[:6]
+    alices = _collection(gw, "alice", f"col-alice-{tag}")
+    bobs = _collection(gw, "bob", f"col-bob-{tag}")
+    team = _collection(gw, "alice", f"col-team-{tag}")
+    common = _collection(gw, "alice", f"col-plans-{tag}", parent=team)
+    gw.ok("alice", "grants.create", {"namespace": team, "subject": "user:bob", "role": "viewer"})
+    for place in (alices, bobs, common):
+        seed_source(ch_client, gw.org, place)
+    reads = (("knowledge.source.list", {}), ("knowledge.source.inspect", {"name": NAME}))
+
+    def names(user: str, place: str) -> list[str]:
+        listed = gw.ok(user, "knowledge.source.list", {"namespace": place})
+        return [s["name"] for s in listed["sources"]]
+
+    # Each lists their own private collection's sources, and neither the other's.
+    for owner, other, place in (("alice", "bob", alices), ("bob", "alice", bobs)):
+        assert names(owner, place) == [NAME]
+        for op, named in reads:
+            refused = gw.call(other, op, {"namespace": place, **named})
+            assert refused.status_code == 403, (other, op, refused.text)
+            assert "access_rule" not in refused.text
+    # The grant on the parent reaches the common collection: its reader lists and
+    # inspects the sources there, each with the same rule.
+    listed = gw.ok("bob", "knowledge.source.list", {"namespace": common})
+    [entry] = listed["sources"]
+    assert entry["name"] == NAME and entry["access_rule"]["reader_policy"] == "collection_wide"
+    seen = gw.ok("bob", "knowledge.source.inspect", {"namespace": common, "name": NAME})
+    assert seen["access_rule"] == entry["access_rule"]
+    # A viewer adds nothing: the refusal answers no rule and leaves no row.
+    add = {"namespace": common, "name": "viewer-added", "kind": "gdrive", "config": CONFIG}
+    refused = gw.call("bob", "knowledge.source.add", {**add, "credential": "a-key"})
+    assert refused.status_code == 403, refused.text
+    assert "access_rule" not in refused.text
+    assert retirement(ch_client, gw.org, common) == [(True, "not-a-sealed-value")]
+    # A person's own place takes no source.
+    for user in ("alice", "bob"):
+        own = gw.ok(user, "knowledge.source.list", {"namespace": "@me"})
+        assert own["accepts_sources"] is False and own["sources"] == []
+    assert listed["accepts_sources"] is True
+    # A revoked reader lists and inspects nothing.
+    gw.ok("alice", "grants.revoke", {"namespace": team, "subject": "user:bob"})
+    for op, named in reads:
+        assert gw.call("bob", op, {"namespace": common, **named}).status_code == 403, op
+    assert names("alice", common) == [NAME]
 
 
 def test_a_grant_planted_on_a_name_keeps_it_from_becoming_a_collection(

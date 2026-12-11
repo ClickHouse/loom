@@ -1086,7 +1086,7 @@ test("a checkout without the instruction block hears so once where its prompts g
   const { home, dir } = checkout(t);
   const loom = await fakeLoom();
   t.after(loom.close);
-  const notice = String.raw`Loom: [^\n]*CLAUDE\.md has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`\/loom:loom-setup\` writes it\. Tell the user once\.`;
+  const notice = String.raw`Loom: [^\n]*CLAUDE\.md has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`\/clickhouse-loom:loom-setup\` writes it\. Tell the user once\.`;
   const env = { ...PLUGIN, ...UNPOINTED };
   const first = await startSession(loom.url, dir, home, { env });
   assert.match(first, new RegExp(`^${notice}\n\n${SCOPE_OWN} ${TAG_OWN}\n$`));
@@ -1175,7 +1175,7 @@ test("a session that turns the prompt's context off hears about the block what o
   const { home, dir } = checkout(t);
   const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false", LOOM_PROMPT_CONTEXT: "off" };
   const out = await startSession(loom.url, dir, home, { env });
-  assert.match(out, /CLAUDE\.md has no Loom instruction block[^\n]*`\/loom:loom-setup` writes it\./);
+  assert.match(out, /CLAUDE\.md has no Loom instruction block[^\n]*`\/clickhouse-loom:loom-setup` writes it\./);
   assert.equal(installPointers({ tmp: home }), "off");
 });
 
@@ -1242,7 +1242,8 @@ test("the setup line needs this session's own lookup to find the checkout in an 
 /** The row `code.repos` lists for an index the caller may not read. */
 const refused = (more) => ({ org: "o", namespace: "code-x", repo: "x/y", branch: "main", readable: false, ...more });
 /** What the code line may never be: an instruction, a command or a tool for the model to act on. */
-const ASKS = /Tell the user|`\/loom:|\$loom-|loom_op|code\.repo\.|namespace\.join|\b(run|call|ask|set|sign in)\b/i;
+const ASKS =
+  /Tell the user|`\/clickhouse-loom:|`\/loom:|\$loom-|loom_op|code\.repo\.|namespace\.join|\b(run|call|ask|set|sign in)\b/i;
 
 test("the code line says why the index is not read, as the server answered it", () => {
   const remotes = [{ slug: "x/y", via: "origin", name: "x/y" }];
@@ -1257,6 +1258,12 @@ test("the code line says why the index is not read, as the server answered it", 
     line({ ...row, reason: "not_member", joinPolicy: "approval", standing: "none" }),
     `${held}and this session's principal is not a reader of it (a maintainer approves readers).\n\n`,
   );
+  // A closed one takes no request: a maintainer adds readers (`code.repos` lists it to a
+  // flat admin).
+  assert.equal(
+    line({ ...row, reason: "not_member", joinPolicy: "closed", standing: "none" }),
+    `${held}and this session's principal is not a reader of it (the namespace is closed: a maintainer adds readers).\n\n`,
+  );
   assert.equal(
     line({ ...row, reason: "not_member", joinPolicy: "approval", standing: "pending" }),
     `${held}and this session's principal is not a reader of it (a request to join is pending).\n\n`,
@@ -1266,13 +1273,40 @@ test("the code line says why the index is not read, as the server answered it", 
     `${held}and this session's token does not name that namespace.\n\n`,
   );
   assert.equal(line({ ...row, reason: "closed" }), `${held}and this session's principal may not read it.\n\n`);
+  // No reason: the listing could not read the grants.
+  for (const delegated of [false, true]) {
+    assert.equal(line({ ...row, reason: "", delegated }), `${held}and this session's principal may not read it.\n\n`);
+  }
+  // A delegated token is refused by its creator's grants: the line names that account, and
+  // not the token's own request, whose approval does not admit it.
+  const creator = `${held}and the account that created this session's token is not a reader of it`;
+  assert.equal(
+    line({ ...row, reason: "not_member", joinPolicy: "approval", standing: "pending", delegated: true }),
+    `${creator} (a maintainer approves readers).\n\n`,
+  );
+  assert.equal(
+    line({ ...row, reason: "not_member", joinPolicy: "open", standing: "none", delegated: true }),
+    `${creator} (the namespace is open to join).\n\n`,
+  );
+  assert.equal(
+    line({ ...row, reason: "token_scope", delegated: true }),
+    `${held}and this session's token does not name that namespace.\n\n`,
+  );
   // No index of the repository at all, or an answer that names none.
   const none = "# Loom code index: x/y is not in this Loom's code index.\n\n";
   assert.equal(notIndexedLine(remotes, { indexed: false }), none);
   assert.equal(line({ reason: "not_member" }), none);
   assert.equal(notIndexedLine(remotes), none);
   for (const reason of ["not_member", "token_scope", "closed", ""]) {
-    assert.doesNotMatch(line({ ...row, reason, joinPolicy: "open" }), ASKS, reason);
+    for (const joinPolicy of ["open", "approval", "closed"]) {
+      for (const delegated of [false, true]) {
+        assert.doesNotMatch(
+          line({ ...row, reason, joinPolicy, delegated }),
+          ASKS,
+          `${reason}/${joinPolicy}/${delegated}`,
+        );
+      }
+    }
   }
 });
 

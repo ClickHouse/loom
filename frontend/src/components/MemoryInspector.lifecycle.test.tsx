@@ -131,6 +131,27 @@ afterEach(() => {
 });
 
 describe("MemoryInspector lifecycle actions", () => {
+  it.each([{ agent: "other-agent" }, { user_id: "other-user" }, { session_id: "-" }])(
+    "hides a namesake returned by a writer-checked lookup (%j)",
+    async (otherWriter) => {
+      vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, ...otherWriter });
+      render(
+        <MemoryInspector identity={row} memoryKey="coffee_pref" verifyWriter onClose={() => {}} onChanged={() => {}} />,
+      );
+      expect(await screen.findByText(/Memory not found/)).toBeInTheDocument();
+      expect(screen.queryByText("oat milk, no sugar")).toBeNull();
+      expect(api.getMemory).toHaveBeenCalledWith(row, "coffee_pref", { include_recall_breakdown: true });
+    },
+  );
+
+  it("shows the selected row when the lookup returns its writer", async () => {
+    vi.mocked(api.getMemory).mockResolvedValue(LIVE);
+    render(
+      <MemoryInspector identity={row} memoryKey="coffee_pref" verifyWriter onClose={() => {}} onChanged={() => {}} />,
+    );
+    expect(await screen.findByText("oat milk, no sugar")).toBeInTheDocument();
+  });
+
   it("shows a viewer each lifecycle action unavailable, with the role it needs, and sends nothing", async () => {
     await open("viewer");
     const list = await menu();
@@ -811,5 +832,161 @@ describe("MemoryInspector lifecycle actions", () => {
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "This misled" }));
     await waitFor(() => expect(vi.mocked(api.getMemory).mock.calls.length).toBe(reads + 1));
     expect(vi.mocked(api.getMemory).mock.calls.at(-1)?.[2]).toEqual({ include_recall_breakdown: true });
+  });
+});
+
+describe("MemoryInspector edit held by a required suite", () => {
+  const SHA = "3c".repeat(32);
+  // What `memory.set` answers for text a required suite holds no satisfied checks for.
+  const held = () =>
+    new ApiError({
+      status: 409,
+      code: "CHECKS_REQUIRED",
+      message: `'coffee_pref' is held by required regression suite 'coffee-facts' (revision 2, failed).`,
+      detail: {
+        held: [
+          {
+            memory_key: "coffee_pref",
+            suite: "coffee-facts",
+            revision: 2,
+            state: "failed",
+            passed: 3,
+            failed: 2,
+            unavailable: 0,
+            content_sha256: SHA,
+          },
+        ],
+        held_total: 1,
+      },
+    });
+
+  // Opens Edit, types `text` over the value and saves.
+  async function saveEdit(text: string) {
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const field = await screen.findByLabelText("Memory value");
+    await userEvent.clear(field);
+    await userEvent.type(field, text);
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    return field;
+  }
+
+  it("an edit a suite holds keeps the text and shows the suite, the state and the hash", async () => {
+    vi.mocked(api.setMemory).mockRejectedValueOnce(held());
+    await open("writer");
+    const field = await saveEdit("oat milk, one sugar");
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Held by a required regression suite");
+    expect(notice).toHaveTextContent("coffee_pref");
+    expect(notice).toHaveTextContent("Suite coffee-facts, revision 2");
+    expect(notice).toHaveTextContent("2 failed");
+    expect(notice).toHaveTextContent(SHA);
+    expect(within(notice).getByRole("button", { name: "Copy hash" })).toBeInTheDocument();
+    // A writer is told who acts, and is offered no page it cannot read.
+    expect(notice).toHaveTextContent(
+      "An administrator of the namespace records passing results for this hash. Then save again.",
+    );
+    expect(within(notice).queryByRole("link")).toBeNull();
+    // The editor is still open on the typed text, with the notice between it and its buttons.
+    expect(field).toHaveValue("oat milk, one sugar");
+    const save = screen.getByRole("button", { name: "Save new version" });
+    expect(field.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(notice.compareDocumentPosition(save) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The notice stands in for the toast.
+    expect(toastError).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    expect(notice.parentElement && (await axeViolations(notice.parentElement))).toEqual([]);
+  });
+
+  it("offers an administrator the suite's page", async () => {
+    vi.mocked(api.setMemory).mockRejectedValueOnce(held());
+    await open("admin");
+    await saveEdit("oat milk, one sugar");
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Record passing results for this hash from a runner");
+    expect(within(notice).getByRole("link", { name: "Open suite coffee-facts" })).toBeInTheDocument();
+    cleanup();
+
+    // A memory read in another namespace than the page's: the Regression suites page would
+    // open on the page's namespace, so the notice offers no link to it.
+    vi.mocked(api.setMemory).mockRejectedValueOnce(held());
+    useStore.setState({ authed: true, whoami: person, myNamespaces: [grant("admin")] });
+    useStore.setState({ identity: { ...identity, namespace: "elsewhere" } });
+    render(<MemoryInspector identity={identity} memoryKey="coffee_pref" onClose={() => {}} onChanged={() => {}} />);
+    await screen.findByText("oat milk, no sugar");
+    await saveEdit("oat milk, one sugar");
+    expect(within(await screen.findByRole("alert")).queryByRole("link")).toBeNull();
+  });
+
+  it("the notice stays until the form closes", async () => {
+    vi.mocked(api.setMemory).mockRejectedValueOnce(held());
+    await open("writer");
+    const field = await saveEdit("oat milk, one sugar");
+    await screen.findByRole("alert");
+    // Typing keeps it: the hash on screen is the one to hand over.
+    await userEvent.type(field, " please");
+    expect(screen.getByRole("alert")).toHaveTextContent(SHA);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await screen.findByRole("button", { name: "Save new version" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a save that fails otherwise after a hold clears the notice and toasts", async () => {
+    vi.mocked(api.setMemory).mockRejectedValueOnce(held()).mockRejectedValueOnce(new Error("network down"));
+    await open("writer");
+    const field = await saveEdit("oat milk, one sugar");
+    await screen.findByRole("alert");
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Save failed", expect.objectContaining({ message: "network down" })),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(field).toHaveValue("oat milk, one sugar");
+  });
+
+  it("a held edit is dropped when the drawer moves to another key", async () => {
+    vi.mocked(api.setMemory).mockRejectedValueOnce(held());
+    const other = { ...LIVE, memory_id: "m-other", value: "black" };
+    vi.mocked(api.getMemory).mockImplementation(async (_id, key) => (key === "morning_routine" ? other : LIVE));
+    useStore.setState({ authed: true, whoami: person, myNamespaces: [grant("writer")], identity });
+    const drawer = (key: string) => (
+      <MemoryInspector identity={identity} memoryKey={key} onClose={() => {}} onChanged={() => {}} />
+    );
+    const view = render(drawer("coffee_pref"));
+    await screen.findByText("oat milk, no sugar");
+    await saveEdit("oat milk, one sugar");
+    await screen.findByRole("alert");
+    view.rerender(drawer("morning_routine"));
+    await screen.findByText("black");
+    expect(screen.queryByRole("alert")).toBeNull();
+    // The next key's editor opens with no notice of the key left.
+    let refuse: (e: Error) => void = () => {};
+    vi.mocked(api.setMemory).mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)));
+    await saveEdit("black, no sugar");
+    expect(screen.queryByRole("alert")).toBeNull();
+    // A hold that answers after its form closed has no form to stand beside: it is toasted.
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => refuse(held()));
+    expect(toastError).toHaveBeenCalledWith("Save failed", expect.objectContaining({ code: "CHECKS_REQUIRED" }));
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await screen.findByRole("button", { name: "Save new version" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a hold that answers after the drawer closed is toasted", async () => {
+    let refuse: (e: Error) => void = () => {};
+    vi.mocked(api.setMemory).mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)));
+    vi.mocked(api.getMemory).mockResolvedValue(LIVE);
+    useStore.setState({ authed: true, whoami: person, myNamespaces: [grant("writer")], identity });
+    const view = render(
+      <MemoryInspector identity={identity} memoryKey="coffee_pref" onClose={() => {}} onChanged={() => {}} />,
+    );
+    await screen.findByText("oat milk, no sugar");
+    await saveEdit("oat milk, one sugar");
+    // Closed with the editor open: no drawer is left to draw a notice in.
+    view.unmount();
+    await act(async () => refuse(held()));
+    expect(toastError).toHaveBeenCalledWith("Save failed", expect.objectContaining({ code: "CHECKS_REQUIRED" }));
   });
 });

@@ -3,6 +3,7 @@ code-namespace directory registration — the backend of the dashboard's Reposit
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -203,6 +204,180 @@ async def test_index_status_reports_lag_and_refresh_breadcrumb() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("primary", "extra", "go_warning"),
+    [
+        (
+            "typescript",
+            [],
+            "scip-go is detected for this tree but not selected; adding go to "
+            "scip_extra_producers selects it.",
+        ),
+        (
+            "typescript",
+            ["go"],
+            "scip-go is available for this tree but has not run (code_scip_go_delta).",
+        ),
+        ("", [], "scip-go is available for this tree but has not run (code_scip_go_delta)."),
+    ],
+    ids=["unselected", "extra-producer", "inferred"],
+)
+async def test_index_status_reports_whether_a_detected_tier_is_selected(
+    monkeypatch: pytest.MonkeyPatch, primary: str, extra: list[str], go_warning: str
+) -> None:
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    class MixedTree(_FakeRepo):
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return {"package.json"}
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return ["tools/go.mod"]
+
+    monkeypatch.setattr(index_status, "CodeRepo", MixedTree)
+    monkeypatch.setattr(
+        settings,
+        "code_repos_json",
+        json.dumps(
+            [
+                {
+                    "namespace": "code-clickhouse",
+                    "scip_producer": primary,
+                    "scip_extra_producers": extra,
+                }
+            ]
+        ),
+    )
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    assert out.compiler_candidates == ["go", "typescript"]
+    assert [warning for warning in out.quality_warnings if warning.startswith("scip-go")] == [
+        go_warning
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("storage", "watermark", "apply", "go_warnings"),
+    [
+        (
+            "chdb",
+            False,
+            False,
+            [
+                "scip-go is switched off here (LOOM_CODE_SCIP_GO_DELTA_ENABLED); "
+                "set it to true where scip-go is installed."
+            ],
+        ),
+        (
+            "chdb",
+            True,
+            False,
+            [
+                "scip-go is switched off here (LOOM_CODE_SCIP_GO_DELTA_ENABLED); "
+                "set it to true where scip-go is installed."
+            ],
+        ),
+        # An upload code_scip_apply applies moves the tier's watermark: it is current.
+        ("chdb", True, True, []),
+        # With no watermark, no upload has been applied: the note names the upload path.
+        (
+            "chdb",
+            False,
+            True,
+            [
+                "scip-go is switched off here (LOOM_CODE_SCIP_GO_DELTA_ENABLED) and no "
+                "scip-go index uploaded through code.scip_ingest has been applied yet; "
+                "upload one (code.scip_status shows a batch already sent) or set the switch "
+                "to true where scip-go is installed."
+            ],
+        ),
+        # A web pod with the tier off cannot tell whether a workers pod runs it.
+        (
+            "clickhouse",
+            False,
+            False,
+            ["scip-go is available for this tree but has not run (code_scip_go_delta)."],
+        ),
+        (
+            "clickhouse",
+            False,
+            True,
+            ["scip-go is available for this tree but has not run (code_scip_go_delta)."],
+        ),
+    ],
+    ids=[
+        "lite",
+        "lite-upgraded",
+        "lite-uploads",
+        "lite-uploads-pending",
+        "server",
+        "server-uploads",
+    ],
+)
+async def test_lite_names_the_switch_of_a_go_tier_it_does_not_run(
+    monkeypatch: pytest.MonkeyPatch,
+    storage: str,
+    watermark: bool,
+    apply: bool,
+    go_warnings: list[str],
+) -> None:
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    class GoTree(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            go = {"scip_commit_go": {"value": "d" * 40, "detail": "", "updated_at": "x"}}
+            return {**_STATE, **(go if watermark else {})}
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return set()
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return ["go.mod"]
+
+    monkeypatch.setattr(index_status, "CodeRepo", GoTree)
+    monkeypatch.setattr(settings, "storage", storage)
+    monkeypatch.setattr(settings, "code_scip_go_delta_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", apply)
+    monkeypatch.setattr(settings, "code_repos_json", '[{"namespace": "code-clickhouse"}]')
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    assert out.compiler_candidates == ["go"]
+    assert [w for w in out.quality_warnings if w.startswith("scip-go")] == go_warnings
+
+
+def test_lite_names_both_switches_of_the_cpp_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, "code_scip_delta_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_full_enabled", False)
+    assert index_status._switched_off_notes(applies_uploads=False)["clang"] == (
+        "scip-clang is switched off here (LOOM_CODE_SCIP_DELTA_ENABLED and "
+        "LOOM_CODE_SCIP_FULL_ENABLED); set them to true where scip-clang is installed."
+    )
+    assert index_status._switched_off_notes(applies_uploads=True)["clang"] == (
+        "scip-clang is switched off here (LOOM_CODE_SCIP_DELTA_ENABLED and "
+        "LOOM_CODE_SCIP_FULL_ENABLED) and no scip-clang index uploaded through "
+        "code.scip_ingest has been applied yet; upload one (code.scip_status shows a batch "
+        "already sent) or set the switches to true where scip-clang is installed."
+    )
+
+
+def test_an_unselected_tier_of_a_dashboard_repository_names_its_producer() -> None:
+    # A repository added from the dashboard has no scip_extra_producers to set.
+    from tests.unit.code_fixtures import repo_config
+
+    cfg = repo_config(scip_producer="typescript", source="registry")
+    assert index_status._unselected_tier_note("scip-go", "go", cfg) == (
+        "scip-go is detected for this tree but not selected; a repository added from the "
+        "dashboard keeps the compiler producer it was added with (typescript). Selecting "
+        "the tree's tiers means removing the repository, which purges its index, and "
+        "adding it again with no producer."
+    )
+
+
+@pytest.mark.asyncio
 async def test_index_status_uses_repo_entry_branch_not_scalar() -> None:
     from server.code.api.models_status import CodeIndexStatusInput
 
@@ -262,6 +437,13 @@ class _Auth:
         return self.admin and required.value <= Role.ADMIN.value
 
 
+async def _directory_state(auth: Any) -> Any:
+    """The listing's one directory read, giving each entry its rule; one with none read
+    is not listed to a caller who may not read it."""
+    rules = {("clickhouse", ns): "approval" for ns in ("code-clickhouse", "code-clickhouse-25-8")}
+    return repos._DirectoryState(rules, dict.fromkeys(rules, "code"), {}, {}, None)
+
+
 @pytest.mark.asyncio
 async def test_code_repos_filters_to_readable_entries(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.auth.authz as authz
@@ -273,6 +455,7 @@ async def test_code_repos_filters_to_readable_entries(monkeypatch: pytest.Monkey
             raise PermissionError("nope")
 
     monkeypatch.setattr(authz, "check_authorized", _check)
+    monkeypatch.setattr(repos, "_repo_directory_state", _directory_state)
     monkeypatch.setattr(actx, "current_auth", lambda: _Auth({"code-clickhouse-25-8"}))
     out = await repos.handle_code_repos(CodeReposInput())
     # The entry this caller may read carries its index data;
@@ -345,6 +528,7 @@ async def test_code_repos_shows_unreadable_entries_to_flat_admins(
             raise PermissionError("nope")
 
     monkeypatch.setattr(authz, "check_authorized", _check)
+    monkeypatch.setattr(repos, "_repo_directory_state", _directory_state)
     monkeypatch.setattr(actx, "current_auth", lambda: _Auth({"code-clickhouse-25-8"}, admin=True))
     out = await repos.handle_code_repos(CodeReposInput())
     by_ns = {r.namespace: r for r in out.repos}

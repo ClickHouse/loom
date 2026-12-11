@@ -9,10 +9,13 @@ a later read.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import datetime
 from typing import NamedTuple
 
 MEMORY = "memory"
 DOCUMENT = "document"
+# A namespace's skill: the key is its name, the version its revision.
+SKILL = "skill"
 
 
 class Item(NamedTuple):
@@ -126,3 +129,90 @@ def receipts(items: Iterable[Item], notes: Notes) -> list[tuple[Item, Noted]]:
         for place, item in paired.items()
         if place[4] != NOT_RECORDED or place[:4] not in recorded
     ]
+
+
+class ServedPair(NamedTuple):
+    """One (version, content hash) pair an item's served receipts hold in a window, with
+    its reads and the newest of them. A zero version and an empty hash are not recorded."""
+
+    version: int
+    sha256: str
+    receipts: int
+    last_served: datetime
+
+
+class RevisionCounts(NamedTuple):
+    """The served reads of one group of an item's pairs. `rev` is the group's number as
+    the read was given it. `unlabelled` reads named no run; `runs` and `session_runs`
+    count distinct labels, an MCP session's own run apart; `readers` counts distinct
+    readers."""
+
+    rev: int
+    receipts: int
+    unlabelled: int
+    runs: int
+    session_runs: int
+    readers: int
+    first_served: datetime
+    last_served: datetime
+
+
+class RunTally(NamedTuple):
+    """The runs that were served one group of an item's pairs, counted by what the run
+    rows of the namespaces read hold for each run label. `rev` is the group's number as
+    the read was given it and `runs` its distinct labels, an MCP session's own run left
+    out. A label is `readable` when one row holds it, `elsewhere` when none does and
+    `ambiguous` when rows of two or more namespaces do. The grades and the reliance
+    count the readable labels: `reported` and `retrieved_only` are the rows of the
+    item's namespace that name the key in `memories_used` and that do not, and
+    `reliance_unknown` the rows of another namespace. `listed` holds the readable labels
+    served most recently, newest first."""
+
+    rev: int
+    runs: int
+    readable: int
+    elsewhere: int
+    ambiguous: int
+    passed: int
+    failed: int
+    ungraded: int
+    reported: int
+    retrieved_only: int
+    reliance_unknown: int
+    listed: tuple[str, ...]
+
+
+class ComparedRuns(NamedTuple):
+    """The run labels that were served one set of two compared groups of an item's
+    pairs, an MCP session's own run left out, counted by what the run rows of the
+    namespaces read hold for each. `served` is 1 for the labels served the first group
+    alone, 2 for the second alone and 3 for both.
+
+    Of its `labels`, `elsewhere` have no row, `ambiguous` have rows in two or more
+    namespaces, `outside` have one row that the task set leaves out and `runs` one row
+    inside it: the four sum to `labels`. Every later count is of `runs`: the grades and
+    the reliance as `RunTally` counts them, `untimed` (a duration of 0) and the two
+    exact quantiles of the durations above 0, both 0 when every run is untimed. `top`
+    holds, for each run field compared, its most frequent values with the runs of each,
+    the most frequent first and ties by value, and `other` the runs with any value past
+    them. `differing` names the fields whose sets of values are not equal between the
+    runs of sets 1 and 2; every row of one read holds the same."""
+
+    served: int
+    labels: int
+    elsewhere: int
+    ambiguous: int
+    outside: int
+    runs: int
+    passed: int
+    failed: int
+    ungraded: int
+    reported: int
+    retrieved_only: int
+    reliance_unknown: int
+    untimed: int
+    duration_p50: int
+    duration_p90: int
+    top: dict[str, tuple[tuple[str, int], ...]]
+    other: dict[str, int]
+    differing: tuple[str, ...]

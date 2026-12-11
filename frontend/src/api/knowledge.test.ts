@@ -11,7 +11,10 @@ import {
   PREVIEW_TEXT_BYTES,
   previewKind,
   searchKnowledge,
+  searchKnowledgeLive,
   uploadKnowledgeFile,
+  vectorSearchSet,
+  vectorSearchStatus,
 } from "./knowledge";
 import { ApiError } from "../lib/errors";
 
@@ -271,7 +274,10 @@ describe("searchKnowledge", () => {
     const hit = { source_uri: "docs/a.md", chunk_idx: 0, content: "x", section: "", score: 1 };
     const fetchMock = stubFetch(200, JSON.stringify({ results: [hit] }));
     const found = await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 20);
-    expect(found).toEqual([hit]);
+    expect(found.results).toEqual([hit]);
+    // A server older than the two fields sends neither.
+    expect(found.vector_methods).toBeUndefined();
+    expect(found.vector_index_skipped).toBeUndefined();
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toMatch(/\/v1\/knowledge\.search$/);
     // "this", not the op's default: another namespace's hit would open nothing here.
@@ -282,6 +288,110 @@ describe("searchKnowledge", () => {
       top_k: 20,
       namespace_scope: "this",
     });
+  });
+
+  // Fails when the client drops what the server said of the vector leg: the search page
+  // would then label no method.
+  it("answers the methods that ranked the vector leg and the namespaces scanned instead", async () => {
+    const skipped = [{ namespace: "team", reason: "building" }];
+    stubFetch(200, JSON.stringify({ results: [], vector_methods: ["brute_force"], vector_index_skipped: skipped }));
+    const found = await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 10);
+    expect(found.vector_methods).toEqual(["brute_force"]);
+    expect(found.vector_index_skipped).toEqual(skipped);
+  });
+
+  // Fails when a search that names no source sends a selection: the server would run a
+  // live search nobody asked for.
+  it("sends no live selection", async () => {
+    const fetchMock = stubFetch(200, JSON.stringify({ results: [] }));
+    await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 10, { namespaces: ["ops"] });
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body).toMatchObject({ namespace: "team", namespaces: ["ops"] });
+    expect(body).not.toHaveProperty("live_sources");
+  });
+});
+
+describe("searchKnowledgeLive", () => {
+  const picked = [
+    { namespace: "ops", name: "drive" },
+    { namespace: "team", name: "wiki" },
+  ];
+
+  // Fails when the selection changes order or is sent in a second call, or when the
+  // search stops reading exactly the places named.
+  it("posts what searchKnowledge posts plus the sources in the order given, and answers the live section", async () => {
+    const live = { results: [], sources: [{ ...picked[0], status: "searched", hits: 0, reason: "" }], reason: "" };
+    const fetchMock = stubFetch(200, JSON.stringify({ results: [], live }));
+    const found = await searchKnowledgeLive({ org: "acme", namespace: "team" }, "retention", 10, {
+      namespaces: ["ops"],
+      liveSources: picked,
+    });
+    expect(found).toEqual({ results: [], live });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toMatch(/\/v1\/knowledge\.search$/);
+    // Every request names the dashboard as its consumer.
+    const { consumer: _every, ...body } = JSON.parse(String(init?.body));
+    expect(body).toEqual({
+      org: "acme",
+      namespace: "team",
+      query: "retention",
+      top_k: 10,
+      namespace_scope: "this",
+      namespaces: ["ops"],
+      live_sources: picked,
+    });
+  });
+
+  // Fails when an answer of a server that ignored the selection reads as a live search
+  // that found nothing.
+  it("answers a null live section for an answer that holds none", async () => {
+    stubFetch(200, JSON.stringify({ results: [], ignored_args: ["live_sources"] }));
+    const found = await searchKnowledgeLive({ org: "acme", namespace: "team" }, "retention", 10, {
+      liveSources: picked.slice(0, 1),
+    });
+    expect(found.live).toBeNull();
+  });
+});
+
+describe("the document vector search method", () => {
+  const STATUS = {
+    method: "brute_force",
+    state: "off",
+    serving: false,
+    chunks_live: 250000,
+    estimate: { storage_bytes: 1, memory_bytes: 1, build_seconds: 60 },
+    reference: null,
+    eligible: true,
+    refusal: "",
+  };
+
+  it("reads the status of the namespace named", async () => {
+    const fetchMock = stubFetch(200, JSON.stringify(STATUS));
+    await expect(vectorSearchStatus({ org: "acme", namespace: "team" })).resolves.toEqual(STATUS);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toMatch(/\/v1\/knowledge\.vector_search_status$/);
+    expect(JSON.parse(String(init?.body))).toMatchObject({ org: "acme", namespace: "team" });
+  });
+
+  // Fails when a set is sent as a dry run by default (nothing would be built), or a dry
+  // run as a real call (a preview would build).
+  it("sets the method, and changes nothing on a dry run", async () => {
+    const fetchMock = stubFetch(200, JSON.stringify({ ...STATUS, method: "hnsw", state: "building", changed: true }));
+    const after = await vectorSearchSet({ org: "acme", namespace: "team" }, "hnsw");
+    expect(after.state).toBe("building");
+    await vectorSearchSet({ org: "acme", namespace: "team" }, "brute_force", true);
+    const sent = fetchMock.mock.calls.map(([url, init]) => [String(url), JSON.parse(String(init?.body))]);
+    expect(sent).toMatchObject([
+      [
+        expect.stringMatching(/\/v1\/knowledge\.vector_search_set$/),
+        { org: "acme", namespace: "team", method: "hnsw", dry_run: false },
+      ],
+      [
+        expect.stringMatching(/\/v1\/knowledge\.vector_search_set$/),
+        { org: "acme", namespace: "team", method: "brute_force", dry_run: true },
+      ],
+    ]);
   });
 });
 

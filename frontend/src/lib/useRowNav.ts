@@ -129,6 +129,12 @@ export function useRowNav({ enabled = true }: RowNavOptions = {}): (el: HTMLElem
   return setList;
 }
 
+/** A list's open buttons, each with the item key it carries in `data-key`: the `rows` a list
+ *  drawn a step at a time (`useShowMore`) finds its rows with. */
+export function openButtonRows(list: HTMLElement | null): Array<[string, HTMLElement]> {
+  return [...(list?.querySelectorAll<HTMLElement>(OPEN) ?? [])].map((el) => [el.dataset.key ?? "", el]);
+}
+
 /** The row an open button belongs to: its `ui/ListRow`, else the button's parent. */
 function rowOf(open: Element): Element {
   return open.closest(ROW) ?? open.parentElement ?? open;

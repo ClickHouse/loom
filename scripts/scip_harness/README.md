@@ -9,12 +9,14 @@ applies complete batches idempotently.
 
 Run it per merge or nightly. The C/C++ harness configures CMake (compile
 database only) when `build/compile_commands.json` or `build/CMakeCache.txt` is
-missing, or the cache was made in another directory or names a compiler the
-host no longer has, and reconfigures on the existing `build/` cache before a
-full index and for a window that adds a translation unit or edits a
-`CMakeLists.txt` or `.cmake` file; a configure that fails fails the run. A CI
-job that builds with clang can reuse its build tree only when it configured
-this checkout's own `build/` directory.
+missing, or the cache was made in another directory or names a compiler other
+than the one it picks (`CC` and `CXX`, or else the first of `clang-22`,
+`clang-21`, `clang-18` and `clang` on `PATH`), and reconfigures on the existing
+`build/` cache before a full index and for a window that adds a translation
+unit or edits a `CMakeLists.txt` or `.cmake` file; a configure that fails fails
+the run. A CI job that builds with clang can reuse its build tree only when it
+configured this checkout's own `build/` directory with the compiler the harness
+picks.
 
 ## Contract
 
@@ -34,6 +36,40 @@ The in-server workers call the scripts by path with
 (`EXIT_BASE_NOT_FOUND` in `lib.sh`) means base not found: the caller should
 rerun as a full index; no delta is written. Any other exit is a failed run. The converter prints one `delta: N files, …` summary
 line, then `wrote <file> (sha …)`.
+
+A document the converter cannot parse or convert (a string that is not UTF-8,
+say) is skipped: it is named once on stderr (`scip_to_delta: warning: skipped
+document …`) and counted in the summary line. It is listed in the delta's
+`skipped_files` when it is one of the files the delta converts (a window's
+own, or any in a full run). The rest of the index converts. The constructor
+scan reads every document, so after it skips one, a converted file with a factory
+call (`std::make_shared<T>`) is skipped too: the skipped document may declare
+`T`'s only constructor, and without it the call would have no edge. The ancestor
+scan reads every document too, and the converter keeps only the bases of a symbol that
+no other of its bases reaches. After that scan skips a document, a converted file with
+an edge from a symbol left with several such bases is skipped: the skipped document may
+show that one of them reaches another. A path that
+is not UTF-8 is listed under its `replace` spelling, the key the store holds. A
+document whose records end before its own name can be read fails any run, and in
+a run over every document (no `--changed-files`) so does a failed document with
+no path field, since the server would read its file as gone. The server
+keeps that file's compiler rows and marks them stale until a later delta converts
+it. A delta that lists skipped files is `delta_version` 2, which a server that
+applies version 1 only refuses. With
+`SCIP_STOP_ON_FAILED_DOCUMENT=1` (the server sets it from
+`LOOM_CODE_SCIP_STOP_ON_FAILED_DOCUMENT`) `convert_delta` passes
+`--stop-on-failed-document`, and such a document fails the run. An index whose
+records cannot be read to the end fails the run either way.
+
+`run_typescript_delta.sh` treats a member whose scip-typescript exits with an
+error the same way: the other members' parts are merged, and the files the
+failed member owns go to the converter as `--failed-files`, NUL-separated so a
+name holding a tab or a newline arrives as the one path it is. Those in the
+delta are warned about, counted and listed in `skipped_files`; a converted
+file that refers to a constant defined in one of them is skipped too. The
+pass fails instead with `SCIP_STOP_ON_FAILED_DOCUMENT=1`, when a member is
+killed by a signal (exit above 128: a heap abort, a SIGKILL), or when every
+member failed.
 
 ## Requirements
 
@@ -75,17 +111,20 @@ constructor inside the library template, so scip-clang records only a type
 reference at the template argument. The converter reads the source line
 under that reference (`--source-root`, default: the index's `project_root`,
 i.e. the checkout the harness ran in) and emits a `calls` edge to each known
-constructor overload of `T`. A `--full` run claims the `ctor_calls` feature
-in the delta; the server records it in `code_index_state` and `code.callers`
+constructor overload of `T`. A `--full` run that skipped no document claims the `ctor_calls`
+feature in the delta; the server records it in `code_index_state` and `code.callers`
 stops labelling a constructor's empty answer `ctor_edges_absent` for that
-namespace. Per-merge deltas emit the edges for their files but make no
-namespace-wide claim — run `--full` once to make it.
+namespace. While a C++ (`clang` tier) file is marked stale (a run skipped its document),
+`code.callers` gives the label back, since that file may hold the only factory call;
+the label lifts once a delta converts the file. Per-merge deltas emit the edges for
+their files but make no namespace-wide claim — run `--full` once to make it.
 
 ## Go
 
 `run_go_monorepo_delta.sh` runs [scip-go](https://github.com/scip-code/scip-go)
-once per `go.mod` directory (or the `MODULES` list a merge touched) and converts
-each through the same `scip_to_delta.py`. scip-go's symbols
+once per `go.mod` directory (or the `MODULES_FILE` list a merge touched, NUL-separated
+so a module directory ending in a newline survives) and converts each through the same
+`scip_to_delta.py`. scip-go's symbols
 (`scip-go gomod <module> <version> <pkg>/<Name>#|().`) parse through the
 generic descriptor grammar, no scheme branch: `<module>/<pkg>::<Name>`
 functions, `class` structs, `calls` / `inherits` / `overrides` edges. The
@@ -131,6 +170,10 @@ python3 scripts/scip_harness/scip_to_delta.py \
   after fixing the cause
 - the fast (tree-sitter) tier keeps serving throughout — scip rows only
   ever _upgrade_ answers
+- text that is not UTF-8 in a document (documentation, a display name;
+  scip-typescript can write it, and python-protobuf refuses it) is read with
+  each such byte as `?`, and the converter names the document once on
+  stderr; a path or a symbol that is not UTF-8 still fails the run
 
 ## Getting scip-clang
 
@@ -158,7 +201,7 @@ bazel build //indexer:scip-clang --config=release
 cp bazel-bin/indexer/scip-clang <loom checkout>/var/bin/scip-clang
 ```
 
-ClickHouse checkout prerequisites for a full index: clang >= 21
+ClickHouse checkout prerequisites for a full index: clang 22
 (apt.llvm.org), then a configure-only cmake for compile_commands.json:
 `cmake -DCOMPILER_CACHE=disabled -DENABLE_RUST=0 ...` (no build needed).
 

@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, ClassVar, Final, Literal
 
 import httpx
 
@@ -39,6 +42,14 @@ _OPTIONAL = ("temperature", "output_config")
 # re-sent without the format, and later requests still send theirs.
 _SCHEMA_REJECTED = "schema"
 _LEARNED = "learned"
+CacheTtl = Literal["5m", "1h"]
+# The provider's default lifetime of a cached prefix, asked for by sending no `ttl`.
+# A 400 naming a `ttl` that was sent refuses it for the model, like a field above:
+# the call is re-sent on the default.
+_DEFAULT_TTL: Final = "5m"
+_TTL = "cache_control.ttl"
+_SPLIT_KEYS = frozenset({"ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"})
+_cache_ttl: ContextVar[CacheTtl] = ContextVar("loom_anthropic_cache_ttl", default=_DEFAULT_TTL)
 
 _JSON_DIRECTIVE = (
     "Respond with exactly one valid JSON object and nothing else — "
@@ -72,13 +83,32 @@ def _json_request(
     return (f"{system}\n\n{directive}" if system else directive), schema, True
 
 
-def _split_cache_writes(usage: dict[str, Any], total_write: int) -> tuple[int, int]:
+@contextmanager
+def cache_ttl(ttl: CacheTtl) -> Iterator[None]:
+    """Calls made inside ask the provider to keep their cached system prompt for
+    `ttl` (`1h`, or `5m`, the default). For a job whose calls send the same system
+    prompt and start more than five minutes apart: a 1-hour write costs 2x the
+    input rate against 1.25x, and each call that then reads it pays 0.1x or less."""
+    token = _cache_ttl.set(ttl)
+    try:
+        yield
+    finally:
+        _cache_ttl.reset(token)
+
+
+def _asked_one_hour(payload: dict[str, Any]) -> bool:
+    return any("ttl" in block["cache_control"] for block in payload.get("system", ()))
+
+
+def _split_cache_writes(
+    usage: dict[str, Any], total_write: int, asked_one_hour: bool
+) -> tuple[int, int]:
     """(1-hour, 5-minute) cache-write token counts. The API reports the TTL
     split under `usage.cache_creation.{ephemeral_1h,ephemeral_5m}_input_tokens`;
-    without it every write is a 5-minute write (the breakpoint loom sends)."""
+    without either count every write has the lifetime the request asked for."""
     detail = usage.get("cache_creation")
-    one_hour = 0
-    if isinstance(detail, dict):
+    one_hour = total_write if asked_one_hour else 0
+    if isinstance(detail, dict) and detail.keys() & _SPLIT_KEYS:
         raw = detail.get("ephemeral_1h_input_tokens", 0)
         if isinstance(raw, (int, float)) and not isinstance(raw, bool):
             one_hour = max(0, min(int(raw), total_write))
@@ -126,12 +156,14 @@ def _payload(
         # loom call (extraction instructions, synthesis rules), the user
         # turn is the variable part. Marking the system block ephemeral
         # lets Anthropic serve it from cache on the next call with the
-        # same prefix; below the model's minimum cacheable length (1,024
-        # tokens on Sonnet/Opus, 2,048 on Haiku) the marker is a no-op,
-        # so it is always safe to send.
-        payload["system"] = [
-            {"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}
-        ]
+        # same prefix; below the model's minimum cacheable length the
+        # marker is a no-op, so it is always safe to send. The entry lives
+        # five minutes from its last use unless the caller's scope asks
+        # for longer (`cache_ttl`).
+        cache_control = {"type": "ephemeral"}
+        if _cache_ttl.get() != _DEFAULT_TTL and _TTL not in t.refused:
+            cache_control["ttl"] = _cache_ttl.get()
+        payload["system"] = [{"type": "text", "text": system, "cache_control": cache_control}]
     if temperature is not None and "temperature" not in t.refused:
         payload["temperature"] = temperature
     return payload
@@ -166,6 +198,8 @@ def _refusal(model: str, r: httpx.Response, payload: dict[str, Any]) -> str | No
     name = traits.refused_key(body, payload, "output_config") or traits.refused_field(
         body, payload, _OPTIONAL
     )
+    if name is None and _asked_one_hour(payload) and traits.names(body, "ttl"):
+        name = _TTL
     if name is None:
         return None
     traits.traits(model).refused.add(name)
@@ -202,6 +236,8 @@ async def _post(
 
 
 class AnthropicLLMClient:
+    # The module that reports this client's usage (usage meter).
+    usage_reporter: ClassVar[str] = "server.llm.anthropic"
     provider = "anthropic"
 
     def __init__(self, model: str, *, api_key: str | None = None) -> None:
@@ -286,21 +322,25 @@ class AnthropicLLMClient:
             # The token total folds all of them so `LLMResult.tokens_in`, the
             # ledger's input_tokens and the prompt_cache_hit_ratio gauge see
             # the same shape the OpenAI client reports (total prompt, cached
-            # subset); the DOLLARS are computed from the split
-            # (reads 0.1x, 5-minute writes 1.25x, 1-hour writes 2x).
+            # subset); the DOLLARS are computed from the split, at the cache
+            # rates of `cost_accumulator.turn_cost_usd`.
             cache_read = max(0, int(usage.get("cache_read_input_tokens", 0) or 0))
             cache_write = max(0, int(usage.get("cache_creation_input_tokens", 0) or 0))
-            cache_write_1h, cache_write_5m = _split_cache_writes(usage, cache_write)
+            cache_write_1h, cache_write_5m = _split_cache_writes(
+                usage, cache_write, _asked_one_hour(payload)
+            )
             tokens_in = uncached_in + cache_read + cache_write
             # Attribute cost to the active op; fail-quiet so it never breaks completion.
             try:
                 from server.observability.cost_accumulator import (
                     is_priced,
+                    named_price,
                     report_llm,
                 )
 
+                price = named_price(self.provider, self.model)
                 report_llm(
-                    self.model,
+                    price,
                     uncached_in,
                     tokens_out,
                     cache_read=cache_read,
@@ -310,7 +350,7 @@ class AnthropicLLMClient:
                 _gen.record_usage(
                     tokens_in,
                     tokens_out,
-                    priced=is_priced(self.model),
+                    priced=is_priced(price),
                     cached_input_tokens=min(cache_read, tokens_in),
                     cache_write_5m_tokens=cache_write_5m,
                     cache_write_1h_tokens=cache_write_1h,

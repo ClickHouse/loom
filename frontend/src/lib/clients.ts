@@ -16,6 +16,7 @@ export type ClientId =
   | "vscode"
   | "cline"
   | "windsurf"
+  | "devin"
   | "zed"
   | "gemini"
   | "opencode";
@@ -33,6 +34,7 @@ export const CLIENTS: MCPClient[] = [
   { id: "vscode", label: "VS Code" },
   { id: "cline", label: "Cline" },
   { id: "windsurf", label: "Windsurf" },
+  { id: "devin", label: "Devin" },
   { id: "zed", label: "Zed" },
   { id: "gemini", label: "Gemini CLI" },
   { id: "opencode", label: "OpenCode" },
@@ -182,11 +184,12 @@ export function configPreviewText(cfg: FormattedMcpConfig): string {
   return cfg.fileText ?? JSON.stringify(cfg.block, null, 2);
 }
 
-/** The two commands that install a client's Loom capture plugin (hooks +
- *  skills), or null for a client without one. */
+/** The commands that install a client's Loom capture plugin (hooks +
+ *  skills), or null for a client without one. Claude Code refreshes a
+ *  marketplace added before, which may not list clickhouse-loom yet. */
 export function pluginInstallLines(client: ClientId): string | null {
   if (client === "claude-code") {
-    return "claude plugin marketplace add ClickHouse/loom\nclaude plugin install loom@loom";
+    return "claude plugin marketplace add ClickHouse/loom\nclaude plugin marketplace update loom\nclaude plugin install clickhouse-loom@loom";
   }
   if (client === "codex") {
     return "codex plugin marketplace add ClickHouse/loom\ncodex plugin add loom@loom";

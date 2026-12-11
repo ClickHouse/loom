@@ -128,7 +128,7 @@ async def _live_search(mp: pytest.MonkeyPatch) -> Any:
 async def _live_publish(mp: pytest.MonkeyPatch) -> Any:
     from server.knowledge.app import live_search as ls
 
-    return await ls.publish(SimpleNamespace(check=_boom))  # type: ignore[arg-type]
+    return await ls.publish(SimpleNamespace(check=_boom, outcomes=None))  # type: ignore[arg-type]
 
 
 async def _repo_docs_renewal(mp: pytest.MonkeyPatch) -> Any:

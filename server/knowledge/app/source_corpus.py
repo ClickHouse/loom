@@ -10,6 +10,7 @@ from typing import Any
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.datetimes import to_naive_utc_second
 from server.core.diagnostics import private_work
+from server.knowledge.app import copy_freshness
 from server.knowledge.app.source_access import AccessEvidence, Admitted, ReadPlan
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.memory.domain.corpus_synthesis import CorpusChunk
@@ -200,7 +201,11 @@ async def load(
             if ordinary:
                 document = _Document(ordinary)
             # The existing resolver arbitrates heads, older builds and pending publications.
-            elif await documents.get_one(plan.org, namespace, uri) is not None:
+            # A withheld copy is not read: it goes to the mirrored leg as a missing one.
+            elif (
+                not await copy_freshness.hidden(plan.org, namespace, uri)
+                and await documents.get_one(plan.org, namespace, uri) is not None
+            ):
                 document = _Document([])
             else:
                 try:

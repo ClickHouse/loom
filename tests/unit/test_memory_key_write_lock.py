@@ -11,6 +11,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import update as update_mod
 from server.memory.app import write as write_mod
 from server.memory.store import key_write_lock as kl
@@ -213,13 +214,11 @@ async def test_conditional_update_rereads_the_head_under_the_lock(
     assert held_during_read == [1] and written == [stale]
 
 
-def _set_input(value: str, if_match_sha256: str, pinned: bool = False) -> Any:
-    return SimpleNamespace(
+def _set_input(value: str, if_match_sha256: str, pinned: bool = False) -> MemorySetInput:
+    return MemorySetInput(
         org="org",
         namespace="ns",
         agent="agent",
-        user_id="-",
-        session_id="-",
         memory_key=_IDENT[5],
         value=value,
         if_match_sha256=if_match_sha256,
@@ -324,3 +323,143 @@ async def test_a_busy_key_names_what_to_retry(
     async with kl.key_write_locks.hold("org", "ns", "agent", "-", "-", _IDENT[5]):
         with pytest.raises(PreconditionFailedError, match=f"retry {what}"):
             await handler(held)
+
+
+@pytest.mark.parametrize(
+    ("if_match_sha256", "pinned"), [("v1", False), ("absent", False), ("", True)]
+)
+async def test_under_postgres_a_conditional_set_or_pin_still_takes_the_lease(
+    monkeypatch: pytest.MonkeyPatch, if_match_sha256: str, pinned: bool
+) -> None:
+    """The commit also refuses a head that moved since the read, but the build before this
+    one orders these writes by the lease alone (rolling-upgrades rule 151)."""
+    ch = FakeKeeper()
+    locks = _locks(ch, monkeypatch)
+    monkeypatch.setattr(write_mod.pg, "enabled", lambda: True)
+    seen: list[int] = []
+
+    async def phases(input: Any) -> str:
+        seen.append(len(locks))
+        return "written"
+
+    monkeypatch.setattr(write_mod, "_memory_set_phases", phases)
+    held = _set_input("x", if_match_sha256, pinned=pinned)
+    assert await write_mod._handle_memory_set(held) == "written"
+    assert seen == [1] and ch.sql
+
+
+async def test_under_postgres_delete_version_and_its_owed_check_still_take_the_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tombstone, and a copy the check writes back, commit only over the head they read,
+    and the delete and the worker running its owed check still take the lease, as the build
+    before this one does (rolling-upgrades rule 151)."""
+    from server.memory.api.models_crud import MemoryDeleteVersionInput
+    from server.memory.app import handlers
+    from server.memory.workers import delete_version_check
+
+    ch = FakeKeeper()
+    locks = _locks(ch, monkeypatch)
+    monkeypatch.setattr(handlers.pg, "enabled", lambda: True)
+    seen: list[int] = []
+
+    async def checked(input: Any, identity: Any) -> str:
+        seen.append(len(locks))
+        return "deleted"
+
+    async def rerun(check: Any, **kw: Any) -> None:
+        seen.append(len(locks))
+
+    async def owed(**kw: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "org": "org",
+                "namespace": "ns",
+                "agent": "agent",
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": _IDENT[5],
+            }
+        ]
+
+    monkeypatch.setattr(handlers, "_delete_version_locked", checked)
+    monkeypatch.setattr(handlers, "rerun_delete_check", rerun)
+    monkeypatch.setattr(memory_repo, "pending_delete_checks", owed)
+    delete = MemoryDeleteVersionInput(
+        org="org", namespace="ns", agent="agent", memory_key=_IDENT[5], version=7
+    )
+    assert await handlers.handle_memory_delete_version(delete) == "deleted"
+    assert await delete_version_check.run_pass() == 1
+    assert seen == [1, 1] and ch.sql
+
+
+async def test_the_owed_checks_of_one_pass_share_one_wait_for_clickhouse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While ClickHouse lags, each check would wait out the whole budget under its key's
+    lock, one after another: the pass hands every check the same deadline instead."""
+    from server.memory.app import handlers
+    from server.memory.workers import delete_version_check
+
+    _locks(FakeKeeper(), monkeypatch)
+    deadlines: list[float] = []
+
+    async def rerun(check: Any, *, deadline: float) -> None:
+        deadlines.append(deadline)
+
+    async def owed(**kw: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "org": "org",
+                "namespace": "ns",
+                "agent": "agent",
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": key,
+            }
+            for key in ("a", "b")
+        ]
+
+    monkeypatch.setattr(handlers, "rerun_delete_check", rerun)
+    monkeypatch.setattr(memory_repo, "pending_delete_checks", owed)
+    assert await delete_version_check.run_pass() == 2
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+
+
+@pytest.mark.parametrize(
+    ("head_version", "head_gone", "copied"),
+    [(9, True, True), (5, False, False), (12, False, False), (12, True, False), (9, False, False)],
+    ids=["own-tombstone", "never-committed", "newer-write", "newer-tombstone", "tied-write"],
+)
+async def test_under_postgres_a_delete_copies_a_row_back_only_over_its_own_tombstone(
+    monkeypatch: pytest.MonkeyPatch, head_version: int, head_gone: bool, copied: bool
+) -> None:
+    """The copy commits only over the very head it found, and only when that head is the
+    delete's tombstone (version 9 here). Any other head is the newer row itself or a write
+    after it, a pin or another delete's tombstone included, which a copy would overwrite."""
+    from server.memory.app import handlers
+
+    monkeypatch.setattr(handlers.pg, "enabled", lambda: True)
+    org, ns, agent, user_id, session_id, key = _IDENT
+    row = SimpleNamespace(
+        org=org, namespace=ns, agent=agent, user_id=user_id, session_id=session_id, memory_key=key
+    )
+    head = SimpleNamespace(version=head_version, tombstoned_at="then" if head_gone else None)
+    over: list[list[Any]] = []
+
+    async def get_by_key(*args: Any, **kw: Any) -> Any:
+        return head
+
+    async def insert_over(rows: Any, read: list[Any], **kw: Any) -> None:
+        over.append(read)
+
+    async def unchecked(*args: Any, **kw: Any) -> None:
+        raise AssertionError("a copy committed with no head check")
+
+    monkeypatch.setattr(memory_repo, "build_memory_version_row", lambda r, **kw: dict(kw))
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert_over)
+    monkeypatch.setattr(handlers, "insert_memory_versions", unchecked)
+    monkeypatch.setattr(handlers, "get_client", lambda: None)
+    await handlers._write_above(row, tombstone=9)
+    assert over == ([[head]] if copied else [])

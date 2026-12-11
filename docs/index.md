@@ -66,7 +66,7 @@ See how Loom supports [shared agent memory](use-cases/agent-memory.md),
 
 ## Evaluate and contribute
 
-[Check whether Loom fits](getting-started/overview.md), [evaluate it with your workload](getting-started/evaluate.md),
+[Check whether Loom fits](getting-started/overview.md), [compare memory tools for coding agents](guides/compare-coding-agent-memory.md), [evaluate it with your workload](getting-started/evaluate.md),
 or read the [architecture](architecture/system-overview.md) and [benchmark results](benchmarks/results.md).
 Contributors can start with the [repository guide](development/repository-guide.md).
 

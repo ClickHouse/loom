@@ -1,0 +1,57 @@
+# A deployment that holds many orgs: a cell behind `loom router serve`
+# (docs/architecture/cells.md), on the EKS and ClickHouse Cloud overlays
+# (docs/operations/clickhouse-cloud.md#a-multi-org-deployment):
+#   helm install loom deploy/helm/loom -f deploy/helm/loom/values-eks.yaml \
+#     -f deploy/helm/loom/values-clickhouse-cloud.yaml \
+#     -f deploy/helm/loom/values-cell.yaml \
+#     --set publicBaseUrl=https://loom.example.com --set clickhouse.host=... \
+#     --set postgres.host=... --set settingsFile.document_s3_bucket=...
+# A ClickHouse-only deployment with no router (docs/architecture/cells.md#with-no-router)
+# takes it over the EKS overlay alone, without the Cloud overlay and postgres.host.
+# LOOM_CELL and the router URL are set per cell (docs/operations/cell-attach.md), not here.
+# Platform sign-in keeps its default: a JIT user lands in the one org that
+# env.LOOM_OIDC_JIT_ORG names.
+
+settingsFile:
+  # Each namespace searched with `hnsw` is a partition of chunk_vectors, so one an org
+  # keeps that table at the org count.
+  knowledge_vector_index_max_namespaces_per_org: 1
+  # Originals' bytes in the bucket rather than in ClickHouse rows and their backups.
+  document_object_store: s3
+  # Empty on purpose: the server refuses to start until the install names the bucket.
+  document_s3_bucket: ""
+  document_s3_region: us-east-1
+  # Off for namespaces and new orgs: an operator makes each org, so the org count stays
+  # what the operator chose (docs/operations/clickhouse-cloud.md).
+  self_signup: "off"
+  self_signup_new_org: false
+  # Vectors are stored coded in ClickHouse in both modes, and a plain vector table is
+  # coded only by a rebuild with every writer stopped.
+  vector_codec_required: true
+  # Full precision until scripts/ops/vector_codes_recall.py exits 0 on this deployment.
+  vector_search_quantized_codes: false
+  # Full-precision search past 25,000 vector rows misses 200 ms; after the recall probe
+  # passes, its printed ceiling.
+  namespace_scan_ceiling_rows: 25000
+  # The journal keeps metadata only past the horizon, about half its size at a cell's
+  # write rate; needs Postgres 17+ and two kept ClickHouse backups (clickhouse-cloud.md).
+  # Under the ClickHouse authority its passes are idle.
+  pg_payload_clear_enabled: true
+  # The ClickHouse service's backup frequency: never set below it.
+  ch_backup_interval_minutes: 1440
+  # One row per op in agent_events and agent_events_private, kept 90 days rather than
+  # forever. This is the table default, not a cap: a namespace's own retention_days, or
+  # under the Postgres authority its org's default, replaces it on both ledgers, longer
+  # or shorter, and the deployment keeps more rows for each tenant above 90 days.
+  # namespace.audit, namespace.tune, the mentor and memory.inspect read at most 90 days
+  # back, and the cost roll-up refolds two months; the SQL surface and erasure.export,
+  # which read with no time bound, see only the rows kept. Cost history stays in
+  # agent_cost_rollup_daily, which no retention reaches.
+  retention_agent_events_days: 90
+
+workers:
+  enabled: true
+
+cache:
+  # The workers pods' claims keep the git mirrors across rollouts; a web pod's go with it.
+  cloneMirrors: false

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
-import { Accordion } from "@clickhouse/click-ui/Accordion";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
+import { Summary } from "./ui/Summary";
 
 interface EmptyStateProps {
   icon: IconName;
@@ -31,9 +31,10 @@ export function EmptyState({ icon, title, description, action, actions, details,
       {description && <p className="mt-2 max-w-md text-sm text-text-muted">{description}</p>}
       {children}
       {details && (
-        <Accordion title="How it works" size="sm" className="mt-4 max-w-md">
+        <details className="mt-4 max-w-md">
+          <Summary className="empty-state-summary justify-center">How it works</Summary>
           <div className="mt-2 text-left text-sm text-text-muted">{details}</div>
-        </Accordion>
+        </details>
       )}
       {(action || actions) && (
         <div className="mt-6 flex flex-wrap items-center justify-center gap-2">

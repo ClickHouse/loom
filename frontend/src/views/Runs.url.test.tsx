@@ -1,7 +1,15 @@
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type RunGetResponse, type RunRow } from "../api";
+import {
+  ApiError,
+  type Coverage,
+  getRunReliance,
+  listRunsPage,
+  PASS_AGENT,
+  type RunGetResponse,
+  type RunRow,
+} from "../api";
 import { toastError } from "../components/Toast";
 import { readPlace } from "../lib/place";
 import { useStore } from "../lib/state";
@@ -160,6 +168,28 @@ describe("Runs keeps the open run in its address", () => {
     expect(address()).toBe(`${HOME}&run=r-linked`);
   });
 
+  // Fails when the search as of a finished run opened from the list reads the instant the
+  // run started: a list row carries no completion time, so the link waits for run.get.
+  it("Search as of this run waits for the run's own read and takes its completion time", async () => {
+    vi.mocked(listRunsPage).mockResolvedValueOnce({ runs: [row({ completed_at: "" })], total: 1, paged: true });
+    let settle!: (r: RunGetResponse) => void;
+    getRun.mockImplementation(
+      () =>
+        new Promise<RunGetResponse>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    show(HOME);
+    await userEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog", { name: "fix the thing" });
+    await waitFor(() => expect(vi.mocked(getRunReliance)).toHaveBeenCalled());
+    await act(async () => {});
+    expect(within(dialog).queryByRole("button", { name: "Search as of this run" })).toBeNull();
+    await act(async () => settle(answer(listed)));
+    await userEvent.click(await screen.findByRole("button", { name: "Search as of this run" }));
+    expect(new URLSearchParams(window.location.search).get("known_as_of")).toBe("2026-09-21T17:01:30.000Z");
+  });
+
   // Fails when a closed run reopens on a reload, or when opening one adds a history entry.
   it("closing the run clears the parameter", async () => {
     show(HOME);
@@ -221,5 +251,320 @@ describe("Runs keeps the open run in its address", () => {
     window.history.replaceState(null, "", HOME);
     act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+});
+
+// The agent filter starts from the page's address: `?agent=<name>` opens the page on that
+// agent's runs, and the Curator tab's "Pass history" link names the curator's.
+describe("Runs starts from the agent its address names", () => {
+  // A curator pass's row, a run a caller filed under the curator's name, and what the page
+  // asked run.list for.
+  const pass = row({
+    run_id: "cur-1800000000",
+    agent: PASS_AGENT,
+    session_id: "-",
+    goal: "Curator pass (scheduled)",
+    environment: "worker",
+    memories_used: [],
+    memories_written: [],
+    metadata: { mode: "findings", outcome: "ok", counts: { flagged: 2 }, unavailable: {}, duration_ms: 12 },
+  });
+  const named = row({ run_id: "r-named", agent: PASS_AGENT, goal: "named like the curator", memories_used: [] });
+  const asked = () => vi.mocked(listRunsPage).mock.calls.map(([, opts]) => [opts?.agent, opts?.memoryActivity]);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // The namespace's runs: the curator's are the two above and report no memory, so the
+    // fold hides them; every other agent's is the listed one.
+    vi.mocked(listRunsPage).mockImplementation(async (_id, opts) => {
+      const all = [pass, named, listed];
+      const runs = all.filter(
+        (r) =>
+          (!opts?.agent || r.agent === opts.agent) && (opts?.memoryActivity !== "with" || r.memories_used.length > 0),
+      );
+      return { runs, total: runs.length, paged: true };
+    });
+    getRun.mockImplementation(async (_id, runId) => answer([pass, named].find((r) => r.run_id === runId) ?? null));
+    useStore.setState({
+      authed: true,
+      whoami: null,
+      identity: { ...SCOPE, agent: "loom-ui" },
+      deniedNamespace: null,
+      view: "runs",
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ identity: null });
+    vi.mocked(listRunsPage).mockImplementation(async () => ({ runs: [listed], total: 1, paged: true }));
+  });
+
+  // Fails when `?agent=loom-curator` opens an unfiltered list, or the folded list, which
+  // holds no pass and says "No runs with memory activity".
+  it("starts from the agent in the address with the fold off", async () => {
+    show(`${HOME}&agent=loom-curator`);
+    await screen.findByRole("button", { name: "Curator pass (scheduled)" });
+    // One read, of the curator's runs, with nothing folded away.
+    expect(asked()).toEqual([[PASS_AGENT, ""]]);
+    expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull();
+    expect(screen.queryByText("No runs with memory activity")).toBeNull();
+    // The controls say what the list holds.
+    expect(screen.getByRole("button", { name: "Agent" })).toHaveTextContent(PASS_AGENT);
+    expect(screen.getByRole("checkbox", { name: "Show runs with no memory activity" })).toBeChecked();
+    expect(address()).toBe(`${HOME}&agent=loom-curator`);
+  });
+
+  // Fails when the address keeps naming an agent the list no longer filters by, so a reload
+  // shows another list than the one on screen.
+  it("clearing the filters drops the agent from the address", async () => {
+    vi.mocked(listRunsPage).mockImplementation(async (_id, opts) => ({
+      runs: opts?.agent ? [] : [listed],
+      total: opts?.agent ? 0 : 1,
+      paged: true,
+    }));
+    show(`${HOME}&agent=nobody`);
+    await userEvent.click(await screen.findByRole("button", { name: "Clear filters" }));
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(address()).toBe(HOME);
+    expect(asked().at(-1)).toEqual(["", ""]);
+  });
+
+  // Fails when a pick on the page is written to the address: the address opens an agent's
+  // runs with nothing folded away, another list than the pick shows while the fold is on.
+  it("a pick on the page leaves the address naming no agent", async () => {
+    const other = row({ run_id: "r-other", agent: "reporter", goal: "file the report" });
+    vi.mocked(listRunsPage).mockImplementation(async (_id, opts) => {
+      const runs = [listed, other].filter((r) => !opts?.agent || r.agent === opts.agent);
+      return { runs, total: runs.length, paged: true };
+    });
+    show(HOME);
+    await screen.findByRole("button", { name: "file the report" });
+    await userEvent.click(screen.getByRole("button", { name: "Agent" }));
+    // Click UI's Select items carry no option role; they are addressed by value.
+    await userEvent.click(document.querySelector<HTMLElement>('[cui-select-item][data-value="reporter"]')!);
+    await waitFor(() => expect(asked().at(-1)).toEqual(["reporter", "with"]));
+    expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull();
+    expect(address()).toBe(HOME);
+  });
+
+  // Fails when the address of the namespace switched to keeps the agent of the one left,
+  // while its list shows every agent.
+  it("a namespace switch drops the agent", async () => {
+    show(`${HOME}&agent=loom-curator`);
+    await screen.findByRole("button", { name: "Curator pass (scheduled)" });
+    act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(address()).toBe("/runs?namespace=other");
+    expect(asked().at(-1)?.[0]).toBe("");
+  });
+
+  // Fails when the namespace boot settles on, which is no switch and leaves the address as
+  // it is, lists every agent while the address names one.
+  it("a namespace settled at boot keeps the agent the address names", async () => {
+    const linked = "/runs?agent=loom-curator";
+    show(linked);
+    await screen.findByRole("button", { name: "Curator pass (scheduled)" });
+    act(() => useStore.getState().bootIdentity({ org: "dev", namespace: "joined", agent: "loom-ui" }));
+    await waitFor(() => expect(vi.mocked(listRunsPage).mock.calls.at(-1)?.[0].namespace).toBe("joined"));
+    expect(asked().at(-1)).toEqual([PASS_AGENT, ""]);
+    await screen.findByRole("button", { name: "Curator pass (scheduled)" });
+    expect(screen.getByRole("button", { name: "Agent" })).toHaveTextContent(PASS_AGENT);
+    expect(address()).toBe(linked);
+  });
+
+  // Fails when the page without the key starts filtered or unfolded.
+  it("starts on every agent with the fold on when the address names none", async () => {
+    show(HOME);
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(asked()).toEqual([["", "with"]]);
+  });
+
+  // Fails when a pass row is drawn as a run with no memory activity, or its replay says the
+  // agent reported none or offers a grade: a pass is the server's record and is owed neither.
+  it("draws a curator pass with its run id, and its replay without the memory note or a grade", async () => {
+    show(`${HOME}&agent=loom-curator`);
+    const goal = await screen.findByRole("button", { name: "Curator pass (scheduled)" });
+    expect(screen.getByText("cur-1800000000")).toBeInTheDocument();
+    // The run a caller filed under the curator's name is a run that reported nothing.
+    expect(screen.queryByText("r-named")).toBeNull();
+    expect(screen.getAllByText("no memory activity")).toHaveLength(1);
+
+    await userEvent.click(goal);
+    const replay = await screen.findByRole("dialog", { name: "Curator pass (scheduled)" });
+    // run.get has answered: the figures are drawn, and the grade would be.
+    await within(replay).findByText("Observations");
+    expect(within(replay).queryByText(/reported no memory activity/)).toBeNull();
+    expect(within(replay).queryByText("Did it hold up?")).toBeNull();
+    await userEvent.click(within(replay).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // The caller's run keeps both.
+    await userEvent.click(screen.getByRole("button", { name: "named like the curator" }));
+    const other = await screen.findByRole("dialog", { name: "named like the curator" });
+    expect(await within(other).findByText("Did it hold up?")).toBeInTheDocument();
+    expect(within(other).getByText(/reported no memory activity/)).toBeInTheDocument();
+  });
+});
+
+// A memory's "Runs that read this" opens the page on `?served_key=<key>`: the list keeps the
+// runs that were served the memory, and a chip says so and removes the filter.
+describe("Runs starts from the memory its address names", () => {
+  const asked = () => vi.mocked(listRunsPage).mock.calls.map(([, opts]) => [opts?.servedKey, opts?.memoryActivity]);
+  // What run.list answers beside the runs that were served a key.
+  const COVERAGE: Coverage = {
+    clock: "record",
+    known_as_of: "2026-09-21T17:00:00Z",
+    namespace: "ns",
+    complete: true,
+    gaps: [],
+    summary: "Receipts as recorded now in namespace ns: complete.",
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(listRunsPage).mockImplementation(async (_id, opts) => ({
+      runs: [listed],
+      total: 1,
+      paged: true,
+      coverage: opts?.servedKey ? COVERAGE : null,
+    }));
+    useStore.setState({
+      authed: true,
+      whoami: null,
+      identity: { ...SCOPE, agent: "loom-ui" },
+      deniedNamespace: null,
+      view: "runs",
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ identity: null });
+  });
+
+  // Fails when the key in the address is not sent, or the fold hides a run that was served
+  // the memory and reported none.
+  it("asks for the runs that were served the key, with the fold off, and says so in a chip", async () => {
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(asked()).toEqual([["deploy/window", ""]]);
+    expect(screen.getByText("Runs that read")).toBeInTheDocument();
+    expect(screen.getByText("deploy/window")).toBeInTheDocument();
+    expect(address()).toBe(`${HOME}&served_key=deploy%2Fwindow`);
+  });
+
+  // Fails when the chip leaves the key in the address or in the read.
+  it("removing the chip lists every run and drops the key from the address", async () => {
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    await userEvent.click(await screen.findByRole("button", { name: "Stop filtering by deploy/window" }));
+    await waitFor(() => expect(asked().at(-1)?.[0]).toBe(""));
+    expect(screen.queryByText("Runs that read")).toBeNull();
+    expect(address()).toBe(HOME);
+  });
+
+  // Fails when the address of the namespace switched to keeps the key of the one left.
+  it("a namespace switch drops the key", async () => {
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    await screen.findByRole("button", { name: "fix the thing" });
+    act(() => useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" }));
+    await waitFor(() => expect(asked().at(-1)?.[0]).toBe(""));
+    expect(address()).toBe("/runs?namespace=other");
+  });
+
+  // Fails when the page without the key sends one.
+  it("sends no key when the address names none", async () => {
+    show(HOME);
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(asked()).toEqual([["", "with"]]);
+    expect(screen.queryByText("Runs that read")).toBeNull();
+  });
+
+  // Fails when "Runs that read this", chosen while the page is open (a memory opened from a
+  // run's read list), changes the address alone: the list stays every run, with no chip,
+  // folded, and the run stays open though the address no longer names it.
+  it("a navigation to the key while the page is open filters the list and closes the run", async () => {
+    getRun.mockImplementation(async (_id, runId) => answer(runId === listed.run_id ? listed : null));
+    show(HOME);
+    await userEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    await screen.findByRole("dialog", { name: "fix the thing" });
+    act(() => useStore.getState().navigate("runs", { query: { served_key: "deploy/window" } }));
+    await waitFor(() => expect(asked().at(-1)).toEqual(["deploy/window", ""]));
+    expect(screen.getByText("Runs that read")).toBeInTheDocument();
+    expect(screen.getByText("deploy/window")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(address()).toBe(`${HOME}&served_key=deploy%2Fwindow`);
+    // Back to the entry without the key lists every run again.
+    window.history.replaceState(null, "", HOME);
+    act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
+    await waitFor(() => expect(asked().at(-1)?.[0]).toBe(""));
+    expect(screen.queryByText("Runs that read")).toBeNull();
+  });
+
+  // Fails when a move of the address while the page is open takes the key alone: the list
+  // keeps the agent of the address left, or stays unfolded on an address that names no key
+  // and no agent, and a reload of the same address shows other runs.
+  it("a navigation to the key takes the agent and the fold from the address too", async () => {
+    const last = () => {
+      const opts = vi.mocked(listRunsPage).mock.calls.at(-1)?.[1];
+      return [opts?.agent ?? "", opts?.servedKey ?? "", opts?.memoryActivity ?? ""];
+    };
+    show(`${HOME}&agent=reporter`);
+    await waitFor(() => expect(last()).toEqual(["reporter", "", ""]));
+    act(() => useStore.getState().navigate("runs", { query: { served_key: "deploy/window" } }));
+    await waitFor(() => expect(last()).toEqual(["", "deploy/window", ""]));
+    // Back to an entry that names neither lists every agent's runs with the fold on.
+    window.history.replaceState(null, "", HOME);
+    act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
+    await waitFor(() => expect(last()).toEqual(["", "", "with"]));
+    // Forward to the key, then Back to the entry that names the agent: its runs, unfolded.
+    window.history.replaceState(null, "", `${HOME}&served_key=deploy%2Fwindow`);
+    act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
+    await waitFor(() => expect(last()).toEqual(["", "deploy/window", ""]));
+    window.history.replaceState(null, "", `${HOME}&agent=reporter`);
+    act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
+    await waitFor(() => expect(last()).toEqual(["reporter", "", ""]));
+  });
+
+  // Fails when the page of a server that did not read the key, which is every run, is drawn
+  // under the chip as the runs that read the memory.
+  it("an answer with no coverage is not drawn as the runs that read the key", async () => {
+    vi.mocked(listRunsPage).mockImplementation(async () => ({ runs: [listed], total: 1, paged: true }));
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("its answer carries no coverage");
+    expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull();
+    expect(screen.getByText("Runs that read")).toBeInTheDocument();
+    // Without the key the same page is the list.
+    await userEvent.click(screen.getByRole("button", { name: "Stop filtering by deploy/window" }));
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails when a search, a sort or an agent chosen after such an answer draws its rows,
+  // which are every run, under the chip while the next read is out, or for good against a
+  // server whose list the page searches itself.
+  it("an answer with no coverage stays undrawn while another filter is read", async () => {
+    vi.mocked(listRunsPage).mockImplementation(async () => ({ runs: [listed], total: 1, paged: true }));
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    await screen.findByRole("alert");
+    vi.mocked(listRunsPage).mockImplementationOnce(() => new Promise(() => {}));
+    await userEvent.type(screen.getByRole("textbox", { name: "Search runs" }), "fix");
+    await waitFor(() => expect(vi.mocked(listRunsPage).mock.calls.at(-1)?.[1]).toMatchObject({ q: "fix" }));
+    expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("its answer carries no coverage");
+  });
+
+  // Fails when a list that leaves out runs the memory was served to reads as the whole list.
+  it("a cut answer says so in the server's sentence", async () => {
+    const summary = "Receipts as recorded now in namespace ns: incomplete.";
+    vi.mocked(listRunsPage).mockImplementation(async () => ({
+      runs: [listed],
+      total: 1,
+      paged: true,
+      coverage: { ...COVERAGE, complete: false, gaps: [{ kind: "receipts", reason: "cut" }], summary },
+    }));
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(screen.getByText(summary)).toBeInTheDocument();
+    expect(screen.getByText("incomplete")).toBeInTheDocument();
   });
 });

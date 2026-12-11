@@ -290,7 +290,13 @@ export async function runSession({
       }
     });
     return {
-      ops: [...new Set(server.ops)].filter((op) => op !== "health").sort(),
+      // A bug report's reads of the command conventions row and of the command
+      // cost row are left out of `ops`: they are not sent on Windows
+      // (plugin-modes.test.mjs counts them from `requests`, and
+      // command-flags.test.mjs and command-cost.test.mjs hold them).
+      ops: [...new Set(server.requests.filter((r) => !/\/command-(?:flags|cost)\//.test(r.raw)).map((r) => r.op))]
+        .filter((op) => op !== "health")
+        .sort(),
       requests: server.requests.filter((r) => r.op !== "health"),
       startText: start.map((d) => d.stdout).join(""),
       promptContext: context.join(""),

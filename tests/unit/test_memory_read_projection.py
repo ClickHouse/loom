@@ -18,6 +18,7 @@ from server.core.errors import ValidationError
 from server.core.tag_sql import TagFilter, tag_where
 from server.memory.api.models_ask import MemoryAskInput
 from server.memory.api.models_bulk import MemoryBulkGetInput
+from server.memory.api.models_common import PAST_TIME_ITEM_FIELDS
 from server.memory.api.models_crud import (
     MemoryGetInput,
     MemoryGetOutput,
@@ -42,6 +43,18 @@ def test_new_input_fields_default_off() -> None:
     assert ask.tags == [] and ask.tags_soft is False and ask.tag_boost is None
 
 
+_NOT_ON_A_PLAIN_READ = {"canonical_key", "resolved_from", "coverage", *PAST_TIME_ITEM_FIELDS}
+# What an entry of a list with no time field never carries: the item fields and the
+# provenance of the version a list at another time serves.
+_NOT_ON_TODAYS_LIST = {
+    "canonical_key",
+    "actor",
+    "source_class",
+    "valid_to",
+    *PAST_TIME_ITEM_FIELDS,
+}
+
+
 def _get_out(**kw: Any) -> MemoryGetOutput:
     return MemoryGetOutput(
         found=True,
@@ -58,10 +71,10 @@ def _get_out(**kw: Any) -> MemoryGetOutput:
 
 def test_get_payload_without_fields_is_unchanged() -> None:
     plain = _get_out().model_dump(mode="json")
-    # every declared field is on the wire (`canonical_key` rides only on a
-    # duplicate row and `resolved_from` only on a followed read: the two
-    # exceptions)
-    assert set(plain) == set(MemoryGetOutput.model_fields) - {"canonical_key", "resolved_from"}
+    # every declared field is on the wire, except `canonical_key` (only on a
+    # duplicate row), `resolved_from` (only on a followed read) and the fields
+    # of an answer for another time (only with a time field)
+    assert set(plain) == set(MemoryGetOutput.model_fields) - _NOT_ON_A_PLAIN_READ
     assert "_projection" not in plain
 
 
@@ -79,6 +92,40 @@ def test_get_projection_keeps_found_and_requested_only() -> None:
     }
     # json.dumps parity: the projection survives the transport's mode="json" dump
     assert json.loads(json.dumps(dumped)) == dumped
+
+
+def test_a_projection_of_an_answer_for_another_time_keeps_what_says_how_to_read_it() -> None:
+    """With a time field the whitelist also keeps the verdict, the coverage, `withheld`
+    (why a `value` answer has no text) and `since` (the key was deleted after the
+    version served), for a memory.get answer and a memory.bulk_get entry alike."""
+    always = read_projection.GET_AT_ALWAYS
+    assert always == read_projection.GET_ALWAYS | {"verdict", "coverage", "withheld", "since"}
+    keep = read_projection.resolve(MemoryGetOutput, ["value"], always=always)
+    refused = MemoryGetOutput(found=True, verdict="value", withheld="refused", since="changed")
+    refused._projection = keep
+    # a bulk entry carries no coverage of its own: the serializer drops the unset block
+    assert refused.model_dump(mode="json") == {
+        "found": True,
+        "unchanged": False,
+        "verdict": "value",
+        "value": None,
+        "withheld": "refused",
+        "since": "changed",
+    }
+    served = _get_out(verdict="value", since="deleted")
+    served._projection = keep
+    dumped = served.model_dump(mode="json")
+    assert (dumped["value"], dumped["since"], dumped["withheld"]) == ({"a": 1}, "deleted", None)
+    absent = MemoryGetOutput(found=False, verdict="no_recorded_assertion")
+    absent._projection = keep
+    assert absent.model_dump(mode="json") == {
+        "found": False,
+        "unchanged": False,
+        "verdict": "no_recorded_assertion",
+        "value": None,
+        "withheld": None,
+        "since": None,
+    }
 
 
 def test_unknown_field_is_a_422_not_a_silent_drop() -> None:
@@ -105,7 +152,9 @@ def test_list_entry_projection_always_keeps_memory_key_and_sensitivity() -> None
         tags=["kind:false_positive"],
         value="never flag X",
     )
-    assert set(e.model_dump(mode="json")) == set(_MemoryListEntry.model_fields) - {"canonical_key"}
+    assert (
+        set(e.model_dump(mode="json")) == set(_MemoryListEntry.model_fields) - _NOT_ON_TODAYS_LIST
+    )
     e._projection = read_projection.resolve(
         _MemoryListEntry, ["value", "tags"], always=read_projection.LIST_ENTRY_ALWAYS
     )
@@ -199,10 +248,10 @@ async def test_handle_memory_get_projects_and_validates_before_the_read(monkeypa
     full = await H.handle_memory_get(
         MemoryGetInput(org="o", namespace="n", agent="clickgap", memory_key="finding_1")
     )
-    assert set(full.model_dump(mode="json")) == set(MemoryGetOutput.model_fields) - {
-        "canonical_key",
-        "resolved_from",
-    }
+    assert (
+        set(full.model_dump(mode="json"))
+        == set(MemoryGetOutput.model_fields) - _NOT_ON_A_PLAIN_READ
+    )
 
 
 @pytest.mark.asyncio
@@ -369,9 +418,10 @@ async def test_list_tags_filter_is_the_any_case_predicate_on_both_paths(monkeypa
         MemoryListInput(org="o", namespace="n", agent="clickgap", limit=5)
     )
     assert all("hasAny" not in s for s, _ in ch.calls)
-    assert set(out.model_dump(mode="json")["entries"][0]) == set(_MemoryListEntry.model_fields) - {
-        "canonical_key"
-    }
+    assert (
+        set(out.model_dump(mode="json")["entries"][0])
+        == set(_MemoryListEntry.model_fields) - _NOT_ON_TODAYS_LIST
+    )
 
 
 # ------------------------------------------------------------- search defaults

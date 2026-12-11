@@ -23,6 +23,10 @@ NAMESPACE_MAX_LEN = 128
 # The value of an absent optional identity field (user_id, session_id, run_id)
 # on the wire and in every row.
 SENTINEL = "-"
+# The values that name no user, session or run. The spend rollup's view
+# (170_agent_spend_hourly.sql) lists the same two, so a ledger row it counts
+# for no user is one `named` reads as no user.
+ANONYMOUS_IDS = ("", SENTINEL)
 # Namespaces single sign-on creates on a first sign-in (`u-<name>-<hash>`).
 # Their names follow from the email, so where it creates them nobody else
 # may: it would be waiting, with its creator's grants, for that person's
@@ -122,7 +126,7 @@ def named(value: str | None, *, wildcard: bool = False) -> str | None:
     """An identity filter's value, or None when it names nothing: empty, or the
     SENTINEL the SDKs stamp on every call that names no user, session or run.
     With `wildcard`, "*" (every agent / session) names nothing too."""
-    if not value or value == SENTINEL or (wildcard and value == "*"):
+    if value is None or value in ANONYMOUS_IDS or (wildcard and value == "*"):
         return None
     return value
 

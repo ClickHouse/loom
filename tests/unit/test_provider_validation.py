@@ -1,7 +1,8 @@
 """Model onboarding validates credentials without activating them."""
 
+import asyncio
 import os
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -249,6 +250,84 @@ async def test_bad_vectors_are_rejected(
     result = await validation._check("embedding", "openai", "text-embedding-test", "key", 2)
     assert result.code == "invalid_output"
     raw.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_local_model_is_checked_in_process_without_a_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = AsyncMock(return_value=[0.5] * 768)
+    cached = AsyncMock(side_effect=AssertionError("must not use cached path"))
+
+    class Local:  # the real one needs the local-embedder extra
+        def __init__(self, spec: str) -> None:
+            assert spec == "local:bge-base"
+
+        _embed_one = raw
+        embed = cached
+
+    monkeypatch.setattr(validation, "LocalEmbedder", Local)
+    monkeypatch.setattr(validation, "_probe_llm", AsyncMock())
+    setup = setup_input(
+        keys={"anthropic": "llm-key"}, embedding={"provider": "local", "model": "local:bge-base"}
+    )
+    result = await validation.validate_providers(setup, {})
+    assert result.ready, result.checks
+    raw.assert_awaited_once()
+    cached.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_local_model_without_its_package_says_which(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    missing = ImportError("LOOM_EMBEDDING_MODEL=local* requires the `fastembed` package.")
+    monkeypatch.setattr(validation, "LocalEmbedder", Mock(side_effect=missing))
+    result = await validation._check("embedding", "local", "local", "", 384)
+    assert (result.code, result.detail) == ("unsupported_provider", validation.LOCAL_EXTRA_MISSING)
+
+
+@pytest.mark.asyncio
+async def test_a_hosted_import_failure_stays_a_provider_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    missing = ImportError("No module named 'some_sdk'")
+    monkeypatch.setattr(validation, "OpenAIEmbedder", Mock(side_effect=missing))
+    result = await validation._check("embedding", "openai", "text-embedding-3-large", "k", 3072)
+    assert (result.code, result.detail) == ("provider_error", "")
+
+
+@pytest.mark.asyncio
+async def test_a_slow_local_check_has_no_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def slow(_text: str, width: int = 384) -> list[float]:
+        await asyncio.sleep(0.05)
+        return [0.5] * width
+
+    class Local:  # a first check that fetches the model's files
+        def __init__(self, spec: str) -> None:
+            pass
+
+        _embed_one = staticmethod(slow)
+
+    class Hosted:
+        def __init__(self, **_: object) -> None:
+            pass
+
+        _embed_one_raw = staticmethod(slow)
+
+    monkeypatch.setattr(validation, "LocalEmbedder", Local)
+    monkeypatch.setattr(validation, "OpenAIEmbedder", Hosted)
+    monkeypatch.setattr(validation.settings, "provider_check_timeout_s", 0.01)
+    local = await validation._check("embedding", "local", "local", "", 384)
+    assert (local.ready, local.code) == (True, "ready"), local
+    hosted = await validation._check("embedding", "openai", "text-embedding-3-small", "k", 384)
+    assert hosted.code == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_a_local_llm_is_not_a_setup_choice() -> None:
+    result = await validation._check("llm", "local", "a-model", "", 0)
+    assert result.code == "unsupported_provider"
 
 
 @pytest.mark.asyncio

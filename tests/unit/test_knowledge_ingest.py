@@ -1123,7 +1123,12 @@ def test_an_upload_is_admitted_as_an_op_is(
     refused 429 before the body is read."""
     from server.core import ratelimit, tenant_slots
 
-    settings_override(tenant_max_concurrent_requests=1, replica_count=1, web_workers=1)
+    settings_override(
+        tenant_max_concurrent_requests=1,
+        tenant_min_in_flight_per_process=1,
+        replica_count=1,
+        web_workers=1,
+    )
     monkeypatch.setitem(tenant_slots._IN_FLIGHT, "o", 1)
     r = _post(client, SQL)
     assert r.status_code == 429 and r.json()["detail"]["code"] == "RATE_LIMITED"
@@ -1131,6 +1136,9 @@ def test_an_upload_is_admitted_as_an_op_is(
     monkeypatch.delitem(tenant_slots._IN_FLIGHT, "o")
 
     class _Empty:
+        def check_caller(self, *_: Any, **__: Any) -> None:
+            return None
+
         def check(self, namespace: str, op_name: str, **_: Any) -> Any:
             assert (namespace, op_name) == ("ns", "knowledge.add")
             return ratelimit.CheckResult(
@@ -1152,10 +1160,13 @@ def test_an_upload_is_admitted_when_the_limiter_fails_and_the_failure_is_counted
         def check(self, *a: Any, **k: Any) -> Any:
             raise RuntimeError("bucket table unreadable")
 
+        check_caller = check
+
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: _Broken())
     before = fail_open.counts().get("rate_limit", 0)
     assert _post(client, SQL).status_code == 201
-    assert fail_open.counts()["rate_limit"] == before + 1
+    # The early charge and the namespace tier each fail open and are each counted.
+    assert fail_open.counts()["rate_limit"] == before + 2
 
 
 def test_a_job_erased_while_it_runs_publishes_nothing_and_writes_no_row(
@@ -2411,7 +2422,9 @@ def test_under_postgres_the_two_queues_interleave_and_lead_in_turn(
     monkeypatch.setattr(ingest_jobs, "_passes", itertools.count())
 
     def ids() -> list[str]:
-        return [j["ingestion_id"] for j in asyncio.run(ingest_jobs.due(8, stale_after_s=1))]
+        return [
+            j["ingestion_id"] for j in asyncio.run(ingest_jobs.due(8, stale_after_s=1, refused=[]))
+        ]
 
     # ClickHouse's "b" is Postgres's too: offered once.
     assert ids() == ["a", "c", "b"]
