@@ -5,7 +5,8 @@ groups:
   - name: loom-process
     rules:
       # A series never seen is absent as soon as the rule loads, so the hold covers a new
-      # release's scheduling, image pull and first export, which comes before its probes.
+      # release's scheduling, image pull and first export, which lands before its startup
+      # probe passes.
       - alert: LoomTelemetryAbsent
         expr: absent_over_time(loom_process_open_fds_ratio{job="__JOB__"}[10m])
         for: 15m

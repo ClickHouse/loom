@@ -115,7 +115,8 @@ def main() -> int:
     assert boot_guards(rules(doc)) == dict.fromkeys(BOOT_GUARDED, "900s"), boot_guards(rules(doc))
     slow = rules(rule_doc(render(*sets(*ON, *POSTGRES, "probes.startup.failureThreshold=180"))))
     assert boot_guards(slow) == dict.fromkeys(BOOT_GUARDED, "1800s"), boot_guards(slow)
-    # A process exports before its probes, so LoomTelemetryAbsent's hold stays fixed.
+    # A process exports before its startup probe passes, so LoomTelemetryAbsent's hold
+    # stays fixed.
     (absent,) = [r for r in slow if r["alert"] == "LoomTelemetryAbsent"]
     assert absent["for"] == "15m", absent["for"]
 
