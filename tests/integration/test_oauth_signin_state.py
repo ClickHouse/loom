@@ -445,6 +445,124 @@ class _OwnTable:
     async def query_one(self, sql: str, *args: Any, **kwargs: Any) -> Any:
         return await self._ch.query_one(self._sql(sql), *args, **kwargs)
 
+    async def query_all(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+        return await self._ch.query_all(self._sql(sql), *args, **kwargs)
+
+
+async def _sweep_table(ch: Any, name: str, expired: int, fresh: int) -> None:
+    """A sign-in state table of the test's own, at a Keeper path of its own, holding
+    `expired` keys past their expiry (`old:<i>`) and `fresh` ones (`new:<i>`)."""
+    await ch.execute(
+        f"CREATE TABLE loom.{name} (claim_key String, value String, expires_at UInt32) "
+        f"ENGINE = KeeperMap('/loom/tests/{name}', 2000) PRIMARY KEY claim_key"
+    )
+    now = int(time.time())
+    await ch.execute(
+        f"INSERT INTO loom.{name} SELECT concat('old:', toString(number)), 'x', "
+        f"{now - 60} FROM numbers({expired})"
+    )
+    await ch.execute(
+        f"INSERT INTO loom.{name} SELECT concat('new:', toString(number)), 'y', "
+        f"{now + 600} FROM numbers({fresh})"
+    )
+
+
+async def _sweep_statements(ch: Any, name: str, tag: str) -> list[dict[str, Any]]:
+    """The sweep's statements on loom.<name>, oldest first, from system.query_log."""
+    await ch.execute("SYSTEM FLUSH LOGS")
+    return await ch.query_all(
+        "SELECT query_kind, query, ProfileEvents['ZooKeeperList'] AS lists, "
+        "Settings['max_execution_time'] AS max_s FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND startsWith(log_comment, {tag:String}) "
+        "AND position(query, {t:String}) > 0 AND query NOT LIKE 'INSERT%' "
+        "ORDER BY event_time_microseconds",
+        {"tag": tag, "t": f"loom.{name}"},
+    )
+
+
+async def test_the_sweep_deletes_every_expired_key_with_point_deletes(store: Any) -> None:
+    """One round reads the expired keys and deletes them 500 to a statement; each
+    DELETE reaches its keys as point reads, with no list of the table."""
+    from server.core.ch import get_client, query_tag
+
+    ch, name = get_client(), f"signin_sweep_{uuid.uuid4().hex[:12]}"
+    await _sweep_table(ch, name, expired=1201, fresh=3)
+    tag = f"test.signin_sweep.{name}"
+    try:
+        with query_tag(tag):
+            done = await claims.sweep_keys(
+                _OwnTable(ch, f"loom.{name}"), stop_at=time.monotonic() + 450
+            )
+        assert (done.seen, done.deleted, done.voided, done.short) == (1201, 3, 0, False)
+        rows = await ch.query_all(f"SELECT claim_key FROM loom.{name} ORDER BY claim_key")
+        assert [r["claim_key"] for r in rows] == ["new:0", "new:1", "new:2"]
+        log = await _sweep_statements(ch, name, tag)
+        assert [r["query_kind"] for r in log] == ["Select", "Alter", "Alter", "Alter"]
+        assert log[0]["max_s"] == "300"
+        assert [int(r["lists"]) for r in log[1:]] == [0, 0, 0]
+    finally:
+        await ch.execute(f"DROP TABLE IF EXISTS loom.{name} SYNC")
+
+
+async def test_the_sweep_rounds_reach_every_expired_key_on_keeper(
+    store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.ch import get_client, query_tag
+
+    monkeypatch.setattr(claims, "_SWEEP_ROUND", 600)
+    ch, name = get_client(), f"signin_rounds_{uuid.uuid4().hex[:12]}"
+    await _sweep_table(ch, name, expired=1201, fresh=3)
+    tag = f"test.signin_sweep.{name}"
+    try:
+        with query_tag(tag):
+            done = await claims.sweep_keys(
+                _OwnTable(ch, f"loom.{name}"), stop_at=time.monotonic() + 450
+            )
+        assert (done.seen, done.deleted, done.reads, done.short) == (1201, 5, 3, False)
+        row = await ch.query_one(
+            f"SELECT count() AS n FROM loom.{name} WHERE expires_at < toUInt32(now())"
+        )
+        assert row is not None and int(row["n"]) == 0
+        row = await ch.query_one(f"SELECT count() AS n FROM loom.{name}")
+        assert row is not None and int(row["n"]) == 3
+        log = await _sweep_statements(ch, name, tag)
+        kinds = [r["query_kind"] for r in log]
+        assert kinds == ["Select", "Alter", "Alter", "Select", "Alter", "Alter", "Select", "Alter"]
+        assert [int(r["lists"]) for r in log if r["query_kind"] == "Select"] == [1, 1, 1]
+        assert [int(r["lists"]) for r in log if r["query_kind"] == "Alter"] == [0] * 5
+    finally:
+        await ch.execute(f"DROP TABLE IF EXISTS loom.{name} SYNC")
+
+
+class _RenewsAfterRead(_OwnTable):
+    """Renews a key of the second batch once the sweep's read has returned it, as a
+    sign-in would."""
+
+    renewed = ""
+
+    async def query_all(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+        rows = await super().query_all(sql, *args, **kwargs)
+        self.renewed = str(rows[700]["claim_key"])
+        assert await claims.swap(self, self.renewed, "x", "renewed", int(time.time()) + 600)
+        return rows
+
+
+async def test_a_key_renewed_after_the_sweep_read_it_stays(store: Any) -> None:
+    """Each batch's DELETE checks the expiry again: a key renewed between the round's
+    read and its batch is not deleted."""
+    from server.core.ch import get_client
+
+    ch, name = get_client(), f"signin_renew_{uuid.uuid4().hex[:12]}"
+    await _sweep_table(ch, name, expired=1201, fresh=0)
+    own = _RenewsAfterRead(ch, f"loom.{name}")
+    try:
+        done = await claims.sweep_keys(own, stop_at=time.monotonic() + 450)
+        assert (done.seen, done.voided) == (1201, 0)
+        rows = await ch.query_all(f"SELECT claim_key, value FROM loom.{name}")
+        assert [(r["claim_key"], r["value"]) for r in rows] == [(own.renewed, "renewed")]
+    finally:
+        await ch.execute(f"DROP TABLE IF EXISTS loom.{name} SYNC")
+
 
 async def test_at_the_key_limit_a_new_key_is_refused_and_a_session_key_still_moves(
     store: Any, monkeypatch: pytest.MonkeyPatch

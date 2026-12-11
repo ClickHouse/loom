@@ -14,8 +14,9 @@ replica serves it; nothing here depends on time.
 
 Callers make every value unique (a nonce in it), so reading our value back
 proves our write landed. Each key carries the expiry of what it holds and is
-swept once it passes; the table's key limit is a backstop against a flood of
-unauthenticated sign-in starts, and /v1/health says when it is reached.
+swept once it passes, 500 keys to a strict delete, so a key changed meanwhile
+delays only its own batch; the table's key limit is a backstop against a flood
+of unauthenticated sign-in starts, and /v1/health says when it is reached.
 """
 
 from __future__ import annotations
@@ -25,9 +26,13 @@ import contextlib
 import logging
 import secrets
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from server.core import shielded
+from server.core.ch_errors import error_code, is_connection_failure, is_passing_state
+from server.core.errors import BackendTimeoutError
+from server.workers import pass_context
 
 log = logging.getLogger(__name__)
 
@@ -36,7 +41,15 @@ UNDO_S = 5  # an undo Keeper does not finish by then is left to the key's expiry
 # A write the server gives up on rather than lands late, after a request that
 # timed out has put its credential back or another has called it abandoned.
 _BOUNDED = "max_execution_time = 5"
-_GET_MANY_BATCH = 500  # not a setting: keeps one read's parameters small
+_KEYS_PER_STATEMENT = 500  # not a setting: bounds one statement's parameters and one Keeper multi
+# Expired keys one round of the sweep reads; each read lists the whole table in Keeper.
+_SWEEP_ROUND = 100_000  # not a setting: bounds the keys one round holds in the worker's memory
+# Reads one sweep sends, a re-sent one included.
+_SWEEP_ROUNDS = 5  # not a setting: bounds the full lists of the table one pass sends Keeper
+_RETRY_WAIT_S = 1.0  # not a setting: the pass's stop bounds the retries, not the wait
+# The clock the sweep's stop reads and its wait between retries (seams for the tests).
+_clock = time.monotonic
+_sleep = asyncio.sleep
 
 # When an insert last found the table at its key limit (monotonic seconds).
 _full_at: float | None = None
@@ -83,8 +96,8 @@ async def get(ch: Any, key: str) -> str | None:
 async def get_many(ch: Any, keys: list[str]) -> dict[str, str]:
     """`get` for many keys, 500 to a read (KeeperMap serves an IN list as point gets)."""
     found: dict[str, str] = {}
-    for i in range(0, len(keys), _GET_MANY_BATCH):
-        batch = keys[i : i + _GET_MANY_BATCH]
+    for i in range(0, len(keys), _KEYS_PER_STATEMENT):
+        batch = keys[i : i + _KEYS_PER_STATEMENT]
         try:
             rows = await ch.query_all(
                 "SELECT claim_key, value FROM loom.oauth_signin_state "
@@ -211,19 +224,123 @@ async def _drop(ch: Any, key: str, value: str) -> None:
             raise Busy(key) from e
 
 
-async def sweep() -> None:
-    """Drop keys whose credential has expired."""
-    from server.core.ch import get_client
+@dataclass
+class Swept:
+    seen: int = 0  # expired keys the reads returned
+    deleted: int = 0  # batches that landed
+    voided: int = 0  # batches a key changed under: their keys wait for the next pass
+    reads: int = 0  # reads sent, a re-sent one included
+    short: bool = True  # the pass may have left expired keys: the stop, the cap or a void
 
-    ch = get_client()
-    try:
-        # Strict: a key renewed after this read it is not deleted.
-        await ch.execute(
-            "ALTER TABLE loom.oauth_signin_state DELETE WHERE expires_at < toUInt32(now()) "
-            "SETTINGS keeper_map_strict_mode = 1"
+
+async def sweep() -> None:
+    """The worker's pass: drop keys whose credential has expired, within half the pass's
+    deadline, so a pass that runs long ends with what it deleted."""
+    from server.core.ch import get_client
+    from server.workers.registry import pass_deadline_seconds
+    from server.workers.status import record_pass
+
+    stop_at = _clock() + pass_deadline_seconds("oauth_signin_state_sweep") / 2
+    with record_pass("oauth_signin_state_sweep") as rec:
+        done = await sweep_keys(get_client(), stop_at=stop_at)
+        rec.outcome = {
+            "expired_seen": done.seen,
+            "batches_deleted": done.deleted,
+            "batches_voided": done.voided,
+            "reads": done.reads,
+            "stopped_short": int(done.short),
+        }
+        pass_context.public_counts(**rec.outcome)
+    if done.voided:
+        log.info(
+            "oauth claims: a key changed under %d batch(es) of the sweep; "
+            "their keys wait for the next pass",
+            done.voided,
         )
-    # A key changed meanwhile: this sweep deletes nothing; the next one tries again.
-    except Exception as e:
-        if not _lost_race(e):
-            raise
-        log.info("oauth claims: a key changed during the sweep; left for the next one")
+    if done.short:
+        log.info("oauth claims: the sweep left expired keys for the next pass: %s", done)
+
+
+async def sweep_keys(ch: Any, *, stop_at: float) -> Swept:
+    """Delete expired keys in rounds of up to `_SWEEP_ROUND`, `_KEYS_PER_STATEMENT` to a
+    strict statement, until a round comes back short or has no batch that landed, the
+    pass has sent `_SWEEP_ROUNDS` reads, or `stop_at` (monotonic) passes."""
+    from server.core.ch import statement_timeout
+    from server.settings import settings
+
+    done = Swept()
+    while done.reads < _SWEEP_ROUNDS and _going(stop_at):
+        done.reads += 1
+        # The ddl class's deadline that a single ALTER of the whole table had, not the
+        # read class's: a table of live keys is read whole before LIMIT fills.
+        left = stop_at - _clock()
+        bound = min(left, settings.ch_timeout_ddl_s) if settings.ch_timeout_ddl_s > 0 else left
+        try:
+            with statement_timeout(bound):
+                rows = await ch.query_all(
+                    "SELECT claim_key FROM loom.oauth_signin_state "
+                    "WHERE expires_at < toUInt32(now()) LIMIT {n:UInt32}",
+                    {"n": _SWEEP_ROUND},
+                )
+        except Exception as e:  # a read that clears by itself is sent again, within the budget
+            if _clock() >= stop_at and (isinstance(e, BackendTimeoutError) or error_code(e) == 159):
+                return done  # its deadline was the stop
+            if done.reads >= _SWEEP_ROUNDS or not _may_retry(e, stop_at):
+                raise
+            await _wait()
+            continue
+        keys = [str(r["claim_key"]) for r in rows]
+        done.seen += len(keys)
+        before = done.deleted
+        for i in range(0, len(keys), _KEYS_PER_STATEMENT):
+            if not _going(stop_at):
+                return done
+            if await _delete_expired(ch, keys[i : i + _KEYS_PER_STATEMENT], stop_at):
+                done.deleted += 1
+            else:
+                done.voided += 1
+        if len(keys) < _SWEEP_ROUND or done.deleted == before:
+            done.short = done.voided > 0
+            return done
+    return done
+
+
+async def _delete_expired(ch: Any, keys: list[str], stop_at: float) -> bool:
+    """Delete those of `keys` still expired; False when one changed under the statement
+    (a lost race), which then deletes none of them."""
+    while True:
+        try:
+            # Strict, and the expiry checked again: a key renewed since the read stays.
+            await ch.execute(
+                "ALTER TABLE loom.oauth_signin_state DELETE "
+                "WHERE claim_key IN {keys:Array(String)} AND expires_at < toUInt32(now()) "
+                "SETTINGS keeper_map_strict_mode = 1",
+                {"keys": keys},
+            )
+            return True
+        # A lost race also arrives as a Keeper error: checked first.
+        except Exception as e:
+            if _lost_race(e):
+                return False
+            if not _may_retry(e, stop_at):
+                raise
+        await _wait()
+
+
+def _going(stop_at: float) -> bool:
+    """Whether the sweep may send its next statement: raises `PassStopped` once the
+    supervisor stopped the pass or this process's lease went stale."""
+    pass_context.check_stop()
+    return _clock() < stop_at
+
+
+def _may_retry(e: BaseException, stop_at: float) -> bool:
+    """A failure that clears by itself (Keeper lost or expired, no answer, too many
+    queries), with time for a wait before the stop."""
+    transient = is_connection_failure(e) or is_passing_state(e)
+    return transient and _clock() + _RETRY_WAIT_S < stop_at
+
+
+async def _wait() -> None:
+    pass_context.check_stop()
+    await _sleep(_RETRY_WAIT_S)

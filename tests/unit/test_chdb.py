@@ -1050,3 +1050,46 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
         await client.execute("DROP TABLE IF EXISTS loom.memory_embeddings SYNC")
         await client.execute("DROP TABLE IF EXISTS loom.memory SYNC")
         client.client.close()
+
+
+@_REAL_ENGINE
+async def test_the_sign_in_state_sweep_deletes_expired_keys_on_the_embedded_keeper(
+    engine: Path,
+) -> None:
+    """Loom Lite keeps sign-in state in the engine's own Keeper: the sweep's read and its
+    strict IN-list DELETEs work there, deleting the expired keys and keeping a fresh one."""
+    from server.auth import claims
+
+    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    client = _LiteReads(chdb.sync_client())
+    await client.execute(
+        "CREATE TABLE loom.signin_sweep (claim_key String, value String, expires_at UInt32) "
+        "ENGINE = KeeperMap('/loom/tests/signin_sweep', 1000) PRIMARY KEY claim_key"
+    )
+
+    class _OwnTable(_LiteReads):
+        async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            await super().execute(
+                sql.replace("loom.oauth_signin_state", "loom.signin_sweep"), params
+            )
+
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+            sql = sql.replace("loom.oauth_signin_state", "loom.signin_sweep")
+            return await super().query_all(sql, params)
+
+    try:
+        now = int(time.time())
+        await client.execute(
+            "INSERT INTO loom.signin_sweep SELECT concat('old:', toString(number)), 'x', "
+            f"{now - 60} FROM numbers(600)"
+        )
+        await client.execute(f"INSERT INTO loom.signin_sweep VALUES ('new:0', 'y', {now + 600})")
+        done = await claims.sweep_keys(
+            _OwnTable(chdb.sync_client()), stop_at=time.monotonic() + 450
+        )
+        assert (done.seen, done.deleted, done.voided, done.short) == (600, 2, 0, False)
+        rows = await client.query_all("SELECT claim_key FROM loom.signin_sweep")
+        assert [r["claim_key"] for r in rows] == ["new:0"]
+    finally:
+        await client.execute("DROP TABLE IF EXISTS loom.signin_sweep SYNC")
+        client.client.close()
