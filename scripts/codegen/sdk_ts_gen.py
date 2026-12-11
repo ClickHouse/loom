@@ -277,8 +277,6 @@ def build() -> str:
             ]
         )
         lines.append(f"  {{ {fields} }},")
-    # The count is the table's length, not a written number: every new op would rewrite
-    # that line, so two changes that each add one would merge cleanly into a count one short.
     lines += [
         "] as const;",
         "",
@@ -286,6 +284,8 @@ def build() -> str:
         "  OPS.map((o) => [o.name, o]),",
         ") as Readonly<Record<OpName, OpSpec>>;",
         "",
+        # The table's length, not a written number: every new op would rewrite that line,
+        # so two changes that each add one would merge cleanly into a count one short.
         "export const GENERATED_OP_COUNT = OPS.length;",
         "",
     ]

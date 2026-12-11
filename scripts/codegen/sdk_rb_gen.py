@@ -174,10 +174,10 @@ def build_ops() -> str:
             f"{str(facts.read_only).lower()}, {json.dumps(facts.role)}, "
             f"{json.dumps(facts.maturity)}, {_words(fields)}, {_words(required)}),"
         )
-    # The count is the table's size, not a written number: every new op would rewrite
-    # that line, so two changes that each add one would merge cleanly into a count one short.
     out += [
         "      }.freeze",
+        # The table's size, not a written number: every new op would rewrite that line,
+        # so two changes that each add one would merge cleanly into a count one short.
         "      OP_COUNT = OPS.size",
         "",
         "      # Each op whose answer carries the coverage block: the request fields that ask it",

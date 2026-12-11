@@ -68,9 +68,10 @@ def test_two_changes_that_each_add_an_error_code_merge_into_the_generated_classe
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Fails when errors.rb writes a line that every new code rewrites, such as a count.
-    first = ("FIRST_MERGE_PROBE", "FirstMergeProbe", 0, "")
-    second = ("SECOND_MERGE_PROBE", "SecondMergeProbe", 0, "")
-    served = sdk_rb_gen.error_codes()
+    # Made-up codes: reading the server's own takes seconds and changes nothing here.
+    served = [(code, code.title(), 0, "") for code in ("ALPHA", "BRAVO", "CHARLIE", "DELTA")]
+    first = ("ALPHA_PROBE", "AlphaProbe", 0, "")
+    second = ("CHARLIE_PROBE", "CharlieProbe", 0, "")
 
     def classes(*added: tuple[str, str, int, str]) -> str:
         monkeypatch.setattr(sdk_rb_gen, "error_codes", lambda: sorted([*served, *added]))
