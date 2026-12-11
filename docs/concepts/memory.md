@@ -147,6 +147,21 @@ One row is one version of one memory.
 | Provenance | `actor`, `source_class`, `content_sha256`, `verified_by`, `verified_sha256`     | Who wrote it, how Loom learned it, whether anyone attested it |
 | Guards     | `lock_mode`, `lock_until`, `sensitivity`, `on_expire`                           | Which writes it refuses and how it is read                    |
 
+A value that is a JSON object is served with every string it holds as written. A string
+that reads as a date or a time (`2024-1-1`, `2025-02-30`, a date with spaces around it)
+is stored and served as that string: no op answers it in another spelling, and
+`memory.aggregate` groups and filters a string field by its text. Such a string leaves
+the hash `memory.get` serves, which `if_match_sha256` takes, equal to the one the write
+answered.
+
+An op reads the object from the row's text. Two reads take it from the row's JSON column
+instead: the [SQL views](../reference/sql-surface.md#sql_v1_memories), and an op's read of
+a row whose text is no object (an import that keeps an object beside a string value). The
+column of a row stored with ClickHouse's date inference on holds such a string as a date
+or a time, so those two reads render it in ClickHouse's spelling (`2024-01-01`,
+`2025-03-02`); Loom stores a row with the inference off
+([rolling upgrades](../architecture/rolling-upgrades.md)).
+
 The full column list is in the [schema reference](../reference/schema.md). A searchable
 memory also has a row in `loom.memory_embeddings`: vectors for the value and the key,
 lowercased, stemmed and lemmatised copies of the excerpt for lexical matching, and the

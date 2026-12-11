@@ -3720,6 +3720,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      serves. `tests/unit/test_definition_disputes.py` checks N's reading, and the
      mixed-version gate does not check this rule
      ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
+198. **An object value's strings are served as written** (no migration; the two date
+     inference settings of the ClickHouse client and the read of an object from its
+     stored text): nothing is gated. N-1 sends its statements with ClickHouse's date
+     inference on, so the `value_json` column of a row it writes holds a string that
+     reads as a date or a time as a `Date` or a `DateTime`, and N-1 serves an object
+     from that column: `2024-1-1` as `2024-01-01`, `2025-02-30` as `2025-03-02`. N
+     stores such a string as a string and serves an object from the row's stored text,
+     so N serves every row as written, whichever build wrote it, and N-1 serves as
+     written a row whose newest version N wrote. For a row N-1 wrote that holds such a
+     string in another spelling than ClickHouse renders, the two builds serve different
+     values and a different `content_sha256`: a hash read from one build fails
+     `if_match_sha256` on a replica of the other with a 409 that names the hash that
+     replica compares, and the call sent again with that hash passes there. Both builds
+     serve alike a row with no such string. The SQL views `sql_v1_memories` and
+     `sql_v1_memory_history` read the column under either build, as does a read of a row
+     whose text is no object (an import keeps an object beside a string value): both
+     render such a string of a row N-1 wrote in ClickHouse's spelling. A rollback changes
+     no data: N-1 serves the rows N wrote as written and renders its own as before.
+     `tests/integration/test_structured_value_strings.py` checks N's reading, and the
+     mixed-version gate does not check this rule
+     ([the `loom.memory` row](../concepts/memory.md#the-loommemory-row)).
 
 ## What checks them
 
