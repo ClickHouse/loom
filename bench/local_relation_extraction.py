@@ -253,7 +253,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "service_notes.jsonl"
+# The repository, which a run file names its dataset in.
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURE = ROOT / "bench" / "fixtures" / "service_notes.jsonl"
 TYPED_FIXTURE = FIXTURE.with_name("service_notes_typed.jsonl")
 
 ENTITY_TYPES = ("service", "datastore", "team", "person")
@@ -296,7 +298,7 @@ class Note:
     denied: tuple[Relation, ...] = ()
     negation: str = ""
     # Typed corpus only: spans of no declared type (a region, a ticket, a date, a
-    # version), and the entities only their sentence types.
+    # version), and the entities whose type only their sentence gives.
     untyped: tuple[Entity, ...] = ()
     cue_free: tuple[Entity, ...] = ()
 
@@ -567,8 +569,7 @@ def generate_typed(seed: int = 7) -> list[Note]:
             note = replace(note, text=text, untyped=(Entity(at, at + len(value), "untyped"),))
         notes.append(note)
     seen = {n.text for n in notes}
-    cue_free = {v.lower() for v in (*_ONE_WORD_DATASTORES, *_ONE_NAME_PEOPLE, *_WORDLESS_TEAMS)}
-    cue_free |= set(_POLYSEMOUS)
+    cue_free = {*_ONE_WORD_DATASTORES, *_ONE_NAME_PEOPLE, *_WORDLESS_TEAMS, *_POLYSEMOUS}
     for kind in dict.fromkeys(t[0] for t in _CUE_FREE_TEMPLATES):
         templates = [t for t in _CUE_FREE_TEMPLATES if t[0] == kind]
         for note in _unique(
@@ -1911,7 +1912,7 @@ def name_key(name: str) -> str:
 @dataclass
 class Labels:
     """What the labels say of one scoring unit (a note, or one namespace's notes), by
-    `name_key`: each typed entity's type, the typed names only their sentence types, the
+    `name_key`: each typed entity's type, the typed names whose type only their sentence gives, the
     names labelled of no type, the relations, the pairs a note relates without a declared
     relation (one it denies, or any pair of an undeclared note), whose edge only a declared
     verb makes wrong, and each name's span as the note spells it."""
@@ -2867,15 +2868,15 @@ def hardware() -> dict[str, Any]:
 def dataset_name(path: Path) -> str:
     """A dataset as a run file names it: by its path in the repository when it is inside
     it, so the file does not hold the directory the repository is checked out in."""
-    root, resolved = Path(__file__).resolve().parent.parent, path.resolve()
-    return str(resolved.relative_to(root)) if resolved.is_relative_to(root) else str(path)
+    resolved = path.resolve()
+    return str(resolved.relative_to(ROOT)) if resolved.is_relative_to(ROOT) else str(path)
 
 
 def rescore_dataset(stored: dict[str, Any], given: Path | None) -> Path:
     """The dataset `--rescore` reads a run file against: the one the file names, in the
-    repository when the name is relative. A `given` one (`--dataset`, or `--typed`'s
-    corpus) that is another is refused; a file that names none is read against `given`,
-    else the corpus."""
+    repository when the name is relative, which must be there. A `given` one (`--dataset`,
+    or `--typed`'s corpus) that is another is refused; a file that names none is read
+    against `given`, else the corpus."""
     named = stored.get("dataset")
     if not named:
         return given or FIXTURE
@@ -2884,8 +2885,13 @@ def rescore_dataset(stored: dict[str, Any], given: Path | None) -> Path:
             f"the run file was scored against {named}, not {dataset_name(given)}; "
             "leave out --dataset and --typed to read it against its own"
         )
-    path = Path(named)
-    return path if path.is_absolute() else Path(__file__).resolve().parent.parent / path
+    path = Path(named) if Path(named).is_absolute() else ROOT / named
+    if not path.exists():
+        raise SystemExit(
+            f"the run file was scored against {named}, which is not here; "
+            "docs/benchmarks/results.md writes it before the rescore that reads it"
+        )
+    return path
 
 
 def _save(path: Path, report: dict[str, Any]) -> None:

@@ -139,6 +139,7 @@ def paired_ratio_bootstrap(
         groups[k].append(i)
     members = list(groups.values())
     m = len(members)
+    rng = random.Random(seed)
 
     def delta(items: Sequence[int]) -> float:
         bn = bd = an = ad = 0.0
@@ -153,7 +154,6 @@ def paired_ratio_bootstrap(
     per_item = [delta([i]) for i in range(n)]
     wins = sum(1 for d in per_item if d > tie_eps)
     losses = sum(1 for d in per_item if d < -tie_eps)
-    rng = random.Random(seed)
     means = sorted(delta(resample()) for _ in range(max(1, resamples)))
     lo_i = max(0, min(len(means) - 1, int(round((alpha / 2) * (len(means) - 1)))))
     hi_i = max(0, min(len(means) - 1, int(round((1 - alpha / 2) * (len(means) - 1)))))

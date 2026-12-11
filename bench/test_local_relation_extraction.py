@@ -847,6 +847,10 @@ def test_each_arm_s_process_is_given_the_org_and_whether_to_keep_its_namespaces(
     )
     argv = lre._child_argv("loom-extract", "result.json", args)
     assert argv[argv.index("--loom-org") + 1] == "acme" and "--keep-namespaces" not in argv
+    assert argv[argv.index("--limit") + 1] == "0" and "--one-namespace" not in argv
+    args.limit, args.one_namespace = 12, True
+    argv = lre._child_argv("loom-extract", "result.json", args)
+    assert argv[argv.index("--limit") + 1] == "12" and "--one-namespace" in argv
     args.keep_namespaces = True
     assert lre._child_argv("loom-extract", "result.json", args)[-1] == "--keep-namespaces"
 
@@ -973,6 +977,32 @@ def test_rescore_writes_the_file_it_is_given_and_names_what_it_copied(
         assert ("| passing |" in printed) == (source == "retire")
     stored = _committed("loom_stated").read_text()
     assert (tmp_path / "loom_stated.json").read_text() == stored, "the run's own layout"
+
+
+def test_a_committed_run_file_rescores_against_the_sample_it_names(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The loom-extract file names a sample docs/benchmarks/results.md writes under bench/out,
+    # which a checkout does not hold: the rescore names it, then reads it once written.
+    monkeypatch.setattr(lre, "ROOT", tmp_path)
+    source, out = _committed("loom_extract"), tmp_path / "rescored.json"
+    monkeypatch.setattr(sys, "argv", ["lre", "--rescore", str(source), "--out", str(out)])
+    with pytest.raises(SystemExit, match="bench/out/sample60.jsonl, which is not here"):
+        lre.main()
+    seen: Counter[str] = Counter()
+    sample = []
+    for line in lre.FIXTURE.read_text().splitlines():  # the recipe in results.md
+        category = json.loads(line)["id"].rsplit("-", 1)[0]
+        seen[category] += 1
+        if seen[category] <= 10:
+            sample.append(line)
+    (tmp_path / "bench" / "out").mkdir(parents=True)
+    (tmp_path / "bench" / "out" / "sample60.jsonl").write_text("\n".join(sample) + "\n")
+    assert lre.main() == 0
+    stored = json.loads(source.read_text())
+    expected, copied = lre.rescore(stored, lre.load_notes(tmp_path / "bench/out/sample60.jsonl"))
+    assert json.loads(out.read_text()) == expected and not copied
+    assert "copied unchanged" not in capsys.readouterr().out
 
 
 # --------------------------------------------------------------------------- typed corpus

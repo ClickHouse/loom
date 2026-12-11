@@ -179,10 +179,11 @@ built from it is right.
   precision, recall, span accuracy, wrong-direction relations, coverage,
   throughput, cold start and peak memory; each arm in its own process. The
   Loom arms write through a running server and `--check-retire` checks that
-  revising, deleting and erasing a note retires its relations. `--typed` runs
-  the typed corpus: loom-typed against loom-extract and an A/A partner, typed
-  precision, recall and F1, null precision, edge and span F1 beside no-model
-  baselines, each run's treatment proof and health, and the paired-bound
+  revising, deleting and erasing a note retires its relations.
+  `--typed --arms loom-extract,loom-typed,loom-typed-aa` runs the typed corpus:
+  loom-typed against loom-extract and an A/A partner, typed precision, recall
+  and F1, null precision, edge and span F1 beside no-model baselines, each
+  run's treatment proof and health, and the paired-bound
   decision on whether typing entities ships. `--typed --check-drafts` measures
   whether `namespace.tune` drafts recover the types. `--rescore` recomputes a run file's
   scores and typed summary, a retirement file's verdicts or a drafts file's
