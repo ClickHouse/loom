@@ -750,9 +750,12 @@ def test_a_native_source_does_not_write_an_excluded_page(
     # still the source's to retire.
     _shared_copy(library, src, page, "Rota")
     assert asyncio.run(source_sync.retire(src, page)) and deleted == [page]
-    # A list that does not decode stores nothing, for a page it may or may not name.
+    # A list that does not decode is never read as empty: the write is refused, as a
+    # failure the turn records, for a page the list may or may not name.
     exclusion_rows.rows[(ORG, HOME, "decks")] = (src.source_id, "{not json")
-    assert not asyncio.run(write(other)) and wrote == [other]
+    with pytest.raises(exclusions.ExclusionsUnreadable):
+        asyncio.run(write(other))
+    assert wrote == [other]
     # Off the list the page is written again.
     assert _exclude(as_admin, name="decks", remove=[page]).excluded == 0
     assert asyncio.run(write(page)) and wrote == [other, page]

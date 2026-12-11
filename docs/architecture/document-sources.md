@@ -694,9 +694,10 @@ no document at a listed address. The turn asks one predicate before it fetches a
 document and again before it writes one (`_may_write`): the address holds no document
 of another writer and is not on the source's list, which is read fresh each time by one
 statement on the table's sort key. A listed document is counted among the turn's
-skipped documents and costs no fetch. A list that does not decode refuses every
-address, so the turn stores nothing until the list is written again. The list does not
-decide a retirement: a live copy at a listed address is still the source's to retire
+skipped documents and costs no fetch. A list that does not decode fails the turn at
+the first document it would fetch, with the error `exclusions_unreadable`: nothing is
+stored and the turn's stamp stays, so the turn after the list is written again lists
+the same documents. The list does not decide a retirement: a live copy at a listed address is still the source's to retire
 when the upstream stops serving the document. A copy that is live at a listed address
 (written through a replica that does not read the list, or by a write that passed its
 check before the document was listed) stays until `knowledge.source.exclude` names its
@@ -3143,6 +3144,9 @@ Each implementing pull request lists its own; these pin the model:
   claimed turn names the upstream ids of the list as it is at that claim; a turn of a
   source the sync worker reads itself writes no document at a listed address and still
   retires a copy there.
+- Unit: `tests/unit/test_knowledge_source_sync.py`: a sync worker's turn under a list
+  that does not decode stores nothing, fetches nothing and keeps its stamp, and the turn
+  after the list is written again stores the document.
 - Worker: `source_worker/tests/test_sync_exclusions.py`: an excluded id is not fetched,
   uploaded or counted and takes none of the turn's uploads; it is never reported `gone`
   or `absent`; a claim answered without the field skips nothing; a second turn reads

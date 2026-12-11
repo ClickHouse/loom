@@ -135,6 +135,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import access_list, convert, source_fields, transcripts
 from server.knowledge.domain.mcp_worker_source import worker_copied
+from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.sources import (
     CUT_DOCUMENTS,
@@ -1324,7 +1325,14 @@ async def sync_item(
         return True
     # Before any fetch: an address another writer holds, or the source's exclusion
     # list names, costs nothing.
-    if not await _may_write(src, uri):
+    try:
+        free = await _may_write(src, uri)
+    except ExclusionsUnreadable:
+        # Nothing is stored under a list that cannot be read, and the turn fails, so
+        # the stamp stays: the turn after the list is written again lists this file.
+        turn.fail("failed", EXCLUSIONS_UNREADABLE)
+        return False
+    if not free:
         turn.waits.pop(file_id, None)
         turn.skipped += 1
         return True
@@ -1620,7 +1628,8 @@ async def _may_write(src: KnowledgeSource, uri: str, *, retiring: bool = False) 
     document another writer or another source holds is never overwritten or retired.
     With `retiring` the question is whether the source may retire the document there,
     which the list does not decide: a copy at a listed address is the source's to
-    retire. A list that cannot be decoded names every address."""
+    retire. ExclusionsUnreadable for a list that cannot be decoded: it is never read
+    as empty, so the caller stores nothing and its turn does not complete."""
     namespace, _ = home(src)
     doc = await documents.get_one(src.org, namespace, uri, include_superseded=False)
     if doc is not None and not ours(src, doc):
@@ -1629,10 +1638,7 @@ async def _may_write(src: KnowledgeSource, uri: str, *, retiring: bool = False) 
         return True  # only a source this build serves has a list (`source_exclusions`)
     from server.knowledge.app import source_exclusions  # it imports this module
 
-    try:
-        return not await source_exclusions.refuses(src, uri)
-    except ExclusionsUnreadable:
-        return False
+    return not await source_exclusions.refuses(src, uri)
 
 
 def ours(src: KnowledgeSource, doc: documents.DocumentRow) -> bool:
