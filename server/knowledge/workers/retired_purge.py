@@ -101,14 +101,22 @@ class Purged:
 
 
 def cursor_text(key: Key) -> str:
-    """`key` as the pass cursor. A key too long for the cursor column keeps the start of
-    its address and no version, which sorts before the key: the walk reads a few
-    versions again and skips none."""
-    org, namespace, model, uri, version = key
-    text = json.dumps([org, namespace, model, uri, version], ensure_ascii=False)
-    while len(text) > pass_context.MAX_CURSOR and uri:
-        uri = uri[: len(uri) - max(1, len(text) - pass_context.MAX_CURSOR)]
-        text = json.dumps([org, namespace, model, uri, 0], ensure_ascii=False)
+    """`key` as the pass cursor. A key too long for the cursor column is cut from its
+    right: no version, then the start of its address, of its model, of its namespace and
+    of its org. A cut key sorts before the key, so the walk reads a few versions again
+    and skips none; a cursor the store cut would not parse and would restart the walk."""
+    parts: list[Any] = list(key)
+    text = json.dumps(parts, ensure_ascii=False)
+    column = len(parts) - 2
+    while len(text) > pass_context.MAX_CURSOR:
+        if not parts[column]:
+            column -= 1
+            continue
+        # A character is at most six in JSON, so a sixth of the excess never cuts too much.
+        over = max(1, (len(text) - pass_context.MAX_CURSOR) // 6)
+        parts[column] = parts[column][: max(0, len(parts[column]) - over)]
+        parts[-1] = 0
+        text = json.dumps(parts, ensure_ascii=False)
     return text
 
 

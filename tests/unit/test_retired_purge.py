@@ -435,6 +435,33 @@ def test_a_cursor_holds_any_key_or_a_point_before_it() -> None:
         assert worker.parse_cursor(unreadable) == START
 
 
+@pytest.mark.parametrize(
+    "key",
+    [
+        ("o" * 2048, "ns", M1, "doc://a", 7),
+        ("org", "n" * 128, "m" * 600, "doc://a", 7),
+        ("org", "n" * 128, '"' * 300, "", 7),
+        ('\\"' * 400, "n" * 128, "m" * 600, "doc://" + "é" * 2000, 7),
+    ],
+    ids=["org", "model", "quotes", "every column"],
+)
+def test_a_name_longer_than_the_cursor_column_resumes_before_its_key(key: Key) -> None:
+    """A cursor cut by the store would not parse, and the next pass would walk from the
+    start of the table: the key is cut instead, column by column from its right."""
+    text = worker.cursor_text(key)
+    assert len(text) <= pass_context.MAX_CURSOR
+    resumed = worker.parse_cursor(text)
+    assert resumed != START and resumed < key
+    assert all(whole.startswith(cut) for whole, cut in zip(key[:4], resumed[:4], strict=True))
+    # What a pass leaves is what the next one reads.
+    ctx = pass_context.begin(worker.WORKER)
+    try:
+        pass_context.set_cursor(text)
+        assert worker.parse_cursor(ctx.cursor) == resumed
+    finally:
+        pass_context.clear()
+
+
 def test_the_worker_is_always_registered_and_hourly() -> None:
     spec = registry.worker_spec(worker.WORKER)
     assert spec.interval_seconds == 3600
