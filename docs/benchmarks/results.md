@@ -179,6 +179,7 @@ reproduction command.
 | [Document search reranking](#document-search-with-and-without-a-model-reranker)       | Find the passages that answer a question about a small document corpus, from the fused order of the search and from that order with its first hits reordered by a model.                                                   | Committed synthetic fixture: 21 documents in 97 chunks; 81 queries, 76 scored in 5 kinds and 36 clusters and 5 with no answer in the corpus; two baseline passes and three rerank passes on one ingest.                                                                                                                                                                                                                                                                        | `knowledge.search`, hybrid, the fixture's namespace alone, top 10; `rerank` `none` against `builtin:openai`, which reorders the first 30 fused hits with `gpt-6-luna`; `text-embedding-3-large`.                                                                                                                                                                        | Hit@1, hit@5 and hit@10 (a hit from the gold document that holds the gold text), all-gold@10, MRR and passage-level nDCG@10; mean of the rerank passes minus the baseline per query, with a 95% paired bootstrap interval over clusters; no reader or judge model; retrieval, not answer quality.                                                                                                                            |
 | [Memory at scale](#memory-at-scale)                                                   | Load synthetic memories straight into the stores, then run the memory ops through one server under each authority.                                                                                                         | Synthetic, offline: one namespace of 250,000 and 500,000 keys, and 200,000 keys Zipf-sized over 10,000 namespaces in 1,000 orgs; 2.4 versions per key.                                                                                                                                                                                                                                                                                                                         | `memory.get`, `memory.set` and `memory.search` (top 10), 400 calls each, and 40 `memory.bulk_set` calls of 20 entries, at concurrency 5; `erasure.request` by user and by an org's namespaces; `memory.set` at fixed rates over several processes; flush-sized inserts straight into the memory tables from 2, 5 and 17 loops, no server; fake 3072-dimension embedder. | p50 and p99 latency and refusals, ClickHouse bytes, CPU and memory per call from `system.query_log`, parts and merges from `system.part_log` and `system.parts`, store bytes and list-price cost per million memories; not a capacity promise (one shared host).                                                                                                                                                             |
 | [Documents at scale](#documents-at-scale)                                             | Load a synthetic document corpus straight into ClickHouse, then send each `knowledge.search` mode through one server at one and at ten searches a second.                                                                  | Synthetic, offline, `--size fifth`: one searched namespace of 60,000 documents in 300,000 live chunks of about 1.6 KB over 12 sources; beside it 240,000 chunk rows and 224,000 supersession rows of other namespaces.                                                                                                                                                                                                                                                         | `knowledge.search` (top 10) in semantic, lexical and hybrid mode over the namespace, and semantic inside its largest source; 300 searches at one a second and 3,000 at ten a second a leg, open loop; fake 3072-dimension embedder, stored vectors whose elements are equal within a row.                                                                               | p95 latency and failed searches against bars fixed before the run, and the rows, bytes, CPU and memory each leg's statements read, from `system.query_log`; cost, not ranking quality; not a capacity promise (one shared host).                                                                                                                                                                                             |
+| [Graph read cost](#graph-read-cost)                                                   | Send each graph read through one server over namespaces written straight into ClickHouse, and report what its statements read and how long the request takes.                                                              | Synthetic, offline: a namespace of 100,000 memory rows with 100,000 co-occurrence pairs, 10,000 of them with one hub entity, and one of 100,000 rows with 1,000,000 relations; a tenth of the rows tombstoned, a tenth revised, every fact linked to the row that states it. The harness also builds both at ten times the size.                                                                                                                                               | `facts.list` unfiltered and by subject, `facts.related`, `facts.traverse` over pairs and over relations from the hub and from another entity, `facts.path`, and `memory.search` in graph mode; 50 calls a read, one at a time; fake providers.                                                                                                                          | `read_rows` and `read_bytes` a call from `system.query_log` and the p50 and p95 of the request; cost, not answer quality. The run is the baseline a changed read is held to on the same machine.                                                                                                                                                                                                                             |
 | [Source worker copies](#source-worker-copies)                                         | Copy owner-only worker sources' selected resources through the bundled source worker and keep each stored copy confirmed within the stale window, with six resources faulted on purpose.                                   | Synthetic fixture upstreams on one hosted runner: 24 sources of 10 resources at copy concurrency 1 and 2 (8 passes each), one pair on each of two builds; 100 sources of 20 resources at document bounds of 400 (4 passes) and 2,000 (5 passes); and 1,000 sources of 1 resource among 10,000 registered over 64 collections, at copy concurrency 2 (4 passes), at turn concurrency 1 and 4 on one build, and at turn concurrency 4 over 4 orgs on two builds (3 passes each). | `knowledge_source_sync` passes run by the driver against one Loom process, setup through the worker setup operations; fake embedder and LLM.                                                                                                                                                                                                                            | Sources served within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, lapses, copy and check latency, turn time, sources not reached, pass-bound marks, `overloaded` and worker 429s; setup, seeding and source-scan time; per-org served counts; concurrency 2 against 1, and turn concurrency 4 against 1, within each same-build pair; no reader or judge model; efficiency, not a capacity promise (one process, one worker). |
 | [Local entity and relation extraction](#local-entity-and-relation-extraction)         | Read a service note and return the entities and relations of declared types that a writer passes on `memory.set`; check that revising, deleting and erasing the note retires its relations.                                | Synthetic corpus of 240 notes in 6 categories, generated from templates; Loom's own extraction on the first 10 notes of each category (60); 30 notes for the retirement check.                                                                                                                                                                                                                                                                                                 | Span models and a chat model run outside Loom; GLiNER2 large's candidates written with `memory.set`; Loom's extractor through `memory.set_from_messages`; both read back with `facts.list`; `memory.update_by_id`, `memory.delete` and `erasure.request` read with `facts.list` and `facts.traverse`.                                                                   | Entity and relation precision and recall against the labels, wrong-direction and denied relations, corrections per note; throughput, CPU, cold start and peak memory on 8 CPUs; three runs per model arm. No held-out split.                                                                                                                                                                                                 |
 | [Stale recall of code-linked notes](#stale-recall-of-code-linked-notes)               | After code changes, show the notes taken about that repository and count which stale and fresh excerpts appear verbatim.                                                                                                   | stale-recall-bench exposure tier, default selection, seed 0: 12 stale and 12 fresh notes on each of 5 sphinx cases, 120 notes. The bench's agent tier is a separate measurement and was not run.                                                                                                                                                                                                                                                                               | `memory.set` of each excerpt with its file and the repository tag; `loom code backfill` at the note revision and at the task base; recall lists `code/note/` and drops a note only when every code link is `missing`.                                                                                                                                                   | Verbatim excerpt in the recall text. Same dose run for flat, truthiness, kage and the bench's local similarity adapter. Link state, not rank and not an agent outcome.                                                                                                                                                                                                                                                       |
@@ -1988,6 +1989,91 @@ first call loads and merges the corpus; `--size full` needs about 60 GB of free 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size fifth \
     --leg semantic --leg semantic-source --leg lexical --leg hybrid
+```
+
+### Graph read cost
+
+`bench/graph_read_cost.py` writes four namespaces straight into ClickHouse with the row
+builders the write path uses, then sends each graph read 50 times, one at a time, through
+one server built from source on the fake providers. For each read and fixture it reports
+the rows and bytes the request's statements read (`system.query_log`, by the request's
+tag, as the mean of the 50 calls) and the p50 and p95 of the request at the client
+(nearest rank). A read that answers nothing fails the run.
+
+Every memory row of a fixture names two entities, which is one co-occurrence pair, and
+states relations from the first of them; each fact is linked to the value that states it
+(`loom.entity_edge_rows`, `loom.entity_triple_rows`). The first tenth of the rows pair
+the entity `hub` with an entity of their own, which no other row names. The rest pair an
+entity with one of the nine after it, so an entity other than the hub holds the same
+number of facts at both sizes and none of them with the hub. A tenth of the rows are tombstoned and keep their facts and links. A tenth are
+revised once, and the revision states the same facts, so those are observed twice and
+linked to both values. A search document is written for at most 5,000 live rows spread
+over the fixture, so `memory.search` answers and its vector scan is the same size in
+every fixture.
+
+| Fixture           | Memory rows | Co-occurrence pairs                   |  Relations |
+| ----------------- | ----------: | ------------------------------------- | ---------: |
+| `hub-large`       |   1,000,000 | 1,000,000, 100,000 of them with `hub` |  1,000,000 |
+| `relations-large` |   1,000,000 | 1,000,000, 100,000 of them with `hub` | 10,000,000 |
+| `hub-small`       |     100,000 | 100,000, 10,000 of them with `hub`    |    100,000 |
+| `relations-small` |     100,000 | 100,000, 10,000 of them with `hub`    |  1,000,000 |
+
+**The bar.** A change to a graph read is held to the baseline of the same machine, read
+by read and fixture by fixture: its p50 is at most 1.25 times the baseline's and its p95
+at most 1.5 times. A read filtered by the name of an entity other than the hub
+(`facts.list` by subject, `facts.related`, `facts.traverse` and `facts.path` from such an
+entity) also reads at most twice the rows on a large fixture that it reads on the small
+one: what it reads follows the entity, not the namespace. `--run --baseline` prints
+`inside` or `over` for each read and exits 1 when one is over; a read with no baseline row
+is over.
+
+**The baseline.** One machine of 8 cores and 31 GB with other workloads beside the run,
+ClickHouse and one server process built from source, with background workers off, auth
+off and the fake providers. The times compare runs of one machine and are not a promise
+of latency. The committed file,
+[`bench/results/graph_read_cost.json`](../../bench/results/graph_read_cost.json), holds
+the two small fixtures; a run of the large ones adds their rows to it.
+
+| Read                                  | Fixture           | `read_rows` | `read_bytes` |       p50 |       p95 |
+| ------------------------------------- | ----------------- | ----------: | -----------: | --------: | --------: |
+| `facts.list`                          | `hub-small`       |     114,688 |    2,730,163 |  218.4 ms |  913.8 ms |
+| `facts.list`                          | `relations-small` |   1,103,504 |   25,135,348 |  990.8 ms | 2223.1 ms |
+| `facts.list by subject`               | `hub-small`       |       8,192 |      123,372 |  100.4 ms |  404.1 ms |
+| `facts.list by subject`               | `relations-small` |      42,245 |      948,456 |  123.6 ms | 1159.1 ms |
+| `facts.related`                       | `hub-small`       |     122,880 |    1,160,131 |  103.0 ms |  706.2 ms |
+| `facts.related`                       | `relations-small` |   1,113,029 |    9,679,699 |  241.9 ms |  772.8 ms |
+| `facts.traverse from the hub`         | `hub-small`       |     292,548 |    2,772,616 |  558.8 ms | 1654.1 ms |
+| `facts.traverse from the hub`         | `relations-small` |     298,821 |    4,066,147 |  375.1 ms | 1789.3 ms |
+| `facts.traverse`                      | `hub-small`       |     285,537 |    2,474,958 |  286.4 ms | 1042.2 ms |
+| `facts.traverse`                      | `relations-small` |     395,180 |   11,051,292 |  433.5 ms | 1621.0 ms |
+| `facts.traverse labeled from the hub` | `hub-small`       |     303,105 |    4,366,535 |  454.4 ms | 1462.3 ms |
+| `facts.traverse labeled from the hub` | `relations-small` |   2,164,184 |   24,270,018 | 1304.2 ms | 2891.9 ms |
+| `facts.traverse labeled`              | `hub-small`       |     294,913 |    4,014,525 |  492.5 ms | 1314.2 ms |
+| `facts.traverse labeled`              | `relations-small` |   2,275,589 |   26,120,556 | 1062.5 ms | 2699.9 ms |
+| `facts.path`                          | `hub-small`       |     236,385 |    3,641,559 |  249.7 ms |  801.9 ms |
+| `facts.path`                          | `relations-small` |     347,777 |   12,461,365 |  263.8 ms |  719.0 ms |
+| `memory.search in graph mode`         | `hub-small`       |     245,967 |   44,956,465 | 1741.0 ms | 3706.6 ms |
+| `memory.search in graph mode`         | `relations-small` |     295,743 |   41,402,902 | 1548.6 ms | 4117.3 ms |
+
+What the baseline says: of the reads that name an entity other than the hub, only
+`facts.list` by subject reads that entity's rows alone (8,192 and 42,245 rows).
+`facts.related` reads 122,880 rows on `hub-small` and 1,113,029 on `relations-small`,
+whose relation tables hold 110,000 and 1,100,000 rows, and a walk over relations reads
+about twice that (294,913 and 2,275,589). `memory.search` reads 41 to 45 MB a call, most
+of it from the search documents (`loom.memory_embeddings`), which are as many in both
+fixtures.
+
+Reproduce, on a ClickHouse started for the run, with a server from source with background
+workers off and the fake providers. `--build` refuses a ClickHouse that holds another
+organization's memory; the large fixtures take `--fixture hub-large --fixture
+relations-large`, and a run adds its fixtures to the file `--out` names:
+
+```bash
+B="env PYTHONPATH=$PWD .venv/bin/python -m bench.graph_read_cost --base-url http://localhost:7790 --org graph-cost"
+$B --build --fixture hub-small --fixture relations-small
+$B --run --fixture hub-small --fixture relations-small --out bench/out/graph_read_cost.json \
+    --baseline bench/results/graph_read_cost.json
+$B --erase
 ```
 
 ### Source worker copies
