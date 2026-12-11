@@ -40021,6 +40021,10 @@ pub struct MemoryBulkSetOutput {
     pub skipped_blacklisted: Vec<String>,
     #[serde(default = "default_memory_bulk_set_output_skipped_checks_required")]
     pub skipped_checks_required: Vec<ChecksHeld>,
+    #[serde(default = "default_memory_bulk_set_output_skipped_review_required")]
+    pub skipped_review_required: Vec<String>,
+    #[serde(default = "default_memory_bulk_set_output_proposed")]
+    pub proposed: Vec<String>,
     #[serde(default = "default_memory_bulk_set_output_merged")]
     pub merged: Vec<String>,
     #[serde(default = "default_memory_bulk_set_output_value_updates_linked")]
@@ -47728,6 +47732,8 @@ pub enum MemoryImportResultReason {
     PinnedPeer,
     #[serde(rename = "checks_required")]
     ChecksRequired,
+    #[serde(rename = "review_required")]
+    ReviewRequired,
     #[serde(rename = "merge")]
     Merge,
     #[serde(rename = "identity_duplicate")]
@@ -54936,6 +54942,8 @@ pub struct MemorySetFromMessagesOutput {
     pub written: Vec<BulkSetResult>,
     #[serde(default = "default_memory_set_from_messages_output_refused")]
     pub refused: Vec<RefusedFact>,
+    #[serde(default = "default_memory_set_from_messages_output_proposed")]
+    pub proposed: Vec<String>,
     #[serde(default = "default_memory_set_from_messages_output_tokens_in")]
     pub tokens_in: Integer,
     #[serde(default = "default_memory_set_from_messages_output_tokens_out")]
@@ -83977,6 +83985,12 @@ fn default_checks_held_content_sha256() -> String {
 fn default_memory_bulk_set_output_skipped_checks_required() -> Vec<ChecksHeld> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_bulk_set_output_skipped_review_required() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_bulk_set_output_proposed() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_bulk_set_output_merged() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -85952,6 +85966,9 @@ fn default_memory_set_from_messages_output_written() -> Vec<BulkSetResult> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_set_from_messages_output_refused() -> Vec<RefusedFact> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_set_from_messages_output_proposed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_set_from_messages_output_tokens_in() -> Integer {

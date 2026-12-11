@@ -333,7 +333,10 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    refusal of the write (the blacklist, a lock, a value over the row's `char_limit`)
    refuses the plan with the write's own status and code. A text another key already
    states is 409 `already_stated` with that key, and a pinned row that holds or is close
-   to the value is 409 `PINNED_CONFLICT`. The dry run writes nothing. A `procedure`
+   to the value is 409 `PINNED_CONFLICT`. The dry run writes nothing, and it is judged as
+   the write of the person who will accept the plan: in a namespace whose
+   [review rule](security.md#the-review-rule) is on, a service account's plan is not
+   refused for revising a fact. A `procedure`
    item's dry run is the write a revision makes: the procedure's value with the proposed
    graph and its steps, under the row's hash, so the blacklist and the sensitivity gate
    judge the graph's texts before the plan is stored.

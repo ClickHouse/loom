@@ -8820,6 +8820,8 @@ type MemoryBulkSetOutput struct {
 	SkippedLocked         *[]string           `json:"skipped_locked,omitempty"`
 	SkippedBlacklisted    *[]string           `json:"skipped_blacklisted,omitempty"`
 	SkippedChecksRequired *[]ChecksHeld       `json:"skipped_checks_required,omitempty"`
+	SkippedReviewRequired *[]string           `json:"skipped_review_required,omitempty"`
+	Proposed              *[]string           `json:"proposed,omitempty"`
 	Merged                *[]string           `json:"merged,omitempty"`
 	ValueUpdatesLinked    *int64              `json:"value_updates_linked,omitempty"`
 	RejectedPinned        *[]string           `json:"rejected_pinned,omitempty"`
@@ -11217,6 +11219,7 @@ type MemorySetFromMessagesOutput struct {
 	Degraded              *[]string           `json:"degraded,omitempty"`
 	Written               *[]BulkSetResult    `json:"written,omitempty"`
 	Refused               *[]RefusedFact      `json:"refused,omitempty"`
+	Proposed              *[]string           `json:"proposed,omitempty"`
 	TokensIn              *int64              `json:"tokens_in,omitempty"`
 	TokensOut             *int64              `json:"tokens_out,omitempty"`
 	LLMProvider           *string             `json:"llm_provider,omitempty"`

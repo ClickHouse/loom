@@ -765,6 +765,24 @@ operation added later is covered without being listed.
   the hash of the served value, and a row the review handler granted its exact permit;
   it refuses every other with 403 `AUTH_INSUFFICIENT`, `reason: "review_required"`, and
   nothing of the batch is stored.
+- **The outcome before the commit.** `memory.set` and `memory.bulk_set` read the rule
+  once a pass, before they build a row, and store a covered write as a proposal: a
+  row with status `proposed` serves nothing, so the check passes it. A key that holds
+  an accepted fact is refused (`memory.set`, 409 `KEY_HOLDS_FACT`) or skipped
+  (`memory.bulk_set`, the verdict `review_required`), and a covered batch retires,
+  supersedes and flags no other row. The pass hands the rule it read to the check
+  (`review_policy.known`), which reads it no second time. Extraction and
+  `memory.import` write through the bulk write. The check stays behind every route: a
+  covered row that would still be served is refused there
+  ([what each write answers](../features/memory/writing.md#the-review-rule)).
+- **The judging permit.** A correction plan's dry run of each item runs inside
+  `review_policy.judging()`: it is judged as the write of the person who will accept
+  the plan, whoever submits it. Only a dry run honours the permit, and nothing else
+  enters it.
+- **A write that replaces a row.** `memory.move` retires its old key for the row it
+  writes under the new one, so that write runs inside `review_policy.replacing()` and
+  is never stored as a proposal: the check refuses a covered move with 403 and the old
+  key stays served.
 - **Fail closed.** The commit function reads the rule before its commit section
   (`server/memory/store/review_gate.py`), with sequential consistency and no cache. A
   read that fails, and a row whose namespace the read did not answer, refuse the write
