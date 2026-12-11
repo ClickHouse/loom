@@ -2075,8 +2075,8 @@ class Factory:
         return read, list(plan_item(correction).get("citations") or [])
 
     async def second_accept(self, sha256: str, first: list[dict[str, Any]]) -> Answer:
-        """Accept the applied plan a second time with the same hash: the one write the
-        example repeats on purpose. It must publish nothing: the call is refused with
+        """Accept the applied plan a second time with the same hash: the one publication
+        the example repeats on purpose. It must publish nothing: the call is refused with
         the plan's state, or answers the outcomes of the first accept (`first`), and
         the definition's row, its promotion, its history and the plan's outcomes read
         after it as they did before. A second accept that got no usable answer is

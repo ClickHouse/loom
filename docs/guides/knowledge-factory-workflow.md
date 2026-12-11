@@ -316,7 +316,7 @@ explains when a definition is governed and how a query matches its term.
     accepts this third plan, and the applied plan's citation names the new revision
     with the verdict `found`.
 14. A second accept publishes nothing. The reviewer sends the accept of the applied
-    plan a second time with the same hash, the one write the example repeats. The
+    plan a second time with the same hash, the one publication the example sends twice. The
     call answers 409 `PRECONDITION_FAILED` with `plan_state: "applied"`, or the
     outcomes of the first accept. After it `memory.get` serves the same `version_text`
     and `content_sha256`, `memory.lineage` names the same `promotion_event`,
