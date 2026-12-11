@@ -144,6 +144,24 @@ def test_an_old_node_on_the_gui_path_warns_for_claude_code(home: Path) -> None:
     assert "finds no Node.js 18+ as `node`" in line
 
 
+def test_a_path_in_the_project_settings_counts_in_that_project(home: Path) -> None:
+    _install(home, ".claude", "1.2.7")
+    node = _node(home / "project-node", "v24.0.0")
+    project = home / "repo"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.local.json").write_text(
+        json.dumps({"env": {"PATH": str(node.parent)}})
+    )
+    base = {"HOME": str(home), "PATH": "/nowhere", "LOOM_NODE_SYSTEM_DIRS": ""}
+    there = {n: (g, d) for n, g, d in dc.node_checks(home, base, project)}
+    assert there["client:claude-code:node"] == (
+        dc.PASS,
+        f"Loom hook runtime ready: {node} (v24.0.0)",
+    )
+    elsewhere = {n: g for n, g, _ in dc.node_checks(home, base, home / "other")}
+    assert elsewhere["client:claude-code:node"] == dc.FAIL
+
+
 def test_a_path_in_claude_settings_counts_for_claude_code_only(home: Path) -> None:
     _install(home, ".claude", "1.2.7")
     _install(home, ".codex", "1.2.8")
