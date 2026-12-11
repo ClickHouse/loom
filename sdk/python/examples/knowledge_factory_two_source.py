@@ -5,6 +5,12 @@ refuses one whose questions cannot be answered from their audience.
 
 The case is `knowledge_factory_fixture/two-source/case.json` and the documents beside it.
 Another harness can read `case.json` as it stands.
+
+`knowledge_factory.py run --case two-source` loads this module and runs `setup`: the
+reviewer creates one collection per collection of the case, loads its document and grants
+the reader `viewer`, and the reader then lists the three and reads each document. The
+module imports the standard library and the SDK only, and takes everything else from the
+run it is given.
 """
 
 from __future__ import annotations
@@ -14,13 +20,28 @@ from pathlib import Path
 from typing import Any
 
 CASE_FOLDER = Path(__file__).resolve().parent / "knowledge_factory_fixture" / "two-source"
-# Relative to `knowledge_factory_fixture/`, as the entry lists its own files.
+# Relative to `knowledge_factory_fixture/`, as the entry lists its own files. The case
+# file is first: a run keeps what `load_case` returns under that name in its fixture.
 FIXTURE_FILES = (
     "two-source/case.json",
     "two-source/metrics-glossary.md",
     "two-source/reporting-procedures.md",
     "two-source/hr-private.md",
+    "two-source/expected.json",
 )
+# Every op the case's stages call beside the ones every case sends, with the request
+# fields they send beside the identity. Preflight asks the deployment for each.
+NEEDS: dict[str, list[str]] = {
+    "collection.create": ["description"],
+    "collection.list": ["cursor"],
+    "collection.delete": [],
+    "grants.create": ["subject", "role"],
+    "knowledge.upsert": ["source_uri", "title", "content"],
+    "knowledge.get": ["source_uri"],
+}
+# The roles of the run that act here: the reviewer creates, and the reader is the
+# reporter's token, which reaches a collection through its grant alone.
+REVIEWER, READER = "reviewer", "reporter"
 # A document is a few passages and a quote fits in one of them.
 DOCUMENT_CHARS = 2000
 QUOTE_CHARS = 300
@@ -142,3 +163,80 @@ def load_case(folder: Path) -> dict[str, Any]:
             f"case.json: no collection is outside the audience of the question {first['id']!r}"
         )
     return case
+
+
+async def create(run: Any, name: str) -> str:
+    """Create the collection of the fixture's `name` as the reviewer, and return its
+    name once the reviewer's list shows it with the run's marker. The name is in the
+    result file before the create is sent, so `cleanup` finds a collection whose create
+    got no usable answer. A name that was used before fails the stage and leaves the
+    list: the run never adopts a collection it did not create."""
+    namespace, check = run.collection(name)
+    marker = run.result["run"]["marker"]
+    held = run.result["run"].setdefault("collections", [])
+    held.append(namespace)
+    run.save()
+    about = f"Knowledge factory example run {marker}"
+    answer = await run.send(REVIEWER, "collection.create", namespace=namespace, description=about)
+    taken = answer.status == 409 and answer.code == "COLLECTION_NAME_TAKEN"
+    if taken or (answer.status == 200 and answer.data.get("created") is not True):
+        held.remove(namespace)
+        run.save()
+        run.check(check, False, "collection_name_in_use", answer.request_id)
+        raise run.Stop("failed", f"collection_name_in_use: {name}", answer.request_id)
+    run.accepted(answer, "collection.create as reviewer")
+
+    def marked(listed: dict[str, Any]) -> bool:
+        shown = listed.get(namespace) or {}
+        return shown.get("role") == "admin" and marker in str(shown.get("description") or "")
+
+    listed = await run.shown(lambda: run.collection_list(REVIEWER), marked)
+    if not run.check(check, marked(listed)):
+        detail = f"not_visible_in_time: the collection {name} as the reviewer lists it"
+        raise run.Stop("failed", detail)
+    return str(namespace)
+
+
+async def setup(run: Any) -> None:
+    """Register both namespaces with the run's marker, then build the three sources:
+    for each collection of the case the reviewer creates a collection, loads its
+    document and grants the reader `viewer`. The reader then lists the three and reads
+    each document, the third included: it is readable by the requester and outside the
+    first question's audience."""
+    await run.register_namespaces()
+    reader = run.subjects[READER]
+    sources: list[dict[str, Any]] = []
+    for collection in run.fixture[FIXTURE_FILES[0]]["collections"]:
+        name, document = collection["name"], collection["documents"][0]
+        label = name.replace("-", "_")
+        held = {"namespace": await create(run, name), "source_uri": document["source_uri"]}
+        text = {"title": document["title"], "content": document["text"]}
+        loaded = await run.call(REVIEWER, "knowledge.upsert", **held, **text)
+        run.check(f"{label}_document_loaded", bool(loaded.get("doc_id")))
+        grant = {"namespace": held["namespace"], "subject": reader, "role": "viewer"}
+        granted = await run.call(REVIEWER, "grants.create", **grant)
+        run.check(f"{label}_reader_granted_viewer", granted.get("role") == "viewer")
+        sources.append({"name": name, **held, "doc_id": loaded.get("doc_id")})
+
+    def viewer_of_each(listed: dict[str, Any]) -> bool:
+        roles = [(listed.get(source["namespace"]) or {}).get("role") for source in sources]
+        return roles == ["viewer"] * len(sources)
+
+    listed = await run.shown(lambda: run.collection_list(READER), viewer_of_each)
+    if not run.check("reader_lists_the_three_collections", viewer_of_each(listed)):
+        detail = "not_visible_in_time: the three collections as the reader lists them"
+        raise run.Stop("failed", detail)
+    read = True
+    for source in sources:
+        named = {"namespace": source["namespace"], "source_uri": source.pop("source_uri")}
+
+        def loaded_one(got: dict[str, Any], doc_id: Any = source["doc_id"]) -> bool:
+            return bool(got.get("found")) and got.get("doc_id") == doc_id
+
+        got = await run.shown(
+            lambda named=named: run.call(READER, "knowledge.get", **named), loaded_one
+        )
+        source["revision"] = got.get("revision")
+        read = read and loaded_one(got) and source["revision"] is not None
+    run.check("reader_reads_each_document", read)
+    run.entry()["sources"] = sources
