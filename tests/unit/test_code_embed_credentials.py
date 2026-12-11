@@ -81,3 +81,14 @@ def test_a_local_model_is_not_checked() -> None:
     local.model_name = "local:bge-small"
     assert asyncio.run(_refused_credential(local, "acme", "code-repo")) == ""
     assert not hasattr(local, "who")  # no session loaded before the run sizes its streams
+
+
+def test_a_body_whose_code_is_the_status_adds_nothing() -> None:
+    from server.clients._http_errors import refused_credentials
+
+    request = httpx.Request("POST", "https://provider.test/v1/embed")
+    body = {"error": {"code": 403, "status": "PERMISSION_DENIED"}}
+    exc = httpx.HTTPStatusError(
+        "403", request=request, response=httpx.Response(403, request=request, json=body)
+    )
+    assert refused_credentials(exc) == "HTTP 403"

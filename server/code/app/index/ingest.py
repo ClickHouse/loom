@@ -74,7 +74,8 @@ _EMBED_BATCH = 100
 
 async def _embed_texts(texts: list[str], embedder: Any) -> EmbedResult:
     """Batch embed with per-text fallback so one poison text can't fail the
-    batch (embedding_worker convention)."""
+    batch (embedding_worker convention); a batch whose credentials the provider
+    refused is stubbed whole, since every text would get the same answer."""
     result = EmbedResult()
     embed_many = getattr(embedder, "embed_many", None)
     for start in range(0, len(texts), _EMBED_BATCH):

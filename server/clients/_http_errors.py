@@ -81,7 +81,8 @@ def refused_credentials(exc: BaseException) -> str:
         return ""
     status = exc.response.status_code
     if status == 403 or (status == 401 and not gateway.bearing()):
-        return f"HTTP {status} {provider_error_code(exc)}".rstrip()
+        code = provider_error_code(exc)
+        return f"HTTP {status}" + (f" {code}" if code and code != str(status) else "")
     return ""
 
 
