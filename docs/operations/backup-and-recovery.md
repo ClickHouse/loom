@@ -725,12 +725,13 @@ removed since. The restore ends both before any client reaches it:
    removed; the audit is a cross-check. When the current directory is lost, the writer's
    record is all there is.
 2. Stop Lite and check that no process holds the directory, as for a backup. With sign-in
-   on, record the token revocations, the signing keys and the bots too: `loom revoke-token
---list --json` prints every unexpired revocation, `loom signing-key list` every key with
-   its `retired_at` and `loom bot list` every bot, active or disabled, run on the directory
-   with the settings file Lite reads (a `LOOM_ENV_FILE` you set in place of `loom.env`);
-   none needs the root secret. The `loom` command comes with Lite, and uvx runs it as `uvx
---python 3.13 --from clickhouse-loom-lite loom`:
+   on, record the token revocations, the signing keys and the bots too:
+   `loom revoke-token --list --json` prints every unexpired revocation,
+   `loom signing-key list` every key with its `retired_at` and `loom bot list` every bot,
+   active or disabled, run on the directory with the settings file Lite reads (a
+   `LOOM_ENV_FILE` you set in place of `loom.env`); none needs the root secret. The `loom`
+   command comes with Lite, and uvx runs it as
+   `uvx --python 3.13 --from clickhouse-loom-lite loom`:
 
    ```bash
    export LOOM_STORAGE=chdb LOOM_CHDB_PATH=~/.loom/lite LOOM_ENV_FILE=~/.loom/lite/loom.env
@@ -775,14 +776,15 @@ removed since. The restore ends both before any client reaches it:
      backup: compare its `loom bot list` with the one step 2 recorded. For a `sa:<name>` row
      with reason `bot disabled`, run `loom bot disable --name <name>` when the copy holds
      that bot; a bot it does not hold needs no disable. With reason `bot replaced`, run
-     again, from your own record, the exact `loom bot create --replace` command that
-     replaced the bot, every flag included, with `--public-key <a file with its public key
-PEM>` in place of `--generate-key` (`openssl pkey -in <its private key> -pubout` prints
-     that key). A flag left out takes its default, and without the replace the key or trust
-     it replaced proves again. Each writes its own cutoff. A bot active in the recorded list
-     that the copy does not hold was created after the backup: register it again the same
-     way, with the last command that created or replaced it. A platform admin sends every
-     other cutoff again in the next step.
+     again, from your own record, the exact `loom bot create` command that last saved the
+     bot, with `--replace` added when it had none, every flag included, and
+     `--public-key <its public key PEM file>` in place of `--generate-key`
+     (`openssl pkey -in <its private key> -pubout` prints that key). A flag left out takes
+     its default, and without the replace the key or trust it replaced proves again. Each
+     writes its own cutoff. A bot active in the recorded list that the copy does not hold
+     was created after the backup: register it again the same way, with the last command
+     that created or replaced it. A platform admin sends every other cutoff again in the
+     next step.
    - `scim`: a SCIM deactivation. The identity provider's SCIM connection points at the live
      URL, so until the copy serves there it holds the user active. A platform admin ends the
      user's tokens in the next step; once the copy serves on its URL, an admin pushes that
@@ -808,10 +810,11 @@ PEM>` in place of `--generate-key` (`openssl pkey -in <its private key> -pubout`
    `POST /v1/admin/revoke_subject`, its subject, `org` an org the subject signs in to, and
    `issued_before` six seconds before the recorded one: the route adds six seconds for clock
    skew, so this writes the recorded cutoff beside the subject's own row. For each `scim`
-   row it sends the same route with the row's subject and `issued_before` set to now, which
-   ends every token the user holds on a cutoff that a later SCIM reactivation does not lift.
-   For each `org_admin` row it reads the org's `version` with `org.get`, then calls
-   `org.update` with that `version` and the same `remove_org_admin`.
+   row it sends the same route with its subject, `org` an org the user signs in to, and
+   `issued_before` set to now, which ends every token the user holds on a cutoff that a
+   later SCIM reactivation does not lift. For each `org_admin` row it reads the org's
+   `version` with `org.get`, then calls `org.update` with that `version` and the same
+   `remove_org_admin`.
 
    ```bash
    LOOM_BACKGROUND_WORKERS=off clickhouse-loom-lite --path ~/.loom/lite --port 7799
