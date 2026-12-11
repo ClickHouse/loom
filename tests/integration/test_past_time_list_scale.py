@@ -100,16 +100,22 @@ def _measure(ch: Any, sql: str, params: dict[str, Any]) -> tuple[list[Any], dict
     itself."""
     tag = f"past-scale-{uuid.uuid4().hex}"
     rows = ch.query(sql, parameters=params, settings={"log_comment": tag}).result_rows
+    return rows, _logged(ch, tag)
+
+
+def _logged(ch: Any, tag: str) -> dict[str, int]:
+    """What `system.query_log` recorded of the one statement sent with the comment `tag`:
+    the rows and bytes it read, its time in microseconds and its peak memory."""
     ch.command("SYSTEM FLUSH LOGS query_log")
     logged = ch.query(
         "SELECT read_rows, read_bytes, dateDiff('microsecond', query_start_time_microseconds,"
-        " event_time_microseconds) FROM system.query_log"
+        " event_time_microseconds), memory_usage FROM system.query_log"
         " WHERE type = 'QueryFinish' AND log_comment = {tag:String}",
         parameters={"tag": tag},
     ).result_rows
     assert len(logged) == 1, (tag, logged)
-    read_rows, read_bytes, micros = (int(n) for n in logged[0])
-    return rows, {"rows": read_rows, "bytes": read_bytes, "us": micros}
+    read_rows, read_bytes, micros, memory = (int(n) for n in logged[0])
+    return {"rows": read_rows, "bytes": read_bytes, "us": micros, "memory": memory}
 
 
 def _pair(
@@ -272,6 +278,106 @@ async def test_final_cost_measured(client, me, ch_client) -> None:
         )
     over = {name: _p95(times) for name, times in pages.items() if _p95(times) > PAGE_BUDGET_S}
     assert not over, f"a page of 100 over {PAGE_BUDGET_S} s at p95 with {KEYS:,} keys: {over}"
+
+
+class _Sent:
+    """Takes the statement a store read sends, and answers it with no rows."""
+
+    sql = ""
+    params: dict[str, Any]
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.sql, self.params = sql, dict(params or {})
+        return []
+
+
+def _key_at(ch: Any, me: dict[str, str], order: str, offset: int) -> tuple[str, ...]:
+    """The key `offset` keys from one end of the namespace, in key order `order`."""
+    by = ", ".join(
+        f"{column} {order}" for column in ("agent", "user_id", "session_id", "memory_key")
+    )
+    rows = ch.query(
+        "SELECT agent, user_id, session_id, memory_key FROM loom.memory"
+        f" WHERE org = {{org:String}} AND namespace = {{ns:String}} ORDER BY {by}"
+        " LIMIT 1 OFFSET {offset:UInt32}",
+        parameters={"org": me["org"], "ns": me["namespace"], "offset": offset},
+    ).result_rows
+    return tuple(str(part) for part in rows[0])
+
+
+async def test_the_heads_the_history_lacks_measured(me, ch_client) -> None:
+    """The statement that reads the heads the history holds no version of
+    (`store.heads_behind`), in the three ranges it is sent with: up to the last key of a
+    first page of 100, after the cursor of the last page of 100, and the whole scope, as
+    a search and a list that ends on its first page send it. Fails when it names a key
+    of a namespace whose every head has its history, when it is refused under the
+    ceilings of a caller-shaped read, when a page of 100 reads a tenth of the rows the
+    whole scope does, or when the statement is slower than it is with the set of the
+    history's keys built as a key condition. Prints the rows and bytes read, the memory
+    and the time of each."""
+    from server.core.ch import caller_shaped_ceilings
+
+    assert KEYS >= 2_000
+    base = _now() - timedelta(days=VERSIONS + 2)
+    _seed(ch_client, me, base)
+    known = base + timedelta(days=VERSIONS // 2, hours=12)
+    record_ns = _stamp(known) + 999
+    query = store.ScopeQuery(
+        me["org"],
+        me["namespace"],
+        "*",
+        "*",
+        "*",
+        head=store.HeadFilters(served=list_served_statuses()),
+    )
+    ranges = {
+        "first page of 100": (None, _key_at(ch_client, me, "ASC", 99)),
+        "last page of 100": (_key_at(ch_client, me, "DESC", 100), None),
+        "whole scope": (None, None),
+    }
+    ceilings = {k: int(v) for k, v in caller_shaped_ceilings().items() if v > 0}
+    print(f"\n{KEYS:,} keys, {KEYS * VERSIONS:,} version rows")
+    statements: dict[str, _Sent] = {}
+    figures = {}
+    for name, (after, up_to) in ranges.items():
+        sent = statements[name] = _Sent()
+        await store.heads_behind(
+            query,
+            record_ns,
+            scope=WHOLE_NAMESPACE,
+            after=after,
+            up_to=up_to,
+            since_s=int(time.time()),
+            margin_s=60,
+            ch=sent,  # type: ignore[arg-type]
+        )
+        runs = []
+        for _ in range(RUNS):
+            tag = f"past-scale-{uuid.uuid4().hex}"
+            settings = {"log_comment": tag, "read_overflow_mode": "throw", **ceilings}
+            rows = ch_client.query(sent.sql, parameters=sent.params, settings=settings).result_rows
+            assert rows == [], f"{name}: every head has its history, and the read names {rows[:3]}"
+            runs.append(_logged(ch_client, tag))
+        figures[name] = cost = {
+            **runs[0],
+            "us": int(statistics.median(c["us"] for c in runs)),
+            "memory": max(c["memory"] for c in runs),
+        }
+        print(
+            f"{name:<20} rows {cost['rows']:>10,}  bytes {cost['bytes']:>12,}  "
+            f"memory {cost['memory']:>12,}  median {cost['us'] / 1000:>8.1f} ms"
+        )
+    for page in ("first page of 100", "last page of 100"):
+        assert figures[page]["rows"] * 10 <= figures["whole scope"]["rows"], figures
+    whole, off = statements["whole scope"], "use_index_for_in_with_subqueries = 0"
+    assert whole.sql.count(off) == 1
+    _pair(
+        ch_client,
+        "set as a key condition",
+        whole.sql,
+        whole.sql.replace(off, off[:-1] + "1"),
+        whole.params,
+    )
 
 
 # The keys a run of dropped keys holds, and the most statements a page behind it sends:

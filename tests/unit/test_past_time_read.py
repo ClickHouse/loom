@@ -1780,6 +1780,9 @@ async def test_the_heads_with_no_history_are_read_in_one_statement(
     assert sql.count("memory_key <= {e_key:String}") == 2
     assert (sent.params["c_key"], sent.params["e_key"]) == ("b", "d")
     assert sent.params["page"] == past_time.store.HEADS_BEHIND_MAX
+    # The set of the history's keys is no key condition: built as one, it costs thirty
+    # times the statement's time on a scope of 150,000 keys.
+    assert sql.endswith("SETTINGS use_index_for_in_with_subqueries = 0")
 
 
 def _list_input(**fields: Any) -> Any:
