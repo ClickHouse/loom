@@ -118,16 +118,18 @@ async def _tick() -> dict[str, int]:
     }
     if not await gates.fleet_ready():
         return done
-    opted = await store.opted_in(limit=_OPTED_IN_CAP + 1)
+    refused = await org_registry.work_refused()
+    if refused is None:  # a shut cell gate: nothing may be taken
+        return done
+    opted = await store.opted_in(limit=_OPTED_IN_CAP + 1, refused=refused)
     if len(opted) > _OPTED_IN_CAP:
         over = RuntimeError(f"more than {_OPTED_IN_CAP} namespaces set a curator mode")
         pass_context.note_failure(over, "selection")
         opted = opted[:_OPTED_IN_CAP]
     if not opted:
         return done
-    refused = await org_registry.work_refused()
-    if refused is None:  # a shut cell gate: nothing may be taken
-        return done
+    # The read leaves out only suspended orgs. In a process that holds the map, this
+    # also refuses a deleted org's leftover rows and an org suspended since the read.
     opted = [r for r in opted if org_registry.takes_work(r["org"], refused)]
     await _serve_requests(opted, began, done)
     due = await _due(opted, int(time.time()))

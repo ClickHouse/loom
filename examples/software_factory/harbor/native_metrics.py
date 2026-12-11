@@ -13,7 +13,19 @@ from pathlib import Path
 
 from .runtime import write
 
-LOOM_TOOL_PREFIXES = ("mcp__loom__", "mcp__plugin_loom_loom__")
+LOOM_TOOL_PREFIXES = (
+    "mcp__loom__",
+    "mcp__plugin_clickhouse-loom_loom__",
+    "mcp__plugin_loom_loom__",
+)
+LOOM_PLUGIN_NAMES = {"clickhouse-loom", "loom"}
+LOOM_SERVER_NAMES = {
+    "loom",
+    "plugin:clickhouse-loom:loom",
+    "plugin_clickhouse-loom_loom",
+    "plugin:loom:loom",
+    "plugin_loom_loom",
+}
 logger = logging.getLogger(__name__)
 
 
@@ -47,8 +59,7 @@ def initialization(trial: Path) -> dict:
         servers = [
             server
             for server in mcp_servers or []
-            if isinstance(server, dict)
-            and server.get("name") in {"loom", "plugin:loom:loom", "plugin_loom_loom"}
+            if isinstance(server, dict) and server.get("name") in LOOM_SERVER_NAMES
         ]
         status = (
             servers[0].get("status")
@@ -69,7 +80,7 @@ def initialization(trial: Path) -> dict:
             loom_tools_advertised=sum(is_loom_tool(name) for name in tools)
             if tools is not None
             else None,
-            loom_plugin_loaded=any(p.get("name") == "loom" for p in plugins)
+            loom_plugin_loaded=any(p.get("name") in LOOM_PLUGIN_NAMES for p in plugins)
             if plugins is not None
             else None,
         )

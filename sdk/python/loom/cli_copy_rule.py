@@ -49,6 +49,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
+from loom.cli_declaration import agent_options
 
 # The counts of the answer, in the order they are printed.
 _COUNTS = ("would_apply", "applied", "failed", "noop", "refused", "already_copied")
@@ -125,7 +126,12 @@ async def _calls(
     from loom.agent import Agent
 
     agent = Agent(
-        args.org or "", args.namespace, "loom-cli", base_url=base_url, profile=args.profile
+        args.org or "",
+        args.namespace,
+        "loom-cli",
+        base_url=base_url,
+        profile=args.profile,
+        **agent_options(),
     )
     try:
         if not args.org:

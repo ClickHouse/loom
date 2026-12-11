@@ -72,6 +72,11 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("knowledge.search", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.list", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("run.reliance", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    ("run.revision_runs", "run_namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    (
+        "run.compare_revisions",
+        "run_namespaces",
+    ): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.move", "to_namespace"): "server.knowledge.app.move.handle_knowledge_move",
     ("memory.for_file", "extra_namespaces"): "server.memory.app.for_file._readable_extras",
     ("memory.cross_promote", "from_namespace"): _PROMOTE,

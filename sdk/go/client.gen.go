@@ -1013,6 +1013,9 @@ type CuratorFinding = wire.CuratorFinding
 // CuratorFindings is a model used by Loom operations.
 type CuratorFindings = wire.CuratorFindings
 
+// CuratorFlagged is a model used by Loom operations.
+type CuratorFlagged = wire.CuratorFlagged
+
 // CuratorLastPass is a model used by Loom operations.
 type CuratorLastPass = wire.CuratorLastPass
 
@@ -1042,6 +1045,12 @@ type CuratorProposals = wire.CuratorProposals
 
 // CuratorQuestionCount is a model used by Loom operations.
 type CuratorQuestionCount = wire.CuratorQuestionCount
+
+// CuratorReportedDocument is a model used by Loom operations.
+type CuratorReportedDocument = wire.CuratorReportedDocument
+
+// CuratorReports is a model used by Loom operations.
+type CuratorReports = wire.CuratorReports
 
 // CuratorRequest is a model used by Loom operations.
 type CuratorRequest = wire.CuratorRequest
@@ -3526,6 +3535,30 @@ type RunBeginInput = wire.RunBeginInput
 
 // RunBeginOutput is the response from run.begin.
 type RunBeginOutput = wire.RunBeginOutput
+
+// RunCompareRevisionsInput is the request to run.compare_revisions.
+type RunCompareRevisionsInput = wire.RunCompareRevisionsInput
+
+// RunCompareRevisionsInterval is a model used by Loom operations.
+type RunCompareRevisionsInterval = wire.RunCompareRevisionsInterval
+
+// RunCompareRevisionsOutput is the response from run.compare_revisions.
+type RunCompareRevisionsOutput = wire.RunCompareRevisionsOutput
+
+// RunCompareRevisionsSide is a model used by Loom operations.
+type RunCompareRevisionsSide = wire.RunCompareRevisionsSide
+
+// RunCompareRevisionsSideValues is a model used by Loom operations.
+type RunCompareRevisionsSideValues = wire.RunCompareRevisionsSideValues
+
+// RunCompareRevisionsTaskSet is a model used by Loom operations.
+type RunCompareRevisionsTaskSet = wire.RunCompareRevisionsTaskSet
+
+// RunCompareRevisionsValue is a model used by Loom operations.
+type RunCompareRevisionsValue = wire.RunCompareRevisionsValue
+
+// RunCompareRevisionsValues is a model used by Loom operations.
+type RunCompareRevisionsValues = wire.RunCompareRevisionsValues
 
 // RunCompleteInput is the request to run.complete.
 type RunCompleteInput = wire.RunCompleteInput
@@ -10026,6 +10059,17 @@ func (s RunService) Begin(ctx context.Context, goal string, opts ...Option[RunBe
 	return callOperation[RunBeginOutput](s.client, ctx, "run.begin", in)
 }
 
+// CompareRevisions calls run.compare_revisions.
+func (s RunService) CompareRevisions(ctx context.Context, in RunCompareRevisionsInput) (*RunCompareRevisionsOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunCompareRevisionsOutput](s.client, ctx, "run.compare_revisions", in)
+}
+
 // Complete calls run.complete.
 func (s RunService) Complete(ctx context.Context, in RunCompleteInput) (*RunCompleteOutput, error) {
 	if in.Namespace == "" {
@@ -11481,6 +11525,7 @@ var operationPolicies = map[string]operationPolicy{
 	"profile_schema.get":                 {idempotent: true, readOnly: true},
 	"profile_schema.set":                 {idempotent: true, readOnly: false},
 	"run.begin":                          {idempotent: true, readOnly: false},
+	"run.compare_revisions":              {idempotent: true, readOnly: true},
 	"run.complete":                       {idempotent: false, readOnly: false},
 	"run.get":                            {idempotent: true, readOnly: true},
 	"run.grade":                          {idempotent: true, readOnly: false},

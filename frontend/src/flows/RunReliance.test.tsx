@@ -1,10 +1,21 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type Coverage, type MyNamespaceEntry, type RunRelianceItem, type RunRelianceResponse } from "../api";
+import {
+  ApiError,
+  type Coverage,
+  type MyNamespaceEntry,
+  type RunRelianceItem,
+  type RunRelianceResponse,
+  type WhoAmI,
+} from "../api";
 import { useStore } from "../lib/state";
 import { must } from "../test/must";
 import { opNames } from "../test/opNames";
 import { RunReliance } from "./RunReliance";
+// Loaded with the file: the control imports the dialog on its first press, and a test's
+// time bound is not for that first load.
+import "./ReportProblemDialog";
 
 // What a run read: one row per item with the revisions the run was served and one label
 // that joins the recall on record with the agent's report. The server derives the state;
@@ -78,6 +89,9 @@ const SESSION_NOTE =
 // An MCP session's run id, as a run opened in that session stores it in its metadata.
 const SESSION_RUN = `mcp-${"5e".repeat(20)}`;
 
+/** A row's chip, by its name: a row that offers a report holds that button too. */
+const CHIP = /^key_/;
+
 async function table(): Promise<HTMLElement> {
   return screen.findByRole("table", { name: "What this run read" });
 }
@@ -133,11 +147,11 @@ describe("RunReliance", () => {
     expect(getRunReliance).toHaveBeenCalledTimes(1);
     expect(getRunReliance).toHaveBeenCalledWith(identity, "r1", ["personal-ada", "platform"]);
     const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
-    expect(headers).toEqual(["Item", "Namespace", "Revision", "Recall and report", "Last read"]);
+    expect(headers).toEqual(["Item", "Namespace", "Revision", "Recall and report", "Last read", "Actions"]);
     expect(within(await rowOf("shared_runbook")).getByText("platform")).toBeInTheDocument();
     expect(within(await rowOf("own_note")).getByText("team")).toBeInTheDocument();
     // An item of another namespace opens nothing: the inspector opens the namespace the page reads.
-    expect(within(await rowOf("shared_runbook")).queryByRole("button")).toBeNull();
+    expect(within(await rowOf("shared_runbook")).queryByRole("button", { name: "shared_runbook" })).toBeNull();
     expect(within(await rowOf("file:///guide.md")).queryByRole("button")).toBeNull();
     fireEvent.click(within(await rowOf("own_note")).getByRole("button", { name: "own_note" }));
     expect(useStore.getState().inspectedMemoryKey).toBe("own_note");
@@ -450,12 +464,12 @@ describe("RunReliance", () => {
     getRunReliance.mockResolvedValue(answer(items));
     render(<RunReliance identity={identity} runId="r1" />);
     const tableEl = await table();
-    expect(within(tableEl).getAllByRole("button")).toHaveLength(10);
+    expect(within(tableEl).getAllByRole("button", { name: CHIP })).toHaveLength(10);
     expect(within(tableEl).queryByText("key_10")).toBeNull();
     expect(screen.getByText("Showing 10 of 12")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
     expect(await within(tableEl).findByText("key_11")).toBeInTheDocument();
-    expect(within(tableEl).getAllByRole("button")).toHaveLength(12);
+    expect(within(tableEl).getAllByRole("button", { name: CHIP })).toHaveLength(12);
     expect(screen.queryByRole("button", { name: /^Show / })).toBeNull();
     expect(screen.queryByText(/^Showing /)).toBeNull();
     // The press removed its button: the focus lands on the first row it added.
@@ -465,7 +479,7 @@ describe("RunReliance", () => {
   it("ten items draw no Show more", async () => {
     getRunReliance.mockResolvedValue(answer(Array.from({ length: 10 }, (_, i) => item({ key: `key_${i}` }))));
     render(<RunReliance identity={identity} runId="r1" />);
-    expect(within(await table()).getAllByRole("button")).toHaveLength(10);
+    expect(within(await table()).getAllByRole("button", { name: CHIP })).toHaveLength(10);
     expect(screen.queryByRole("button", { name: /^Show / })).toBeNull();
     expect(screen.queryByText(/^Showing /)).toBeNull();
   });
@@ -700,5 +714,240 @@ describe("RunReliance", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Show as served" }));
     await waitFor(() => expect(screen.queryByRole("columnheader", { name: "As served" })).toBeNull());
     expect(getRunReliance).toHaveBeenCalledTimes(2);
+  });
+
+  describe("a problem report from the list", () => {
+    const SHA = "c".repeat(64);
+    const writer: WhoAmI = {
+      authenticated: true,
+      subject: "ada@example.com",
+      org: "dev",
+      roles: ["WRITER"],
+      namespaces: ["team", "platform"],
+    };
+    interface Call {
+      op: string;
+      body: Record<string, unknown>;
+    }
+    let calls: Call[] = [];
+    const sentTo = (op: string) => calls.filter((c) => c.op === op).map((c) => c.body);
+
+    /** Answer each op the dialog sends from `routes`; an op with no route fails the test. */
+    function serve(routes: Record<string, () => Response>) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          const op = String(url).split("/v1/")[1];
+          const { consumer: _every, ...body } = JSON.parse(String(init?.body));
+          calls.push({ op, body });
+          const route = routes[op];
+          if (!route) throw new Error(`the list sent ${op}`);
+          return route();
+        }),
+      );
+    }
+    const AS_NOW = "This report is about the item as it reads now.";
+    const SINCE = "This item changed since the run read it.";
+    const filed = () => Response.json({ report_id: "rep-1", state: "open", version: 1 });
+    /** The memory as `memory.get` serves it now, at `version`. */
+    const memoryNow = (version: string) => () =>
+      Response.json({
+        found: true,
+        memory_key: "deploy_window",
+        agent: "ops",
+        user_id: "-",
+        session_id: "-",
+        version_text: version,
+        content_sha256: SHA,
+      });
+
+    /** Open the report dialog from `key`'s row. */
+    async function report(key: string) {
+      const user = userEvent.setup();
+      await user.click(within(await rowOf(key)).getByRole("button", { name: `Report a problem…: ${key}` }));
+      await screen.findByRole("dialog", { name: `Report a problem · ${key}` });
+      return user;
+    }
+    async function file(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(await screen.findByRole("radio", { name: "Incorrect" }));
+      // One paste: a keystroke at a time draws the dialog once a character.
+      await user.click(screen.getByLabelText("What is wrong (required)"));
+      await user.paste("The window is Tuesday.");
+      await user.click(screen.getByRole("button", { name: "File report" }));
+    }
+
+    beforeEach(() => {
+      calls = [];
+      useStore.setState({
+        whoami: writer,
+        myNamespaces: [mine("team", { role: "writer" }), mine("platform", { role: "writer" })],
+      });
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      useStore.setState({ whoami: null });
+    });
+
+    // Fails when `run_id` is missing, or when the memory is read under the dashboard's agent.
+    it("files a report about a read item with the run's id", async () => {
+      serve({ "memory.get": memoryNow(V1), "knowledge.reports.submit": filed });
+      getRunReliance.mockResolvedValue(answer([item()]));
+      render(<RunReliance identity={identity} runId="r1" />);
+      const user = await report("deploy_window");
+      await file(user);
+      // Not the list's "reported as relied on": the confirmation names a problem report.
+      expect(await screen.findByText("Problem report filed")).toBeVisible();
+      expect(sentTo("memory.get")).toEqual([{ ...identity, agent: "*", memory_key: "deploy_window" }]);
+      expect(sentTo("knowledge.reports.submit")).toEqual([
+        {
+          ...identity,
+          kind: "incorrect",
+          target_kind: "memory",
+          target_key: "deploy_window",
+          agent: "ops",
+          user_id: "-",
+          session_id: "-",
+          target_version: V1,
+          target_sha256: SHA,
+          problem: "The window is Tuesday.",
+          run_id: "r1",
+        },
+      ]);
+    });
+
+    // Fails when the version of the read record is sent: the server would refuse it, or
+    // bind the words to content the person is not looking at.
+    it("sends the revision the item has now", async () => {
+      serve({ "memory.get": memoryNow(V2), "knowledge.reports.submit": filed });
+      getRunReliance.mockResolvedValue(answer([item({ revisions: [{ versions: [V1] }] })]));
+      render(<RunReliance identity={identity} runId="r1" />);
+      await file(await report("deploy_window"));
+      await screen.findByText("Problem report filed");
+      expect(sentTo("knowledge.reports.submit")[0].target_version).toBe(V2);
+    });
+
+    // Fails when the sentence shows for a document the run read as it is now, or is missing
+    // for one that changed.
+    it("says a document changed since the run read it", async () => {
+      const guide = (revisions: RunRelianceItem["revisions"]) =>
+        answer([item({ kind: "document", key: "file:///guide.md", revisions })]);
+      serve({
+        "knowledge.get": () =>
+          Response.json({ found: true, source_uri: "file:///guide.md", doc_id: "doc-4", revision: 4 }),
+      });
+      getRunReliance.mockResolvedValue(guide([{ versions: ["3"] }]));
+      render(<RunReliance identity={identity} runId="r1" />);
+      await report("file:///guide.md");
+      expect(await screen.findByText(`${AS_NOW} ${SINCE}`)).toBeVisible();
+      cleanup();
+
+      // The second of two revisions the run read is the one the document has now.
+      getRunReliance.mockResolvedValue(guide([{ versions: ["4"] }, { versions: ["3"] }]));
+      render(<RunReliance identity={identity} runId="r1" />);
+      await report("file:///guide.md");
+      expect(await screen.findByText(AS_NOW)).toBeVisible();
+      expect(screen.queryByText(SINCE, { exact: false })).toBeNull();
+      cleanup();
+
+      // A read on record without its revision may be of the one the document has now.
+      getRunReliance.mockResolvedValue(guide([{ versions: [] }, { versions: ["3"] }]));
+      render(<RunReliance identity={identity} runId="r1" />);
+      await report("file:///guide.md");
+      expect(await screen.findByText(AS_NOW)).toBeVisible();
+      expect(screen.queryByText(SINCE, { exact: false })).toBeNull();
+    });
+
+    // Fails when a memory's recorded version is compared with the row's: a search hit
+    // records the search document's version and a shared-scope hit the shared copy's.
+    it("never says a memory changed since the run read it", async () => {
+      serve({ "memory.get": memoryNow(V2) });
+      getRunReliance.mockResolvedValue(answer([item({ revisions: [{ versions: [V1] }] })]));
+      render(<RunReliance identity={identity} runId="r1" />);
+      await report("deploy_window");
+      expect(await screen.findByText(AS_NOW)).toBeVisible();
+      expect(screen.queryByText(SINCE, { exact: false })).toBeNull();
+    });
+
+    // Fails when a report is offered where it could name no revision of a memory or document.
+    it("offers no report on a skill row", async () => {
+      serve({});
+      getRunReliance.mockResolvedValue(
+        answer([
+          item({ kind: "skill", key: "deploy-checklist" }),
+          item({ key: "unrecorded", state: "not_recorded", revisions: [], last_served_at: "" }),
+          item({ key: "deploy_window" }),
+        ]),
+      );
+      render(<RunReliance identity={identity} runId="r1" />);
+      expect(within(await rowOf("deploy-checklist")).queryByRole("button", { name: /^Report a problem/ })).toBeNull();
+      expect(within(await rowOf("unrecorded")).queryByRole("button", { name: /^Report a problem/ })).toBeNull();
+      expect(
+        within(await rowOf("deploy_window")).getByRole("button", { name: "Report a problem…: deploy_window" }),
+      ).toBeInTheDocument();
+      expect(calls).toEqual([]);
+    });
+
+    it("a run with no row to report keeps its columns", async () => {
+      getRunReliance.mockResolvedValue(answer([item({ kind: "skill", key: "deploy-checklist" })]));
+      render(<RunReliance identity={identity} runId="r1" />);
+      await table();
+      expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
+        "Item",
+        "Revision",
+        "Recall and report",
+        "Last read",
+      ]);
+    });
+
+    // Chaos: the item was deleted after the run read it. Fails when a form is offered for
+    // it, or a report is sent.
+    it("disables the report for an item that is gone", async () => {
+      serve({ "memory.get": () => Response.json({ found: false, memory_key: "deploy_window" }) });
+      getRunReliance.mockResolvedValue(answer([item()]));
+      render(<RunReliance identity={identity} runId="r1" />);
+      const user = await report("deploy_window");
+      const GONE = "This memory is gone: it was deleted, renamed or replaced. A report names an item that can be read.";
+      expect(await screen.findByText(GONE, { selector: "p" })).toBeVisible();
+      expect(screen.queryByLabelText("What is wrong (required)")).toBeNull();
+      const button = screen.getByRole("button", { name: "File report" });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(GONE);
+      await user.click(button);
+      expect(sentTo("knowledge.reports.submit")).toEqual([]);
+    });
+
+    // Fails when an item of another namespace is read or reported in the run's namespace,
+    // or when its report names the run: the server refuses a run of another namespace.
+    it("reports an item of another namespace in that namespace", async () => {
+      useStore.setState({ myNamespaces: [mine("team", { role: "writer" }), mine("platform", { role: "writer" })] });
+      serve({
+        "knowledge.get": () =>
+          Response.json({ found: true, source_uri: "file:///guide.md", doc_id: "doc-4", revision: 4 }),
+        "knowledge.reports.submit": filed,
+      });
+      getRunReliance.mockResolvedValue(
+        answer([
+          item({ kind: "document", key: "file:///guide.md", namespace: "platform", revisions: [{ versions: ["3"] }] }),
+        ]),
+      );
+      render(<RunReliance identity={identity} runId="r1" />);
+      const user = await report("file:///guide.md");
+      expect(await screen.findByText(/This item changed since the run read it\.$/)).toBeVisible();
+      await file(user);
+      await screen.findByText("Problem report filed");
+      expect(sentTo("knowledge.get")).toEqual([{ org: "dev", namespace: "platform", source_uri: "file:///guide.md" }]);
+      expect(sentTo("knowledge.reports.submit")).toEqual([
+        {
+          org: "dev",
+          namespace: "platform",
+          kind: "incorrect",
+          target_kind: "document",
+          target_key: "file:///guide.md",
+          target_doc_id: "doc-4",
+          target_version: 4,
+          problem: "The window is Tuesday.",
+        },
+      ]);
+    });
   });
 });

@@ -17,8 +17,9 @@ import asyncio
 import functools
 import logging
 import secrets
+import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -29,7 +30,7 @@ from server.auth.attempts import Attempts, address_key, client_address
 from server.auth.claim_codes import UNCLAIMED_SQL
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password, verify_password_off_loop
-from server.core.ch import get_client
+from server.core.ch import get_client, own_write_reads
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -219,14 +220,36 @@ async def _with_restricted_grants(
     return subject, org, namespaces, roles
 
 
-async def _org_admin(subject: str, org: str) -> bool:
+async def roles_at_issue(
+    subject: str, org: str, roles: list[str], *, read_must_answer: bool = False
+) -> tuple[list[str], int]:
+    """`roles` as a token issued now may carry them, and that issue time: org_admin only
+    when the org admin row, read after the time was taken, is live. For a mint whose roles
+    an earlier request read. A removal the read misses landed after the issue time, so its
+    cutoff ends the token. A failed read answers writer, or with `read_must_answer` raises:
+    a mint that saves its roles for later refreshes must not save a demotion."""
+    issued_at = int(time.time())
+    if "org_admin" in roles:
+        read = _holds_org_admin if read_must_answer else _org_admin
+        roles = ["org_admin"] if await read(subject, org) else ["writer"]
+    return roles, issued_at
+
+
+async def _holds_org_admin(subject: str, org: str) -> bool:
     """Whether `subject` holds a live org admin row of `org` (an owner claim it redeemed,
-    docs/architecture/cells.md "Owner claims"). A failed read answers no: the sign-in goes on
-    with writer, the lesser role."""
+    docs/architecture/cells.md "Owner claims"), read as of every removal that returned.
+    A failed read raises."""
     from server.core import org_admins
 
-    try:
+    with own_write_reads():
         return await org_admins.is_admin(org, subject)
+
+
+async def _org_admin(subject: str, org: str) -> bool:
+    """`_holds_org_admin`, with a failed read answering no: the sign-in goes on with writer,
+    the lesser role."""
+    try:
+        return await _holds_org_admin(subject, org)
     except Exception:  # noqa: BLE001 — a sign-in never fails on this read; writer is the lesser role
         log.warning("login: org admin read failed for %r in %r; signing in as writer", subject, org)
         return False
@@ -318,9 +341,9 @@ def platform_roles(subject: str, *, verified_email: str = "") -> list[str]:
 async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str] | None:
     """The roles an OAuth refresh may carry now, or None when the subject has
     no active account left in `org` (deactivated, claim-released) — the refresh
-    chain ends there. Re-derived from LOOM_PLATFORM_ADMINS and loom.org_admins, so
-    removing a host or revoking an org admin demotes their next refresh; a refresh
-    never promotes. An account's stored
+    chain ends there. Re-derived from LOOM_PLATFORM_ADMINS, so removing a host demotes
+    their next refresh; org_admin is kept as the grant carried it, and the mint reads
+    its row (`roles_at_issue`). A refresh never promotes. An account's stored
     email counts only when it is verified (`VERIFIED_EMAIL_SQL`), as at sign-in
     (`platform_roles`)."""
     from server.core.grant_sql import VERIFIED_EMAIL_SQL
@@ -339,10 +362,7 @@ async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str]
     if not int(row.get("accounts") or 0):
         return None
     if "platform_admin" not in roles:
-        # org_admin only while its row is live: a revoked one demotes this refresh.
-        return (
-            ["org_admin"] if "org_admin" in roles and await _org_admin(subject, org) else ["writer"]
-        )
+        return ["org_admin"] if "org_admin" in roles else ["writer"]
     return platform_roles(subject, verified_email=str(row.get("verified_email") or ""))
 
 
@@ -404,6 +424,9 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
                 "message": "this deployment uses SSO; sign in via your identity provider",
             },
         )
+    # Before the role read in `resolve_user_credentials`: a removal of the org admin row
+    # that read misses postdates the token, so its cutoff ends it.
+    issued_at = int(time.time())
     try:
         resolved = await resolve_user_credentials(
             input.identifier, input.password, address=client_address(request)
@@ -427,10 +450,9 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
         roles=roles,
         ttl_seconds=_JWT_TTL_SECONDS,
         is_service_account=False,
+        issued_at=issued_at,
     )
-    expires_at = datetime.now(UTC).replace(tzinfo=None, microsecond=0) + timedelta(
-        seconds=_JWT_TTL_SECONDS
-    )
+    expires_at = datetime.fromtimestamp(issued_at + _JWT_TTL_SECONDS, UTC).replace(tzinfo=None)
     return LoginOutput(
         token=token,
         subject=subject,

@@ -28,6 +28,7 @@ from server.memory.domain import proposal_policy as pp
 from server.memory.domain import proposal_triage as triage
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.principals import acting_as
+from tests.unit.proposal_history import no_text_history
 from tests.unit.test_knowledge_suites import _FLEET_AT, ADMIN, _case, _Suites
 from tests.unit.test_knowledge_suites import stored as stored  # the fixture
 from tests.unit.test_proposal_decide import _Bench, _id, _row
@@ -94,6 +95,7 @@ async def test_a_reject_reads_no_checks(bench: _Bench, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(p, "policy_for", _policy)
     monkeypatch.setattr(p, "graded_counts", _one_fail)
+    no_text_history(monkeypatch)
     assert [key for key, *_ in await p.apply_policy("o", "n", ["by_policy"], ch=seen)] == [
         "by_policy"
     ]

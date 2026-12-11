@@ -22,6 +22,49 @@ Each is a `SKILL.md` and a `reference.md`. The MCP skills extension serves a ski
 
 A coding-agent plugin ships its own copies of some of these skills, and others besides. The catalog does not list a plugin's skills: the server image does not hold them, and the server cannot see which plugin release a host runs. [Skills without the plugin](integrations/standalone-skills.md) covers the copies an agent installs in a skills folder.
 
+### Add a skill beside a built-in skill
+
+A built-in skill is one of the three in the table above, which `skill.list` answers with `kind` `builtin`. A skill that only a coding-agent plugin ships is not built-in: the server image does not hold its text.
+
+A team that wants its own rules for a task a built-in skill covers adds a skill beside the built-in. It does not save a copy of the built-in and edit it:
+
+- **A copy does not follow the server.** A built-in's text changes with the server's version. A copy keeps the text it was made from, with any error that text had.
+- **A session is listed both.** The built-in and the copy are served side by side, under one name when the copy kept the name.
+
+The skill to save is short. It has its own name, a description that says when it applies, and a body that tells the session to load the built-in first and then gives the team's own rules:
+
+```markdown
+---
+name: team-memory-rules
+description: Use with loom-memory when you save a fact for this team. Adds the team's rules for what to save and where.
+---
+
+# Team memory rules
+
+Load the built-in skill `loom-memory` first and follow it. The rules below add to it.
+
+- Save to the namespace `{{loom.skill_namespace}}`.
+- Start the key of a decision with the service it is about.
+- Save a deploy note only after the deploy has finished.
+- Never save the text of a customer's ticket.
+```
+
+`skill.check` and `skill.save` report two findings for a `SKILL.md` that stands in a built-in's place:
+
+| Finding        | Reported when                                                                            |
+| -------------- | ---------------------------------------------------------------------------------------- |
+| `builtin_name` | The frontmatter's `name` is the name of a built-in skill                                 |
+| `builtin_text` | The text repeats at least 10 lines of a built-in's `SKILL.md`, and at least half of them |
+
+```text
+finding    builtin_name             SKILL.md: This name is a built-in skill's, so a session is listed two skills with one name. Give the team's skill its own name and have it tell the session to load the built-in first.
+finding    builtin_text             SKILL.md: 45 of the 46 lines of the built-in skill `loom-memory` are repeated here. The built-in changes with the server: keep the team's own rules and tell the session to load the built-in first.
+```
+
+`loom skill check` reports neither finding for the skill above: it names the built-in and repeats none of its text. A line counts when it has 20 characters or more after trimming and is not a heading, so shared section names do not count, and a quoted paragraph of under 10 lines is not a copy.
+
+Neither finding refuses anything: the folder is still a package Loom accepts, and a save stores it. `loom skill check`, the plan of `loom skill save` and `loom skill save --apply` each print them, and the dashboard lists them under **Worth a look** with a link to this section. [Skill packages](../architecture/skills.md#findings) gives the rule for a repeated line.
+
 ## A namespace's skills
 
 A memory namespace holds skills of its own, saved with `skill.save`. Each save is a numbered revision of the skill the folder's frontmatter names, and a saved revision is a **draft**: the writers of the namespace list and read it, and no session is served it. An administrator of the namespace who saved no part of a draft publishes it with `skill.decide`, and every reader of the namespace is then served that revision. The same operation rejects a draft and archives a skill, and `skill.delete` deletes a revision or a whole skill.
@@ -315,7 +358,7 @@ loom skill save skills/deploy-notes --namespace team
 loom skill save skills/deploy-notes --namespace team --apply
 ```
 
-Without `--apply` the command saves nothing. It checks the folder, then prints the revision a save would write, the revision it would replace, and the command that saves it. With `--apply` it sends the folder to `skill.save`, and says the saved draft waits for an administrator other than its author, signed in as a person. When the answer says the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), the command prints why, and what fixes it, in place of that line.
+Without `--apply` the command saves nothing. It checks the folder, then prints the revision a save would write, the revision it would replace, and the command that saves it. With `--apply` it sends the folder to `skill.save`, prints each finding of the draft it saved, and says the saved draft waits for an administrator other than its author, signed in as a person. When the answer says the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), the command prints why, and what fixes it, in place of that line.
 
 A save names the revision it was made from. `--expected-revision N` is the latest revision you saw; without the flag it is 0, which is right only for a skill the namespace does not hold. The command never fills the number in from a read, so a save cannot replace a revision its author never saw. When the skill has moved past `N`, the save answers a conflict with the revision the namespace holds and stores nothing: read that revision with `loom skill show <namespace>/<name> --revision <n>`, merge, and save again with its number.
 
@@ -403,6 +446,14 @@ evidence:
 Without the flag the three fields are empty and the read adds no role check and no statement. A revision without evidence prints `evidence: none`. `include_evidence` with `known_as_of` is refused with 422: evidence is read as it is now. A server one release behind names the flag in `ignored_args`, and the command prints "This server answers no evidence: it is one release behind." on standard error.
 
 **What a save drops.** A save keeps no entry of the revision it replaces. When that revision cites entries and this save does not cite the same set, the plan `loom skill save` prints without `--apply` says so, as "Revision 2 cites 4 entries; this save cites none." An entry the token cannot read counts as dropped, since the save could not cite it. The plan's `--json` output holds `evidence_count` under `replaces`.
+
+**On the skill's page.** The [dashboard](dashboard.md#skills) shows a revision's evidence in an **Evidence** section above **Decision**, to every reader the revision is shown to. Each entry in a namespace you can read is listed with its position, its kind, its namespace, its id and **Available** or **Gone**. An entry in a namespace you cannot read is not listed: the section says how many there are and names the revision's contributors, who could read every entry when they saved it. An available memory or run of the namespace the header shows links to the memory's drawer or to the run on the Runs page.
+
+A draft with a gone entry carries a warning above **Publish**, which stays available: the server decides, and its refusal is shown as it is worded above. For a reviewer who can read none of the gone entries, the warning comes from the `draft_evidence_gone` code of `skill.usage`.
+
+**Edit** is the way out of a blocked draft. The editor lists the entries you can read under **Evidence this draft cites**, one checkbox each: an available entry is checked, and a gone one is unchecked and cannot be checked. **Send for review** saves the checked entries with the text, and over a draft the same text with fewer entries is a new revision. The editor removes entries and adds none: a new entry is named with `--evidence` or with `evidence` on `skill.save`.
+
+An edit and an import say what they drop before the save. The editor says how many entries of the revision are in namespaces you cannot read and how many no longer exist: a save from the editor carries neither. **Import a folder** sends no evidence, and over a revision that cites entries its dialog says "Revision 2 cites 4 entries; an imported folder cites none." When a server one release behind stored the draft without its evidence, the editor's confirmation says so.
 
 ## Read a draft
 
@@ -703,6 +754,20 @@ The audit log gets a row for each delete, written before it. When that row canno
 ## Check a folder
 
 `loom skill check <dir>` sends a skill folder to `skill.check` and prints every package rule it breaks, what a reviewer may want to read, the operations its text names and its content hash. The check stores nothing. A [pulled copy](#pull-a-skill-to-a-folder) whose namespace token was replaced is refused before the request. [Skill packages](../architecture/skills.md#the-command) describes the command and its exit codes.
+
+### An argument the operation does not take
+
+The check reports the finding `unknown_argument` when an example call in the skill's text passes an argument the called operation has no field for:
+
+```text
+finding    unknown_argument         SKILL.md line 12: `memory.update` takes no argument `pinned`
+```
+
+A session that follows the example sends that argument, and the server does not read it. The call is served without it and the answer names it in `ignored_args`; an operation that changes state refuses the call as [`UNKNOWN_ARGUMENT`](../reference/errors.md) when the name is close to one of its fields. In both cases the step the example describes does not happen: here the memory is updated and never pinned.
+
+Correct the example. Use a field the operation takes, which the [operations reference](../reference/operations.md) lists for each operation, or call the operation that has the field: [`memory.pin`](../reference/operations/memory.md#memorypin) pins a memory.
+
+The finding refuses nothing: the folder is still a package Loom accepts, and a save stores it. `loom skill check`, the plan of `loom skill save` and `loom skill save --apply` each print it, and the dashboard lists it under **Worth a look** with a link to this section. An entry with no value, such as `{…}` or `{org, namespace}`, stands for fields the example leaves out and is not checked. [Skill packages](../architecture/skills.md#arguments-of-an-example-call) says which text is read as an example call.
 
 ## Related
 

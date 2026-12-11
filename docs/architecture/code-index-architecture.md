@@ -631,7 +631,7 @@ the caller for. The header has no org field, and the namespace in its `shape` is
 compared with the entry's. A part is refused before anything is stored when the
 namespace has no entry or one this deployment indexes, when
 `LOOM_CODE_PATHS_APPLY_ENABLED` is off, while a live replica runs a build without the
-staging tables ([rolling upgrades](rolling-upgrades.md), rule 182), and while the
+staging tables ([rolling upgrades](rolling-upgrades.md), rule 187), and while the
 namespace is being erased. An upload asks the erasure ledger again under its lease,
 right before it stores a row, since the second it began: one that was held up past an
 erasure stores nothing, and the namespace's purge waits for the uploads that had
@@ -650,7 +650,7 @@ The worker asks what an upload asks before it takes a batch: while a live replic
 a build without the staging tables, or the fleet cannot be read, a ready batch stays
 ready and none is failed. A batch whose apply has begun is carried to its end, since
 held at its cursor it would leave rows of two commits under a replica that cannot say
-so ([rolling upgrades](rolling-upgrades.md), rule 182).
+so ([rolling upgrades](rolling-upgrades.md), rule 187).
 
 A namespace's batches apply in the order they were created. A batch that still lacks a
 part is passed over, so one created before another can become complete after it. Once
@@ -889,24 +889,27 @@ is embedded. Queued dependents drain first from the same budget. While paths are
 missing or gone, the heal keeps what it owes, up to `LOOM_CODE_RECONCILE_HEAL_RESERVE_SHARE`
 (half by default) of the budget, and the drain takes the rest, since the heal's own
 dependents refill that queue. By hand: `loom code reconcile --heal`, which re-resolves the dependents of what it
-healed the same way. The `loom.code.stale_files` gauge reports the count.
+healed the same way. The `loom.code.entries_with_stale_files` gauge counts the entries whose
+stale paths outnumber one pass's heal.
 
 ## Watermarks and coverage
 
 `code_index_state` (`ReplacingMergeTree(version)`, keyed `(org, namespace, state_key)`)
 holds `git_head`, the per-producer SCIP watermarks, the extractor stamps, cursors,
-`dependents_pending` and `history_until`, where `git_head` sits in the merged-PR
-ledger's clock ([the bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)).
-A read that names a change stays inside `git_head`: a ledger read compares `merged_at`
-with `history_until` (`_head_bound` in `code/store/index/sql.py`), and a read of the
-mirror asks whether the head contains the commit (`history_bound.contains`). The issue
-and PR mirror leaves out a PR merged after `history_until`, and the head of an unmerged
-change (a PR's `refs/pull/N/head`, or a `head_sha` a caller names) is read only while it
-is not of a change merged after the head (`history_bound.placed`).
-The `as_of` block on every answer and
-`loom.code.tier_lag_seconds{tier}` are computed from these rows and the mirror, not from
-a producer's log. Per-commit coverage (`code/app/index/commit_coverage.py`) is one
-`git merge-base --is-ancestor` per tier on the mirror, never a watermark comparison.
+`dependents_pending` and `history_until`, where `git_head` sits in the merged-PR ledger's
+clock ([the
+bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)). A
+read that names a change stays inside `git_head`: a ledger read compares `merged_at` with
+`history_until` (`_head_bound` in `code/store/index/sql.py`), and a read of the mirror asks
+whether the head contains the commit (`history_bound.contains`). The issue and PR mirror
+leaves out a PR merged after `history_until`, and the head of an unmerged change (a PR's
+`refs/pull/N/head`, or a `head_sha` a caller names) is read only while it is not of a change
+merged after the head (`history_bound.placed`). The `as_of` block on every answer is
+computed from these rows and the mirror, not from a producer's log. Right after each fetch
+the ingest pass counts every watermark's distance to the tip it fetched into the entry's
+`tier_lags` row; the fleet tier gauges (`loom.code.tiers_behind` and the counts beside it)
+read those rows, with no git call. Per-commit coverage (`code/app/index/commit_coverage.py`)
+is one `git merge-base --is-ancestor` per tier on the mirror, never a watermark comparison.
 What callers see is in [freshness](../features/code-index/freshness.md).
 
 ## PR history, backports and tracker links

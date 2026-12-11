@@ -21,6 +21,7 @@ from server.memory.app import proposals, proposals_ops
 from server.memory.domain.proposal_policy import ProposalPolicy
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.proposal_history import no_text_history
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -144,6 +145,8 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
                 noted.append((op, effect))
 
         monkeypatch.setattr(proposals, "graded_counts", _graded)
+
+        no_text_history(monkeypatch)
         monkeypatch.setattr(proposals_ops.degradations, "partial", _note)
         monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
         monkeypatch.setattr(proposals_ops, "request_scope", lambda: scope)

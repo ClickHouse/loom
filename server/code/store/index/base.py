@@ -113,15 +113,33 @@ class CodeRepoBase:
             out[str(r["state_key"])][key] = str(r.get("state_value") or "")
         return out
 
-    async def state_rows_with_prefix(self, prefix: str) -> list[dict[str, Any]]:
-        """Every namespace's state rows whose key starts with `prefix`, across orgs:
-        (org, namespace, state_key, state_value) — a family of keys every entry may
-        write (the tier-health records), read as one directory."""
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        """The values of the namespace's `keys` rows, one statement; a key with no row is
+        left out."""
+        rows = await self._ch.query_all(
+            """
+            SELECT state_key, state_value FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND state_key IN {keys:Array(String)}
+            """,
+            {"org": org, "ns": ns, "keys": keys},
+        )
+        return {str(r["state_key"]): str(r["state_value"] or "") for r in rows}
+
+    async def tier_records(self, prefix: str) -> list[dict[str, Any]]:
+        """Every `prefix` record (the tier-health family) as (org, namespace, tier) and,
+        for a failing one, its value ('' for the rest). A record `forget` emptied is not
+        read. The prefix prunes no granule (state_key is the key's third column): one
+        FINAL pass over the table; the caller keeps the entries it configures, since a
+        list of thousands of entries is longer than one parameter carries."""
         return await self._ch.query_all(
             """
-            SELECT org, namespace, state_key, state_value
+            SELECT org, namespace,
+                   substring(state_key, length({p:String}) + 1) AS tier,
+                   if(JSONExtractString(state_value, 'state') = 'failing', state_value, '')
+                       AS failing
             FROM loom.code_index_state FINAL
-            WHERE startsWith(state_key, {p:String})
+            WHERE startsWith(state_key, {p:String}) AND state_value != ''
             """,
             {"p": prefix},
         )

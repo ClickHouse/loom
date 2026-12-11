@@ -378,15 +378,27 @@ async def test_an_externally_indexed_entry_owes_no_repository_job(
     assert repos.registry_unread() and repos.known_repo_count() == 0
 
 
-def test_the_lag_gauges_read_no_mirror_of_an_externally_indexed_entry() -> None:
-    """The lag probe starts `git rev-parse` for each entry it is handed. The entry is
-    not among them, so no lag point is exported for it."""
+def test_the_lag_gauges_count_no_externally_indexed_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lag probe counts the entries this deployment indexes itself. The entry is
+    not among them, so its state rows add to no count and no stale-files read runs."""
     from server.observability import otel_probes
     from server.observability.state_inputs import state_inputs
 
     assert list(state_inputs().code_repos()) == []
-    rows = [(ORG, NS, "state:git_head", 0, HEAD), (ORG, NS, "links", 1, "")]
-    assert otel_probes._code_lag_series(rows) == {}
+    reads: list[str] = []
+
+    class _Client:
+        def query(self, sql: str, parameters: Any = None) -> Any:
+            reads.append(sql)
+            rows = [(ORG, NS, "git_head", HEAD, None), (ORG, NS, "clone_head", HEAD, None)]
+            return type("Res", (), {"result_rows": rows})()
+
+    monkeypatch.setattr(otel_probes, "_probe_client", _Client)
+    out = otel_probes._probe_code_state()
+    assert reads == [otel_probes._CODE_STATE_SQL]
+    assert all(value == 0.0 for points in out.values() for value, _ in points), out
 
 
 async def test_the_head_fill_reads_no_mirror_of_an_externally_indexed_entry(

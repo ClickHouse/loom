@@ -918,20 +918,6 @@ export interface ConnectedAgentRow {
   cost_usd: number;
 }
 
-/** Per-agent rollup over agent_events. Filters out sentinels server-side
- *  so the UI only sees real clients. Empty namespace = org-wide. */
-export async function listConnectedAgents(
-  id: Pick<Identity, "org"> & { namespace?: string; window_hours?: number },
-  opts: RequestOpts = {},
-): Promise<{ rows: ConnectedAgentRow[]; window_hours: number }> {
-  const body: Record<string, unknown> = {
-    org: id.org,
-    window_hours: id.window_hours ?? 24,
-  };
-  if (id.namespace) body["namespace"] = id.namespace;
-  return post("/v1/agents.connected", body, opts.signal);
-}
-
 /** The sidebar badge's number — agents first seen inside the window that did something — as one aggregate, no rows. */
 export async function countNewAgents(
   id: Pick<Identity, "org"> & { namespace?: string; window_hours?: number },
@@ -1006,13 +992,6 @@ export async function getBudgetStatus(
   return post("/v1/cost.budget_status", { org: id.org, namespace: id.namespace }, opts.signal);
 }
 
-/** Org-wide 24h LLM spend rollup (all namespaces in the org). For
- *  admin visibility into "what's this tenant burning across the
- *  whole org" without per-namespace summation. */
-export async function getOrgBudgetStatus(id: Pick<Identity, "org">, opts: RequestOpts = {}): Promise<BudgetStatus> {
-  return post("/v1/cost.budget_status", { org: id.org }, opts.signal);
-}
-
 // ============================================================
 // Self-service namespace membership
 // ============================================================
@@ -1056,10 +1035,6 @@ export interface ClaimReleaseResponse {
   namespace: string;
   previous_owner: string;
   grants_revoked: number;
-}
-
-export async function claimRelease(org: string, namespace: string, reason: string = ""): Promise<ClaimReleaseResponse> {
-  return post<ClaimReleaseResponse>("/v1/admin/claim_release", { org, namespace, reason });
 }
 
 /** Mint a JWT for a chosen namespace. Returns 404 if LOOM_SELF_SIGNUP=off. */
@@ -1161,6 +1136,15 @@ export interface SharingAgentRow {
 /** One agent's activity inside one namespace: the rows the Flow page filters to the namespace it is showing. */
 export interface SharingAgentNamespaceRow extends SharingAgentRow {
   namespace: string;
+  /** Median size, in tokens, of the context packs the agent received in the namespace;
+   *  null when no pack recorded a size, absent from a server that answers none. */
+  pack_tokens_p50?: number | null;
+  /** Largest size, in tokens, of the pack section of guides and pinned memories of
+   *  taken-up namespaces; null and absent as above. */
+  other_namespaces_tokens_max?: number | null;
+  /** Largest size, in tokens, of the pack section of recalled hits from taken-up
+   *  namespaces; null and absent as above. */
+  taken_up_memories_tokens_max?: number | null;
 }
 export interface SharingNamespaceRow {
   namespace: string;
@@ -1169,6 +1153,9 @@ export interface SharingNamespaceRow {
   member_count: number;
   writes_7d: number;
   recalls_7d: number;
+  /** Memories the namespace served to agents in the window, context packs included;
+   *  null when the read failed, absent from a server that answers none. */
+  served_7d?: number | null;
 }
 export interface SharingSummary {
   subject: string;

@@ -39,9 +39,9 @@ const errorMessages: Record<string, string> = {
 export function initialModelConfiguration(status: ModelStatus): ModelConfiguration {
   const llm =
     status.llm_provider === "bedrock" ? "bedrock" : status.llm_provider === "anthropic" ? "anthropic" : "openai";
-  const saved = status.embedding_provider;
-  const configured = isEmbeddingProvider(saved);
-  const embedding = configured ? saved : "openai";
+  const reported = status.embedding_provider;
+  const configured = isEmbeddingProvider(reported);
+  const embedding = configured ? reported : "openai";
   return {
     llm: {
       provider: llm,
@@ -179,9 +179,8 @@ export function ModelsForm({ status, onValidate, onSave }: Props) {
             label="Embedding provider"
             disabled={embeddingLocked}
             value={configuration.embedding.provider}
-            onSelect={(value) => {
-              if (!isEmbeddingProvider(value)) return;
-              const provider = value;
+            onSelect={(provider) => {
+              if (!isEmbeddingProvider(provider)) return;
               change({
                 ...configuration,
                 embedding: {

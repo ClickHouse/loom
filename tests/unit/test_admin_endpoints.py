@@ -226,6 +226,41 @@ def test_events_tail_filters_thread_through(
     assert captured["filters"] == {"agent": "bot", "success": False}
 
 
+def test_the_tail_types_the_pack_size_and_nulls_the_rest(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pack row's size is not answered as an integer and a map of integers,
+    or a row that recorded no size answers anything but null for both."""
+    from datetime import UTC, datetime
+
+    row = {
+        "ts": datetime(2026, 1, 1, tzinfo=UTC),
+        "org": "clickhouse",
+        "namespace": "home",
+        "agent": "bot",
+        "latency_ms": 12,
+        "success": True,
+        "error_code": "",
+        "request_id": "r",
+        "trace_id": "",
+    }
+    sections = {"other_namespaces": 400, "memories": 310}
+
+    async def fake(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [
+            {**row, "operation": "context.pack", "pack_tokens": 910, "pack_sections": sections},
+            {**row, "operation": "memory.set", "pack_tokens": None, "pack_sections": {}},
+        ]
+
+    monkeypatch.setattr(admin_repo, "events_tail", fake)
+    r = client.post("/v1/admin/events.tail", json={"org": "clickhouse"})
+    assert r.status_code == 200, r.text
+    pack, other = r.json()["rows"]
+    assert pack["pack_tokens"] == 910 and pack["pack_sections"] == sections
+    assert other["pack_tokens"] is None and other["pack_sections"] is None
+
+
 def test_budget_set_install(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -795,8 +830,9 @@ def test_a_setting_change_without_a_token_names_the_single_user(
     serve(monkeypatch, **({} if local else {"public_base_url": "https://loom.example"}))
     changed: list[str] = []
 
-    async def change(name: str, value: Any, **kw: Any) -> None:
+    async def change(name: str, value: Any, **kw: Any) -> tuple[None, list[Any]]:
         changed.append(kw["actor"])
+        return None, []
 
     monkeypatch.setattr(settings_changes, "change", change)
     request = SimpleNamespace(

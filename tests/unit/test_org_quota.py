@@ -16,6 +16,7 @@ from server.core.errors import QuotaExceededError
 from server.identity.store import org_usage
 from server.identity.workers import org_usage_measure
 from server.settings import settings
+from server.workers import registry
 from tests.unit.clock_fake import ManualClock
 from tests.unit.schema_ddl import columns
 
@@ -222,11 +223,11 @@ def test_old_buckets_fold_into_one(fresh: ManualClock) -> None:
     assert org_quota.usage("o", org_quota.MEMORIES) == 200
 
 
-@pytest.mark.asyncio
-async def test_the_postgres_authority_keeps_no_measure_or_tally(
+def test_the_postgres_authority_keeps_no_measure_or_tally(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "org_default_max_memories", 1)
     org_quota.set_limit("o", org_quota.DOCUMENTS, 1)
     org_quota.take("o", org_quota.MEMORIES, 5)
@@ -234,7 +235,7 @@ async def test_the_postgres_authority_keeps_no_measure_or_tally(
     assert org_quota.headroom("o", org_quota.MEMORIES) is None
     assert org_quota._state()["tally"] == {}
     assert org_quota.measure_age_s() == 0.0
-    assert await org_usage_measure.run_pass() == 0
+    assert "org_usage_measure" not in registry.enabled_worker_names()
 
 
 class _Measured:

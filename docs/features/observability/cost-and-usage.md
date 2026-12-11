@@ -269,15 +269,19 @@ retention census) takes each as the greater of the row's and its totals': eviden
 for the first write plus each evidence event, recall the recall credits, and the last
 recall the later time (`server/core/usage_counters.py`). Nothing rewrites the row for them.
 Under the Postgres authority, `memory.get` and `memory.bulk_get` serve the counter row the
-usage fold last wrote, up to one fold pass behind the totals; with `LOOM_USAGE_FOLD_ENABLED`
-off they stay at the last fold
+usage fold last wrote, up to one fold pass behind the totals; a row a replica showed later
+than the fold's visibility lag is raised by the daily `usage_reconcile` walk. With
+`LOOM_USAGE_FOLD_ENABLED` off both stop and the rows stay at the last fold
 ([usage counters](../../architecture/storage-authority.md#usage-counters)).
 
 The `usage_fold` worker (every 300 s, `LOOM_USAGE_FOLD_ENABLED`, on) folds the totals onto
 `loom.memory_reinforcement.reinforcement_count` and `last_reinforced_at`, which the search
 leg's reinforcement boost reads, and under the Postgres authority onto the same three
 counters in `loom.memory_usage_counters`, beside the heads
-([usage counters](../../architecture/storage-authority.md#usage-counters)).
+([usage counters](../../architecture/storage-authority.md#usage-counters)). Each pass
+re-reads the totals stamped up to `LOOM_USAGE_FOLD_VISIBILITY_LAG_SECONDS` (120) before its
+first read, so an event a replica shows late is still folded
+([how the fold reads](../../architecture/clickhouse.md)).
 
 Each target is an **absolute** value recomputed from the totals, never an increment, so
 re-runs, overlapping passes and restarts do not double-count. Reliance counts more than
@@ -340,6 +344,8 @@ credited inside a run or session, or once the consumer has posted `run.complete`
 `recent_recalls` counts `memory.search` calls alone, so it stays at 0 for that team too.
 What does move:
 
+- `namespace.summary`'s `served_7d`: the memories the namespace served to agents in the
+  last seven days, one for each key a read returned, context packs included.
 - `served_count` and `last_served_at`: the primer, prompt recall and `loom_search` add a
   served row for each key they return. `memory.for_file` names no agent, so the pre-edit
   block adds one only for a named consumer.
@@ -351,11 +357,13 @@ What does move:
 
 ## Settings
 
-| Setting                           | Default | Effect                                                             |
-| --------------------------------- | ------- | ------------------------------------------------------------------ |
-| `LOOM_DEFAULT_DAILY_COST_CAP_USD` | `1.0`   | per-namespace daily cap when the namespace sets none; 0 = uncapped |
-| `LOOM_WORKER_LEDGER_ROWS`         | `true`  | a `worker.<name>.pass` ledger row per pass that spent or failed    |
-| `LOOM_USAGE_FOLD_ENABLED`         | `true`  | runs `usage_fold`                                                  |
+| Setting                                  | Default | Effect                                                                         |
+| ---------------------------------------- | ------- | ------------------------------------------------------------------------------ |
+| `LOOM_DEFAULT_DAILY_COST_CAP_USD`        | `1.0`   | per-namespace daily cap when the namespace sets none; 0 = uncapped             |
+| `LOOM_WORKER_LEDGER_ROWS`                | `true`  | a `worker.<name>.pass` ledger row per pass that spent or failed                |
+| `LOOM_USAGE_FOLD_ENABLED`                | `true`  | runs `usage_fold`, and `usage_reconcile` under Postgres                        |
+| `LOOM_USAGE_FOLD_VISIBILITY_LAG_SECONDS` | `120`   | how far behind its first read each fold pass re-reads; 1 = the boundary second |
+| `LOOM_USAGE_RECONCILE_INTERVAL_SECONDS`  | `86400` | seconds between starts of the usage reconcile walk                             |
 
 See the [configuration reference](../../reference/configuration.md#runtime) for the full list.
 

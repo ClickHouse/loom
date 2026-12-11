@@ -201,3 +201,8 @@ class KeptCH:
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         rows = await self.query_all(sql, params)
         return rows[0] if rows else None
+
+    def rows_read(self, sql: str, params: dict[str, Any] | None = None) -> int:
+        """The rows ClickHouse read to answer `sql`, subqueries included."""
+        lines = _output([], sql, params, path=self.path, fmt="JSONEachRowWithProgress")
+        return int([line for line in lines if "progress" in line][-1]["progress"]["read_rows"])

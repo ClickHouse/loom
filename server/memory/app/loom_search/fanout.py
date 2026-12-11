@@ -543,6 +543,7 @@ async def search_sections(
                 [marked(m, READER_EXCERPT_CHARS) for m in read_in],
                 settled.query,
                 label_namespace=label,
+                namespace=namespace,
             )
         payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
         return payload

@@ -83,11 +83,13 @@ server/code/app/index/scip_delta.py::_declaration_line_test::2                  
 server/code/app/index/scip_delta.py::_gone_at::1                                       logged_only_nonanswer  # the SCIP apply's stale marks, a worker pass: a failed read keeps every mark
 server/code/app/index/scip_delta.py::_indexable_prefixes::1                            logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index/scip_delta.py::_path_refusal::1                                  logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
+server/code/app/index/tier_lags.py::publish::1                                         write  # the tier_lags row a gauge reads; the ingest pass it follows is whole
 server/code/app/index/tier_health.py::forget::1                                        write  # dropping a tier-health record of a tier the entry no longer runs
 server/code/app/index/tier_health.py::note_unavailable::1                              write  # a tier-health record write; the pass it describes is whole
+server/code/app/index/tier_health.py::owned::1                                         write  # an ok tier-health record of a not-due entry; the pass it describes is whole
 server/code/app/index/tier_health.py::record::1                                        write  # a tier-health record write; the ingest or CLI pass it describes is whole
 server/code/app/index/tier_health.py::refresh_failing::1                               logged_only_nonanswer  # the registry refresh timer's failing-tier snapshot keeps its last reading
-server/code/app/index_status.py::_commit_missing::1                                    noted_by_caller  # _lag_between notes git_mirror: lag_unknown
+server/code/app/index_status.py::_commit_missing::1                                    noted_by_caller  # lag_between notes git_mirror: lag_unknown
 server/code/app/index_status.py::_publish_status_snapshot::1                           write
 server/code/app/index_status.py::_refresh_repo_status::1                               logged_only_nonanswer
 server/code/app/index_status.py::_table_summary_cached::2                              write
@@ -139,6 +141,7 @@ server/knowledge/app/gaps.py::erasure_since::1                                  
 server/knowledge/app/gaps.py::record_miss::1                                           telemetry  # a knowledge-gap miss is telemetry; the search answer is whole
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
 server/knowledge/app/lexical_leg.py::_count::1                                         telemetry  # the tie-group counter of a ranked lexical page; the page is whole
+server/knowledge/app/mcp_worker_authorize.py::_revoke_row.revoke::1                    write  # revoking Loom's row in a failed finish's cleanup; the worker is asked either way and the finish's own error answers
 server/knowledge/app/mcp_worker_authorize.py::finish::1                                fail_closed  # a refusing worker or a store that cannot be read links no account: `unavailable`, as a refused standing answers
 server/knowledge/app/mcp_worker_authorize.py::start::1                                 fail_closed  # a store that cannot be read starts no authorization: `unavailable`, as a refused caller answers
 server/knowledge/app/mcp_worker_credentials.py::revoke_at_worker::timeout::1           answer  # a worker that has not confirmed in time is `pending`, the word the disconnect answers

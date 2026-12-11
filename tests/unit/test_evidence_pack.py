@@ -32,6 +32,16 @@ def test_pack_evidence_enforces_budget() -> None:
     assert len(packed.rendered) <= 90
 
 
+def test_pack_evidence_measures_a_line_as_its_section_stores_it() -> None:
+    # The section escapes `<` and `>` when it stores the list, in a label as in a text.
+    item = EvidenceItem("memory:ns/map<k>", "a<b", score=1.0)
+    line = "- [memory:ns/map<k>] a<b"
+    stored = len(line) + 3 * 3
+    assert pack_evidence([item], char_budget=stored - 1).rendered == ""
+    packed = pack_evidence([item, EvidenceItem("b", "y", score=0.9)], char_budget=stored)
+    assert (packed.rendered, packed.truncated) == (line, True)
+
+
 def test_pack_evidence_limits_each_group_before_overflow() -> None:
     packed = pack_evidence(
         [
@@ -152,6 +162,23 @@ def test_cut_to_fit_gives_every_item_a_line_inside_the_budget() -> None:
     none = cut_to_fit([long, other], calls, char_budget=160)
     assert [item.text for item in none] == ["", ""]
     assert pack_evidence(none, char_budget=160).rendered == ""
+
+
+def test_cut_to_fit_shares_the_budget_by_the_stored_line() -> None:
+    """Fails when a label or a text that holds `<` or `>` is shared its room as written:
+    its stored line passes its share, and the line after it is left out whole."""
+    for first in (
+        EvidenceItem("memory:ns/map<k>", "x" * 900, score=0.9, author=" by=a<b>"),
+        EvidenceItem("memory:ns/long", "<" * 900, score=0.9),
+    ):
+        second = EvidenceItem("memory:ns/other", "y" * 900, score=0.8)
+        fitted = cut_to_fit([first, second], ["", ""], char_budget=1200)
+        packed = pack_evidence(fitted, char_budget=1200)
+        assert packed.citations == [first.citation, "memory:ns/other"]
+        assert packed.truncated is False
+        stored = packed.rendered.replace("<", "&lt;").replace(">", "&gt;")
+        assert 1200 - 4 < len(stored) <= 1200
+        assert all(line.endswith(" [cut here]") for line in packed.rendered.splitlines())
 
 
 def test_cut_to_fit_measures_a_text_as_its_line_prints_it() -> None:

@@ -11,9 +11,9 @@ ClickHouse.
 
 ## Requirements
 
-- Postgres 16 or newer, on a platform other than Windows (every session sets
-  `client_connection_check_interval`, which Postgres on Windows refuses). No extension
-  is needed.
+- Postgres 16 or newer, on a platform other than Windows, for this database and a router's
+  directory database alike (every session sets `client_connection_check_interval`, which
+  Postgres on Windows refuses). No extension is needed.
 - A database and a role that owns it (Loom creates the `loom` schema in it).
 - The role may run `pg_logical_emit_message` (the public may by default; the boot refuses
   otherwise and names the `GRANT`).

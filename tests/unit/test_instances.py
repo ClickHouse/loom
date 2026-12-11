@@ -78,6 +78,12 @@ def test_a_beat_writes_this_process_row_with_its_fingerprints() -> None:
     assert row["config_fp"] == dc.fingerprints(settings)["config_fp"]
     assert {"settings_fp", "keys_fp", "started_at", "host", "pid"} <= set(row)
     assert row["serving"] == 1 and row["schema_version"] == instances.schema_version() > 0
+
+
+def test_a_postgres_beat_writes_its_cell_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    ch = _Ch()
+    asyncio.run(instances.tick(ch, leader=False))
     assert set(ch.cell_rows[instances.instance_id()]) == {
         "instance_id",
         "cell",
@@ -214,7 +220,8 @@ def test_a_beat_flags_drift_and_the_leader_replaces_only_a_snapshot_it_agrees_wi
     # A drifted leader keeps the deployment's snapshot: `loom deployment publish` replaces it.
     asyncio.run(instances.tick(ch, leader=True))
     assert ch.config == stored and dc.drift()
-    # The leader sweeps old keys of both tables.
+    # The leader sweeps old keys of both tables, under the ClickHouse authority too: an
+    # older build there still writes cell beats.
     assert any("loom.instances DELETE" in sql for sql in ch.executed)
     assert any("loom.cell_heartbeats DELETE" in sql for sql in ch.executed)
     # No other live instance runs the stored one: the leader adopts its own.
@@ -337,6 +344,8 @@ def test_tick_and_stop_keep_beating_when_the_request_pool_is_full(
             self.sent.append(f"INSERT {table}")
 
     monkeypatch.setattr(settings, "deployment", False)
+    # Only the Postgres authority writes the cell beat, the slot's second use each tick.
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "ch_pool_maxsize", 2)
     monkeypatch.setattr(settings, "ch_pool_wait_ms", 20)
     monkeypatch.setattr(settings, "instance_heartbeat_seconds", 0.05)
@@ -417,6 +426,8 @@ def test_configuration_read_overlap_does_not_starve_heartbeat_writes(
             self.inserts.append(table)
 
     monkeypatch.setattr(settings, "deployment", True)
+    # Only the Postgres authority writes the cell beat, the second heartbeat write.
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "ch_pool_maxsize", 4)
     monkeypatch.setattr(settings, "ch_pool_wait_ms", 30)
 

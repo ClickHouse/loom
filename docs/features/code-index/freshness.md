@@ -263,7 +263,9 @@ is off, the worker ledger holds no `code_ingest` pass from the last day and no
 switched off the error can take a day to appear. The first `code.refresh` for the
 repository clears it within `LOOM_CODE_REPOS_REFRESH_SECONDS`.
 
-Operators watch `loom.code.tier_lag_seconds{tier}`; the lagging-tier runbook is in
+With the poller off no tier lag is counted, so `loom.code.tiers_behind` and
+`loom.code.tiers_measured` export nothing: operators watch the `code_repos_untriggered`
+error and `code.status` for one entry's lag; the lagging-tier runbook is in
 [code index operations](../../operations/code-index-operations.md).
 
 ## Settings

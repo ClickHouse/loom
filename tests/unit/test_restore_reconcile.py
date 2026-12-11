@@ -13,6 +13,7 @@ import pytest
 from server.cli import restore as cli_restore
 from server.erasure.app import replay
 from server.erasure.app.saga_steps import (
+    CH_AUTHORITY_STEPS,
     NAMESPACE_STEPS,
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
@@ -85,11 +86,12 @@ def _registry_read(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
 @pytest.mark.parametrize(
     "scope_type, steps", [("user_id", USER_STEPS), ("namespace", NAMESPACE_STEPS)]
 )
-def test_a_clickhouse_restore_runs_every_step_but_the_postgres_ones(
+def test_a_clickhouse_restore_runs_every_step_but_each_authoritys_own(
     scope_type: str, steps: Any
 ) -> None:
     ran = _names(replay._replayed(scope_type, "clickhouse"))
-    assert ran == _names(steps) - PG_AUTHORITY_STEPS
+    # Reconcile runs only under Postgres, where no pre-copy exists to reach.
+    assert ran == _names(steps) - PG_AUTHORITY_STEPS - CH_AUTHORITY_STEPS
     # No census: Postgres holds the user's later writes, which a census would count.
     assert "verify.residue" not in ran
 
@@ -105,6 +107,15 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     # Not the capture of what the removed deliveries landed: ClickHouse holds what the
     # user wrote after the erasure, which would be refused.
     assert "memory.refusals.delivered" not in ran
+
+
+@pytest.mark.parametrize("restored", ["clickhouse", "postgres"])
+def test_a_replay_never_asks_a_worker(restored: Any) -> None:
+    # A worker's secret mount is not a restored store, and the account rows Postgres
+    # holds now may name tokens stored after the erasure.
+    assert "worker_credentials.revoke" in _names(NAMESPACE_STEPS)
+    assert "worker_credentials.revoke" not in _names(replay._replayed("namespace", restored))
+    assert "worker_credentials.revoke" not in PG_ONLY_STEPS
 
 
 def _row(**kw: Any) -> dict[str, Any]:
@@ -839,7 +850,7 @@ def test_a_replay_skips_the_steps_the_restored_copy_shows_ran(
     from server.erasure.app.saga_steps import USER_STEPS
     from server.erasure.store import pg_ledger
 
-    ran = [n for n, _ in USER_STEPS if n not in PG_AUTHORITY_STEPS]
+    ran = [n for n, _ in USER_STEPS if n not in PG_AUTHORITY_STEPS | CH_AUTHORITY_STEPS]
     done = ran[:3]
     order, checkpoints, _ = _clickhouse_replay(monkeypatch, fail=False, done=done)
     assert checkpoints[0]["steps_completed"] == sorted(done)  # kept for a run again

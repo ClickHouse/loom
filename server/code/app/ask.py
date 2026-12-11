@@ -117,7 +117,6 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         as_of = await across.after()
     record_code_ask_cache(
         cache=res.cache,
-        namespace=ns,
         saved_ms=res.cache_saved_ms,
         saved_usd=res.cache_saved_usd,
     )

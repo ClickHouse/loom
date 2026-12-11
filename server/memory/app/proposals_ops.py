@@ -111,16 +111,17 @@ async def _page_rows(
     it could have returned were left over. Without `only` the rows are cut to `limit`
     first and the counts are read for that page alone. With `only: "ready"` the counts
     are read for every located row, which is what tells the ready ones, and those are
-    cut to `limit`."""
+    cut to `limit`. The counts are of each row's current text: the history of the same
+    rows is read first (`text_floors`), and a history that cannot be read fails the
+    listing, as a failed count read does."""
     from server.memory.app import proposals as _p
 
+    counted = located if input.only == "ready" else located[: input.limit]
+    floors = await _p.text_floors(ch, input.org, input.namespace, counted)
+    keys = [str(r["memory_key"]) for r in counted]
+    counts = await _p.graded_counts(ch, input.org, input.namespace, keys, scope, floors=floors)
     if input.only != "ready":
-        rows = located[: input.limit]
-        page = [str(r["memory_key"]) for r in rows]
-        counts = await _p.graded_counts(ch, input.org, input.namespace, page, scope)
-        return rows, counts, len(located) > input.limit
-    every = [str(r["memory_key"]) for r in located]
-    counts = await _p.graded_counts(ch, input.org, input.namespace, every, scope)
+        return counted, counts, len(located) > input.limit
     ready = [
         r
         for r in located
@@ -204,6 +205,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             graded_passes=c.passes,
             graded_fails=c.fails,
             last_graded_at=c.last_graded_at,
+            graded_set_aside=c.set_aside,
             used_count=used,
             harm_count=harm,
             ready=_p.policy_verdict(policy, c) or "",
@@ -306,6 +308,7 @@ def _advise(p: MemoryProposal, *, usage_read: bool, now: datetime) -> None:
         checks_held=(p.checks is not None and p.checks.required and p.checks.state != "satisfied"),
         source_unavailable=p.source is not None and p.source.state == "unavailable",
         same_text=p.same_text_total > 0,
+        set_aside=p.graded_set_aside,
     )
     p.advice_reasons = [ProposalAdviceReason(code=r.code, title=r.title) for r in reasons]
 

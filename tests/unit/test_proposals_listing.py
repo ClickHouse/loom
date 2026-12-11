@@ -176,6 +176,7 @@ _USAGE = (
 _SETUP = (
     "SET optimize_on_insert = 0",
     ddl("memory"),
+    ddl("memory_versions"),
     ddl("agent_runs"),
     ddl("memory_usage_totals"),
     # The namespace holds no regression suite: no proposal lists checks.
@@ -188,7 +189,8 @@ _SETUP = (
 # The listing as one statement, which reads a value under FINAL for every row it scans:
 # the reference the locate and the fetch are compared with.
 _ONE_STATEMENT = """
-    SELECT memory_key, toString(memory_id) AS mid, content_sha256, agent, actor, memory_type,
+    SELECT memory_key, toString(memory_id) AS mid, content_sha256, agent, user_id, session_id,
+           actor, memory_type,
            if(sensitivity = 'high', '', substring(value, 1, 400)) AS preview, sensitivity,
            tags, toString(created_at) AS created, conflict_with,
            cross_promoted_from_namespace AS copied_from, source_trace, source_class
@@ -232,6 +234,7 @@ def _answer(
         "graded_passes": graded[0],
         "graded_fails": graded[1],
         "last_graded_at": "2026-01-06 03:04:05.000" if any(graded) else "",
+        "graded_set_aside": 0,
         "used_count": used[0],
         "harm_count": used[1],
         "ready": ready,
@@ -331,6 +334,8 @@ _UNCHANGED: list[tuple[str, ReadFilters, dict[str, Any], list[dict[str, Any]], i
     ("a narrowed count", _OWN_USER, {"count_only": True, "prefix": "lesson_"}, [], 1),
 ]
 _PAIRS = "{pairs:Array(Tuple(UUID, UInt64))}"
+# The history read of the located rows, which gives each key its floor.
+_HISTORY = "FROM loom.memory_versions"
 
 
 @pytest.fixture
@@ -380,6 +385,8 @@ def _located(mid: str, key: str, version: int, *, sensitivity: str = "") -> dict
         "version": version,
         "content_sha256": _HASH,
         "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
         "actor": "human:alice",
         "memory_type": "lesson",
         "sensitivity": sensitivity,
@@ -400,6 +407,8 @@ def _pending(*rows: dict[str, Any]) -> RecordingCH:
     return (
         RecordingCH()
         .on("FROM loom.knowledge_suites ", [])
+        # No key held other text before: every graded run of a key counts.
+        .on(_HISTORY, [])
         .on(_SAME_TEXT, [])
         .on("FROM loom.memory FINAL", list(rows))
         .on(
@@ -488,6 +497,8 @@ async def test_a_located_row_the_fetch_does_not_answer_reads_unavailable(listing
     ch = (
         RecordingCH()
         .on("FROM loom.knowledge_suites ", [])
+        # No key held other text before: every graded run of a key counts.
+        .on(_HISTORY, [])
         .on(_SAME_TEXT, [])
         .on("FROM loom.memory FINAL", [read, unread, secret])
         # The version located for `unread` is not among the rows the fetch reads.
@@ -545,15 +556,15 @@ async def test_long_keys_are_bound_in_chunks() -> None:
     assert not ch_params.fits(keys)
 
     def _first_key_passed(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"key": params["keys"][0], "passes": 1, "fails": 0, "last_graded_at": ""}]
+        return [{"key": params["pairs"][0][0], "passes": 1, "fails": 0, "last_graded_at": ""}]
 
     ch = RecordingCH().on("FROM loom.agent_runs FINAL", _first_key_passed)
     counts = await proposals.graded_counts(ch, "o", "n", keys, WHOLE_NAMESPACE)
-    bound = [s.params["keys"] for s in ch.statements("FROM loom.agent_runs FINAL")]
+    bound = [s.params["pairs"] for s in ch.statements("FROM loom.agent_runs FINAL")]
     assert len(bound) > 1 and all(ch_params.fits(part) for part in bound)
-    # Every key is asked once, and each slice's answer reaches the result.
-    assert [k for part in bound for k in part] == keys
-    assert counts == {part[0]: proposals.GradedCounts(passes=1) for part in bound}
+    # Every key is asked once, with no floor, and each slice's answer reaches the result.
+    assert [pair for part in bound for pair in part] == [(key, 0) for key in keys]
+    assert counts == {part[0][0]: proposals.GradedCounts(passes=1) for part in bound}
 
 
 @needs_clickhouse
@@ -859,6 +870,8 @@ async def test_an_unset_hash_is_never_compared(listing: Any) -> None:
     ch = (
         RecordingCH()
         .on("FROM loom.knowledge_suites ", [])
+        # No key held other text before: every graded run of a key counts.
+        .on(_HISTORY, [])
         .on(_SAME_TEXT, _every_hash)
         .on("FROM loom.memory FINAL", located)
         .on(_PAIRS, [])
@@ -875,6 +888,8 @@ def _one_group(*keys: str) -> RecordingCH:
     return (
         RecordingCH()
         .on("FROM loom.knowledge_suites ", [])
+        # No key held other text before: every graded run of a key counts.
+        .on(_HISTORY, [])
         .on(_SAME_TEXT, group)
         .on("FROM loom.memory FINAL", [_located(_DEPLOY, keys[0], 11)])
         .on(_PAIRS, [])
@@ -904,6 +919,8 @@ async def test_an_unread_comparison_is_degraded_and_marks_nothing(listing: Any) 
     ch = (
         RecordingCH()
         .on("FROM loom.knowledge_suites ", [])
+        # No key held other text before: every graded run of a key counts.
+        .on(_HISTORY, [])
         .on(_SAME_TEXT, _down)
         .on("FROM loom.memory FINAL", _FIVE)
         .on(_PAIRS, [])
@@ -947,10 +964,16 @@ def _queue(n: int) -> list[dict[str, Any]]:
     ]
 
 
-def _keyset(rows: list[dict[str, Any]], graded: Any = ()) -> RecordingCH:
+def _counted(statement: Any) -> list[str]:
+    """The keys a graded-count statement binds, each beside its floor."""
+    return [key for key, _floor in statement.params["pairs"]]
+
+
+def _keyset(rows: list[dict[str, Any]], graded: Any = (), history: Any = ()) -> RecordingCH:
     """A client whose locate answers the rows of `rows`, which are newest first, that
     follow the position a statement binds, up to the cap it binds. Its graded-count
-    statement answers `graded`: no graded run unless given."""
+    statement answers `graded`: no graded run unless given. Its history statement
+    answers `history`: no key held other text before unless given."""
 
     def locate(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         after = (params["at"], params["mid"]) if "at" in params else None
@@ -964,6 +987,7 @@ def _keyset(rows: list[dict[str, Any]], graded: Any = ()) -> RecordingCH:
     return (
         RecordingCH()
         .on("FROM loom.knowledge_suites ", [])
+        .on(_HISTORY, history if callable(history) else list(history))
         .on(_SAME_TEXT, [])
         .on(_GRADED, graded if callable(graded) else list(graded))
         .on("FROM loom.memory FINAL", locate)
@@ -1088,14 +1112,14 @@ async def test_without_only_the_counts_are_read_for_the_page(
 
     out = await listing(ch, limit=50)
     [counts] = ch.statements(_GRADED)
-    assert counts.params["keys"] == sorted(p.memory_key for p in out.proposals)
+    assert _counted(counts) == sorted(p.memory_key for p in out.proposals)
     # The second page, with the usage read recorded in place of the fixture's stand-in.
     monkeypatch.setattr(proposals_ops, "_usage_counts", _usage)
     out = await proposals_ops.handle_memory_proposals(
         MemoryProposalsInput(org="o", namespace="n", limit=50, cursor=out.next_cursor)
     )
     assert asked == [[p.memory_id for p in out.proposals]] and len(asked[0]) == 50
-    assert ch.statements(_GRADED)[-1].params["keys"] == sorted(p.memory_key for p in out.proposals)
+    assert _counted(ch.statements(_GRADED)[-1]) == sorted(p.memory_key for p in out.proposals)
 
 
 async def test_with_only_the_counts_are_read_for_every_located_row(listing: Any) -> None:
@@ -1106,16 +1130,65 @@ async def test_with_only_the_counts_are_read_for_every_located_row(listing: Any)
     def _last_passed(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [
             {"key": key, "passes": 2, "fails": 0, "last_graded_at": ""}
-            for key in params["keys"]
+            for key, _floor in params["pairs"]
             if key == "k119"
         ]
 
     ch = _keyset(rows, _last_passed)
     out = await listing(ch, only="ready", limit=50)
     [counts] = ch.statements(_GRADED)
-    assert counts.params["keys"] == [r["memory_key"] for r in rows]
+    assert _counted(counts) == [r["memory_key"] for r in rows]
     assert [p.memory_key for p in out.proposals] == ["k119"]
     assert out.total == 120 and out.next_cursor == ""
+
+
+def _identities(statement: Any) -> list[str]:
+    """The keys of the identities a history statement binds."""
+    return [key for _agent, _user, _session, key, _sha in statement.params["idents"]]
+
+
+async def test_the_history_is_read_for_the_page_without_only_and_for_every_located_row_with_it(
+    listing: Any,
+) -> None:
+    """Fails when the history statement binds an identity that is not on the returned
+    page, when `only: "ready"` reads the history of the first `limit` rows alone, or when
+    a floor the history answers does not reach the graded-count statement."""
+    rows = _queue(120)
+    ch = _keyset(rows, history=[{"memory_key": "k003", "floor": 1_700_000_000}])
+    out = await listing(ch, limit=50)
+    [history] = ch.statements(_HISTORY)
+    assert _identities(history) == sorted(p.memory_key for p in out.proposals)
+    # Each identity is the located row's own, with the hash the row holds.
+    assert history.params["idents"][0] == ("a", "-", "-", "k000", _HASH)
+    [counts] = ch.statements(_GRADED)
+    assert dict(counts.params["pairs"]) == {
+        p.memory_key: 1_700_000_000 if p.memory_key == "k003" else 0 for p in out.proposals
+    }
+    await listing(ch, only="ready", limit=50)
+    assert _identities(ch.statements(_HISTORY)[-1]) == [r["memory_key"] for r in rows]
+    assert dict(ch.statements(_GRADED)[-1].params["pairs"])["k003"] == 1_700_000_000
+
+
+async def test_a_failed_history_read_fails_the_listing(listing: Any) -> None:
+    """Fails when a listing whose history read raised is answered: its counts would be of
+    text nobody knows the runs relied on."""
+
+    def _down(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("the history did not answer")
+
+    ch = _keyset(_queue(3), history=_down)
+    degradations.begin()
+    with pytest.raises(ConnectionError, match="the history did not answer"):
+        await listing(ch)
+    assert ch.statements(_GRADED) == [] and degradations.current() == []
+
+
+async def test_count_only_reads_no_history(listing: Any) -> None:
+    """Fails when a count reads a history or a graded count."""
+    ch = RecordingCH().on("SELECT count() AS n", [{"n": 3}])
+    out = await listing(ch, count_only=True)
+    assert out.total == 3 and out.proposals == []
+    assert ch.statements(_HISTORY) == [] and ch.statements(_GRADED) == [] and len(ch.calls) == 1
 
 
 async def test_count_only_with_a_cursor_is_refused(listing: Any) -> None:

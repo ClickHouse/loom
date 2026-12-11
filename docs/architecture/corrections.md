@@ -192,11 +192,9 @@ A revision moves on every write of a record, including one that leaves its text 
 was, such as a rechunk of a document or a pin of a fact. `true` therefore says that the
 record was written again; compare the content to learn whether it differs.
 
-A memory row's revision is read from ClickHouse under either storage authority. Under
-the Postgres memory authority ClickHouse holds a version only after the publish delay,
-so for that moment `changed_since` reads `false` after a write, `true` for a row a stage
-read at a version ClickHouse does not hold yet, and `null` for a row it does not hold at
-all. It is a hint to look, never a gate.
+A memory row's revision is read from the store its read by id reads: Postgres under the
+Postgres memory authority, ClickHouse otherwise. A stage and a later reader of the
+correction therefore compare versions from the same store.
 
 A read issues one statement for the correction, one for all its reports, one for all its
 memory rows and one for all its documents, and one read for each run, gap and reflection,

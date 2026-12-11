@@ -5770,6 +5770,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::RunRevisionRunsOutput>, crate::CallFailure> {
         self.call("run.revision_runs", &request, options)
     }
+    /// Call `run.compare_revisions`.
+    pub fn run_compare_revisions(
+        &self,
+        request: crate::RunCompareRevisionsInput,
+    ) -> Result<crate::RunCompareRevisionsOutput, crate::Error> {
+        self.run_compare_revisions_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.compare_revisions` with per-request options and metadata.
+    pub fn run_compare_revisions_with_options(
+        &self,
+        request: crate::RunCompareRevisionsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunCompareRevisionsOutput>, crate::CallFailure> {
+        self.call("run.compare_revisions", &request, options)
+    }
     /// Call `calibration.get`.
     pub fn calibration_get(
         &self,

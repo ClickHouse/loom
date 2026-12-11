@@ -10,7 +10,7 @@ The caller sends the folder as `files: [{path, text}]`. The answer is always a r
 
 - **A package is refused whole and never repaired.** Loom does not drop the file that broke a rule, strip a character or rewrite a key: the text a person approved is the text that is checked.
 - **Every refusal of the folder is answered in one call.** A rule that one file breaks on several lines is answered once, at the first line; the finding `literal_namespace` names up to five lines. Text past a size limit is the exception: no content rule reads it (below).
-- **A refusal is `{code, path, line, message}`.** The message names the file, the line and the rule. It quotes no value of the package, so a secret in a file does not travel into a log through its own refusal. The one exception is a frontmatter key, which the message names when the key is printable. A file whose path is `path_invalid` is named in every message by its place in the request ("file 2 of the request"), and its path is answered only in `path`.
+- **A refusal is `{code, path, line, message}`.** The message names the file, the line and the rule. It quotes no value of the package, so a secret in a file does not travel into a log through its own refusal. There are two exceptions. A message names a frontmatter key when the key is printable. The finding `unknown_argument` names an operation and an argument, each shaped as an identifier of at most 64 characters, and is answered only for a package with no refusal. A file whose path is `path_invalid` is named in every message by its place in the request ("file 2 of the request"), and its path is answered only in `path`.
 - **`ok` means the package rules pass.** It does not mean the text is safe to follow. The rules remove forms that hide text from a reviewer or run on load; whether the instructions are ones to trust is a person's decision.
 - **`findings` have the same shape and refuse nothing.** They point a reviewer at places worth reading.
 
@@ -113,6 +113,18 @@ The keys refused by name configure the host that runs the skill: its tools, hook
 | `key_not_in_format`      | An allowed key outside the open format's own: accepted here, refused by a strict reader of the format                                    |
 | `literal_namespace`      | The checked namespace's own name written out as a whole word ([the namespace token](#the-namespace-token))                               |
 | `original_namespace`     | On the answer of a fork: the name of the namespace the skill was forked from, written out as a whole word ([a fork](#a-fork))            |
+| `unknown_argument`       | An argument of an example call that the called operation does not take ([arguments of an example call](#arguments-of-an-example-call))   |
+| `builtin_name`           | The frontmatter's `name` is the name of a built-in skill ([the catalog](#the-catalog-of-built-in-skills))                                |
+| `builtin_text`           | The text repeats at least 10 body lines of a built-in skill's `SKILL.md`, and at least half of them                                      |
+
+`builtin_name` and `builtin_text` compare the checked `SKILL.md` with the `SKILL.md` of each built-in skill. `skill.check` and `skill.save` answer them, and `skill.fork` answers the ones of the save it makes. Both name `SKILL.md` with line 0, and each message ends with what to save instead: a skill of the team's own that tells the session to load the built-in first ([add a skill beside a built-in skill](../features/skills.md#add-a-skill-beside-a-built-in-skill)).
+
+- **A body line.** A line after the frontmatter, trimmed, of at least 20 characters (`BUILTIN_LINE_CHARS_MIN`), that does not start with `#`. Headings do not count: many skills share section names.
+- **Lines are compared whole, as two sets.** No line is compared with another by similarity, so the cost is one pass over the checked text.
+- **`builtin_text` counts distinct lines.** It is answered once for each built-in, in name order, when the checked text holds at least 10 (`BUILTIN_LINES_MIN`) of the built-in's distinct body lines and at least half of them. The message gives that count, the count of the built-in's distinct body lines and the built-in's name.
+- **Nothing of the package is quoted.** Both are therefore answered with or without a refusal. Text past a size limit is not read: a package over a package limit, or a `SKILL.md` over the file limit, answers neither.
+- **Fail closed.** A built-in that cannot be read fails the op. A check is never answered without the two findings.
+- **Rolling upgrade.** A build one release behind answers neither code. The list of codes is open, and a client prints a code it does not know.
 
 ## The content hash
 
@@ -153,7 +165,36 @@ The report never refuses and never changes `ok`. It is a match on names, not a r
 - **A section that names removed things on purpose.** A migration note that lists retired ops reports each as unknown.
 - **A file name.** A code span such as `memory.md` is a dotted name whose first segment is an op group.
 
-A tool name qualified by a host (a server prefix before `loom_`) is not matched, and argument names are not checked.
+A tool name qualified by a host (a server prefix before `loom_`) is not matched.
+
+### Arguments of an example call
+
+A skill's text teaches a session calls by example. `skill.check`, `skill.save` and `skill.fork` answer the finding `unknown_argument` for each top-level argument of an example call that the called operation does not take, at the line of the argument's key:
+
+```text
+SKILL.md line 12: `memory.update` takes no argument `pinned`
+```
+
+A session that follows such an example sends an argument the server does not read: the call is served without it and the answer names it in `ignored_args`, or, for an operation that changes state when the name is close to one of its fields, the call is refused as `UNKNOWN_ARGUMENT`. Either way the step the example describes does not happen. The finding refuses nothing, changes neither `ok` nor what a save stores, and is answered only for a package with no refusal.
+
+**The text that is read.** The package's Markdown files, `SKILL.md` first and the rest by path: each inline code span, each line of a fenced block, and each fenced block whole. A call fenced over several lines is read as one call, and a fence that holds one call a line is read line by line.
+
+**What an example call is.** A span or a block whose trimmed text is an optional head and then, on the head's line, one mapping that opens at the first `{` and closes at the text's last character. The head is a run of letters, digits, underscores and dots. Four forms are read:
+
+| Form                                     | What is checked                                                                                              |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `loom_op {op: <name>, arguments: {...}}` | The keys of `arguments`, against the operation `op` names. An entry beside the two, such as `query`, is not. |
+| `{op: <name>, arguments: {...}}`         | The same mapping with no head                                                                                |
+| `<tool> {...}`                           | The mapping's keys, against the operation the Loom MCP tool serves                                           |
+| `<operation> {...}`                      | The mapping's keys, against the operation the dotted name gives                                              |
+
+Nothing else is a call, and each of these reports nothing: another head, a mapping whose brackets or quotes do not balance, text after the closing brace, and a `loom_op` mapping without both `op` and an `arguments` that is itself a mapping. No operation is inferred from the prose around a span.
+
+**How a mapping is read.** One pass over its quotes, brackets, commas and colons with a depth counter. Nothing is loaded as YAML or JSON, so JSON and the short form read alike and the cost is linear in the text. An entry's key is the text before its first top-level colon, with one pair of surrounding quotes dropped. An entry with no top-level colon (an ellipsis, a `<placeholder>`, a bare name) stands for fields the text leaves out and is skipped. A key is compared only when it is shaped as a field name: a lowercase letter, then at most 63 lowercase letters, digits and underscores. Nested arguments, values and missing required arguments are not checked.
+
+**What an operation takes.** The fields and aliases of its input model, the fields of its output model, the identity fields every call may carry (`org`, `namespace`, `agent`, `user_id`, `session_id`, `run_id`) and the keys the transports read (`consumer`, `traffic_class`, `explain` and the idempotency key). The transports name an ignored argument by the same definition (`server/operations/arguments.py`). An operation whose input or output model keeps fields it has no name for is skipped. A tool is checked when the build serves its operation over MCP (`mcp` other than `none`); `loom_activate` and the keys of `loom_op` itself are not. A name the build does not hold reports nothing here: `operations` answers it as unknown.
+
+**Bounds.** A finding is answered once for a file, a line, an operation and an argument, and a package answers at most 20, the first in file order and then line order. A package over its byte or file limit and a file over the file limit are not read. A replica one release behind answers no `unknown_argument`; the list of codes is open, and a client prints a code it does not know.
 
 ### Measured on the repository's skills
 
@@ -187,7 +228,7 @@ A miss is looked for with the report's own two patterns, run over every line of 
 
 The counts are those of a build with `mcp_code_upload_tools` off, the default. No repository skill names a tool that setting adds, so they are the same with it on.
 
-`python -m pytest tests/unit/test_skill_operations_measured.py` reproduces the counts. It fails when a row, the total or the sentence under the table differs from the labels, and when a repository skill names an operation or tool the labels lack.
+`python -m pytest tests/unit/test_skill_operations_measured.py` reproduces the counts. It fails when a row, the total or the sentence under the table differs from the labels, and when a repository skill names an operation or tool the labels lack. The same table lists, for each text, the arguments its example calls pass that their operation does not take: none, and a repository skill that starts to pass one fails the test.
 
 ## The command
 
@@ -212,6 +253,7 @@ A job that runs the command needs a token scoped to a namespace at `viewer` or a
 - **The frontmatter has one loader.** `frontmatter` is the mapping the package rules' loader builds for `SKILL.md`, so a check and a read never load one text two ways.
 - **One missing body.** A read that finds nothing answers `found=false` with every other field empty and echoes no argument. An unknown name answers it, and so does a team skill the caller may not read.
 - **The notice follows the setting.** A built-in's `notice` names the route this server serves it through, read from `mcp_skills_enabled` on every call. It never says what a client loaded.
+- **A check compares with the same three.** `skill.check` and `skill.save` compare a checked `SKILL.md` with the `SKILL.md` of each built-in ([findings](#findings)), from body lines computed once per process. The files beside a built-in's `SKILL.md` are not compared. A skill that only a coding-agent plugin ships is not built-in: the image does not hold it.
 - **Fail closed.** A manifest or a file that cannot be read fails the op. The catalog is never answered short or empty in its place.
 - **Tenant isolation.** Built-in text is the same for every tenant and holds no tenant data. Both ops still need `viewer` on the namespace the call names, and a token bounded below its namespace is refused at admission.
 - **Rolling upgrade.** A build without the ops answers an unknown operation. `loom skill list` and `loom skill show` ask `ops.capabilities` first and exit 2.
@@ -501,7 +543,9 @@ These hold for `skill.check`. The ones of a save and of a fork are [above](#inva
 ## Source entry points
 
 - `server/identity/domain/skill_format.py`: `check_package`, `content_sha256`, `operation_mentions`, `package_mentions`, `NAMESPACE_TOKEN`, and every limit as a constant.
-- `server/identity/app/skills.py`: `handle_skill_check`, `operations_report`; `handle_skill_list`, `handle_skill_get`.
+- `server/identity/app/skills.py`: `handle_skill_check`, `operations_report`, `taken_arguments`; `handle_skill_list`, `handle_skill_get`.
+- `server/identity/domain/skill_arguments.py`: `argument_findings`, `ARGUMENT_FINDINGS_MAX`; `server/identity/domain/skill_format.py`: `code_spans`, `code_blocks`; `server/operations/arguments.py`: `known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`. Tests: `tests/unit/test_skill_check_arguments.py`, `tests/unit/test_skill_finding_docs_links.py`, and the argument cases of `tests/unit/test_skill_operations_measured.py`, `tests/unit/test_sdk_skill_save_command.py` and `frontend/src/views/skills/CheckFolder.test.tsx`.
+- `server/identity/domain/skill_format.py`: `body_lines`, `builtin_findings`, `BUILTIN_LINES_MIN`, `BUILTIN_LINE_CHARS_MIN`; `server/identity/app/skills.py`: `_builtin_lines`. Tests: `tests/unit/test_skill_check_builtin_overlap.py` and the built-in case of `frontend/src/views/skills/CheckFolder.test.tsx`.
 - `server/identity/app/skill_save.py`: `handle_skill_save`, `lease_name`, `save_audit_subject`. `server/identity/domain/skill_state.py`: `fold`. `server/identity/domain/skill_drafts.py`: `bound_refusal`, `contributors`, and every bound as a constant. `server/identity/store/skills.py`: every statement on `loom.skills`.
 - `server/identity/app/skill_fork.py`: `handle_skill_fork`, `fork_audit_subject`; `server/identity/app/skill_save.py`: `save_files`; `server/identity/domain/skill_state.py`: `lineage_of`, `nearest_import`, `forked_from_of`; `server/identity/domain/skill_format.py`: `original_namespace_findings`; `sdk/python/loom/cli_skill_fork.py`: the command and its plan; `sdk/python/loom/cli_skill.py`: `lineage_line`. Tests: `tests/unit/test_skill_fork.py`, `tests/unit/test_sdk_skill_fork_command.py`, the lineage cases of `tests/unit/test_skill_state_fold.py`, `tests/integration/test_skill_fork.py`, and the fork cases of `tests/integration/test_cross_principal_leakage.py` and `frontend/src/api/skills.test.ts`.
 - `server/identity/app/skill_delete.py`: `handle_skill_delete`. `server/identity/domain/skill_delete.py`: `planned`, `recorded_seq`, `left`.

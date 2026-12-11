@@ -746,6 +746,9 @@ jobs:
       # The server-fault SLO expression monitoring.md states, run as a recording rule.
       - name: server-fault SLO rule tests
         run: python3 -m scripts.gates.server_fault_promtool
+      # The code-tier fleet rules: each fires and stays quiet where it should.
+      - name: code-tier rule tests
+        run: python3 -m scripts.gates.code_tier_promtool
 
   agent-plugins:
     needs: validate-ref
@@ -1428,13 +1431,21 @@ jobs:
           tests/integration/test_worker_disconnect.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
+          tests/integration/test_pg_retention_sweeps.py
+          tests/integration/test_audit_verifier.py
+          tests/integration/test_bench_drain_rate.py
+          tests/integration/test_worker_refused_picks.py
           tests/integration/test_knowledge_pg_heads.py
+          tests/integration/test_knowledge_pg_datasets.py
+          tests/integration/test_knowledge_pg_jobs.py
           tests/integration/test_knowledge.py
           tests/integration/test_knowledge_upsert.py
           tests/integration/test_knowledge_delete.py
           tests/integration/test_knowledge_bulk.py
           tests/integration/test_knowledge_bulk_delete.py
           tests/integration/test_knowledge_get.py
+          tests/integration/test_knowledge_citations_check.py
+          tests/integration/test_citation_erased_source.py
           tests/integration/test_knowledge_ingest_queue.py
           tests/integration/test_knowledge_sharing.py
           tests/integration/test_knowledge_restore.py
@@ -1467,6 +1478,8 @@ jobs:
           tests/integration/test_memory_search.py
           tests/integration/test_served_status_fixture.py
           tests/integration/test_memory_apply.py
+          tests/integration/test_corrections_apply.py::test_accept_under_the_postgres_authority_publishes_once
+          tests/integration/test_memory_set_audit_ack.py::test_a_postgres_write_keeps_its_receipt_when_the_audit_emit_fails
           tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
@@ -1476,6 +1489,7 @@ jobs:
           tests/integration/test_blacklist.py
           tests/integration/test_idempotency.py
           tests/integration/test_erasure.py
+          tests/integration/test_erasure_mirror_mark.py
           tests/integration/test_sql_surface_live_ch.py
           tests/integration/test_pg_clickhouse_live_ch.py
           tests/integration/test_cell_tenancy_pg.py
@@ -1483,13 +1497,20 @@ jobs:
           tests/integration/test_router_directory_pg.py
           tests/integration/test_pg_online_index.py
           tests/integration/test_pg_newest_key_ids.py
+          tests/integration/test_pg_live_versions_by_ids.py
           tests/integration/test_pg_file_rows.py
           tests/integration/test_pg_delivery_barrier.py
           tests/integration/test_pg_owned_cleanup.py
+          tests/integration/test_pg_refusal_hints.py
+          tests/integration/test_pg_usage_reconcile.py
           tests/integration/test_cell_unset_gate_pg.py
+          tests/integration/test_cell_cli_unset_pg.py
+          tests/integration/test_cell_probe_stores.py
+          tests/integration/test_cell_scan.py
           tests/integration/test_upgrade_vacuum_check_pg.py
           tests/integration/test_backup_drill_pg.py
           tests/integration/test_cell_prepare.py
+          tests/integration/test_cell_heartbeat.py
           tests/integration/test_cell_prepared_bot_native.py
           tests/integration/test_cell_bot_bootstrap_native.py
           tests/integration/test_capacity_observations_native.py
@@ -1513,6 +1534,8 @@ jobs:
           tests/integration/test_directory_control_cleanup.py
           tests/integration/test_cell_org_triggers_pg.py
           tests/integration/test_org_registry_pg.py
+          tests/integration/test_org_directory_pg.py
+          tests/integration/test_org_usage_counts_pg.py
           tests/integration/test_source_access_store.py
           tests/integration/test_source_document_store.py
           tests/integration/test_worker_copy_withhold.py
@@ -1756,9 +1779,14 @@ jobs:
       # target branch's tip can carry a newer migration by the time the run starts.
       - name: Mixed-version gate
         run: python scripts/gates/mixed_version.py --require --base HEAD~1
-      # v1.3.0 checks the analyst version before probing retired relations.
+      # v1.3.0 checks the analyst version before probing retired relations. Head creates
+      # the schema here (--schema-from-head): v1.3.0's migrations set the block-number
+      # columns with MODIFY SETTING, which the resolved ClickHouse release can refuse, and
+      # a published tag cannot change. The step checks that the published build serves
+      # beside head on head's schema, not that it installs on an empty ClickHouse or that
+      # head migrates a schema the published build created.
       - name: Published build event-view compatibility
-        run: python scripts/gates/mixed_version.py --require --base 47b479dcdae4c089aef2690428fa4c9a8f54554c
+        run: python scripts/gates/mixed_version.py --require --base 47b479dcdae4c089aef2690428fa4c9a8f54554c --schema-from-head
 
   sdk-rust:
     needs: validate-ref

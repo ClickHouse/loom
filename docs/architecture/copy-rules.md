@@ -403,14 +403,14 @@ The run's audit row is whole whoever asked: it holds the counts the answer withh
 
 ### The worker
 
-The worker `copy_rule_runs` (`server/memory/workers/copy_rule_runs.py`) runs each rule whose schedule is live when it is due. It is always registered and makes a pass every 15 minutes. It adds no second way to run a rule: each run is `run_unattended`, the run a service account asks for, with `schedule` as the trigger.
+The worker `copy_rule_runs` (`server/memory/workers/copy_rule_runs.py`) runs each rule whose schedule is live when it is due. It is always registered and makes a pass every 15 minutes, and one minute after a pass that left due rules and moved them: a run reached the evaluation, or every recorded run was refused. It adds no second way to run a rule: each run is `run_unattended`, the run a service account asks for, with `schedule` as the trigger.
 
 A pass does this, in order:
 
 1. It reads [the switch](#the-switch). Off, the pass ends idle with the outcome `{"idle": "turned_off"}`.
 2. It checks that every live replica has the run table ([rolling upgrades](#rolling-upgrades)). If not, or if the fleet cannot be read, the pass ends idle with `{"idle": "rollout"}`.
-3. One statement names the due rules of every org and namespace, the longest due first, at most 51: the rules whose schedule is live, joined to their run row, that never ran, whose interval has passed, or whose last run failed an hour ago or more. A run row that started before the rule was created is not counted. The statement returns each rule's `(org, namespace, rule_id)` and nothing else of it.
-4. For each of the first 50, it makes the run. The run takes the rule's claim and reads the rule and its run row again by their key, so a pause, an edit, a delete or a schedule turned off since the statement stops it, and a rule another pass or a request ran since is not run again. These are counted as `skipped`.
+3. One statement names the due rules of every org and namespace, the longest due first, at most `copy_rule_runs_max_runs_per_pass` and one more: the rules whose schedule is live, joined to their run row, that never ran, whose interval has passed, or whose last run failed an hour ago or more. A run row that started before the rule was created is not counted. The statement returns each rule's `(org, namespace, rule_id)` and nothing else of it.
+4. For each of the first `copy_rule_runs_max_runs_per_pass`, it makes the run. The run takes the rule's claim and reads the rule and its run row again by their key, so a pause, an edit, a delete or a schedule turned off since the statement stops it, and a rule another pass or a request ran since is not run again. These are counted as `skipped`.
 
 The run is the one described above: the owner's standing, the whole-namespace read less the rows filed under a user, 1,000 candidates, 25 undecided proposals, proposals under the owner's name. A rule that holds 25 undecided proposals proposes nothing and is recorded `waiting`, `deferred`; it is due again one interval later, and reviewers deciding some of its proposals is what lets a later run propose more. The worker accepts, rejects and withdraws nothing, and it never writes a rule's row.
 
@@ -421,7 +421,9 @@ Failures:
 - An error raised out of a run, such as a run row that could not be stored, is counted in `errors` and the pass goes on with the next rule. The rule's earlier row stays, so it is due at the next pass, and that run finds the proposals already written and writes none again.
 - A statement of the pass itself that fails ends the pass as a failed pass.
 
-Bounds: a pass makes at most 50 runs and starts no run once 60 seconds have passed; a run in flight ends inside its claim of 120 seconds. A deployment is therefore served at most 200 scheduled runs an hour. With more due, rules run late, the longest due first, and none is dropped.
+Bounds: a pass makes at most `copy_rule_runs_max_runs_per_pass` runs (50) and starts no run once `copy_rule_runs_pass_seconds` (60) have passed; a run in flight ends inside its claim of 120 seconds. Each pass reads both settings when it starts. A pass that a bound ended with due rules left is behind when it moved them: a run recorded `ran` or `waiting`, or every recorded run was `refused`. The next pass then starts `copy_rule_runs_behind_interval_seconds` (60) after it ends instead of 15 minutes, also when another rule's run raised. A pass whose recorded runs all failed, or failed beside refusals, waits the 15 minutes: most refusals are decided before live memory is read, so they do not show that a store which may be down answers. Loom Lite sets the behind interval to 900 and keeps the 15-minute cadence, since requests and workers share its one process. The settings are in the [configuration reference](../reference/configuration.md).
+
+Runs are sequential in one leader per deployment or cell, a hard limit whatever the settings. A pass makes n = min(max runs, pass seconds / run seconds, rounded up) runs, lasts about n run times and then waits the behind interval, so a cell makes at most about `n * 3600 / (n * run_seconds + behind)` scheduled runs an hour. With the defaults, 1-second runs give about 1,600 an hour and 25-second runs about 80; slow runs, not the run bound, set the worst case. With more due, rules run late, the longest due first, and none is dropped; more cells serve more.
 
 The pass keeps nothing in the process and stores no cursor: what is due is read from the two tables at each pass. Two passes at once, during a lease handover or a deploy, read the same rules; the claim lets one run each rule and the other finds it being run or not due.
 
@@ -429,7 +431,7 @@ The outcome of a pass, on its `loom.worker_status` row and at `GET /v1/admin/wor
 
 | Field                                 | Meaning                                                                              |
 | ------------------------------------- | ------------------------------------------------------------------------------------ |
-| `rules`                               | The due rules the pass read, at most 50.                                             |
+| `rules`                               | The due rules the pass read, at most `copy_rule_runs_max_runs_per_pass`.             |
 | `runs`                                | The runs made and recorded.                                                          |
 | `ran`, `waiting`, `refused`, `failed` | Those runs by recorded outcome.                                                      |
 | `skipped`                             | The rules the read under the claim stopped: no live schedule, not due, or being run. |

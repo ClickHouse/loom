@@ -451,8 +451,8 @@ def test_a_share_naming_no_grantee_fails_validation_over_mcp(monkeypatch, op: st
 
 
 def test_the_grantee_is_never_an_identity_field_clients_fill() -> None:
+    from server.operations.arguments import IDENTITY_KEYS
     from server.transport._common import IDENTITY_FIELDS
-    from server.transport.arg_check import IDENTITY_KEYS
 
     assert "grantee" not in IDENTITY_FIELDS and "grantee" not in IDENTITY_KEYS
     with pytest.raises(ValueError, match="grantee"):

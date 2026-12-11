@@ -153,7 +153,9 @@ at most once a minute (`gates._fail_open`). Authentication and authorization fai
 names them: the response carries `ignored_args` (and `did_you_mean` for a close field
 name), and HTTP sets `X-Loom-Ignored-Args`. Both list first any field the op read but
 declined to apply, then the unread keys. HTTP percent-encodes each UTF-8 name before
-joining the header components with commas; the JSON names stay unchanged.
+joining the header components with commas; the JSON names stay unchanged. The names
+an operation takes are defined in `server/operations/arguments.py`, below the
+transports, so `skill.check` reports an example call by the same definition.
 A write op refuses a close match with 422
 `UNKNOWN_ARGUMENT`. Identity keys and keys the transport reads itself (`consumer`,
 `traffic_class`, `explain`, the idempotency key) are never reported. The nested objects
@@ -523,7 +525,7 @@ combinations of these. See [memory](../concepts/memory.md).
 | Operation declaration     | `server/operations/base.py` (`Operation`, `Role`); registry in `server/operations/registry.py`                       |
 | HTTP route and phases     | `server/transport/http.py` (`build_router`, `_make_endpoint`); `server/transport/post_rows.py` (`post_handler_rows`) |
 | Shared admission          | `server/transport/gates.py`                                                                                          |
-| Unknown arguments         | `server/transport/arg_check.py`, `server/transport/arg_feedback.py`                                                  |
+| Unknown arguments         | `server/operations/arguments.py`, `server/transport/arg_check.py`, `server/transport/arg_feedback.py`                |
 | Idempotency cache         | `server/core/idempotency.py`                                                                                         |
 | MCP dispatch and refusals | `server/transport/mcp.py`, `mcp_call.py` (`_call_tool`), `mcp_op.py`, `mcp_refusals.py`                              |
 | ClickHouse client         | `server/core/ch.py` (`get_client`, `set_query_tag`)                                                                  |

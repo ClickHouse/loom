@@ -40,6 +40,7 @@ from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store.mutations import current_saga, namespaces_of, purge_scope, recorded
 from server.knowledge.app import mirrors as knowledge_mirrors
+from server.knowledge.app.mcp_worker_credentials import revoke_for_namespaces
 from server.knowledge.app.sources import retire_sources_of
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import run_feedback
@@ -118,6 +119,7 @@ async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
 # than the link worker's pass deadline (a test holds it so)
 _LINK_PASS_WAIT_S = DEADLINE_CAP_SECONDS
 _SOURCE_RETIRE_WAIT_S = 30.0  # not a setting: well inside a request and the recovery pass
+_WORKER_REVOKE_WAIT_S = 30.0  # not a setting: well inside a request and the recovery pass
 
 
 async def census_spellings(org: str, scope_type: str, scope_value: object) -> list[str]:
@@ -275,6 +277,18 @@ async def _step_retire_personal_collection_by_user(org: str, user_id: str) -> in
 async def _step_retire_knowledge_sources_by_ns(org: str, namespace: _NS) -> int:
     """First of all, so no source writes back what the later steps erase."""
     return await retire_sources_of(org, namespaces_of(namespace), wait_s=_SOURCE_RETIRE_WAIT_S)
+
+
+async def _step_revoke_worker_credentials_by_ns(org: str, namespace: _NS) -> int:
+    """Before the step that deletes the namespace's worker account rows, the only record
+    of where a person's upstream token is: each account's worker deletes the token, and
+    the step fails, to run again, while one has not confirmed. The account table exists
+    only under the Postgres authority."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return 0
+    return await revoke_for_namespaces(org, namespaces_of(namespace), wait_s=_WORKER_REVOKE_WAIT_S)
 
 
 async def _mirrors_of(
@@ -567,16 +581,24 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
 # The Postgres authority's own steps, each marking itself in `erasure_ledger.pg_steps`.
 PG_ONLY_STEPS = frozenset({"pg_memory.delete", "pg_knowledge.delete"})
 
-# The steps only a Postgres-authority saga runs: those, and the capture of what the
-# deliveries `pg_memory.delete` removed landed.
-PG_AUTHORITY_STEPS = PG_ONLY_STEPS | {"memory.refusals.delivered"}
+# The steps only a Postgres-authority saga runs: those, the capture of what the
+# deliveries `pg_memory.delete` removed landed, and the revocation of the worker
+# credentials its account rows name. The last marks nothing in Postgres and no restore
+# replays it: a worker's secret mount is not a restored store.
+PG_AUTHORITY_STEPS = PG_ONLY_STEPS | {"memory.refusals.delivered", "worker_credentials.revoke"}
+
+
+# The steps only a ClickHouse-authority saga runs: the removal from a `loom authority
+# migrate` pre-copy, which under the Postgres authority is the authority itself.
+CH_AUTHORITY_STEPS = frozenset({"authority_copy.forget"})
 
 
 def authority_steps[StepT: tuple[str, Any]](steps: tuple[StepT, ...]) -> list[StepT]:
-    """The steps a saga runs: the Postgres authority's steps only under that authority."""
+    """The steps a saga runs: each authority's own steps only under that authority."""
     from server.core import pg
 
-    return [s for s in steps if pg.enabled() or s[0] not in PG_AUTHORITY_STEPS]
+    other = CH_AUTHORITY_STEPS if pg.enabled() else PG_AUTHORITY_STEPS
+    return [s for s in steps if s[0] not in other]
 
 
 # The loom-side steps of a user erasure over (org, user_id), in saga order.
@@ -673,6 +695,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("knowledge_source_push.delete", ledger_steps.delete_source_push_by_namespace),
     ("pg_memory.delete", pg_steps.delete_pg_memory_by_namespace),
     ("memory.refusals.delivered", refusal_steps.capture_delivered_by_namespace),
+    # Before `pg_knowledge.delete` removes the account rows that name the tokens.
+    ("worker_credentials.revoke", _step_revoke_worker_credentials_by_ns),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_namespace),
     ("query_history_sources.delete", ledger_steps.delete_query_history_by_namespace),
     ("memory.tombstone", memory_steps.tombstone_memory_by_namespace),

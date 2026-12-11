@@ -444,7 +444,11 @@ function RepositoriesHome({
   const tracker = useTrackerSources(org);
   const record = useRecordActions(org, tracker.refresh);
   const delegated = useStore((s) => !!s.whoami?.delegated);
-  const cards = useMemo(() => buildCards(repos ?? [], tracker.sources, delegated), [repos, tracker.sources, delegated]);
+  const claim = useStore((s) => s.whoami?.namespaces);
+  const cards = useMemo(
+    () => buildCards(repos ?? [], tracker.sources, delegated, claim),
+    [repos, tracker.sources, delegated, claim],
+  );
   // The cards filter by the text a render behind the box, so a keystroke paints the box
   // first; the memoised cards render again only when what they show changes.
   const listQuery = useDeferredValue(query).trim();

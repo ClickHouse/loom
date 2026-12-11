@@ -577,6 +577,42 @@ REASONS: dict[str, str] = {
     "dependency_unavailable": "dependency unavailable",
     "unknown": "unclassified error",
 }
+# Whose fix each kind is, for the fleet gauges: `tenant` for the tenant's own
+# submodules, pins or build; `operator` for the host's disk, the operator's egress
+# proxy, Loom's own concurrent git and the host's file modes; `shared` where either can
+# be the cause (a credential the operator's git proxy holds or the tenant revoked, a
+# host one cannot reach, a timeout, an indexer crash, an unclassified error). An
+# operator-side cause fails many orgs' entries at once, so shared failures page only
+# above the fleet rules' entry and org floors.
+OWNER_BY_KIND: dict[str, str] = {
+    "submodule_url": "tenant",
+    "pin_missing": "tenant",
+    "cmake": "tenant",
+    "module": "tenant",
+    "file_refused": "tenant",
+    "dependency_unavailable": "tenant",
+    "disk": "operator",
+    "egress": "operator",
+    "git_lock": "operator",
+    "permission": "operator",
+    "credential": "shared",
+    "network": "shared",
+    "timeout": "shared",
+    "harness": "shared",
+    "unknown": "shared",
+}
+
+
+def fleet_kind(kind: str) -> str:
+    """`kind` as the fleet gauges label it: a kind this build does not know (a newer
+    build's, during a roll) reads as unknown."""
+    return kind if kind in REASONS else "unknown"
+
+
+def owner(kind: str) -> str:
+    return OWNER_BY_KIND[fleet_kind(kind)]
+
+
 # How much of an error's line a status line shows.
 ERROR_LINE_CHARS = 200
 

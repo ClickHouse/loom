@@ -68,6 +68,13 @@ def _named_in(dotenv_settings: PydanticBaseSettingsSource) -> str | None:
 # upload counts toward the age the originals sweep reads.
 DOCUMENT_UPLOAD_BUDGET_S = 300  # not a setting: a bound the min-age floor relies on
 
+# The names of the settings a change of which is checked against the sources' turns
+# (`server.knowledge.app.copy_bounds`): the bound past which a worker's copies are
+# deleted, the one past which they are withheld, and how often a source lists in full.
+COPY_MAX_AGE_SETTING = "knowledge_source_worker_copy_max_age_seconds"
+COPY_WITHHOLD_SETTING = "knowledge_source_worker_copy_withhold_seconds"
+FULL_SYNC_INTERVAL_SETTING = "knowledge_source_sync_full_interval_seconds"
+
 # What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
 LITE_DEFAULTS: dict[str, Any] = {
     "auth_required": False,
@@ -82,6 +89,18 @@ LITE_DEFAULTS: dict[str, Any] = {
     "assistant_enabled": True,
     # The chDB engine shares the server's memory: one full-size upload at a time.
     "max_in_flight_uploads": 1,
+    # One process serves requests and workers: with sign-in on and more scheduled copy
+    # rules due than one pass runs, the next pass still waits the worker's interval.
+    "copy_rule_runs_behind_interval_seconds": 900,
+    # No compiler tier: Lite installs no SCIP producer, and one found on a host short of
+    # its memory re-runs its whole job (~15 GB for scip-python) every pass. A switch the
+    # user sets turns its tier back on. COMPILER_TIER_SWITCHES (observability/problems.py)
+    # lists the tiers; test_chdb.py fails when one of them is on under Lite.
+    "code_scip_delta_enabled": False,
+    "code_scip_full_enabled": False,
+    "code_scip_ts_delta_enabled": False,
+    "code_scip_py_delta_enabled": False,
+    "code_scip_go_delta_enabled": False,
 }
 # Ask AI's model, unless the operator names a provider of their own: a free model on the
 # machine's own Ollama, the default `local_llm_base_url`.
@@ -415,9 +434,12 @@ def log_unknown_env_keys() -> None:
 
 __all__ = [
     "BUILTIN_COHERE",
+    "COPY_MAX_AGE_SETTING",
+    "COPY_WITHHOLD_SETTING",
     "DEV_JWT_SECRET",
     "DOCUMENT_UPLOAD_BUDGET_S",
     "EndUserIssuer",
+    "FULL_SYNC_INTERVAL_SETTING",
     "Settings",
     "is_builtin_cohere",
     "log_unknown_env_keys",
