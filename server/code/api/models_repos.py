@@ -398,8 +398,8 @@ class CodeRepoSetDocumentsInput(BaseModel):
     # documents the pass wrote.
     enabled: bool
     # Globs relative to the repository root, at most 20; [] (the default) selects every
-    # Markdown file. That default is the glob `**/*.md`: `**/` matches any run of
-    # directories, `*` and `?` stay inside one path segment. Only Markdown files (`.md`,
+    # file whose name ends in `.md`. That default is the glob `**/*.md`: `**/` matches any run
+    # of directories, `*` and `?` stay inside one path segment. Only Markdown files (`.md`,
     # `.markdown`) become documents.
     paths: list[str] = Field(default_factory=list, max_length=20)
     # The template of each document's link to the code host, an https URL with

@@ -55,7 +55,7 @@ class Options:
             sort_keys=True,
         )
 
-    def digest(self, entry_rules: str = "") -> str:
+    def digest(self, entry_rules: str) -> str:
         """What the head row records of what a pass ran under: the option and
         `entry_rules`, the entry's path deny rules."""
         return hashlib.sha256((self.detail() + entry_rules).encode()).hexdigest()[:16]

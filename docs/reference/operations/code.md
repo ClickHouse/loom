@@ -1404,7 +1404,7 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `enabled` | `bool` | required | True keeps one document for each selected Markdown file; false retires the documents the pass wrote. |
-| `paths` | `list[str]` | *(computed)* | Globs relative to the repository root, at most 20; [] (the default) selects every Markdown file. |
+| `paths` | `list[str]` | *(computed)* | Globs relative to the repository root, at most 20; [] (the default) selects every file whose name ends in `.md`. |
 | `link_template` | `str` | `''` | The template of each document's link to the code host, an https URL with `{branch}`, `{path}` and `{commit}` (the commit the file was read at), such as `https://github.com/owner/name/blob/{commit}/{path}`. '' writes no link. |
 
 | Output field | Type | Meaning |

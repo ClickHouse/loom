@@ -234,10 +234,10 @@ What the pass does with the option:
   `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on. A changed `exclude` list retires the
   documents it refuses at the next pass. The entry's path prefixes do not narrow the
   selection: a README and a docs folder sit outside a source scope.
-- At a commit and option it already brought over, the pass reads nothing. Otherwise it
-  lists the tree once, compares the selected files with the stored documents, and reads
-  and writes only the files whose content or link changed. A pass that runs out of time
-  repeats the comparison at its next run and writes nothing twice.
+- At a commit, option and exclusions it already brought over, the pass reads nothing.
+  Otherwise it lists the tree once, compares the selected files with the stored
+  documents, and reads and writes only the files whose content or link changed. A pass
+  that runs out of time repeats the comparison at its next run and writes nothing twice.
 - A file that left the tree, or that the globs no longer select, has its document
   retired, with a `knowledge.delete` audit row. A document another writer holds at such
   an address is never overwritten or retired.
