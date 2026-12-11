@@ -33,15 +33,17 @@ error: an empty answer measures nothing.
 The bar. With `--baseline`, a read is over its bar when its p50 is more than 1.25 times
 the baseline's on the same fixture or its p95 more than 1.5 times. A read filtered by a
 name is also held on the rows it reads beyond the baseline's: it is over when it adds
-more than twice as many on a large fixture as on the small one, where the small figure
-counts as at least one index granule (8,192 rows). A read that reads what the baseline
-reads is inside at any size, a join that reads the namespace's links is over, and a leg
-that reads by key is inside. A read with no baseline row is over (`no baseline`), and
-so is one whose rows rule lacks a baseline row on either fixture of the pair
-(`no baseline for <fixture>: rows rule not applied`). `--run` exits 1 on a read over its
-bar, and without `--baseline` holds no read to one. Compare two runs of one machine: the
-committed `bench/results/graph_read_cost.json` is one machine's run, so to hold a change
-to the bar, run on `main` first and pass that run as `--baseline`.
+more than twice as many on a large fixture as on the small fixture of the same shape,
+where the small figure counts as at least one index granule (8,192 rows). A read that
+reads what the baseline reads is inside at any size, a join that reads the namespace's
+links is over, and a leg that reads by key is inside when the rows it adds do not grow
+with the namespace. A read with no baseline row is over (`no baseline`), and so is one
+whose rows rule lacks a baseline row on the small fixture of the pair
+(`no baseline for <fixture>: rows rule not applied`). A read not run on the small fixture
+of the pair is over too (`not run on <fixture>: rows rule not applied`). `--run` exits 1
+on a read over its bar, and without `--baseline` holds no read to one. Compare two runs
+of one machine: the committed `bench/results/graph_read_cost.json` is one machine's run,
+so to hold a change to the bar, run on `main` first and pass that run as `--baseline`.
 
     PYTHONPATH=$PWD .venv/bin/python -m bench.graph_read_cost --base-url http://localhost:7790 \\
         --org graph-cost --build
@@ -435,27 +437,35 @@ def _measure(result: dict[str, Any], fixture: str, read: str) -> dict[str, Any] 
     return found if isinstance(found, dict) else None
 
 
+def _added_rows(result: dict[str, Any], baseline: dict[str, Any], fixture: str, read: str) -> int:
+    """The rows `read` reads on `fixture` beyond the baseline's, where both hold it."""
+    got, base = result["reads"][fixture][read], baseline["reads"][fixture][read]
+    return max(int(got["read_rows"]) - int(base["read_rows"]), 0)
+
+
 def _rows_rule(
     result: dict[str, Any], baseline: dict[str, Any], fixture: str, read: Read
 ) -> str | None:
     """What the rows rule says of `read` on `fixture`: nothing when the read is inside
-    it or the rule is not for it. A read filtered by a name may read more rows than the
-    baseline's on a large fixture, up to `ROWS_BAR` times what it adds on the small one."""
-    small = SMALL_OF.get(fixture, "")
-    if not read.by_name or _measure(result, small, read.name) is None:
+    it or the rule is not for it. On a large fixture a read filtered by a name may add to
+    the baseline's rows up to `ROWS_BAR` times what it adds on the small one, counted as
+    at least `GRANULE_ROWS`."""
+    small = SMALL_OF.get(fixture)
+    if not read.by_name or small is None:
         return None
-    added: dict[str, int] = {}
-    for name in (fixture, small):
-        got, base = _measure(result, name, read.name), _measure(baseline, name, read.name)
-        if got is None or base is None:
-            return f"no baseline for {name}: rows rule not applied"
-        added[name] = max(int(got["read_rows"]) - int(base["read_rows"]), 0)
-    if added[fixture] <= ROWS_BAR * max(added[small], GRANULE_ROWS):
+    if _measure(result, small, read.name) is None:
+        return f"not run on {small}: rows rule not applied"
+    if _measure(baseline, small, read.name) is None:
+        return f"no baseline for {small}: rows rule not applied"
+    added, small_added = (
+        _added_rows(result, baseline, name, read.name) for name in (fixture, small)
+    )
+    if added <= ROWS_BAR * max(small_added, GRANULE_ROWS):
         return None
-    floored = f", counted as one granule of {GRANULE_ROWS:,}" if added[small] < GRANULE_ROWS else ""
+    floored = f", counted as one granule of {GRANULE_ROWS:,}" if small_added < GRANULE_ROWS else ""
     return (
-        f"reads {added[fixture]:,} rows over the baseline, more than {ROWS_BAR:g} times the"
-        f" {added[small]:,} on {small}{floored}"
+        f"reads {added:,} rows over the baseline, more than {ROWS_BAR:g} times the"
+        f" {small_added:,} on {small}{floored}"
     )
 
 
@@ -479,9 +489,9 @@ def over_bar(result: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
                             f"{what}: {field} {ms:.1f} ms is over {bar:g} times the baseline"
                             f" {base_ms:.1f} ms"
                         )
-            rows = _rows_rule(result, baseline, fixture, read)
-            if rows:
-                over.append(f"{what}: {rows}")
+                rows = _rows_rule(result, baseline, fixture, read)
+                if rows:
+                    over.append(f"{what}: {rows}")
     return over
 
 
