@@ -592,8 +592,8 @@ sends at most that many inserts a second into each table. An insert makes a part
 each partition its rows span, so the memory tables get from writes 4 parts a second for
 each serving process (every web worker of every replica, and the workers' process) and
 month of `created_at` written, at the default, whatever the write rate; a flush's
-retirement of old vectors (`OLD_VECTORS`) and a refused flush sent again commit by
-commit add their own.
+retirement of old vectors (`OLD_VECTORS`), its second send of documents refused over a
+moved head, and a refused flush sent again commit by commit add their own.
 
 Measured, for merges alone: merges kept up with the parts per-process flushes make in
 two-minute bursts, up to about five busy processes' worth. One leased publisher loop per
@@ -626,6 +626,16 @@ one would land live above. The flush ends its writer's lease on such a delivery 
 delivery worker, or a search waiting at its barrier, builds the document from the head
 or settles it without waiting out the lease. A flush that got no answer ends no lease:
 an insert of it may still be running.
+
+The flush reads the heads before it sends, and the send admits a document only while the
+head it finds under its lock has the document's content and status. A document the send
+refuses, because its head moved between the read and the send (a conflict mark changes
+the status), has its head read once more, durably. Onto a copy as above the flush sends
+the document a second time; any other head, a second refusal or a read that fails sends
+nothing more, and the delivery is handed over. A second send that fails holds back only
+the commits whose document it carried: what the first send landed is cleared, a commit
+of a send ClickHouse refused is handed over, and one of a send that got no answer keeps
+its lease. A flush with no document refused makes neither that read nor that send.
 
 A send treats any error after it passed its refusal fences (a timeout, a late start, a
 ClickHouse refusal, even a refusal known to precede the send) as one that may have started
