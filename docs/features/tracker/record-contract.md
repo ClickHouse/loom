@@ -298,6 +298,14 @@ source without it is complete. Its shape is that of a table of documents:
 
 Grant a reader `SELECT` on the view alone, never on `feed_documents`.
 
+The document worker's `table` reader copies the view into a namespace as searchable
+documents, one source for each repository
+([a table of documents](../../guides/document-worker-as-a-service.md#a-table-of-documents-in-a-teams-own-clickhouse)).
+Its profile maps `id` to `item_id`, `updated_at` to `changed_at`, `date` to
+`updated_at`, `revision` to `content_sha256`, `private` to `is_private` and `container`
+to `repository`; `title`, `body`, `link`, `tags`, `deleted` and `fresh_until` keep
+their names.
+
 ### Feature columns
 
 Optional columns on required tables, reported present or absent. A feature column the

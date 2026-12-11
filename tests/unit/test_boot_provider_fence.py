@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from server import boot
+from server.core.ch import sequential_reads_active
 from server.insights.app import provider_barrier
 from server.insights.store import provider_configuration, provider_lock
 
@@ -37,7 +38,12 @@ def setup(monkeypatch):
     )
     client.events = events
     rows = AsyncMock(return_value=[])
-    monkeypatch.setattr(provider_configuration, "configurations", rows)
+
+    async def configurations(*, ch):
+        assert sequential_reads_active()
+        return await rows(ch=ch)
+
+    monkeypatch.setattr(provider_configuration, "configurations", configurations)
     execute = Mock(return_value=0)
     monkeypatch.setattr(boot, "run_boot_migrations_if_enabled", execute)
     return client, migration, pending, rows, execute, owned
@@ -45,7 +51,8 @@ def setup(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_migrations_run_under_the_migrate_lease_alone_after_enrolling(setup):
-    """A replica killed mid-migration must not leave the provider lock held."""
+    """A replica killed mid-migration must not leave the provider lock held. It enrolls
+    before the lock, so a boot killed while holding it leaves a provably stopped holder."""
     client, migrate, pending, _, execute, owned = setup
 
     def run(*args, **kwargs):
@@ -66,8 +73,10 @@ async def test_pending_rebuild_never_runs_boot_ddl(setup, missing):
     rows.return_value = [{"state": "rebuilding"}]
     pending.return_value = missing
     if missing:
-        with pytest.raises(RuntimeError, match="Finish the provider rebuild"):
+        with pytest.raises(RuntimeError, match="A model change is pending"):
             await boot.run_fenced_boot_migrations(client, migrate, enabled=True, pending=pending)
+        # Refused before enrolling: no participant blocks the drain the refusal asks for.
+        assert client.events == []
     else:
         assert (
             await boot.run_fenced_boot_migrations(client, migrate, enabled=True, pending=pending)
@@ -173,4 +182,14 @@ async def test_a_lock_still_missed_after_the_wait_fails_the_start(setup, monkeyp
     with pytest.raises(provider_lock.ConfigurationLockUnavailable):
         await boot.run_fenced_boot_migrations(client, migrate, enabled=True, pending=pending)
     pending.assert_called_once()
+    execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_change_saved_between_the_checks_still_refuses_under_the_lock(setup):
+    client, migrate, pending, rows, execute, _ = setup
+    rows.side_effect = [[], [{"state": "queued"}]]
+    with pytest.raises(RuntimeError, match="A model change is pending"):
+        await boot.run_fenced_boot_migrations(client, migrate, enabled=True, pending=pending)
+    assert client.events == ["enrolled", "lock"]
     execute.assert_not_called()

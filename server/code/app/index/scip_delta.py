@@ -322,11 +322,11 @@ async def apply_delta(
 async def _gone_at(org: str, ns: str, commit: str, paths: set[str]) -> set[str]:
     """The marked `paths` with no file at `commit` in the entry's mirror. Empty when the
     mirror cannot say (no entry, no mirror, a commit it lacks, a failed or short read),
-    so a failed read keeps every mark. A mark is keyed by the `replace` decoding of its
-    path, which no byte-exact lookup can match when the name is not UTF-8, so a path
-    `cat-file` does not find is asked of the tree, whose names decode to the same keys.
-    The tree answers its blobs only: a path holding a gitlink is not a source file, and a
-    mark kept there outlives every read that could answer it."""
+    so a failed read keeps every mark. A path holding a line break, which `cat-file`
+    cannot take, is asked of the tree, and the tree answers its blobs only: a path holding
+    a gitlink is not a source file, and a mark kept there outlives every read that could
+    answer it. The tree's names decode with `replace`, so such a path also reads as
+    present while the tree holds a name that is not UTF-8 and decodes to it."""
     if not paths or not commit:
         return set()
     try:
@@ -337,10 +337,10 @@ async def _gone_at(org: str, ns: str, commit: str, paths: set[str]) -> set[str]:
         if cfg is None or not cfg.git_dir or not await gitrepo.has_commit(cfg.git_dir, commit):
             return set()
         asked = {p for p in paths if "\n" not in p and "\r" not in p}
-        missing = set(paths) - await gitrepo.blob_paths_at(cfg.git_dir, commit, asked)
-        if not missing:
-            return set()
-        return missing - set(await gitrepo.ls_tree(cfg.git_dir, commit))
+        gone = asked - await gitrepo.blob_paths_at(cfg.git_dir, commit, asked)
+        if unasked := set(paths) - asked:
+            gone |= unasked - set(await gitrepo.ls_tree(cfg.git_dir, commit))
+        return gone
     except Exception:  # noqa: BLE001 — a failed read can only keep a mark
         return set()
 

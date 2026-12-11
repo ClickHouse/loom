@@ -1,8 +1,17 @@
 import { cleanup, render, screen, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { isAuthDisabled, storedToken, type CodeRepoSummary, type WhoAmI } from "../api";
+import {
+  isAuthDisabled,
+  listKnowledge,
+  setCodeRepoDocuments,
+  storedToken,
+  type CodeRepoDocuments,
+  type CodeRepoSummary,
+  type WhoAmI,
+} from "../api";
 import { listKnowledgeSources } from "../api/knowledgeSources";
+import { confirmAction } from "../components/ConfirmDialog";
 import { ApiError } from "../lib/errors";
 import { buildCards } from "../lib/repositoryCard";
 import { useStore } from "../lib/state";
@@ -26,8 +35,13 @@ vi.mock("../api", async (importOriginal) => {
     isAuthDisabled: vi.fn(() => false),
     storedToken: vi.fn(() => null),
     listKnowledge: vi.fn(async () => ({ rows: [], next_cursor: null })),
+    setCodeRepoDocuments: vi.fn(),
   };
 });
+vi.mock("../components/ConfirmDialog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/ConfirmDialog")>()),
+  confirmAction: vi.fn(async () => true),
+}));
 vi.mock("../api/knowledgeSources", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/knowledgeSources")>();
   return { ...actual, listKnowledgeSources: vi.fn(async () => ({ sources: SOURCES, enabled: false })) };
@@ -138,6 +152,7 @@ function actions() {
     onAddBranch: vi.fn(),
     onRefresh: vi.fn(),
     onRemove: vi.fn(),
+    onDocumentsChanged: vi.fn(),
   };
   const record: RecordActionProps = {
     onOpen: vi.fn(),
@@ -1223,6 +1238,395 @@ describe("RepositoryCard — docs", () => {
     mount([branch({ my_status: "member", my_role: "viewer" })], []); // no docs namespace: no Docs facet
     expect(screen.queryByRole("group", { name: "Docs" })).toBeNull();
     cleanup();
+  });
+});
+
+// Under the attached documents: the repository's Markdown files as documents. A maintainer
+// of the trunk sets the option; everyone who reads the card sees its state.
+describe("RepositoryCard — Markdown files as documents", () => {
+  const OFF: CodeRepoDocuments = {
+    enabled: false,
+    paths: ["**/*.md"],
+    link_template: "",
+    namespace: "code-clickhouse",
+    count: 0,
+    head: "",
+    left_out: 0,
+  };
+  const ON: CodeRepoDocuments = {
+    ...OFF,
+    enabled: true,
+    paths: ["docs/**/*.md"],
+    link_template: "https://example.com/blob/{commit}/{path}",
+    count: 1234,
+    head: "0123456789abcdef0123456789abcdef01234567",
+    left_out: 2,
+  };
+  const TEMPLATE = "https://github.com/acme/widgets/blob/{commit}/{path}";
+
+  afterEach(() => {
+    vi.mocked(setCodeRepoDocuments).mockReset();
+    vi.mocked(confirmAction).mockReset().mockResolvedValue(true);
+  });
+
+  function mountWith(documents: CodeRepoDocuments | undefined, my_role: "viewer" | "admin" = "admin") {
+    const rows = (entry: CodeRepoDocuments | undefined) => [
+      branch({ my_status: "member", my_role, docs_namespace: "code-clickhouse", documents: entry }),
+    ];
+    const out = mount(rows(documents), []);
+    // The page read the repositories again: the mounted card is given the row that read brought.
+    const reread = (entry: CodeRepoDocuments) => {
+      const [card] = buildCards(rows(entry), []);
+      out.rerender(<RepositoryCard card={card} busy={null} code={out.code} record={out.record} defaultOpen />);
+    };
+    return { ...out, reread, section: () => screen.getByRole("region", { name: "Markdown files as documents" }) };
+  }
+  const stored = (over: Partial<CodeRepoDocuments>) => ({ org: "dev", ...ON, ...over });
+
+  it("saving sends enabled, paths and the link template", async () => {
+    const user = userEvent.setup();
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(
+      stored({ paths: ["docs/**/*.md", "README.md"], link_template: TEMPLATE }),
+    );
+    const { section, code } = mountWith(OFF);
+    const toggle = within(section()).getByRole("switch", { name: "Markdown files as documents" });
+    // Off: the switch, and neither a count nor the fields.
+    expect(toggle).not.toBeChecked();
+    expect(within(section()).queryByText(/are documents|is a document|left out/)).toBeNull();
+    expect(within(section()).queryByLabelText("Paths")).toBeNull();
+    const save = within(section()).getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+
+    await user.click(toggle);
+    const paths = within(section()).getByLabelText("Paths");
+    expect(paths).toHaveValue("**/*.md");
+    // The three placeholders are named under the link field.
+    const link = within(section()).getByLabelText("Link template");
+    const help = must(document.getElementById(must(link.getAttribute("aria-describedby"), "the link's help")), "help");
+    for (const name of ["{branch}", "{path}", "{commit}"]) expect(help).toHaveTextContent(name);
+    await user.clear(paths);
+    await user.click(paths);
+    await user.paste("docs/**/*.md\n\n  README.md  \n");
+    await user.click(link);
+    await user.paste(`  ${TEMPLATE} `);
+    await user.click(save);
+
+    expect(setCodeRepoDocuments).toHaveBeenCalledExactlyOnceWith("dev", "code-clickhouse", {
+      enabled: true,
+      paths: ["docs/**/*.md", "README.md"],
+      link_template: TEMPLATE,
+    });
+    // The form holds the option as stored, the page reads the repositories again, and the
+    // attached-documents list says where the files went.
+    expect(await within(section()).findByLabelText("Paths")).toHaveValue("docs/**/*.md\nREADME.md");
+    expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(code.onDocumentsChanged).toHaveBeenCalledOnce();
+    expect(within(section()).getByText("The next ingest pass brings the files over.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Markdown files of this repository are searched as documents and are not listed here."),
+    ).toBeInTheDocument();
+  });
+
+  it("more than twenty paths are refused before a call", async () => {
+    const user = userEvent.setup();
+    const { section } = mountWith(ON);
+    const paths = within(section()).getByLabelText("Paths");
+    await user.clear(paths);
+    await user.click(paths);
+    await user.paste(Array.from({ length: 21 }, (_, i) => `docs/${i}/*.md`).join("\n"));
+    expect(within(section()).getByText("At most 20 paths; this is 21.")).toBeInTheDocument();
+    expect(paths).toHaveAttribute("aria-invalid", "true");
+    expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(setCodeRepoDocuments).not.toHaveBeenCalled();
+  });
+
+  it("turning it off saves with the hidden fields left as stored", async () => {
+    const user = userEvent.setup();
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ enabled: false }));
+    const { section } = mountWith(ON);
+    const paths = within(section()).getByLabelText("Paths");
+    await user.clear(paths);
+    await user.click(paths);
+    await user.paste(Array.from({ length: 21 }, (_, i) => `docs/${i}/*.md`).join("\n"));
+    await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
+    // Off hides the fields: what they held neither blocks the save nor is sent.
+    expect(within(section()).queryByLabelText("Paths")).toBeNull();
+    const save = within(section()).getByRole("button", { name: "Save" });
+    expect(save).toBeEnabled();
+    await user.click(save);
+    expect(setCodeRepoDocuments).toHaveBeenCalledExactlyOnceWith("dev", "code-clickhouse", {
+      enabled: false,
+      paths: ["docs/**/*.md"],
+      link_template: "https://example.com/blob/{commit}/{path}",
+    });
+  });
+
+  it("a folded card opens again on the option a save stored", async () => {
+    const user = userEvent.setup();
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({}));
+    // The row keeps saying off: the listing serves the option from a cached status.
+    const { section } = mountWith(OFF);
+    await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled());
+    const fold = screen.getByRole("button", { name: "ClickHouse/ClickHouse" });
+    await user.click(fold);
+    expect(screen.queryByRole("region", { name: "Markdown files as documents" })).toBeNull();
+    await user.click(fold);
+    expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
+    expect(within(section()).getByLabelText("Paths")).toHaveValue("docs/**/*.md");
+    expect(
+      await screen.findByText("Markdown files of this repository are searched as documents and are not listed here."),
+    ).toBeInTheDocument();
+  });
+
+  it("an untouched section follows the row when the repositories are read again", async () => {
+    // A reader: the option was turned on elsewhere, and the listing's cached status caught up.
+    const reader = mountWith(OFF, "viewer");
+    expect(screen.getByRole("switch", { name: "Markdown files as documents" })).not.toBeChecked();
+    reader.reread(ON);
+    expect(screen.getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
+    expect(screen.getByText(/1,234 files are documents/)).toBeInTheDocument();
+    cleanup();
+    // A maintainer: the form holds the row's paths and template, so a save sends those.
+    const user = userEvent.setup();
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ enabled: false }));
+    const { section, reread } = mountWith(OFF);
+    reread(ON);
+    const toggle = within(section()).getByRole("switch", { name: "Markdown files as documents" });
+    expect(toggle).toBeChecked();
+    expect(within(section()).getByLabelText("Paths")).toHaveValue("docs/**/*.md");
+    expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled();
+    await user.click(toggle);
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    expect(setCodeRepoDocuments).toHaveBeenCalledExactlyOnceWith("dev", "code-clickhouse", {
+      enabled: false,
+      paths: ["docs/**/*.md"],
+      link_template: "https://example.com/blob/{commit}/{path}",
+    });
+  });
+
+  it("a form somebody is editing keeps what was typed when the repositories are read again", async () => {
+    const user = userEvent.setup();
+    const { section, reread } = mountWith(ON);
+    const link = within(section()).getByLabelText("Link template");
+    await user.clear(link);
+    await user.click(link);
+    await user.paste(TEMPLATE);
+    reread({ ...ON, paths: ["README.md"] });
+    expect(within(section()).getByLabelText("Link template")).toHaveValue(TEMPLATE);
+    expect(within(section()).getByLabelText("Paths")).toHaveValue("docs/**/*.md");
+    expect(within(section()).getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  it("the card shows the row again once it says what a save stored", async () => {
+    const user = userEvent.setup();
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({}));
+    const { section, reread, code } = mountWith(OFF);
+    await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    // The row says what was saved; then the option is turned off elsewhere.
+    reread(ON);
+    reread({ ...ON, enabled: false });
+    const fold = screen.getByRole("button", { name: "ClickHouse/ClickHouse" });
+    await user.click(fold);
+    await user.click(fold);
+    expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).not.toBeChecked();
+    expect(screen.queryByText(/are searched as documents and are not listed here/)).toBeNull();
+  });
+
+  it("a row older than a save does not undo it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({}));
+    const { section, reread, code } = mountWith(OFF);
+    await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    // One process answers with the saved option; another still serves the status it cached before.
+    reread(ON);
+    reread(OFF);
+    expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
+    expect(within(section()).getByLabelText("Paths")).toHaveValue("docs/**/*.md");
+
+    // A second save: a row from before either save does not undo it.
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ link_template: TEMPLATE }));
+    reread(ON);
+    await user.clear(within(section()).getByLabelText("Link template"));
+    await user.click(within(section()).getByLabelText("Link template"));
+    await user.paste(TEMPLATE);
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(2));
+    reread(OFF);
+    expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
+    expect(within(section()).getByLabelText("Link template")).toHaveValue(TEMPLATE);
+    reread(ON);
+    expect(within(section()).getByLabelText("Link template")).toHaveValue(TEMPLATE);
+
+    // A third save over an old row: the option the card showed over that row was replaced too.
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ paths: ["README.md"], link_template: TEMPLATE }));
+    await user.clear(within(section()).getByLabelText("Paths"));
+    await user.click(within(section()).getByLabelText("Paths"));
+    await user.paste("README.md");
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(3));
+    reread({ ...ON, link_template: TEMPLATE });
+    expect(within(section()).getByLabelText("Paths")).toHaveValue("README.md");
+  });
+
+  it("turning it off asks for confirmation", async () => {
+    const user = userEvent.setup();
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ enabled: false }));
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    const { section } = mountWith(ON);
+    const toggle = within(section()).getByRole("switch", { name: "Markdown files as documents" });
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    expect(confirmAction).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        message: "The documents made from this repository's files are removed from search.",
+        danger: true,
+      }),
+    );
+    // Declined: nothing is sent and the switch stays as the person left it.
+    expect(setCodeRepoDocuments).not.toHaveBeenCalled();
+    expect(toggle).not.toBeChecked();
+
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    expect(setCodeRepoDocuments).toHaveBeenCalledExactlyOnceWith("dev", "code-clickhouse", {
+      enabled: false,
+      paths: ["docs/**/*.md"],
+      link_template: "https://example.com/blob/{commit}/{path}",
+    });
+    // Off again: no count, and the list drops its note.
+    await vi.waitFor(() => expect(within(section()).queryByText(/are documents/)).toBeNull());
+    expect(screen.queryByText(/are searched as documents and are not listed here/)).toBeNull();
+    // Turning it on asks nothing.
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({}));
+    await user.click(toggle);
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(setCodeRepoDocuments).toHaveBeenCalledTimes(2));
+    expect(confirmAction).toHaveBeenCalledTimes(2);
+  });
+
+  it("the count, the head and the left-out count are shown when on", async () => {
+    const { section, container } = mountWith(ON);
+    expect(within(section()).getByText(/1,234 files are documents, at commit 0123456789ab/)).toBeInTheDocument();
+    expect(within(section()).getByText(/2 left out/)).toBeInTheDocument();
+    expect(
+      await screen.findByText("Markdown files of this repository are searched as documents and are not listed here."),
+    ).toBeInTheDocument();
+    // The attached-documents list asks for the documents that are not files.
+    expect(listKnowledge).toHaveBeenLastCalledWith(
+      { org: "dev", namespace: "code-clickhouse" },
+      expect.objectContaining({ tagsNone: ["source-kind:repo_file"] }),
+    );
+    expect(await axeViolations(container)).toEqual([]);
+    expect(unlabeledControls(container)).toEqual([]);
+    cleanup();
+    // One file, none left out; then on before any pass brought the files over.
+    mountWith({ ...ON, count: 1, left_out: 0 });
+    expect(screen.getByText(/1 file is a document, at commit 0123456789ab/)).toBeInTheDocument();
+    expect(screen.queryByText(/left out/)).toBeNull();
+    cleanup();
+    mountWith({ ...ON, count: 0, head: "" });
+    expect(screen.getByText("The next ingest pass brings the files over.")).toBeInTheDocument();
+    expect(screen.queryByText(/at commit/)).toBeNull();
+  });
+
+  it("a caller without the role sees the section read-only", async () => {
+    const { section, container } = mountWith(ON, "viewer");
+    const toggle = within(section()).getByRole("switch", { name: "Markdown files as documents" });
+    expect(toggle).toBeChecked();
+    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAccessibleDescription(/Needs maintainer on ClickHouse\/ClickHouse/);
+    expect(within(section()).getByText("docs/**/*.md")).toBeInTheDocument();
+    expect(within(section()).getByText("https://example.com/blob/{commit}/{path}")).toBeInTheDocument();
+    expect(within(section()).getByText(/1,234 files are documents/)).toBeInTheDocument();
+    expect(within(section()).queryByRole("textbox")).toBeNull();
+    expect(within(section()).queryByRole("button", { name: "Save" })).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+    cleanup();
+    // Off, for a reader: the switch off and nothing else.
+    mountWith(OFF, "viewer");
+    expect(screen.getByRole("switch", { name: "Markdown files as documents" })).not.toBeChecked();
+    expect(screen.queryByText(/are documents|left out|at commit/)).toBeNull();
+  });
+
+  it("a refused save keeps the form and shows the server's message", async () => {
+    const user = userEvent.setup();
+    const refusal = "link_template is an https URL: a document stores no other link";
+    vi.mocked(setCodeRepoDocuments).mockRejectedValue(
+      new ApiError({ status: 400, code: "VALIDATION_ERROR", message: refusal }),
+    );
+    const { section, code } = mountWith(OFF);
+    await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
+    await user.click(within(section()).getByLabelText("Link template"));
+    await user.paste("http://example.com/{path}");
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+
+    expect(await within(section()).findByRole("alert")).toHaveTextContent(refusal);
+    // What the person typed is still there, and Save can be pressed again.
+    expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
+    expect(within(section()).getByLabelText("Link template")).toHaveValue("http://example.com/{path}");
+    expect(within(section()).getByRole("button", { name: "Save" })).toBeEnabled();
+    expect(code.onDocumentsChanged).not.toHaveBeenCalled();
+    expect(screen.queryByText(/are searched as documents and are not listed here/)).toBeNull();
+    // The next save clears the message while it runs.
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ link_template: "" }));
+    await user.clear(within(section()).getByLabelText("Link template"));
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(within(section()).queryByRole("alert")).toBeNull());
+  });
+
+  it("every control is off while a call runs", async () => {
+    const user = userEvent.setup();
+    let settle: (out: ReturnType<typeof stored>) => void = () => {};
+    vi.mocked(setCodeRepoDocuments).mockReturnValue(
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+    );
+    const { section } = mountWith(ON);
+    await user.clear(within(section()).getByLabelText("Link template"));
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    expect(section()).toHaveAttribute("aria-busy", "true");
+    for (const control of [
+      within(section()).getByRole("switch"),
+      within(section()).getByLabelText("Paths"),
+      within(section()).getByLabelText("Link template"),
+      within(section()).getByRole("button", { name: "Save" }),
+    ])
+      expect(control).toBeDisabled();
+    settle(stored({ link_template: "" }));
+    await vi.waitFor(() => expect(section()).not.toHaveAttribute("aria-busy"));
+    expect(within(section()).getByRole("switch")).toBeEnabled();
+    cleanup();
+    // Another write of the card is out: the same.
+    mount(
+      [branch({ my_status: "member", my_role: "admin", docs_namespace: "code-clickhouse", documents: ON })],
+      [],
+      "x",
+    );
+    expect(screen.getByRole("switch", { name: "Markdown files as documents" })).toBeDisabled();
+    expect(screen.getByLabelText("Paths")).toBeDisabled();
+  });
+
+  it("a server that does not serve the option shows no section", async () => {
+    const user = userEvent.setup();
+    // Its repository rows carry no `documents`.
+    mountWith(undefined);
+    await screen.findByText(/No documents yet/);
+    expect(screen.queryByRole("region", { name: "Markdown files as documents" })).toBeNull();
+    cleanup();
+    // The op answers as absent: the section leaves, with no error.
+    vi.mocked(setCodeRepoDocuments).mockRejectedValue(new ApiError({ status: 404, code: "NOT_FOUND" }));
+    const { section } = mountWith(OFF);
+    await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(screen.queryByRole("region", { name: "Markdown files as documents" })).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

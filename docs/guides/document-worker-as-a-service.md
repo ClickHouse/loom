@@ -28,12 +28,14 @@ A profile is a JSON file: the reader to run and that reader's configuration.
 - `reader` names a reader class the worker runs. A reader is registered under its name
   in `READERS` (`source_worker/loom_source_worker/service_backend.py`). The package
   registers `sitemap`, for
-  [a public documentation site](#a-public-documentation-site-from-its-sitemap); a
+  [a public documentation site](#a-public-documentation-site-from-its-sitemap), and
+  `table`, for [a table of documents](#a-table-of-documents-in-a-teams-own-clickhouse); a
   deployment adds its own there, as `pages` is here. The other keys are the reader's.
 - `origin` and `credential_file` are the same for every reader: the upstream's
   `https://host[:port]`, and a file that holds its bearer credential. The worker sends
   the credential only to `origin` and follows no redirect. Leave both out for a reader
-  that needs neither.
+  that needs neither. An `http` origin is admitted only at a loopback address written
+  as a literal, such as `http://127.0.0.1:8123`, and never beside a `credential_file`.
 
 Put the file in the directory the settings name as `profiles_dir`, then print its
 digest with the worker version that will run:
@@ -178,9 +180,10 @@ service:
 | `status`          | `reason`                                                                  | For a service                                                                                         | Remedy                                                                                      |
 | ----------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `ok`, `importing` |                                                                           | The worker reads the source; `importing` goes on with the next turn.                                  | None.                                                                                       |
-| `needs_reconnect` |                                                                           | The profile's credential file could not be read, or the upstream refused the credential.              | Replace the credential in the secret store, then run `sync_now`.                            |
+| `needs_reconnect` |                                                                           | The profile's credential or password file could not be read, or the upstream refused the credential.  | Replace the credential in the secret store, then run `sync_now`.                            |
 | `blocked`         | `mapping_changed`                                                         | The assignment's `reader` is not the reader of the profile with its digest, or the reader refused it. | Correct the assignment, or mount the changed profile and assign the source with its digest. |
 | `blocked`         | `tool_not_allowed`                                                        | The worker holds the profile and has no reader class of that name.                                    | Run a worker build that registers the reader, then run `sync_now`.                          |
+| `blocked`         | `tool_not_allowed`                                                        | A `table` profile does not name the source's namespace or item, or its user is not read-only.         | See [what ends a table turn](#what-ends-a-table-turn-and-what-is-counted).                  |
 | `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Loom, the upstream or the reader failed.                                                              | None: the turn is retried by itself, each wait twice the last up to six hours.              |
 | `revoked`         |                                                                           | The reader reported that access was withdrawn; Loom retired the source's copies.                      | Assign the source again.                                                                    |
 
@@ -374,6 +377,198 @@ does not hold.
 
 A turn that failed retires no copy. It is retried from the committed checkpoint, after
 six hours at the default full-listing interval.
+
+## A table of documents in a team's own ClickHouse
+
+The `table` reader makes a table or a view of a ClickHouse that a team runs itself a
+document source: one row is one document. The team fills the table however it likes,
+from a feed, an export or a job of its own, and the reader reads it over ClickHouse's
+HTTP interface. It writes nothing there, and Loom holds no credential for it: the
+password stays in a file on the worker.
+
+The example below reads the [`documents` view](../features/tracker/github-feed.md#issue-documents)
+that the tracker feed keeps, so each issue of a repository becomes one searchable
+document with its whole text.
+
+### The table
+
+| Column        | Type                                           | Holds                                                                                                                                                                          |
+| ------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`          | `String`, 1 to 2,048 bytes                     | The document's address within the table, or within its container. A row whose id is empty or longer is not listed and gets no copy.                                            |
+| `title`       | `String`                                       | The title. An empty one is replaced by the id.                                                                                                                                 |
+| `body`        | `String`                                       | The whole text, plain or Markdown as `body_format` says.                                                                                                                       |
+| `link`        | `String`                                       | An `https` link to the document, or `''`. Any other link, and one with a user name, a space or a backslash, is left out.                                                       |
+| `updated_at`  | `DateTime` or `DateTime64`, to the millisecond | When the row was last written. The reader lists by it.                                                                                                                         |
+| `date`        | a time; optional                               | The document's own date. Without it, `updated_at`.                                                                                                                             |
+| `revision`    | `String`; optional                             | What names everything the copy holds, such as a hash of the title, body, link, date and tags: a row whose revision did not change is not read again. Without it, `updated_at`. |
+| `tags`        | `Array(String)`; optional                      | The document's tags.                                                                                                                                                           |
+| `deleted`     | a number; optional                             | Not 0 for a row whose document is gone.                                                                                                                                        |
+| `private`     | a number; optional                             | Not 0 for a row only a restricted audience may read; a `NULL` reads as private.                                                                                                |
+| `fresh_until` | a time; optional                               | After the newest of these has passed, the rows are stale.                                                                                                                      |
+| `container`   | `String`; optional                             | What splits the table into the items of its sources, such as a repository.                                                                                                     |
+
+The left column is the profile's name for the column; the table names it as it likes.
+Every write of a row must move `updated_at` forward, or the edit is listed in the past
+and missed until the next full listing. On a `ReplacingMergeTree`, map `updated_at` to
+the version column and set `final`.
+
+Each listing statement orders the item's rows by `(updated_at, id)`, and each read
+finds one row by its id. A large table needs a sort key or a projection that serves
+both, such as `ORDER BY (container, updated_at, id)` with a projection ordered by
+`(container, id)`. Without one every statement scans the item's rows, and a statement
+that takes 30 seconds ends the turn `failed` with `timeout` or `upstream_unavailable`.
+
+Create a ClickHouse user for the reader that can only read, with `SELECT` on the one
+table or view:
+
+```sql
+CREATE USER docs_reader IDENTIFIED WITH sha256_password BY '<password>' SETTINGS readonly = 2;
+GRANT SELECT ON feed.documents TO docs_reader;
+```
+
+`readonly = 2` is required: the user cannot write, and it can still set the limits the
+reader puts on each statement. A turn through any other session reads nothing.
+
+### The table profile
+
+```json
+{
+  "reader": "table",
+  "origin": "https://clickhouse.example.com:8443",
+  "database": "feed",
+  "table": "documents",
+  "user": "docs_reader",
+  "password_file": "/run/loom-source-sync/credentials/clickhouse-password",
+  "namespaces": ["team-docs"],
+  "items": ["acme/widgets", "acme/gadgets"],
+  "columns": {
+    "id": "item_id",
+    "title": "title",
+    "body": "body",
+    "link": "link",
+    "updated_at": "changed_at",
+    "date": "updated_at",
+    "revision": "content_sha256",
+    "tags": "tags",
+    "deleted": "deleted",
+    "private": "is_private",
+    "fresh_until": "fresh_until",
+    "container": "repository"
+  },
+  "body_format": "text"
+}
+```
+
+| Key                     | Value                                                                                                                                           |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `origin`                | The HTTP interface of the ClickHouse, `https://host[:port]`. Required. A profile with a `credential_file` is refused.                           |
+| `database`, `table`     | The table or view to read. Required.                                                                                                            |
+| `final`                 | Read the table with `FINAL`. Default `false`.                                                                                                   |
+| `user`, `password_file` | The ClickHouse user, and an absolute path to a file that holds its password: mode `0400` or `0440`, visible ASCII. Required.                    |
+| `namespaces`            | The namespaces a source of this profile may be assigned in. Required.                                                                           |
+| `items`                 | The values of the `container` column a source of this profile may read, 1,000 at most. Required with a `container` column, refused without one. |
+| `columns`               | The table's column for each name of [the table](#the-table). `id`, `title`, `body`, `link` and `updated_at` are required.                       |
+| `body_format`           | `text` or `markdown`: the media type of the upload. Default `text`.                                                                             |
+| `allow_private`         | Copy rows marked private. Default `false`.                                                                                                      |
+| `allow_private_address` | Ask an origin whose address is private, loopback or link-local. Default `false`.                                                                |
+| `page_rows`             | The rows one listing statement names, 1 to 10,000. Default 1,000.                                                                               |
+
+A database, table or column name matches `^[A-Za-z_][A-Za-z0-9_]*$`. A name outside
+that pattern, an unknown key and a value outside its range stop the process when it
+starts. A profile holds no SQL.
+
+Every key is inside the digest, so the administrator who assigns a source approves the
+table, the user, the namespaces, the items and both `allow_` switches with it. A source
+is served only in a namespace `namespaces` lists and for an item `items` lists: one
+approved profile cannot be pointed at another namespace or another container.
+
+Print the digest as in step 1, then assign one source for each container, with the
+container's value as its one item and `--changed-since`, so that it is due every
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`:
+
+```bash
+loom knowledge source assign --namespace team-docs --name widgets-issues \
+  --worker-subject sa:docs-sync --reader table --ref feed --generation 1 \
+  --profile-digest <the digest> --selection listed --item acme/widgets --changed-since
+```
+
+A profile without a `container` column has one item, `*`: the whole table.
+
+To copy a change at once, call `knowledge.source.sync_now` from the job that fills the
+table, after each run. For the tracker feed that is after each `loom tracker-feed sync`.
+
+### What a table turn does
+
+- **It checks the session.** The reader reads the password file, resolves the origin's
+  name and reads the session's `readonly` setting. Any value but 2 ends the turn.
+- **It checks the table's freshness.** With a `fresh_until` column, the turn ends when
+  the newest value among the item's rows has passed, by the clock of the table's
+  ClickHouse. What fills the table has stopped, so the rows prove nothing about the
+  documents now: nothing is listed and no copy is retired. The worker's log has the
+  line `table source is stale` with the source and that newest value. An item with no
+  row is not stale.
+- **It lists what changed.** Rows are listed in the order of `(updated_at, id)`,
+  `page_rows` a statement. A listing by time starts 60 seconds before the newest row an
+  earlier listing named, so a row written slightly out of order is not missed. A full
+  listing starts at the table's first row. A listing that a turn's end or a failure cut
+  goes on from its checkpoint, which holds a time and an id and no text.
+- **It reads what changed.** A row whose copy has the row's revision is not read. Any
+  other row is read by its id, with the container's value again, and uploaded with its
+  title, link, date and tags.
+- **It retires what the table marks.** A row marked deleted is reported gone and its
+  copy is retired. So is a row marked private, unless the profile sets `allow_private`:
+  it is never read, it is not counted as a failure, and the copy of a row that turned
+  private is retired by the turn that lists it. A row that is no longer in the table
+  loses its copy when a full listing that one turn read from the table's first row to
+  its last no longer names it. A listing that took more than one turn retires nothing
+  by absence, so a table too large to list in one turn must mark its deleted rows.
+
+A tag of a row is left out of the upload when it is over 64 characters, starts with
+`source:`, `source-id:` or `source-kind:` in any case, or comes after the row's 32nd
+tag. The row is uploaded with its other tags, and the worker's log counts what was
+left out in the line `table source left out tags`.
+
+### The table reader's rules
+
+A test in `source_worker/tests/test_table_reader.py` fails for each of these when it
+does not hold.
+
+- **One origin, one address a turn.** Every statement goes to the profile's origin. Its
+  name is resolved once a turn, every statement of the turn goes to that address, the
+  certificate is verified for the origin's name, and no redirect is followed. An origin
+  with a private, loopback or link-local address is not asked unless the profile sets
+  `allow_private_address`.
+- **Encrypted, except on this machine.** The origin is `https`. An `http` origin is
+  admitted only when it is written with a loopback address, and it needs
+  `allow_private_address` as any loopback address does.
+- **Read-only.** Every statement is a `SELECT` that the reader builds from the
+  profile's names. The session is refused unless its `readonly` setting is 2.
+- **Values are parameters.** An id, an item and a cursor are sent as query parameters
+  that the ClickHouse server parses by their declared type. None is written into a
+  statement.
+- **Bounded statements.** Each statement that reads the table runs 30 seconds at most
+  and answers 64 MiB at most, with overflow mode `throw`. A body over 4,000,000 bytes
+  is not read into the worker.
+- **The password stays in its file.** It is read at each turn, so replacing the file
+  rotates it without a restart, and it is sent in a header, never in a URL.
+
+### What ends a table turn and what is counted
+
+| At the table's ClickHouse                                                                                                                                  | Result                                                                                                        |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| The source's namespace or item is not in the profile                                                                                                       | The turn ends `blocked` with `tool_not_allowed`, before any request. Assign it on a profile that names them.  |
+| A session whose `readonly` setting is not 2                                                                                                                | The turn ends `blocked` with `tool_not_allowed`. Set `readonly = 2` on the user, then run `sync_now`.         |
+| A password file that cannot be read                                                                                                                        | The turn ends `needs_reconnect`.                                                                              |
+| 429, or 503 with `Retry-After`                                                                                                                             | The turn ends `failed` with `rate_limited`.                                                                   |
+| A connection that fails, a private address the profile does not allow, any other status that is not 200, an answer that was cut or that an exception ended | The turn ends `failed` with `upstream_unavailable`.                                                           |
+| A stale table                                                                                                                                              | The turn ends `failed` with `upstream_unavailable`, and no copy is retired.                                   |
+| A wrong password, a missing grant, a column that does not exist                                                                                            | ClickHouse answers an exception: the turn ends `failed` with `upstream_unavailable`.                          |
+| An `updated_at` column finer than a millisecond                                                                                                            | The turn ends `failed` with `protocol` at the first row that sorts before the cursor, and no copy is retired. |
+| A row whose body is over 4,000,000 bytes                                                                                                                   | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                             |
+| A row whose body is `NULL`                                                                                                                                 | The row is counted in `sync.unconverted`, and the turn goes on.                                               |
+| A row whose title, link, date or revision is `NULL`                                                                                                        | The row is imported without that value.                                                                       |
+
+A turn that failed retires no copy and is retried from the committed checkpoint.
 
 ## Related
 

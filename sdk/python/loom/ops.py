@@ -259,6 +259,7 @@ OpName = Literal[
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
+    "knowledge.source.worker_resources",
     "knowledge.source.worker_unlink",
     "knowledge.suites.add_draft",
     "knowledge.suites.dismiss_drafts",
@@ -734,6 +735,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
+    "knowledge.source.worker_resources",
     "knowledge.source.worker_unlink",
     "knowledge.suites.add_draft",
     "knowledge.suites.dismiss_drafts",
@@ -3590,6 +3592,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         1000,
         True,
+        False,
+    ),
+    "knowledge.source.worker_resources": OpSpec(
+        "knowledge.source.worker_resources",
+        "KnowledgeSourceWorkerResourcesInput",
+        "KnowledgeSourceWorkerResourcesBody",
+        "KnowledgeSourceWorkerResourcesOutput",
+        True,
+        "writer",
+        "experimental",
+        8000,
+        False,
         False,
     ),
     "knowledge.source.worker_unlink": OpSpec(
@@ -14526,6 +14540,7 @@ class KnowledgeListInput(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    tags_none: NotRequired[list[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
@@ -14544,6 +14559,7 @@ class KnowledgeListBody(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    tags_none: NotRequired[list[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
@@ -16619,6 +16635,44 @@ class KnowledgeSourceWorkerRegisterOutput(TypedDict, total=False):
     name: NotRequired[Optional[str]]
     copies: NotRequired[Optional[str]]
     retiring: NotRequired[Optional[int]]
+
+
+class KnowledgeSourceWorkerResourcesInput(TypedDict, total=False):
+    "List or search the resources of the caller's own worker account; nothing is stored."
+
+    org: Required[str]
+    namespace: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    query: NotRequired[str]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerResourcesBody(TypedDict, total=False):
+    "List or search the resources of the caller's own worker account; nothing is stored."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    query: NotRequired[str]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerResourcesOutput(TypedDict, total=False):
+    status: Required[
+        Literal["ok", "denied", "reconnect", "unsupported", "overloaded", "timeout", "unavailable"]
+    ]
+    items: NotRequired[list["WorkerResourceChoice"]]
+    next_cursor: NotRequired[Optional[str]]
+    complete: NotRequired[bool]
+
+
+class WorkerResourceChoice(TypedDict, total=False):
+    id: Required[str]
+    title: Required[str]
 
 
 class KnowledgeSourceWorkerUnlinkInput(TypedDict, total=False):
@@ -23845,6 +23899,11 @@ class NamespaceWorklistOutput(TypedDict, total=False):
     unknown_kinds: NotRequired[list[str]]
     served_recorded: Required[bool]
     served_covers: Required[str]
+    served_total: NotRequired[Optional[int]]
+    runs_evidence: NotRequired[Optional[Literal["recorded", "not_recorded", "unavailable"]]]
+    graded_covers: NotRequired[str]
+    fallback_steward: NotRequired[Optional[str]]
+    fallback_problem: NotRequired[Optional[str]]
 
 
 class WorklistKind(TypedDict, total=False):
@@ -23878,6 +23937,14 @@ class WorklistItem(TypedDict, total=False):
     harm_count: Required[int]
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
+    steward: NotRequired[Optional[str]]
+    responsible: NotRequired[Optional[str]]
+    steward_problem: NotRequired[Optional[str]]
+    runs: NotRequired[Optional[int]]
+    runs_examined: NotRequired[Optional[int]]
+    runs_readable: NotRequired[Optional[int]]
+    grades: NotRequired[Optional[dict[str, int]]]
+    runs_sampled: NotRequired[Optional[bool]]
 
 
 class WorklistEntry(TypedDict, total=False):
@@ -23892,6 +23959,9 @@ class WorklistEntry(TypedDict, total=False):
     state: Required[str]
     label: Required[str]
     waiting_since: Required[str]  # date-time as ISO-8601 text
+    steward: NotRequired[Optional[str]]
+    responsible: NotRequired[Optional[str]]
+    steward_problem: NotRequired[Optional[str]]
 
 
 class WorklistNotListed(TypedDict, total=False):

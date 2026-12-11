@@ -2092,6 +2092,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker_register", body, **options),
         )
 
+    async def source_worker_resources(
+        self, body: _ops.KnowledgeSourceWorkerResourcesBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerResourcesOutput:
+        """`knowledge.source.worker_resources`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerResourcesOutput",
+            await self._agent.call("knowledge.source.worker_resources", body, **options),
+        )
+
     async def source_worker_unlink(
         self, body: _ops.KnowledgeSourceWorkerUnlinkBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerUnlinkOutput:

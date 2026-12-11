@@ -561,6 +561,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `namespaces` | `list[str]` | *(computed)* | Also list the documents of these namespaces (or `@me`), each read-checked (403 for the first refused), with a `next_cursor` that holds only for the same namespaces; empty = `namespace` alone. |
 | `tags` | `list[str]` | *(computed)* | Documents carrying any one of these tags, in any case. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one; default off. |
+| `tags_none` | `list[str]` | *(computed)* | Leave out a document carrying any one of these tags, as written, at most 8; empty (the default) leaves none out. |
 | `since` | `AwareDatetime \| None` | `None` | Documents dated at or after this time, ISO 8601 with an offset: a document's date is its `source_modified_at`, or its write time when it has none. |
 | `until` | `AwareDatetime \| None` | `None` | Documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: documents whose source_uri starts with one of these prefixes; empty = no prefix filter. |
@@ -1667,6 +1668,29 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `name` | `str \| None` | The source's name on `ok`. |
 | `copies` | `str \| None` | With `replaces`, what the change does to the stored copies: `retiring` (the next turn removes `retiring` of them), `kept` or `none` (nothing is stored). |
 | `retiring` | `int \| None` | With `replaces`: stored copies the new selection does not hold. |
+
+## `knowledge.source.worker_resources`
+
+List or search the resources of the caller's own worker account; nothing is stored.
+
+`POST /v1/knowledge.source.worker_resources` · MCP `loom_knowledge_source_worker_resources` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the account is linked in. |
+| `worker_id` | `UUID` | required | Worker of the approved profile. |
+| `profile_digest` | `str` | required | Digest of the approved profile. |
+| `connection_id` | `UUID` | required | Opaque ID of the caller's own worker account, as the accounts list names it. |
+| `query` | `str` | `''` | What to search the account for, at most 1000 characters with no control character; empty, the default, lists the account's resources instead. |
+| `cursor` | `str \| None` | `None` | The previous answer's `next_cursor`, sent with the same query; omit for the first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'reconnect', 'unsupported', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the page; `denied`: the caller cannot register a source here, or the connection is not the caller's own active account on that profile; `reconnect`: the account must be connected again; `unsupported`: the server does not list… |
+| `items` | `list[WorkerResourceChoice]` | The page's resources; empty unless `status` is `ok`. |
+| `next_cursor` | `str \| None` | Send it as `cursor` for the next page; none on the last page the server offers. |
+| `complete` | `bool` | Whether this page is the last the server offers and holds every row of it. |
 
 ## `knowledge.source.worker_unlink`
 

@@ -33,7 +33,7 @@ from tests.unit.test_cli_doctor import _passing_httpx_client
 def forwarded(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     calls: list[list[str]] = []
 
-    def fake_main(argv: list[str] | None = None) -> int:
+    def fake_main(argv: list[str] | None = None, **kwargs: object) -> int:
         calls.append(list(argv or []))
         return 0
 

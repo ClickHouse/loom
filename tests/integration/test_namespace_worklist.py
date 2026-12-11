@@ -16,6 +16,7 @@ Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
@@ -31,6 +32,7 @@ import pytest
 from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES
 from server.memory.domain import trust
 from server.memory.domain.stewardship import MAX_ITEMS
+from server.memory.domain.worklist import GRADED_COVERS, RUNS_EXAMINED
 from server.memory.store.rows import version_time
 from server.memory.store.sql import attested_sql
 from server.settings import settings
@@ -50,6 +52,8 @@ DRAFT = "skill_draft"
 REPORT = "report"
 # What a report written directly holds that no worklist answer may carry.
 REPORT_WORDS = ("The stored text is wrong.", "reporter@example.test")
+# The steward fields of an entry stewardship names nobody for.
+NO_STEWARD = {"steward": "", "responsible": "", "steward_problem": ""}
 # The team each of two definitions of one name says it applies to.
 SALES, SUPPORT = {"applies_to": {"team": "sales"}}, {"applies_to": {"team": "support"}}
 # Two content hashes, as the columns hold one: 64 hex digits.
@@ -273,6 +277,42 @@ class _Tenant:
             "loom.memory_served_daily",
             [[self.org, self.ns, memory_id, agent, day or at.date(), n, at]],
             column_names=["org", "namespace", "memory_id", "agent", "day", "served", "last_at"],
+        )
+
+    def run_receipts(self, keys: list[str], runs: int, *, per_run: int = 1) -> None:
+        """Read receipts written directly: each of `keys` served `per_run` times to each
+        of `runs` runs, `run-<n>`, spread over the last hour."""
+        self.ch.command(
+            """
+            INSERT INTO loom.read_receipts
+                (ts, org, namespace, kind, item_key, operation, run_id, actor)
+            SELECT now() - 60 - number % 3600, {org:String}, {ns:String}, 'memory',
+                   {keys:Array(String)}[1 + number % {n:UInt32}], 'memory.search',
+                   concat('run-', toString(intDiv(number, {n:UInt32}) % {runs:UInt32})),
+                   'sa:reader'
+            FROM numbers({rows:UInt64})
+            """,
+            parameters={
+                "org": self.org,
+                "ns": self.ns,
+                "keys": keys,
+                "n": len(keys),
+                "runs": runs,
+                "rows": len(keys) * runs * per_run,
+            },
+        )
+
+    def graded_runs(self, runs: int) -> None:
+        """Run rows written directly: `run-<n>` for each of `runs`, graded pass, fail
+        and not at all in turn."""
+        self.ch.command(
+            """
+            INSERT INTO loom.agent_runs (org, namespace, agent, run_id, goal, status, grade)
+            SELECT {org:String}, {ns:String}, 'bot', concat('run-', toString(number)), 'g',
+                   'completed', ['pass', 'fail', ''][1 + number % 3]
+            FROM numbers({runs:UInt64})
+            """,
+            parameters={"org": self.org, "ns": self.ns, "runs": runs},
         )
 
     def stewarded(self, count: int) -> None:
@@ -645,6 +685,11 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
     assert (out["org"], out["namespace"], out["window_days"]) == (tenant.org, NS, 30)
     assert all(k["reason"] and k["settle_op"] for k in out["kinds"])
     assert "key lookups" in out["served_covers"]
+    # With no item the answer still says what it could read: no served read, run numbers
+    # recorded, what a grade covers, and no fallback steward.
+    assert (out["served_total"], out["runs_evidence"]) == (0, "recorded")
+    assert out["graded_covers"] == GRADED_COVERS
+    assert (out["fallback_steward"], out["fallback_problem"]) == ("", "")
 
 
 def test_served_recorded_is_false_when_the_namespace_served_nothing(tenant: _Tenant) -> None:
@@ -899,6 +944,11 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
     tenant.skills(drafted, 20)
     # The open reports every read counts and lists the oldest of.
     tenant.reports(reported)
+    # Every listed key was served to more runs than one read examines, each with a run
+    # row: every read counts the runs and looks for the newest run rows of each key.
+    served_runs = RUNS_EXAMINED + 10
+    tenant.run_receipts([f"stress/{n}" for n in range(seeded)], served_runs)
+    tenant.graded_runs(served_runs)
     # Forty members of the namespace, each with a token of its own: no two reads are
     # one caller's.
     members = [tenant.token_for("admin", f"member-{n}") for n in range(readers)]
@@ -944,6 +994,16 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
         REPORT: reported,
     }
     assert len(out["items"]) == seeded
+    # Every item counts its key's runs whole and grades the newest of them.
+    assert out["runs_evidence"] == "recorded"
+    for item in out["items"]:
+        assert (item["runs"], item["runs_examined"], item["runs_readable"]) == (
+            served_runs,
+            RUNS_EXAMINED,
+            RUNS_EXAMINED,
+        ), item
+        assert item["runs_sampled"] is True
+        assert sum(item["grades"].values()) == RUNS_EXAMINED
     # One read of every kind alone is held to OP_BUDGETS_P99_MS as declared. Forty at once
     # wait for each other's reads and for the cores: they are held to it times
     # latency_budget_multiplier.
@@ -1015,7 +1075,7 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
     """Fails when an item whose confirmed review ran out is not an entry, when the entry
-    carries anything but the item's address, state and time, or when it stays listed
+    carries anything but the item's address, state, time and steward, or when it stays listed
     after a person confirmed the content again."""
     team = _Team(control_plane_url, mint_test_token, "worklist-review")
     late, never = "glossary/sla", "glossary/slo"
@@ -1057,6 +1117,10 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "revision": None,
         "state": "overdue",
         "label": late,
+        # Its steward holds a grant, so the steward is the one who should act.
+        "steward": ANA,
+        "responsible": ANA,
+        "steward_problem": "",
     }
     # It waits since its confirmed review ran out, 100 days ago; the other since its
     # assignment.
@@ -1218,6 +1282,7 @@ def test_a_suspected_dispute_is_listed_and_leaves_when_one_claim_is_revised(
         "revision": None,
         "state": "suspected",
         "label": "active user",
+        **NO_STEWARD,
     }
     claims = _claims(tenant, "active user")
     assert set(claims) == {"definition/active-user", "definition/active-user-finance"}
@@ -1382,6 +1447,7 @@ def test_an_open_skill_draft_is_listed_to_a_writer_and_leaves_when_decided(
             "revision": saved[name]["revision"],
             "state": "draft",
             "label": name,
+            **NO_STEWARD,
         }
         assert _since(waiting_since) == _since(listed[name]["saved_at"])
     # The oldest save first.
@@ -1580,6 +1646,8 @@ def test_open_reports_are_listed_to_an_admin_oldest_first(tenant: _Tenant) -> No
             "revision": None,
             "state": OPEN_STATES[n % len(OPEN_STATES)],
             "label": "incorrect",
+            # The reported key has no assignment.
+            **NO_STEWARD,
         }
         # Since the report was filed, not since it last changed.
         assert _since(waiting_since) == BASE_AT + timedelta(seconds=n)
@@ -1761,3 +1829,411 @@ def test_reports_filed_and_resolved_during_the_read_never_fail_it(
         filings // 2,
         {"taken"},
     )
+
+
+def _search(tenant: _Tenant, query: str, *, run: str = "", **extra: Any) -> list[str]:
+    """The keys one `memory.search` by the agent `bot` returned, read under `run`."""
+    headers = {"Authorization": f"Bearer {tenant.token}"}
+    if run:
+        headers["X-Loom-Run-Id"] = run
+    body = {"org": tenant.org, "namespace": tenant.ns, "agent": "bot", "query": query, "top_k": 1}
+    r = tenant.http.post("/v1/memory.search", json={**body, **extra}, headers=headers)
+    assert r.status_code == 200, r.text[:400]
+    return [h["memory_key"] for h in r.json()["results"]]
+
+
+def _run(tenant: _Tenant, run_id: str, *, grade: str = "", ns: str = "", token: str = "") -> None:
+    """Open and close a run under `run_id`, in the tenant's namespace or in `ns`, and
+    grade it when `grade` is given."""
+    scope = {"namespace": ns} if ns else {}
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("run.begin", {"agent": "bot", "goal": "answer a billing question"}),
+        ("run.complete", {"status": "completed"}),
+    ]
+    if grade:
+        calls.append(("run.grade", {"grade": grade, "source": "ci"}))
+    for op, body in calls:
+        tenant.call(op, {"run_id": run_id, **scope, **body}, token)
+
+
+def _receipts(tenant: _Tenant, key: str) -> tuple[int, int]:
+    """The receipts the record holds of a memory key, and the run labels among them."""
+    rows = tenant.ch.query(
+        "SELECT count(), uniqExactIf(run_id, run_id != '-') FROM loom.read_receipts"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'memory'"
+        " AND item_key = {key:String}",
+        parameters={"org": tenant.org, "ns": tenant.ns, "key": key},
+    ).result_rows
+    return int(rows[0][0]), int(rows[0][1])
+
+
+RUN_FIELDS = ("runs", "runs_examined", "runs_readable", "grades", "runs_sampled")
+
+
+def test_three_runs_one_passed_one_failed_one_ungraded_are_counted_apart(tenant: _Tenant) -> None:
+    """Fails unless the key's runs are the three runs it was served to, a read under no
+    run and a dashboard read under a run of its own left out, each run's grade is counted
+    once, and the served, used and harm numbers are what they were before the grades."""
+    key, text = "billing/export", "the billing export is regenerated on the first of each month"
+    mid = tenant.remember(key, text)["memory_id"]
+    # One read under no run.
+    tenant.read_until_served(key, text, mid)
+    tag = uuid.uuid4().hex[:8]
+    runs = {grade: f"run-{grade or 'ungraded'}-{tag}" for grade in ("pass", "fail", "")}
+    for run_id in runs.values():
+        tenant.call("run.begin", {"run_id": run_id, "agent": "bot", "goal": "answer"})
+        assert _search(tenant, text, run=run_id) == [key]
+        tenant.call("run.complete", {"run_id": run_id, "status": "completed"})
+    # The dashboard looks at the row under a run label of its own.
+    assert _search(tenant, text, run=f"run-inspect-{tag}", consumer="loom-ui") == [key]
+    wait_until(lambda: _receipts(tenant, key) == (5, 4), description="five receipts land")
+    wait_until(lambda: tenant.served_total(mid) == 4, description="four served reads land")
+    at = datetime.now(UTC).replace(microsecond=0)
+    tenant.ch.insert(
+        "loom.memory_usage_totals",
+        [[mid, tenant.org, NS, 0, 0, 1, 1, at, at]],
+        column_names=[
+            "memory_id",
+            "org",
+            "namespace",
+            "evidence_count",
+            "recall_count",
+            "used_count",
+            "harm_count",
+            "last_recalled_at",
+            "bumped_at",
+        ],
+    )
+    tenant.mark(key, "conflicted")
+
+    out = tenant.worklist()
+    [before] = _items(out, "conflict")
+    assert (out["runs_evidence"], out["served_total"]) == ("recorded", 4)
+    assert [before[f] for f in RUN_FIELDS] == [
+        3,
+        3,
+        3,
+        {"pass": 0, "fail": 0, "ungraded": 3},
+        False,
+    ]
+    assert (before["served_count"], before["used_count"], before["harm_count"]) == (4, 1, 1)
+
+    for grade in ("pass", "fail"):
+        tenant.call("run.grade", {"run_id": runs[grade], "grade": grade, "source": "ci"})
+    out = tenant.worklist()
+    [after] = _items(out, "conflict")
+    assert after["runs"] == 3
+    assert after["grades"] == {"pass": 1, "fail": 1, "ungraded": 1}
+    counts = ("served_count", "served_agents", "last_served_at", "used_count", "harm_count")
+    assert {f: after[f] for f in counts} == {f: before[f] for f in counts}
+    # The answer holds counts only: no run is named.
+    assert tag not in json.dumps(out)
+
+
+def test_a_run_stored_in_another_namespace_takes_no_grade(tenant: _Tenant) -> None:
+    """Fails unless a run whose row is in another namespace is examined and not
+    readable, takes no grade, and is named nowhere in the answer."""
+    key = "deploy/window"
+    tenant.row(key, "conflicted")
+    tenant.run_receipts([key], 2)
+    other = f"elsewhere-{uuid.uuid4().hex[:8]}"
+    elsewhere = tenant._mint(org=tenant.org, namespaces=[other], roles=["writer"])
+    _run(tenant, "run-0", grade="pass")
+    # The other run was served the key from this namespace and is stored, and failed,
+    # in a namespace this call does not address.
+    _run(tenant, "run-1", grade="fail", ns=other, token=elsewhere)
+    out = tenant.worklist()
+    [item] = _items(out, "conflict")
+    assert [item[f] for f in RUN_FIELDS] == [
+        2,
+        2,
+        1,
+        {"pass": 1, "fail": 0, "ungraded": 0},
+        False,
+    ]
+    assert item["runs_readable"] < item["runs_examined"]
+    said = json.dumps(out)
+    assert "run-0" not in said and "run-1" not in said and other not in said
+
+
+def _conflicted(ch: Any, team: _Team, key: str) -> None:
+    """A newer version of the team's row under `key`, marked as conflicted."""
+    ch.command(
+        "INSERT INTO loom.memory SELECT * REPLACE ('conflicted' AS status, "
+        "version + 1 AS version) FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
+        parameters={"org": team.org, "ns": team.ns, "key": key},
+    )
+
+
+BO = "bo@example.com"
+
+
+def test_an_item_names_its_steward_and_the_one_who_should_act(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """Fails unless a waiting row and its review entry name the assigned steward, what
+    keeps it from acting once its grant is revoked, and the fallback steward as the one
+    who should act; and unless a row with no assignment names nobody."""
+    team = _Team(control_plane_url, mint_test_token, "worklist-steward")
+    assigned, plain = "glossary/sla", "glossary/slo"
+    for key in (assigned, plain):
+        team.remember(key)
+        _conflicted(ch_client, team, key)
+    for person in (ANA, BO):
+        team.grant(person)
+    team.assign(assigned, steward=ANA, review_every_days=90)
+    team.call("stewardship.assign", target_kind="namespace", steward=BO)
+
+    def stewards(row: dict[str, Any]) -> tuple[Any, Any, Any]:
+        return row["steward"], row["responsible"], row["steward_problem"]
+
+    out = team.call("namespace.worklist")
+    by_key = {i["memory_key"]: i for i in _items(out, "conflict")}
+    assert stewards(by_key[assigned]) == (ANA, ANA, "")
+    assert stewards(by_key[plain]) == ("", "", "")
+
+    team.call("grants.revoke", subject=ANA)
+    # Every viewer of the namespace reads the stewards, as `stewardship.list` serves them.
+    viewer = mint_test_token(org=team.org, namespaces=[team.ns], roles=["viewer"], subject="reader")
+    out = team.call("namespace.worklist", viewer)
+    by_key = {i["memory_key"]: i for i in _items(out, "conflict")}
+    assert stewards(by_key[assigned]) == (ANA, BO, "steward_no_grant")
+    assert stewards(by_key[plain]) == ("", "", "")
+    [entry] = [e for e in out["entries"] if e["kind"] == REVIEW]
+    assert (entry["target_key"], stewards(entry)) == (assigned, (ANA, BO, "steward_no_grant"))
+    listed = team.item(assigned)
+    assert stewards(by_key[assigned]) == (
+        listed["steward"],
+        listed["responsible"],
+        listed["problem"],
+    )
+
+
+def test_the_answer_names_the_fallback_steward(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """Fails unless the answer names the namespace's fallback steward, with an empty
+    problem while it can act and the problem's word once it cannot, on a namespace
+    where nothing waits."""
+    team = _Team(control_plane_url, mint_test_token, "worklist-fallback")
+    out = team.call("namespace.worklist")
+    assert (out["fallback_steward"], out["fallback_problem"]) == ("", "")
+    team.grant(BO)
+    team.call("stewardship.assign", target_kind="namespace", steward=BO)
+    out = team.call("namespace.worklist")
+    assert (out["fallback_steward"], out["fallback_problem"]) == (BO, "")
+    assert (out["items"], out["entries"]) == ([], [])
+    team.call("grants.revoke", subject=BO)
+    out = team.call("namespace.worklist")
+    assert (out["fallback_steward"], out["fallback_problem"]) == (BO, "steward_no_grant")
+    listed = team.call("stewardship.list")
+    assert (listed["fallback_steward"], listed["fallback_problem"]) == (BO, "steward_no_grant")
+
+
+def test_served_total_is_the_namespaces_reads_in_the_window(tenant: _Tenant) -> None:
+    """Fails unless `served_total` is the sum of the daily served rows over the window,
+    of listed and unlisted keys alike, a read older than the window left out."""
+    listed = tenant.row("deploy/window", "conflicted")
+    unlisted = tenant.row("backup/schedule", "active")
+    today = datetime.now(UTC).date()
+    tenant.served(listed, 3)
+    tenant.served(unlisted, 5, agent="s")
+    tenant.served(unlisted, 2, day=today - timedelta(days=6))
+    # The seventh day before today is outside a window of seven days, today included.
+    tenant.served(unlisted, 6, day=today - timedelta(days=7))
+    tenant.served(listed, 9, day=today - timedelta(days=40))
+    out = tenant.worklist(window_days=7)
+    [item] = _items(out, "conflict")
+    assert (item["served_count"], out["served_total"], out["served_recorded"]) == (3, 10, True)
+    in_window = tenant.ch.query(
+        "SELECT sum(served) FROM loom.memory_served_daily WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND day > {since:Date}",
+        parameters={"org": tenant.org, "ns": tenant.ns, "since": today - timedelta(days=7)},
+    ).result_rows[0][0]
+    assert out["served_total"] == int(in_window)
+    assert tenant.worklist(window_days=90)["served_total"] == 25
+
+
+# What the stress test seeds: the receipts of the listed keys and of the namespace's
+# other keys, which the run read must not reach.
+_HOT_KEYS, _HOT_RUNS, _HOT_PER_RUN = 100, RUNS_EXAMINED + 10, 40
+_COLD_RECEIPTS = 1_000_000 - _HOT_KEYS * _HOT_RUNS * _HOT_PER_RUN
+
+
+def _run_read_rows(org: str, ns: str, keys: list[str], since: datetime) -> tuple[int, int]:
+    """The rows the run read answers for `keys`, and the rows its statements read, by
+    `system.query_log`."""
+    from server.core.ch import CHClient, set_query_tag
+    from server.memory.store import receipt_reads
+
+    async def measured() -> tuple[int, int]:
+        ch = CHClient()
+        await ch.connect()
+        tag = f"it.worklist_runs.{uuid.uuid4().hex[:8]}"
+        set_query_tag(tag)
+        try:
+            answered = await receipt_reads.runs_behind_keys(
+                org, ns, keys, since=since, examined=RUNS_EXAMINED, ch=ch
+            )
+            await ch.execute("SYSTEM FLUSH LOGS query_log")
+            logged = await ch.query_all(
+                """
+                SELECT read_rows
+                FROM system.query_log
+                WHERE type = 'QueryFinish' AND has(tables, 'loom.read_receipts')
+                  AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))
+                """,
+                params={"tag": tag, "tag_sp": f"{tag} "},  # a statement digest may follow
+            )
+        finally:
+            set_query_tag("")
+            await ch.disconnect()
+        assert logged, "the run read is not in the query log"
+        return len(answered), sum(int(q["read_rows"]) for q in logged)
+
+    return asyncio.run(measured())
+
+
+@pytest.mark.usefixtures("ch_target_required")
+def test_a_hundred_keys_over_ninety_days_of_receipts_answer_inside_the_budget(
+    lone_tenant: _Tenant,
+) -> None:
+    """One million receipts of one namespace over 85 days: 100 listed keys served to 60
+    runs each, the rest of other keys. Fails on an error status, on a run count that is
+    not exact, on a call above the op's budget, or when the run read reads as many
+    rows as the namespace's receipts."""
+    tenant = lone_tenant
+    keys = [f"hot/key-{n:03d}" for n in range(_HOT_KEYS)]
+    at = BASE_AT
+    tenant.ch.insert(
+        "loom.memory",
+        [
+            [tenant.org, tenant.ns, "bot", "-", "-", key, "semantic", "v", 1, at, at, mid, status]
+            for key, mid, status in ((k, str(uuid.uuid4()), "conflicted") for k in keys)
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "memory_key",
+            "memory_type",
+            "value",
+            "version",
+            "created_at",
+            "updated_at",
+            "memory_id",
+            "status",
+        ],
+    )
+    params = {"org": tenant.org, "ns": tenant.ns, "keys": keys, "n": _HOT_KEYS}
+    spread = "now() - 60 - (number * 7919) % (85 * 86400)"
+    tenant.ch.command(
+        f"""
+        INSERT INTO loom.read_receipts
+            (ts, org, namespace, kind, item_key, operation, run_id, actor)
+        SELECT {spread}, {{org:String}}, {{ns:String}}, 'memory',
+               {{keys:Array(String)}}[1 + number % {{n:UInt32}}], 'memory.search',
+               concat('run-', toString(intDiv(number, {{n:UInt32}}) % {_HOT_RUNS})), 'sa:reader'
+        FROM numbers({_HOT_KEYS * _HOT_RUNS * _HOT_PER_RUN})
+        """,
+        parameters=params,
+    )
+    # The other keys sort on both sides of the listed ones.
+    tenant.ch.command(
+        f"""
+        INSERT INTO loom.read_receipts
+            (ts, org, namespace, kind, item_key, operation, run_id, actor)
+        SELECT {spread}, {{org:String}}, {{ns:String}}, 'memory',
+               concat(if(number % 2 = 0, 'cold/', 'warm/'), 'item-', toString(number % 5000)),
+               'memory.search', concat('other-', toString(number % 300)), 'sa:reader'
+        FROM numbers({_COLD_RECEIPTS})
+        """,
+        parameters=params,
+    )
+    tenant.graded_runs(_HOT_RUNS)
+
+    took = []
+    for _ in range(5):
+        started = time.perf_counter()
+        r = tenant.post("namespace.worklist", {"kinds": ["conflict"], "limit": 100})
+        took.append((time.perf_counter() - started) * 1000)
+        assert r.status_code == 200, r.text
+        out = r.json()
+        assert (out["runs_evidence"], len(out["items"])) == ("recorded", _HOT_KEYS)
+        for item in out["items"]:
+            assert (item["runs"], item["runs_examined"], item["runs_readable"]) == (
+                _HOT_RUNS,
+                RUNS_EXAMINED,
+                RUNS_EXAMINED,
+            ), item
+            assert item["runs_sampled"] is True
+            assert sum(item["grades"].values()) == RUNS_EXAMINED
+    took.sort()
+    since = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(days=90)
+    answered, read_rows = _run_read_rows(tenant.org, tenant.ns, keys, since)
+    print(
+        f"\nworklist-runs p50={took[len(took) // 2]:.0f}ms max={took[-1]:.0f}ms "
+        f"read_rows={read_rows} of 1,000,000 receipts"
+    )
+    assert answered == _HOT_KEYS
+    # The listed keys' ranges, never the namespace's receipts.
+    assert read_rows < 1_000_000, read_rows
+    budget = OP_BUDGETS_P99_MS["namespace.worklist"]
+    # Five calls of one caller: the slowest stands for the p99.
+    assert took[-1] <= budget, took
+
+
+def test_run_rows_deleted_during_the_read_never_fail_it(tenant: _Tenant) -> None:
+    """Twenty reads while the run rows of the listed keys are deleted. Fails on an error
+    status, on run numbers that were not read, on a grade total that is not the readable
+    runs, or when a deleted run still counts as readable once the deletes are done."""
+    keys, runs, readers = [f"served/{n}" for n in range(10)], 30, 20
+    for key in keys:
+        tenant.row(key, "conflicted")
+    tenant.run_receipts(keys, runs)
+    tenant.graded_runs(runs)
+    deleting = threading.Event()
+
+    def delete() -> None:
+        for start in range(0, runs, 5):
+            gone = [f"run-{n}" for n in range(start, start + 5)]
+            deadline = time.monotonic() + 120
+            while True:
+                try:
+                    tenant.ch.command(
+                        "DELETE FROM loom.agent_runs WHERE org = {org:String}"
+                        " AND namespace = {ns:String} AND run_id IN {runs:Array(String)}",
+                        parameters={"org": tenant.org, "ns": tenant.ns, "runs": gone},
+                    )
+                    break
+                except Exception:  # noqa: BLE001 — a merge beside the delete refuses it; retry
+                    assert time.monotonic() < deadline, "the delete was refused for two minutes"
+            deleting.set()
+
+    def read() -> httpx.Response:
+        return tenant.post("namespace.worklist", {"kinds": ["conflict"]})
+
+    with ThreadPoolExecutor(max_workers=readers + 1) as pool:
+        deleter = pool.submit(delete)
+        # The reads start once the first run rows are gone, while the rest are deleted.
+        assert deleting.wait(timeout=120)
+        answers = [f.result() for f in [pool.submit(read) for _ in range(readers)]]
+        deleter.result()
+    assert [r.status_code for r in answers] == [200] * readers
+    for r in [*answers, read()]:
+        out = r.json()
+        assert (out["runs_evidence"], len(out["items"])) == ("recorded", len(keys))
+        for item in out["items"]:
+            # A deleted run is still a run the key was served to, and is examined.
+            assert (item["runs"], item["runs_examined"]) == (runs, runs), item
+            assert 0 <= item["runs_readable"] <= runs - 5
+            assert sum(item["grades"].values()) == item["runs_readable"], item
+    # Once the deletes are done no run is readable and none has a grade.
+    for item in read().json()["items"]:
+        assert (item["runs_readable"], item["grades"]) == (
+            0,
+            {"pass": 0, "fail": 0, "ungraded": 0},
+        )
