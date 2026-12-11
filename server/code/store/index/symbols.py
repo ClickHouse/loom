@@ -662,10 +662,11 @@ class SymbolsMixin(CodeRepoBase):
         self, org: str, ns: str, watermark_key: str, suffixes: tuple[str, ...]
     ) -> list[str]:
         """The live paths ending in one of `suffixes` in any case (`owns_path`'s test)
-        whose `code_files` row the fast tier wrote after `watermark_key` was last set, all
-        of them while it is unset or cleared: the files of a tier that `scip_stale_paths`
-        reads stale against its watermark by their rows' age. The fast tier writes the row
-        when the file changes, and when it indexes the file again (a heal)."""
+        whose `code_files` row is newer than the time `watermark_key` holds to (its
+        `updated_at`), all of them while it is unset or cleared: the files of a tier that
+        `scip_stale_paths` reads stale against its watermark by their rows' age. The fast
+        tier writes the row when the file changes, and when it indexes the file again (a
+        heal)."""
         rows = await self._ch.query_all(
             """
             SELECT path

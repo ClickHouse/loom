@@ -5,9 +5,13 @@ tombstone / move mirrors of a live row.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
+from server.code.domain.index.compiler_tiers import owns_path
 from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
 from server.code.store.index.rows import (
     _TABLE_COLS,
@@ -19,6 +23,27 @@ from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
+
+# How long a Go file row's insert waits for its namespace's Go-rows fence: a Go upload's
+# batch holds it for a few statements.
+GO_ROWS_FENCE_WAIT_S = 30.0
+
+
+def go_rows_fence(
+    namespaces: list[tuple[str, str]], *, ch: Any = None
+) -> AbstractAsyncContextManager[Callable[[bool], None]]:
+    """The Go-rows fence of each `(org, namespace)`: a `lease_writes` fence, so of the fast
+    tier's insert of a Go file row and a Go upload's batch between its watermark's stamp
+    and its write (`code_scip_apply`), one runs at a time, and an insert left uncertain
+    keeps the batch out until it can no longer land."""
+    from server.core import lease_writes
+
+    names = [f"code_go_rows:{quote(org, safe='')}/{quote(ns, safe='')}" for org, ns in namespaces]
+    return lease_writes.fenced_many(names, ch=ch, wait_s=GO_ROWS_FENCE_WAIT_S)
+
+
+def _is_go(row: dict[str, Any]) -> bool:
+    return owns_path("go", str(row.get("path") or ""))
 
 
 class CodeRepoBase:
@@ -58,7 +83,26 @@ class CodeRepoBase:
             for target, part in twin_rows(rows).items():
                 await self._ch.insert(target, part)
             return
+        if table == "code_files" and any(_is_go(r) for r in rows):
+            await self._insert_go_file_rows(rows)
+            return
         await self._ch.insert(f"loom.{table}", rows)
+
+    async def _insert_go_file_rows(self, rows: list[dict[str, Any]]) -> None:
+        """`rows` hold a Go file's row: each Go row is stamped, and the rows inserted,
+        inside the Go-rows fence of each namespace they name (`go_rows_fence`), which a
+        Go upload's batch holds from the second its watermark holds to until it moves the
+        watermark. So a Go row lands before the batch reads which files to mark, or is
+        stamped after that second, however long ago the fast tier built it. The insert is
+        uncertain while it runs: one whose outcome is unknown leaves the fence to expire,
+        after the time the insert could still land."""
+        go = {(str(r["org"]), str(r["namespace"])) for r in rows if _is_go(r)}
+        async with go_rows_fence(sorted(go), ch=self._ch) as uncertain:
+            now = _now()
+            rows = [{**r, "created_at": now} if _is_go(r) else r for r in rows]
+            uncertain(True)
+            await self._ch.insert("loom.code_files", rows)
+            uncertain(False)
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return await self.get_state_or_none(org, ns, key) or ""

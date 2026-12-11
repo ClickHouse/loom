@@ -1645,18 +1645,22 @@ producer that uploads (`run_go_monorepo_delta.sh` in upload mode, under
 `entry-lock --tier go`) sends a batch per module it builds, and each batch moves
 `scip_commit_go`. Before it moves, `code_scip_apply` marks stale, at the batch's commit,
 each Go file that holds compiler rows and is not in the batch, if the fast tier wrote
-the file's row after the watermark's last write (it changed, or the fast tier indexed it
-again): a file of a module the producer could not build, or of one whose batch has not
-applied yet. Such a file already reads stale, and the mark keeps it so after the batch
-moves the watermark. The batch stamps the watermark with the second before that read,
-not with the time it writes it, so a file whose row the fast tier writes while the batch
-applies reads stale too. A file an earlier batch of the upload applied, whose row the
-fast tier wrote again since (it indexed the upload's commit after that batch, or healed
-the file), is marked as well and reads stale until its module's next batch. So is a changed
-file that its module's batch leaves out, such as one a build constraint now excludes,
-which keeps its compiler rows: it reads stale until a delta applies it or the file is
-deleted. The mark ends when a delta applies the file, so a module whose dependency
-cannot be fetched keeps those files marked until an upload builds it.
+the file's row after the time the watermark holds to (it changed, or the fast tier
+indexed it again): a file of a module the producer could not build, or of one whose
+batch has not applied yet. Such a file already reads stale, and the mark keeps it so
+after the batch moves the watermark. The batch takes the namespace's Go-rows fence
+before that read and holds it until it has written the watermark, which holds to the
+second before the batch took the fence. The fast tier stamps a Go file's row and inserts
+it inside the same fence, so a row lands before the read or reads newer than the
+watermark, however long before its insert the fast tier built it. A batch that cannot
+take the fence within 30 seconds stays pending, and the next pass applies it again. A
+file an earlier batch of the upload applied, whose row the fast tier wrote again since
+(it indexed the upload's commit after that batch, or healed the file), is marked as well
+and reads stale until its module's next batch. So is a changed file that its module's
+batch leaves out, such as one a build constraint now excludes, which keeps its compiler
+rows: it reads stale until a delta applies it or the file is deleted. The mark ends when
+a delta applies the file, so a module whose dependency cannot be fetched keeps those
+files marked until an upload builds it.
 Every pass writes the record its own modules give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in
 that pass's output; else a held run makes it `file_refused`, whose fix names the cap to

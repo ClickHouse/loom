@@ -5,6 +5,7 @@ is not read fresh either."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import uuid
@@ -20,6 +21,7 @@ from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol, apply_delta
 from server.code.store.index import CodeRepo
 from server.code.store.index import base as store_base
+from server.code.store.index.rows import build_row
 from server.code.workers import scip_apply
 from server.code.workers import scip_go_delta as go_worker
 from server.core.ch import get_client
@@ -359,3 +361,68 @@ async def test_a_go_file_the_fast_tier_writes_while_a_batch_applies_reads_stale(
     assert await repo.get_state(org, ns, "scip_commit_go") == C2
     assert await repo.scip_stale_marks(org, ns, "go") == set()
     assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
+
+
+async def _a_changes_after_b_uploads(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, org: str, ns: str
+) -> tuple[CodeRepo, dict[str, Any]]:
+    """Both modules uploaded at `1`; at `2` `b` changes and uploads, and the fast tier
+    builds the row of `a`'s change a minute before `b`'s batch applies, as a round builds
+    its rows long before it inserts them. Returns that row, not inserted yet."""
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(180))
+    await _upload(repo, org, ns, C1, GO_A)
+    await _upload(repo, org, ns, C1, GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    _fast_tier_writes(ch_client, org, ns, [GO_B], _ago(60))
+    await _upload(repo, org, ns, C2, GO_B)
+    return repo, build_row("code_files", org=org, namespace=ns, path=GO_A, created_at=_ago(1))
+
+
+async def _reads_after_its_insert(repo: CodeRepo, org: str, ns: str) -> None:
+    """`a`'s row reads newer than the watermark `b`'s batch moved, so `a` reads stale."""
+    assert await repo.get_state(org, ns, "scip_commit_go") == C2
+    assert await repo.scip_stale_marks(org, ns, "go") == set()
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
+
+
+@pytest.mark.asyncio
+async def test_a_go_file_row_built_before_a_batch_and_inserted_after_it_reads_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, ns = unique_org("scip-go-upload-late"), "code-go-upload-late"
+    repo, row = await _a_changes_after_b_uploads(ch_client, monkeypatch, org, ns)
+    await _apply_uploads(org, monkeypatch, None)
+    await repo.insert_rows("code_files", [row])  # the round's insert lands after the batch
+    await _reads_after_its_insert(repo, org, ns)
+
+
+@pytest.mark.asyncio
+async def test_a_go_file_row_insert_waits_for_the_batch_that_holds_its_fence(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fast tier inserts `a`'s row while `b`'s batch is between its marks read and its
+    watermark: the insert waits for the batch's fence, then lands stamped after it."""
+    org, ns = unique_org("scip-go-upload-fence"), "code-go-upload-fence"
+    repo, row = await _a_changes_after_b_uploads(ch_client, monkeypatch, org, ns)
+    read = CodeRepo.paths_written_after
+    inside, go_on = asyncio.Event(), asyncio.Event()
+
+    async def held(self: CodeRepo, *args: Any) -> list[str]:
+        written = await read(self, *args)
+        inside.set()
+        await go_on.wait()
+        return written
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CodeRepo, "paths_written_after", held)
+        applying = asyncio.create_task(_apply_uploads(org, monkeypatch, None))
+        await inside.wait()
+        inserting = asyncio.create_task(repo.insert_rows("code_files", [row]))
+        await asyncio.sleep(1.5)
+        assert not inserting.done()
+        assert await repo.scip_stale_paths(org, ns, [GO_A]) == set()  # `a`'s old row, current
+        go_on.set()
+        await applying
+    await inserting
+    await _reads_after_its_insert(repo, org, ns)

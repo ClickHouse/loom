@@ -1,0 +1,117 @@
+"""The fast tier stamps a Go file's row, and inserts it, inside its namespace's Go-rows
+fence, which a Go upload's batch holds from its watermark's second until it writes the
+watermark: the row lands before the batch reads which files to mark, or reads newer than
+that watermark, however long ago it was built."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import Any
+
+import pytest
+
+from server.code.store.index import CodeRepo
+from server.code.store.index import base as store_base
+from server.code.store.index.rows import build_row
+
+BUILT, NOW = datetime(2026, 12, 1, 11, 0, 0), datetime(2026, 12, 1, 12, 0, 0)
+
+
+class _CH:
+    def __init__(self) -> None:
+        self.inserts: list[tuple[str, list[dict[str, Any]], tuple[bool, bool]]] = []
+        self.fences: list[list[tuple[str, str]]] = []
+        self.fenced = self.uncertain = False
+
+    @asynccontextmanager
+    async def fence(
+        self, namespaces: list[tuple[str, str]], *, ch: Any = None
+    ) -> AsyncIterator[Callable[[bool], None]]:
+        assert ch is self
+        self.fences.append(namespaces)
+        self.fenced = True
+
+        def mark(value: bool) -> None:
+            self.uncertain = value
+
+        try:
+            yield mark
+        finally:
+            self.fenced = False
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        self.inserts.append((table, rows, (self.fenced, self.uncertain)))
+
+
+def _row(path: str, ns: str = "n") -> dict[str, Any]:
+    return build_row("code_files", org="o", namespace=ns, path=path, created_at=BUILT)
+
+
+@pytest.fixture
+def ch(monkeypatch: pytest.MonkeyPatch) -> _CH:
+    client = _CH()
+    monkeypatch.setattr(store_base, "go_rows_fence", client.fence)
+    monkeypatch.setattr(store_base, "_now", lambda: NOW)
+    return client
+
+
+@pytest.mark.asyncio
+async def test_a_go_row_is_stamped_and_inserted_inside_its_namespaces_fence(ch: _CH) -> None:
+    rows = [_row("a/x.GO"), _row("lib/run.py")]
+    await CodeRepo(ch).insert_rows("code_files", rows)  # type: ignore[arg-type]
+    assert ch.fences == [[("o", "n")]]
+    [(table, sent, state)] = ch.inserts
+    assert (table, state) == ("loom.code_files", (True, True))  # uncertain while it runs
+    assert [r["created_at"] for r in sent] == [NOW, BUILT]  # the Go row only
+    assert rows[0]["created_at"] == BUILT  # the caller's row is left as it was
+    assert not ch.uncertain  # the insert's outcome is known
+
+
+@pytest.mark.asyncio
+async def test_rows_of_two_namespaces_take_the_fence_of_each_with_a_go_row(ch: _CH) -> None:
+    rows = [_row("a/x.go"), _row("b/y.go", ns="m"), _row("web/app.ts", ns="p")]
+    await CodeRepo(ch).insert_rows("code_files", rows)  # type: ignore[arg-type]
+    assert ch.fences == [[("o", "m"), ("o", "n")]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table", ["code_files", "code_symbols"])
+async def test_rows_without_a_go_file_row_take_no_fence(ch: _CH, table: str) -> None:
+    rows = [build_row(table, org="o", namespace="n", path=p) for p in ("a.py", "b.go")]
+    if table == "code_files":
+        rows = rows[:1]
+    await CodeRepo(ch).insert_rows(table, rows)  # type: ignore[arg-type]
+    assert ch.fences == []
+    assert [state for *_, state in ch.inserts] == [(False, False)]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_insert_leaves_the_fence_uncertain(ch: _CH) -> None:
+    """`lease_writes` then lets the fence expire instead of releasing it, so no batch
+    stamps its watermark while the insert could still land."""
+
+    async def timed_out(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        raise TimeoutError("insert timed out")
+
+    ch.insert = timed_out  # type: ignore[method-assign]
+    with pytest.raises(TimeoutError):
+        await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
+    assert ch.uncertain
+
+
+def test_the_fence_is_a_lease_writes_fence_per_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import lease_writes
+
+    taken: list[tuple[list[str], float]] = []
+
+    def fenced_many(names: list[str], *, ch: Any = None, wait_s: float = 0.0) -> Any:
+        taken.append((names, wait_s))
+        return None
+
+    monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
+    store_base.go_rows_fence([("o/x", "n s"), ("o", "n")])
+    assert taken == [
+        (["code_go_rows:o%2Fx/n%20s", "code_go_rows:o/n"], store_base.GO_ROWS_FENCE_WAIT_S)
+    ]
