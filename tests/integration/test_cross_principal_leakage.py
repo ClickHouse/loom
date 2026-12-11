@@ -358,6 +358,9 @@ class _Seed:
         self.cancelled_correction_id = ""
         # A third correction, closed with a change plan whose value holds a nonce.
         self.planned_correction_id = ""
+        # A fourth correction, left open past its idle limit: the worklist lists it as
+        # interrupted by its id, which the walk looks for as it looks for a nonce.
+        self.interrupted_correction_id = ""
         # The memory the canary run read: its key holds a nonce.
         self.read_key = ""
         # A memory under stewardship that was never reviewed: its key holds a nonce.
@@ -1081,6 +1084,32 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
         },
     )
     assert r.status_code == 200 and n_can in r.json()["correction"]["reason"], r.text
+    # A fourth correction, opened and then silent past its idle limit: the worklist
+    # lists it as interrupted, by its id, to A's writers and to nobody else.
+    stopped_run = f"canary-run-{_canary()}"
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "run.begin",
+        {**scope, "run_id": stopped_run, "goal": "check a third doubtful fact"},
+    )
+    assert r.status_code == 200, r.text
+    r = _post(
+        control_plane_url,
+        tok_a,
+        "knowledge.corrections.open",
+        {**scope, "inputs": [f"run:{stopped_run}"], "limits": {"max_idle_s": 60}},
+    )
+    assert r.status_code == 200, r.text
+    s.interrupted_correction_id = str(r.json()["correction"]["correction_id"])
+    # The record of a host that wrote nothing for an hour: the next version of the row.
+    ch_client.command(
+        "INSERT INTO loom.corrections SELECT * REPLACE (version + 1 AS version,"
+        " now64(3) - toIntervalSecond(3600) AS updated_at) FROM loom.corrections FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND correction_id = {id:String}",
+        parameters={"org": org, "ns": s.ns_a, "id": s.interrupted_correction_id},
+    )
+    s.nonces.append(s.interrupted_correction_id)
     # One read under the run, left open, so run.reliance lists an item that holds a nonce.
     n_read = _canary()
     s.nonces.append(n_read)
@@ -4055,6 +4084,32 @@ def test_positive_control_tenant_a_admin_finds_its_report_in_the_worklist(
     entry = reports[seed.report_id]
     assert (entry["target_kind"], entry["target_key"]) == ("memory", seed.review_key), entry
     assert any(nonce in entry["target_key"] for nonce in seed.leaked(r.text)), entry
+
+
+def test_positive_control_tenant_a_admin_finds_its_interrupted_correction_in_the_worklist(
+    control_plane_url, seed, tokens
+) -> None:
+    """The worklist's correction canary is real: an admin of namespace A reads its
+    interrupted correction among the worklist's entries, by its id, which the walk looks
+    for. A writer and an admin of namespace B and an admin of another org, sent the same
+    body, are answered nothing that holds the id."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    worklist = next(op for op in ALL_OPERATIONS if op.name == "namespace.worklist")
+    body = _synth_payload(worklist.input_model, seed=seed, namespace=seed.ns_a)
+    assert body is not None
+    r = _post(control_plane_url, tokens["a_writer"], "namespace.worklist", body)
+    assert r.status_code == 200, f"{r.status_code} {r.text[:300]}"
+    waiting = {e["ref"]: e for e in r.json()["entries"] if e["kind"] == "correction"}
+    assert seed.interrupted_correction_id in waiting, r.text[:600]
+    entry = waiting[seed.interrupted_correction_id]
+    assert (entry["target_kind"], entry["state"]) == ("correction", "interrupted"), entry
+    assert seed.interrupted_correction_id in seed.leaked(r.text)
+    for who in ("b_writer", "b_admin", "other_org"):
+        other = _post(control_plane_url, tokens[who], "namespace.worklist", body)
+        assert other.status_code in _OK_STATUSES, f"{who}: {other.status_code}"
+        assert seed.interrupted_correction_id not in other.text, who
+        assert not seed.leaked(other.text), f"{who}: {seed.leaked(other.text)}"
 
 
 def test_positive_control_tenant_a_finds_its_canary_through_the_five_reports(

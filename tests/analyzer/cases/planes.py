@@ -1800,6 +1800,15 @@ async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.open_on_memory_claims(ORG, NS, claims, reporter="alice", per_claim=21, ch=ch)
 
 
+async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The worklist's corrections that stopped or whose plan waits: the namespace's, as
+    an admin lists them, then one opener's."""
+    from server.knowledge.store import corrections as store
+
+    await store.waiting_corrections(ORG, NS, opened_by=None, limit=20, ch=ch)
+    await store.waiting_corrections(ORG, NS, opened_by="human:alice", limit=20, ch=ch)
+
+
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `server.memory.store.copy_rules`: a rule by its id, the live count the
     cap reads and the list; the schedule worker's read of the rules that are due; then an
@@ -2377,6 +2386,14 @@ def cases() -> list[Case]:
             {},
             # The count is an aggregate that unpacks exactly one row.
             rows=lambda sql, params: [{}],
+        )
+    )
+    out.append(
+        Case(
+            "waiting_corrections",
+            "server.knowledge.store.corrections",
+            _waiting_corrections,
+            {},
         )
     )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))

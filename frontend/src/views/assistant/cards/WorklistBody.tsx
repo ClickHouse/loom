@@ -5,13 +5,15 @@ import type { NamespaceWorklist, WorklistEntry, WorklistItem, WorklistKind, Work
 import { AgentBadge, NameBadge } from "../../../components/AgentBadge";
 import { SectionHeading } from "../../../components/ui";
 import { ListTime } from "../../../components/ui/ListTime";
-import { sentenceCase } from "../../../lib/format";
+import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
+import { fmtInt, sentenceCase } from "../../../lib/format";
 import { kindLabel as reportKindLabel, stateLabel as reportStateLabel } from "../../../lib/reportWords";
 import { isNamespaceAdmin } from "../../../lib/role";
 import { useStore, type View } from "../../../lib/state";
 import { problemLabel, stateLabel, stewardName } from "../../../lib/stewardship";
 import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
 import { reviewQuery, revisionState } from "../../skills/revision";
+import type { LastCorrectionRead } from "./lastCorrection";
 import { CardKey, useCardLinked } from "./linked";
 import { useCardSection } from "./section";
 
@@ -26,9 +28,11 @@ import { useCardSection } from "./section";
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
  * the queue's Reports tab at the report, a drafted answer opens its Learnings tab at the
- * candidate, and a skill draft opens its skill's page on Changes. A kind the answer did
- * not read for the caller is one line with no number. The card settles nothing: it links
- * to where a person does.
+ * candidate, a skill draft opens its skill's page on Changes, and a correction opens its
+ * record on the queue's Corrections tab. A kind the answer did not read for the caller is
+ * one line with no number. Under the sections one line names the newest correction the
+ * card's read found, where it found the kind listed. The card settles nothing: it links to
+ * where a person does.
  */
 
 /** Where an entry opens: the page, its query and the link's accessible name. */
@@ -39,7 +43,8 @@ interface EntryLink {
 }
 
 /** A kind the card knows: its section's heading, where a memory row's key opens, where
- *  an entry opens (null for an entry with no address), an entry's label in words when
+ *  an entry opens (null for an entry with no address), an entry's name when it is not
+ *  its label, with the label then shown after the state, an entry's label in words when
  *  the label is a wire word, its state in words and a fact shown before the state. A
  *  kind added later shows by its words, with rows that open nothing, until it is named
  *  here. `namespace` is the one the worklist was read in. */
@@ -47,6 +52,7 @@ interface KindSpec {
   label: string;
   opens?: "drawer" | "proposal";
   link?: (entry: WorklistEntry, namespace: string) => EntryLink | null;
+  name?: (entry: WorklistEntry) => string;
   labelWords?: (label: string) => string;
   stateWords?: (state: string) => string;
   fact?: (entry: WorklistEntry) => string | null;
@@ -70,8 +76,28 @@ const EVIDENCE_STATE: Record<string, string> = {
 const itemState = (state: string | undefined): string | null =>
   state ? (Object.hasOwn(EVIDENCE_STATE, state) ? EVIDENCE_STATE[state] : kindWords(state)) : null;
 
+/** The address of one correction's record: the Review queue's Corrections tab at it. */
+const correctionQuery = (id: string) => ({ tab: "corrections", correction: id });
+
 const KINDS: Record<string, KindSpec> = {
   conflict: { label: "Conflicts", opens: "drawer" },
+  correction: {
+    label: "Corrections",
+    // The correction's record, where its plan is accepted or rejected and a stopped one
+    // is cancelled.
+    link: (e) =>
+      e.ref
+        ? {
+            view: "admin:review_queue",
+            query: correctionQuery(e.ref),
+            name: `Open the correction ${e.ref} in the Review queue`,
+          }
+        : null,
+    // A correction is named by its id; its label holds a partly applied plan's counts.
+    name: (e) => e.ref,
+    // The Corrections tab's words for a correction that stopped and for a plan's state.
+    stateWords: waitingWords,
+  },
   curator_draft: {
     // The Review queue's words for them, and its Learnings tab at the candidate: the
     // address the Curator tab's list of drafted answers opens.
@@ -225,7 +251,13 @@ function runsPart(item: WorklistItem, evidence: NamespaceWorklist["runs_evidence
 
 /** `namespace` is the conversation's, which the rows were read in: the link to the admin's
  *  page shows only to an admin of it. */
-export function WorklistBody({ result, namespace }: { result: NamespaceWorklist; namespace: string }) {
+export function WorklistBody({
+  result,
+  namespace,
+}: {
+  result: NamespaceWorklist & LastCorrectionRead;
+  namespace: string;
+}) {
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
   const linked = useCardLinked();
@@ -281,6 +313,7 @@ export function WorklistBody({ result, namespace }: { result: NamespaceWorklist;
           </div>
         </>
       )}
+      <LastCorrection read={result} admin={admin} />
       {notListed.map((k) => (
         <NotListedLine key={k.kind} kind={k} />
       ))}
@@ -301,6 +334,53 @@ export function WorklistBody({ result, namespace }: { result: NamespaceWorklist;
         </p>
       )}
     </div>
+  );
+}
+
+/** The newest correction the card's read found: where it stands, how many of its plan's
+ *  changes are published, what it cost and when it last changed. An admin's read lists
+ *  the namespace's corrections and anyone else's their own, and the words say which.
+ *  Nothing is shown for a read that did not ask: the kind was not listed for the caller.
+ *  On a linked card the line opens the correction's record. */
+function LastCorrection({ read, admin }: { read: LastCorrectionRead; admin: boolean }) {
+  const linked = useCardLinked();
+  const row = read.last_correction;
+  if (read.last_correction_unread)
+    return (
+      <p className="text-xs text-text-muted" data-last-correction>
+        Last correction: could not be read.
+      </p>
+    );
+  if (row === undefined) return null;
+  if (row === null)
+    return (
+      <p className="text-xs text-text-muted" data-last-correction>
+        {admin ? "No correction has run." : "You have opened no correction."}
+      </p>
+    );
+  const outcome = outcomeWords(row);
+  const applied = row.applied_items ?? 0;
+  return (
+    <p className="text-xs text-text-muted tabular" data-last-correction>
+      {admin ? "Last correction" : "Your last correction"}:{" "}
+      {linked ? (
+        <Link
+          component="button"
+          type="button"
+          size="sm"
+          className="min-h-9 pointer-coarse:min-h-11"
+          onClick={() => openQueue(correctionQuery(row.correction_id))}
+          // The name holds the link's visible text: the outcome is what the line is for.
+          aria-label={`${outcome}: open the correction ${row.correction_id} in the Review queue`}
+        >
+          {outcome}
+        </Link>
+      ) : (
+        outcome
+      )}
+      {applied > 0 && ` · ${fmtInt(applied)} of ${fmtInt(row.plan_items ?? 0)} published`}
+      {!!row.cost_usd && row.cost_usd > 0 && ` · ${usd(row.cost_usd)}`} · changed <ListTime time={row.updated_at} />
+    </p>
   );
 }
 
@@ -515,8 +595,9 @@ function Facts({ facts }: { facts: ReactNode[] }) {
 
 /** A waiting thing that is not a memory row: its label, then its key when the label does
  *  not hold it, its agent, the fact its kind names, its state in words and since when
- *  it waits. It shows no count and no value, and a revision number only for a kind that
- *  names one. */
+ *  it waits. A kind that names its entries otherwise shows that name, and the label, when
+ *  it holds one, after the state. It shows no count and no value, and a revision number
+ *  only for a kind that names one. */
 function EntryRow({
   rowKey,
   entry,
@@ -536,7 +617,8 @@ function EntryRow({
     entry.target_kind === "memory" || entry.target_kind === "document" ? stewardLine(entry, answer) : null;
   const link = spec?.link?.(entry, namespace) ?? null;
   const fact = spec?.fact?.(entry) ?? null;
-  const label = spec?.labelWords?.(entry.label) ?? entry.label;
+  const named = spec?.name?.(entry);
+  const label = named ?? spec?.labelWords?.(entry.label) ?? entry.label;
   return (
     <li className="text-sm" data-row={rowKey} tabIndex={-1}>
       <div className="flex flex-wrap items-center gap-x-2">
@@ -556,9 +638,11 @@ function EntryRow({
         )}
         {/* A label that holds the key, as a dispute's names hold the first, says it already.
             A label that is a wire word, as a report's kind is, is never the key. */}
-        {!!entry.target_key && (!!spec?.labelWords || !entry.label.includes(entry.target_key)) && (
-          <span className="font-mono text-xs break-all text-text-muted">{entry.target_key}</span>
-        )}
+        {!!entry.target_key &&
+          named === undefined &&
+          (!!spec?.labelWords || !entry.label.includes(entry.target_key)) && (
+            <span className="font-mono text-xs break-all text-text-muted">{entry.target_key}</span>
+          )}
         {!!entry.agent && entry.agent !== "-" && <AgentBadge agent={entry.agent} />}
       </div>
       {steward !== null && (
@@ -568,7 +652,8 @@ function EntryRow({
       )}
       <p className="text-xs text-text-muted tabular">
         {fact !== null && `${fact} · `}
-        {spec?.stateWords?.(entry.state) ?? kindWords(entry.state)} · waiting since{" "}
+        {spec?.stateWords?.(entry.state) ?? kindWords(entry.state)}
+        {named !== undefined && !!entry.label && ` · ${entry.label}`} · waiting since{" "}
         <ListTime time={entry.waiting_since} />
       </p>
     </li>
