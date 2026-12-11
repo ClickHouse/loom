@@ -56,13 +56,18 @@ class World:
         self.delay_s = 0.0
         self.calls: list[dict[str, Any]] = []
         self.typed_with: list[str] | None = None
+        self.sample = list(SAMPLE)
+        # The graph reads made, by name.
+        self.reads: list[str] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def listed(inp: Any) -> Any:
             assert inp.status is None  # every status: a rejected name is not drafted again
+            self.reads.append("ontology")
             return SimpleNamespace(entries=self.entries)
 
         async def verbs(*a: Any, **k: Any) -> Any:
+            self.reads.append("verbs")
             return self.verbs
 
         async def writers(*a: Any, **k: Any) -> Any:
@@ -73,7 +78,7 @@ class World:
 
         async def untyped(org: str, ns: str, types: Any, *, limit: int) -> Any:
             self.typed_with = list(types)
-            return SAMPLE
+            return self.sample
 
         async def profiles(org: str, ns: str, entities: Any) -> Any:
             return [{"entity": "alice", "relation": "own", "role": "subject", "n": 3}]
@@ -229,6 +234,7 @@ async def test_no_ontology_proposals_reads_nothing(world: World) -> None:
     world.verbs = [_verb("depend_on")]
     drafts, _, _ = await _drafts(max_ontology_proposals=0, draft_entity_types=True)
     assert drafts == [] and world.calls == [] and world.typed_with is None
+    assert world.reads == [] and world.writer_reads == 0
 
 
 @pytest.mark.asyncio
@@ -350,6 +356,9 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
     assert {"name": "alice", "relations": ["own:subject"]} in call["data"]["entities"]
     assert world.typed_with == ["service"]
     assert call["data"]["registered"] == ["billing service", "owner", "service"]
+    # The members a type needs are sent with the data.
+    assert call["data"]["min_members"] == 5 and '"min_members"' in call["system"]
+    assert "goes into every extraction prompt as written" in person.limits
 
 
 @pytest.mark.asyncio
@@ -371,8 +380,37 @@ async def test_no_sampled_entity_reaches_a_name_or_a_definition(world: World) ->
     assert [(d.proposed, d.apply.args["description"]) for d in drafts] == [
         ("crew", ""),
         ("unit", ""),
-        ("group", "y" * onto.DEFINITION_CHARS),
+        ("group", "y" * onto.DESCRIPTION_CHARS),
     ]
+
+
+@pytest.mark.asyncio
+async def test_the_stored_first_person_name_reaches_a_name_and_a_definition(
+    world: World,
+) -> None:
+    # `user` is what every first-person form is stored as, not memory text.
+    world.sample = [*SAMPLE, "user"]
+    people = ["alice", "bob", "carol", "dave", "erin"]
+    world.reply = {
+        "types": [
+            {"name": "user_group", "definition": "People a user works with.", "members": people}
+        ]
+    }
+    drafts, _, _ = await _drafts(draft_entity_types=True)
+    assert [(d.proposed, d.apply.args["description"]) for d in drafts] == [
+        ("user_group", "People a user works with.")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_reply_none_of_whose_types_is_kept_says_so(world: World) -> None:
+    people = ["alice", "bob", "carol", "dave", "erin"]
+    world.reply = {
+        "types": [{"name": "Team", "members": people}, {"name": "crew", "members": people[:2]}]
+    }
+    drafts, out, run = await _drafts(draft_entity_types=True)
+    assert drafts == [] and out.model_used is True
+    assert run.skipped == ["ontology.entity_types: none of the model's 2 types was kept"]
 
 
 @pytest.mark.asyncio
@@ -457,7 +495,7 @@ async def test_the_sample_ranks_the_entities_counted_rows_state_facts_about() ->
         )
 
     rows = [_memory(n) for n in range(1, 7)] + [_memory(9)]
-    rows += [_memory(7, gone=True), _memory(8, high=True)]
+    rows += [_memory(7, gone=True), _memory(8, high=True), _memory(10, status="superseded")]
     rows += [
         _triple(1, "src/app.py", "import", "billing-api"),
         _triple(2, "src/app.py", "import", "zed"),
@@ -465,8 +503,9 @@ async def test_the_sample_ranks_the_entities_counted_rows_state_facts_about() ->
         _triple(4, "alice", "know", "carol"),
         _triple(5, "bob", "know", "carol"),
         _triple(6, "zed", "use", "carol", sha="b"),  # an older revision's fact
-        # A deleted row's and a 'high' row's facts, and an inferred one: none counts.
-        *(_triple(n, "dave", "know", "erin") for n in (7, 8)),
+        # A deleted, a 'high' and a superseded row's facts, and an inferred one: none
+        # counts.
+        *(_triple(n, "dave", "know", "erin") for n in (7, 8, 10)),
         _triple(1, "frank", "know", "alice", inferred=True),
         _triple(1, "yan", "know", "yuri", ns="other"),
         typed("billing-api", "service", 1),
@@ -499,9 +538,10 @@ async def test_the_sample_ranks_the_entities_counted_rows_state_facts_about() ->
 @pytest.mark.asyncio
 async def test_a_profile_is_an_entitys_three_most_used_stated_relations() -> None:
     rows = [_memory(n) for n in range(1, 10)] + [_memory(10, gone=True)]
-    rows += [_memory(11, high=True)]
+    rows += [_memory(11, high=True), _memory(12, status="superseded")]
     rows += [_triple(10, "alice", "hate", "x")]  # a deleted row's fact
     rows += [_triple(11, "alice", "fear", "y")]  # a 'high' row's fact
+    rows += [_triple(12, "alice", "dread", "z")]  # a superseded row's fact
     rows += [_triple(1, "alice", "own", "svc1")]  # an unmerged copy of a link
     rows += [_triple(n, "alice", "own", f"svc{n}") for n in range(1, 4)]
     rows += [_triple(n, "alice", "use", f"tool{n}") for n in range(4, 6)]

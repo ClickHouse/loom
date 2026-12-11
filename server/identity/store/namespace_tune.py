@@ -1,6 +1,7 @@
 """The reads behind `namespace.tune`: which agents write a namespace and which of them
 through extraction, how its keys are laid out, which plain tags and relation verbs it
-uses and their spellings, its most connected entities, and the rows a draft cites.
+uses and their spellings, the entities the most rows state facts about, and the rows a
+draft cites.
 
 Every statement filters on (org, namespace), the prefix of each table's sort key, and
 reads no value. A read that returns or counts `loom.memory` rows takes the caller's read
@@ -277,7 +278,9 @@ async def relation_verbs(
     rows state in their current values, while a row may hold graph facts, each on at least
     `min_rows` memories and `min_rows` distinct (subject, object) pairs and matching
     `name_pattern`, most memories first, with up to `per` of its rows by identity. Inferred
-    triples are not counted."""
+    triples are not counted. The count holds only ids and hashes; the identities of the
+    sampled rows are read after it, for the relations it keeps."""
+    client = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -286,18 +289,16 @@ async def relation_verbs(
         "per": int(per),
         "lim": int(limit),
     }
-    return await (ch or _default_client()).query_all(
+    rows = await client.query_all(
         f"""
-        SELECT t.relation AS relation, uniqExact(t.memory_id) AS memories,
-               uniqExact(t.subject, t.object) AS triples,
-               groupUniqArray({{per:UInt32}})(
-                   tuple(m.agent, m.user_id, m.session_id, m.memory_key)) AS samples
-        FROM loom.entity_triple_rows AS t
-        INNER JOIN (SELECT memory_id, content_sha256, {_IDENTITY}
-                    {_GRAPH_HOLDERS} AND memory_id IN ({_STATED})
-                    {scope_and(scope, params)}) AS m
-            ON t.memory_id = m.memory_id AND t.content_sha256 = m.content_sha256
-        WHERE t.org = {{org:String}} AND t.namespace = {{ns:String}} AND NOT t.inferred
+        SELECT relation, uniqExact(memory_id) AS memories,
+               uniqExact(subject, object) AS triples,
+               groupUniqArray({{per:UInt32}})(memory_id) AS sample_ids
+        FROM loom.entity_triple_rows
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
+          AND (memory_id, content_sha256) IN (
+              SELECT memory_id, content_sha256 {_GRAPH_HOLDERS}
+              AND memory_id IN ({_STATED}) {scope_and(scope, params)})
         GROUP BY relation
         HAVING memories >= {{min:UInt32}} AND triples >= {{min:UInt32}}
            AND match(relation, {{pattern:String}})
@@ -305,6 +306,32 @@ async def relation_verbs(
         """,
         params=params,
     )
+    ids = sorted({str(i) for r in rows for i in r["sample_ids"]})
+    who: dict[str, tuple[str, str, str, str]] = {}
+    if ids:
+        for r in await client.query_all(
+            f"""
+            SELECT toString(memory_id) AS id, {_IDENTITY} FROM loom.memory FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND memory_id IN {{ids:Array(UUID)}}
+            """,
+            params={"org": org, "ns": namespace, "ids": ids},
+        ):
+            who[str(r["id"])] = (
+                str(r["agent"]),
+                str(r["user_id"]),
+                str(r["session_id"]),
+                str(r["memory_key"]),
+            )
+    return [
+        {
+            "relation": r["relation"],
+            "memories": r["memories"],
+            "triples": r["triples"],
+            "samples": [who[str(i)] for i in r["sample_ids"] if str(i) in who],
+        }
+        for r in rows
+    ]
 
 
 async def untyped_entities(
@@ -318,11 +345,8 @@ async def untyped_entities(
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT entity, uniqExact(memory_id) AS d FROM (
-            SELECT subject AS entity, memory_id FROM loom.entity_triple_rows
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
-              AND {_held_value(_STATED)}
-            UNION ALL
-            SELECT object AS entity, memory_id FROM loom.entity_triple_rows
+            SELECT arrayJoin([subject, object]) AS entity, memory_id
+            FROM loom.entity_triple_rows
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
               AND {_held_value(_STATED)})
         WHERE entity NOT IN (
@@ -344,16 +368,15 @@ async def relation_profiles(
     or `object`. A triple counts once however many unmerged copies of its link there are."""
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT entity, relation, role, uniqExact(memory_id, other) AS n FROM (
-            SELECT subject AS entity, relation, 'subject' AS role, memory_id, object AS other
+        SELECT side.1 AS entity, relation, side.2 AS role, uniqExact(memory_id, side.3) AS n
+        FROM (
+            SELECT arrayJoin([(subject, 'subject', object), (object, 'object', subject)]) AS side,
+                   relation, memory_id
             FROM loom.entity_triple_rows
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
-              AND subject IN {{ents:Array(String)}} AND {_held_value(_STATING)}
-            UNION ALL
-            SELECT object AS entity, relation, 'object' AS role, memory_id, subject AS other
-            FROM loom.entity_triple_rows
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
-              AND object IN {{ents:Array(String)}} AND {_held_value(_STATING)})
+              AND (subject IN {{ents:Array(String)}} OR object IN {{ents:Array(String)}})
+              AND {_held_value(_STATING)})
+        WHERE entity IN {{ents:Array(String)}}
         GROUP BY entity, relation, role
         ORDER BY entity, n DESC, relation, role LIMIT 3 BY entity
         """,

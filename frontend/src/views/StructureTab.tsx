@@ -635,7 +635,6 @@ function Ontology({ registerReason }: { registerReason: Reason }) {
           <li key={`${e.kind}-${e.name}`} className="flex flex-wrap items-center gap-2 py-1.5">
             <span className="text-xs text-text-muted w-24">{KIND_LABEL[e.kind] ?? e.kind}</span>
             <span className="font-mono text-sm min-w-0 flex-1 truncate">{e.name}</span>
-            {e.description && <span className="basis-full text-xs text-text-muted break-words">{e.description}</span>}
             {e.status === "pending" && <Badge text="pending" state="warning" size="sm" />}
             {e.status === "pending" && (
               <Unavailable reason={registerReason}>
@@ -650,6 +649,7 @@ function Ontology({ registerReason }: { registerReason: Reason }) {
                 </Button>
               </Unavailable>
             )}
+            {e.description && <span className="basis-full text-xs text-text-muted break-words">{e.description}</span>}
           </li>
         ))}
       </ul>

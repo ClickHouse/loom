@@ -1358,45 +1358,51 @@ and writes nothing either.
 The entity types and relation verbs extraction is offered are the namespace's accepted
 ontology entries ([entity types](entity-graph.md#entity-types)). `namespace.tune` drafts
 them as `namespace.ontology` proposals, at most `max_ontology_proposals` of each kind
-(default 5; at most 8 entity types). A drafted name is one no entry of the namespace holds
-at any status, so a name an admin rejected is not drafted again. Each draft names as
-affected the agents whose rows extraction wrote, the only writes an accepted entry
+(default 5; at most 8 entity types). A drafted name is one no entry of the namespace
+holds at any status, so a name an admin rejected is not drafted again. Each draft names
+as affected the agents whose rows extraction wrote, the only writes an accepted entry
 reaches. The graph reads behind the drafts count a row as the facts reads do: while it
 holds the value that gave its triples and types, its status is live, it has not expired
-or ended, and it is not `high`. Once a namespace accepts any verb, extraction answers its
-writers with an `ontology_warnings` entry for each verb it uses that is not accepted. The built-in assistant's `namespace.tune` call drafts no
-ontology entries; the tune card shows them with Accept and Reject.
+or ended, and it is not `high`. Once a namespace accepts any verb, extraction answers
+its writers with an `ontology_warnings` entry for each verb it uses that is not
+accepted. The built-in assistant's `namespace.tune` call drafts no ontology entries; the
+tune card shows them with Accept and Reject.
 
 - **Relation verbs**, with no model: each relation the triples of at least `min_rows`
   rows state, across at least `min_rows` distinct subject and object pairs, most rows
-  first. Inferred facts are not counted, and a relation that is not
-  a plain lower-case name (letters, digits and `_`) is not drafted. The evidence cites the
-  rows. The name is the stemmed form triples store (`managed by` is stored as `manag_by`).
-  A point write stems a verb once and extraction twice (`founded by` is `found_by` from a
-  point write and `find_by` from extraction), so a registered name blocks the draft of
-  each form: a registered `founded_by` keeps both `found_by` and `find_by` from being
-  drafted. Extraction checks a fact's verb against the accepted names stemmed once, so an
-  accepted `find_by` still draws an `ontology_warnings` entry for `founded by`.
+  first. Inferred facts are not counted, and a relation that is not a plain ASCII name
+  (letters, digits, `_`, `.` and `-`) is not drafted, so a verb in another script gets no
+  draft. The evidence cites the rows. The name is the stemmed form triples store
+  (`managed by` is stored as `manag_by`). A point write stems a verb once and extraction
+  twice (`founded by` is `found_by` from a point write and `find_by` from extraction), so
+  a registered name blocks the draft of each form: a registered `founded_by` keeps both
+  `found_by` and `find_by` from being drafted. Extraction compares a fact's verb, stemmed
+  once, with the accepted names as written, so an accepted `find_by` still draws an
+  `ontology_warnings` entry for `founded by`.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
   admin of the namespace: one model call over the 200 entities the most rows state facts
   about (as the subject or object of a stated triple), leaving out those the facts reads
   give an accepted type and those whose name has an identifier shape (a path, a URL, a
-  commit, an error code, a version), each with the three relations it takes part in most.
-  A fact's topics and files are not entities here: extraction never types them. The call runs under the
-  namespace's daily spend cap and its customer policy, and waits at most
-  `namespace_tune_types_timeout_s` (default 20). The server keeps a type whose name is
-  lower case (letters, digits and `_`, at most 32 characters) and that groups at least
-  `min_rows` of the sampled entities; its `rationale` lists them. A name that holds a
-  sampled entity as whole words (`alice_team`) is dropped, and so is one a registered
-  entry spells with other case or separators (`Billing Service` for `billing_service`). A definition that names a sampled entity, in any case and with
-  any separators between its words, is dropped, and one that does not is cut to 160
-  characters, so accepting a draft stores no memory text in the ontology; a dropped
-  definition is written by registering the name again with a `description`. A caller who
-  is not an admin, or whose access or copy of the extraction policy could not be read, a
-  `min_rows` above 12 (a type lists at most 12 members), an over-cap namespace or a spend
-  that could not be read, a customer policy that refuses the model, a reply that stopped
-  early or did not parse, and a call past the timeout each draft nothing and are listed in
-  `skipped` under `ontology.entity_types`.
+  commit, an error code, a version), each with the three relations it takes part in
+  most. A fact's topics and files are not entities here: extraction never types them.
+  The call runs under the namespace's daily spend cap and its customer policy, and waits
+  at most `namespace_tune_types_timeout_s` (default 20). The server keeps a type whose
+  name is lower case (letters, digits and `_`, at most 32 characters) and that groups at
+  least `min_rows` of the sampled entities; its `rationale` lists them. A name that holds
+  a sampled entity as whole words (`alice_team`) is dropped, and so is one a registered
+  entry spells with other case or separators (`Billing Service` for `billing_service`).
+  `user`, the name every first-person form is stored as, does not count as a sampled
+  entity there. A definition that names a sampled entity, in any case and with any
+  separators between its words, is dropped, and one that does not is cut to 160
+  characters, so accepting a draft stores no memory text in the ontology. An accepted
+  definition goes into every extraction prompt as written. A dropped definition is
+  written by registering the name again with a `description` through the API; the
+  dashboard does not edit descriptions. A caller who is not an admin, or whose access or
+  copy of the extraction policy could not be read, a `min_rows` above 12 (a type lists at
+  most 12 members), an over-cap namespace or a spend that could not be read, a customer
+  policy that refuses the model, a reply that stopped early or did not parse, a reply
+  none of whose types is kept, and a call past the timeout each draft nothing and are
+  listed in `skipped` under `ontology.entity_types`.
 
 A draft's `apply` is `namespace.register_ontology` with `status: "accepted"` and its
 `reject` the same write with `status: "tombstoned"`, both an admin's. Neither has a guard:

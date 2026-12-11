@@ -32,7 +32,10 @@ from server.identity.api.models_namespace_tune import (
     TuneEvidence,
     TuneProposal,
 )
-from server.identity.app.namespace_ontology import handle_namespace_list_ontology
+from server.identity.app.namespace_ontology import (
+    DESCRIPTION_CHARS,
+    handle_namespace_list_ontology,
+)
 from server.identity.app.namespace_tune import (
     _NAME,
     MAX_CANDIDATES,
@@ -43,7 +46,12 @@ from server.identity.app.namespace_tune import (
 from server.identity.store import namespace_tune as store
 from server.llm.traits import is_complete_stop
 from server.memory.app.finding_evidence import IDENTITY
-from server.memory.domain.graph_quality import canonical_relation, identifier_kind, lemma_relation
+from server.memory.domain.graph_quality import (
+    SELF_SUBJECT,
+    canonical_relation,
+    identifier_kind,
+    lemma_relation,
+)
 from server.observability.budget import operation_over_share
 from server.observability.budget_shape import note_budget_shape
 from server.observability.genai import llm_stage
@@ -53,7 +61,7 @@ from server.settings.budgets import llm_max_tokens
 # not a setting: bounds one prompt, its tokens and its cost
 SAMPLE_ENTITIES = 200
 # not a setting: the reply's shape, which the prompt and the token budget state
-MAX_TYPES, MAX_MEMBERS, DEFINITION_CHARS = 8, 12, 160
+MAX_TYPES, MAX_MEMBERS = 8, 12
 _TYPE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 # The exact names each kind's text says in words.
 _VERB_REFS = ["namespace.list_ontology", "memory.set_from_messages"]
@@ -67,7 +75,8 @@ Each entity lists up to three relations it takes part in, as "verb:subject" or "
 Propose at most {MAX_TYPES} flat types, each covering several entities, such as customer,
 product, project or vendor. A type name is singular lower_snake_case of at most 32
 characters and names a kind of thing, never one entity. Do not propose a name listed
-under "registered". Return only a JSON object:
+under "registered". A type needs at least "min_members" members. Return only a JSON
+object:
 {{"types": [{{"name": "...", "definition": "one sentence that names no entity",
 "members": ["up to {MAX_MEMBERS} entity names exactly as given"]}}]}}"""
 
@@ -140,8 +149,8 @@ async def ontology_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TunePr
     Entity types are drafted only when the report read the caller's extraction policy
     (`out.extraction_policy` not None): its admission check is theirs, and a caller who
     does not read the rules, or whose copy of the policy could not be read, is told why
-    (`out.extraction_policy_unavailable`). Each draft names
-    the agents whose rows extraction wrote: an accepted entry reaches only those writes."""
+    (`out.extraction_policy_unavailable`). Each draft names the agents whose rows
+    extraction wrote: an accepted entry reaches only those writes."""
     i = run.inp
     if i.max_ontology_proposals == 0:
         return []
@@ -237,12 +246,13 @@ async def _verb_drafts(run: TuneRun, taken: set[tuple[str, str]]) -> list[TunePr
                 limits=(
                     "Counts the triples stated in each row's current value, not the ones "
                     "inferred from them. A synonym of an accepted verb is drafted on its own, "
-                    "and a verb that is not a plain lower-case name is not drafted. "
+                    "and a verb that is not a plain ASCII name (letters, digits, `_`, `.` "
+                    "and `-`) is not drafted, so a verb in another script gets no draft. "
                     "Once the namespace accepts any verb, extraction answers the agents named "
                     "here with an ontology warning for each verb it uses that is not accepted. "
-                    "It checks a fact's verb against the accepted names stemmed once, so a "
-                    "verb triples store stemmed twice (`find_by` for `founded by`) still draws "
-                    "one once accepted."
+                    "It compares a fact's verb, stemmed once, with the accepted names as "
+                    "written, so an accepted verb triples store stemmed twice (`find_by` for "
+                    "`founded by`) still draws one."
                 ),
                 refs=_VERB_REFS,
             )
@@ -280,6 +290,7 @@ async def _type_drafts(
     for p in await store.relation_profiles(i.org, i.namespace, entities):
         profiles.setdefault(str(p["entity"]), []).append(f"{p['relation']}:{p['role']}")
     data = {
+        "min_members": i.min_rows,
         "registered": sorted(name for kind, name in taken if kind == "entity_type"),
         "entities": [{"name": e, "relations": profiles.get(e, [])} for e in entities],
     }
@@ -301,7 +312,13 @@ async def _type_drafts(
     if not is_complete_stop(result.stop_reason):
         run.skipped.append(f"ontology.entity_types: the reply stopped ({result.stop_reason})")
         return []
-    return _types_from_reply(run, _DraftTypes.model_validate_json(result.text), entities, taken)
+    reply = _DraftTypes.model_validate_json(result.text)
+    drafts = _types_from_reply(run, reply, entities, taken)
+    if reply.types and not drafts:
+        run.skipped.append(
+            f"ontology.entity_types: none of the model's {len(reply.types)} types was kept"
+        )
+    return drafts
 
 
 def _words(text: str) -> str:
@@ -328,7 +345,7 @@ def _types_from_reply(
     definition that names a sampled entity is left for the admin to write."""
     i = run.inp
     sample = set(entities)
-    spelled = {_words(e) for e in entities}
+    spelled = {_words(e) for e in entities if e != SELF_SUBJECT}
     out: list[TuneProposal] = []
     for t in reply.types[:MAX_TYPES]:
         if len(out) >= i.max_ontology_proposals:
@@ -346,7 +363,7 @@ def _types_from_reply(
         definition = (
             ""
             if _names_one(t.definition, spelled)
-            else " ".join(t.definition.split())[:DEFINITION_CHARS]
+            else " ".join(t.definition.split())[:DESCRIPTION_CHARS]
         )
         named = ", ".join(f"`{m}`" for m in members)
         out.append(
@@ -357,20 +374,23 @@ def _types_from_reply(
                 definition,
                 title=f"Accept the entity type `{name}`",
                 rationale=(
-                    f"A model grouped {len(members)} of the namespace's {len(entities)} most "
-                    f"connected untyped entities as `{name}`: {named}. Extraction is offered "
+                    f"A model grouped {len(members)} of the {len(entities)} untyped entities "
+                    f"the most rows state facts about as `{name}`: {named}. Extraction is offered "
                     "the accepted types and labels an entity with one only when it clearly "
                     "applies."
                 ),
                 evidence=TuneEvidence(supporting_count=len(members)),
                 limits=(
                     "A model drafted the name, the definition and the grouping from the "
-                    "entities' names and relations: read the members before accepting."
+                    "entities' names and relations: read the members before accepting. "
+                    "Once accepted, the definition goes into every extraction prompt as "
+                    "written."
                     + (
                         ""
                         if definition
-                        else " The definition is left empty: register the name again with a "
-                        "description to write one."
+                        else " The definition is left empty: to write one, register the name "
+                        "again with a description through the API, since the dashboard "
+                        "does not edit descriptions."
                     )
                 ),
                 refs=[*_TYPE_REFS, *([] if definition else ["namespace.register_ontology"])],

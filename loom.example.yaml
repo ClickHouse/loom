@@ -5434,7 +5434,8 @@ settings:
   # namespace_tune_document_sample: 50
 
   # Seconds namespace.tune waits for the model that drafts entity types
-  # (`draft_entity_types`); past it the section is skipped and says so. [live]
+  # (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the
+  # timeout in `skipped`. [live]
   # namespace_tune_types_timeout_s: 20.0
 
   # Seconds a namespace's accepted ontology (entity types, verbs and their cardinality)

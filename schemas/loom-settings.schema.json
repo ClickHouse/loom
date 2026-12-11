@@ -6250,7 +6250,7 @@
           "exclusiveMinimum": 0,
           "maximum": 120,
           "type": "number",
-          "description": "Seconds namespace.tune waits for the model that drafts entity types (`draft_entity_types`); past it the section is skipped and says so."
+          "description": "Seconds namespace.tune waits for the model that drafts entity types (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the timeout in `skipped`."
         },
         "namespace_write_marks_flush_interval_s": {
           "default": 5.0,

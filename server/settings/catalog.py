@@ -4810,7 +4810,8 @@ class NamespaceSettings(BaseModel):
     # stride, picked by a hash of their source_uri; the report states the cap.
     namespace_tune_document_sample: Annotated[int, LIVE] = Field(default=50, ge=1, le=1000)
     # Seconds namespace.tune waits for the model that drafts entity types
-    # (`draft_entity_types`); past it the section is skipped and says so.
+    # (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the
+    # timeout in `skipped`.
     namespace_tune_types_timeout_s: Annotated[float, LIVE] = Field(default=20.0, gt=0, le=120)
     # Seconds a namespace's accepted ontology (entity types, verbs and their cardinality)
     # is cached for the extractor, the triple writer and the facts reads' entity types.
@@ -7511,11 +7512,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # prefixes), the categories, guide and policy, two reads for the extraction draft
     # (its writers, and which cited rows it wrote), one of the drafted tags' spellings,
     # and three per category draft (`max_category_proposals`, default 5). Then the
-    # ontology list, the relation-verb aggregate, one read of cited rows per verb draft
-    # (`max_ontology_proposals`, default 5) and, when there is a draft, one of extraction's
-    # writers; the `model` shape adds the entity-type call.
-    # Then the document drafts: four document reads (counts, writers, the sample, the per-format
-    # coverage) and the per-source job read, one artifact read per sampled ingested
+    # ontology list, the relation-verb aggregate and its sampled rows' identities, one
+    # read of cited rows per verb draft (`max_ontology_proposals`, default 5) and, when
+    # there is a draft, one of extraction's writers; the `model` shape adds the
+    # entity-type call. Then the document drafts: four document reads (counts, writers,
+    # the sample, the per-format coverage) and the per-source job read, one artifact
+    # read per sampled ingested
     # document (`namespace_tune_document_sample`, default 50), the sample (at most 8 Mi
     # characters of text and artifact in all) cut in process up to six times, and, when a
     # format fails, every extractor's capabilities read at once (5 s in all, cached for a

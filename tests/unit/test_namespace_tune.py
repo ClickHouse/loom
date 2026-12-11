@@ -1006,3 +1006,19 @@ async def test_extractions_writers_are_read_once_a_call(monkeypatch: pytest.Monk
     run = tune.TuneRun(_inp())
     assert await run.extraction_writers() == await run.extraction_writers()
     assert len(reads) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_writers_read_is_read_and_reported_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[int] = []
+
+    async def writers(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        reads.append(1)
+        raise RuntimeError("writers")
+
+    monkeypatch.setattr(tune.store, "extraction_writers", writers)
+    run = tune.TuneRun(_inp())
+    assert await run.extraction_writers() is None and await run.extraction_writers() is None
+    assert len(reads) == 1 and run.skipped == ["extraction.writers: RuntimeError"]

@@ -5,15 +5,17 @@ audit show.
 Four settings shape the memories a namespace gets: the extraction rules (an org
 admin's namespace policy, or the instructions a request sends), the registered
 categories, the guide its writers read, and the ontology's accepted entity types and
-relation verbs. Each proposal names one of them, its
-current value, the value it would set, the rows that support it and the rows it must
-keep working for, the agents whose future memories it shapes, and the ordinary write
-that would apply it with the guard that write has. Nothing is applied, and every draft
-is built here from fixed templates: a tag or key prefix from the rows is used only when
-it is a plain name (`_NAME`), so stored text can never choose a target, an op or an
-argument other than the name it is. No model is called, except for the entity types an
-admin asks for (`server.identity.app.namespace_tune_ontology`, which also drafts the
-relation verbs).
+relation verbs. Each proposal names one of them, its current value, the value it would
+set, the rows that support it and the rows it must keep working for, the agents whose
+future memories it shapes, and the ordinary write that would apply it with the guard
+that write has. Nothing is applied, and every draft is built here from fixed templates:
+a tag or key prefix from the rows is used only when it is a plain name (`_NAME`), so
+stored text can never choose a target, an op or an argument other than the name it is.
+No model is called, except for the entity types an admin asks for
+(`server.identity.app.namespace_tune_ontology`, which also drafts the relation verbs).
+That call is the one exception to the templates: a drafted type's definition is model
+text written from stored entity names, and once accepted it goes into every extraction
+prompt as written, which the draft's `limits` say.
 
 The document drafts (the chunk size and stride, an extractor route per format) come from
 `server.knowledge.app.tune`, which cuts a sample of the documents again in process.
@@ -171,8 +173,10 @@ class TuneRun:
         self.skipped: list[str] = []
         # Each section whose read failed, with its `skipped` entry.
         self.failed: dict[str, str] = {}
-        # Extraction's writers, once read: the extraction and ontology drafts name them.
-        self._writers: tuple[list[dict[str, Any]] | None] | None = None
+        # Extraction's writers, read once a call (a failed read too): the extraction and
+        # ontology drafts name them.
+        self._writers_read = False
+        self._writers: list[dict[str, Any]] | None = None
 
     async def guarded[T](self, section: str, read: Callable[[], Awaitable[T]], default: T) -> T:
         """One section's read; a failure lands in `skipped` and the default stands."""
@@ -187,22 +191,21 @@ class TuneRun:
     async def extraction_writers(self) -> list[dict[str, Any]] | None:
         """The agents whose live rows extraction wrote (`store.extraction_writers`), read
         once a call; None when the read failed."""
-        if self._writers is None:
+        if not self._writers_read:
+            self._writers_read = True
             i = self.inp
-            self._writers = (
-                await self.guarded(
-                    "extraction.writers",
-                    partial(
-                        store.extraction_writers,
-                        i.org,
-                        i.namespace,
-                        scope=self.scope,
-                        limit=MAX_AFFECTED_AGENTS,
-                    ),
-                    None,
+            self._writers = await self.guarded(
+                "extraction.writers",
+                partial(
+                    store.extraction_writers,
+                    i.org,
+                    i.namespace,
+                    scope=self.scope,
+                    limit=MAX_AFFECTED_AGENTS,
                 ),
+                None,
             )
-        return self._writers[0]
+        return self._writers
 
     def unread(self, *sections: str) -> str | None:
         """The `skipped` entry of the first of `sections` whose read failed, or None."""
