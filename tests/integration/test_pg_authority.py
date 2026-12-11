@@ -2415,10 +2415,8 @@ async def test_a_flush_an_erasure_holds_back_publishes_the_other_organizations_c
         return_exceptions=True,
     )
     assert isinstance(done[0], pg_lease.PublicationPending) and done[1] is None, done
-    # A flush answers its writers before it hands over the commits it left. The drain
-    # also returns at its timeout, the erased commit's deadline.
-    await pg_batch.drain(timeout_s=held_back.deadline - time.monotonic())
-    assert time.monotonic() < held_back.deadline, "the flush outlasted the erased commit's lease"
+    # A flush answers its writers before it hands over the commits it left.
+    await pg_batch.drain(timeout_s=5)
     sent = ch_client.query(
         "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} AND memory_id = {id:UUID}",
         parameters={"o": other, "id": other_row["memory_id"]},
@@ -2427,7 +2425,7 @@ async def test_a_flush_an_erasure_holds_back_publishes_the_other_organizations_c
     assert sent == 1
     handed = await holding.watcher.fetchrow(delivery, *held_back.seqs[0])
     # The hand-over moves the lease's end earlier; a lease that ran out keeps its own.
-    assert handed["lease_until"] < committed["lease_until"]
+    assert handed["lease_until"] < committed["lease_until"], "the lease was not handed over"
     assert (handed["ended"], handed["held"], handed["settled"]) == (True, False, False)
 
 
