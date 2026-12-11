@@ -8,9 +8,9 @@ org (the repair walks' slice bound): the memory and vector counts of the keys it
 the namespace counts of the namespaces whose last key it holds. Every statement fixes the
 org and bounds its key or namespace range, so a step reads the memory rows its slice holds,
 not what the deployment holds. Entity edges, chunks and retired ingestions are read only in
-the namespaces its slice spans whole with no memory row or ends with no live memory, and
-all of each one's: a knowledge collection is such a namespace, so a step whose slice spans
-collections reads all their edges and chunks. A new walk starts once
+the namespaces its slice spans whole with no memory row or ends with no live memory. In
+each such namespace it reads all the edges and chunks, so a step whose slice spans a
+knowledge collection reads the whole collection. A new walk starts once
 `otel_invariants_probe_s` has passed since the last one started.
 
 The walk is kept in `loom.worker_status` under WORKER, one row a step: where it stands, the

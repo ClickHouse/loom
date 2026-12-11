@@ -485,7 +485,7 @@ def test_a_step_reads_no_edge_or_chunk_where_memory_lives(ch_client, monkeypatch
             ch_client.command(f"DROP TABLE IF EXISTS loom.{prefix}{t}")
 
 
-def test_the_edge_statement_reads_a_collection_once(ch_client, monkeypatch) -> None:
+def test_the_edge_statement_reads_a_collection_once(ch_client) -> None:
     """A knowledge collection of 1,000 entity edges and 100 chunks, with no memory, beside
     an edge-only namespace: the statement that counts orphaned graphs reads each edge once
     and only the collection's chunks, and counts the edge-only namespace alone."""
