@@ -10557,6 +10557,7 @@ class ContextPackInput(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
 
 
@@ -10605,6 +10606,7 @@ class ContextPackBody(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
 
 
@@ -15722,6 +15724,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     reason: NotRequired[str]
     verified_at: NotRequired[str]
     copies_expired_at: NotRequired[str]
+    last_full_at: NotRequired[str]
+    absent_held: NotRequired[int]
+    copies: NotRequired[int]
     silent: NotRequired[bool]
     copies_withheld_at: NotRequired[str]
     copies_delete_at: NotRequired[str]
@@ -16047,6 +16052,7 @@ class KnowledgeSourceSyncNowInput(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     full: NotRequired[bool]
+    accept_absent: NotRequired[bool]
 
 
 class KnowledgeSourceSyncNowBody(TypedDict, total=False):
@@ -16056,6 +16062,7 @@ class KnowledgeSourceSyncNowBody(TypedDict, total=False):
     namespace: NotRequired[str]
     name: Required[str]
     full: NotRequired[bool]
+    accept_absent: NotRequired[bool]
 
 
 class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
@@ -16194,6 +16201,7 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     failed: NotRequired[int]
     over_cap: NotRequired[int]
     over_budget: NotRequired[int]
+    absent: NotRequired[int]
 
 
 class KnowledgeSourceWorkerObservation(TypedDict, total=False):
@@ -16224,6 +16232,7 @@ class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
     next_due_s: NotRequired[int]
     source_id: NotRequired[str]
     retired: NotRequired[int]
+    absent_held: NotRequired[int]
 
 
 class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
@@ -17470,6 +17479,8 @@ class MemoryBulkSetOutput(TypedDict, total=False):
     skipped_locked: NotRequired[list[str]]
     skipped_blacklisted: NotRequired[list[str]]
     skipped_checks_required: NotRequired[list["ChecksHeld"]]
+    skipped_review_required: NotRequired[list[str]]
+    proposed: NotRequired[list[str]]
     merged: NotRequired[list[str]]
     value_updates_linked: NotRequired[int]
     rejected_pinned: NotRequired[list[str]]
@@ -18890,6 +18901,7 @@ class MemoryDefinitionsDisputesOutput(TypedDict, total=False):
     skipped: Required[int]
     capped: Required[bool]
     unread_names: NotRequired[list[str]]
+    reports_unread: NotRequired[bool]
 
 
 class DefinitionDispute(TypedDict, total=False):
@@ -18911,6 +18923,20 @@ class DefinitionClaim(TypedDict, total=False):
     aliases: NotRequired[list[str]]
     body: NotRequired[Optional[str]]
     applies_to: NotRequired[dict[str, str]]
+    actor: NotRequired[str]
+    source_class: NotRequired[str]
+    source_resource_id: NotRequired[str]
+    reports: NotRequired[list["DefinitionClaimReport"]]
+    reports_incomplete: NotRequired[bool]
+
+
+class DefinitionClaimReport(TypedDict, total=False):
+    "An open correction request on a claim: a report (`knowledge.reports.submit`) about"
+
+    report_id: Required[str]
+    kind: Required[str]
+    state: Required[str]
+    updated_at: Required[str]  # date-time as ISO-8601 text
 
 
 class DefinitionException(TypedDict, total=False):
@@ -19799,6 +19825,7 @@ class MemoryImportResult(TypedDict, total=False):
             "locked",
             "pinned_peer",
             "checks_required",
+            "review_required",
             "merge",
             "identity_duplicate",
             "unchanged",
@@ -21874,6 +21901,7 @@ class MemorySetFromMessagesOutput(TypedDict, total=False):
 
     written: NotRequired[list["BulkSetResult"]]
     refused: NotRequired[list["RefusedFact"]]
+    proposed: NotRequired[list[str]]
     tokens_in: NotRequired[int]
     tokens_out: NotRequired[int]
     llm_provider: NotRequired[str]
@@ -25755,6 +25783,7 @@ class SearchQueryInput(TypedDict, total=False):
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     page: NotRequired[str]
 
 
@@ -25777,6 +25806,7 @@ class SearchQueryBody(TypedDict, total=False):
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     page: NotRequired[str]
 
 

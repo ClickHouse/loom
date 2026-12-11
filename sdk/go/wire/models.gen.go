@@ -3467,6 +3467,7 @@ type ContextPackInput struct {
 	SessionBlock         *string           `json:"session_block,omitempty"`
 	OnlySections         *[]string         `json:"only_sections,omitempty"`
 	IncludeDecisions     *bool             `json:"include_decisions,omitempty"`
+	ReviewedOnly         *bool             `json:"reviewed_only,omitempty"`
 	DeadlineMs           *int64            `json:"deadline_ms,omitempty"`
 }
 
@@ -4846,14 +4847,27 @@ type DedupDuplicate struct {
 
 // DefinitionClaim is a model used by Loom operations.
 type DefinitionClaim struct {
-	MemoryKey     string             `json:"memory_key"`
-	MemoryID      string             `json:"memory_id"`
-	Version       int64              `json:"version"`
-	ContentSHA256 string             `json:"content_sha256"`
-	Term          string             `json:"term"`
-	Aliases       *[]string          `json:"aliases,omitempty"`
-	Body          Optional[string]   `json:"body,omitempty"`
-	AppliesTo     *map[string]string `json:"applies_to,omitempty"`
+	MemoryKey         string                   `json:"memory_key"`
+	MemoryID          string                   `json:"memory_id"`
+	Version           int64                    `json:"version"`
+	ContentSHA256     string                   `json:"content_sha256"`
+	Term              string                   `json:"term"`
+	Aliases           *[]string                `json:"aliases,omitempty"`
+	Body              Optional[string]         `json:"body,omitempty"`
+	AppliesTo         *map[string]string       `json:"applies_to,omitempty"`
+	Actor             *string                  `json:"actor,omitempty"`
+	SourceClass       *string                  `json:"source_class,omitempty"`
+	SourceResourceID  *string                  `json:"source_resource_id,omitempty"`
+	Reports           *[]DefinitionClaimReport `json:"reports,omitempty"`
+	ReportsIncomplete *bool                    `json:"reports_incomplete,omitempty"`
+}
+
+// DefinitionClaimReport is a model used by Loom operations.
+type DefinitionClaimReport struct {
+	ReportID  string `json:"report_id"`
+	Kind      string `json:"kind"`
+	State     string `json:"state"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 // DefinitionConfirmation is a model used by Loom operations.
@@ -7615,6 +7629,9 @@ type KnowledgeSourceSync struct {
 	Reason             *string           `json:"reason,omitempty"`
 	VerifiedAt         *string           `json:"verified_at,omitempty"`
 	CopiesExpiredAt    *string           `json:"copies_expired_at,omitempty"`
+	LastFullAt         *string           `json:"last_full_at,omitempty"`
+	AbsentHeld         *int64            `json:"absent_held,omitempty"`
+	Copies             *int64            `json:"copies,omitempty"`
 	Silent             *bool             `json:"silent,omitempty"`
 	CopiesWithheldAt   *string           `json:"copies_withheld_at,omitempty"`
 	CopiesDeleteAt     *string           `json:"copies_delete_at,omitempty"`
@@ -7640,10 +7657,11 @@ type KnowledgeSourceSync struct {
 
 // KnowledgeSourceSyncNowInput is the request to knowledge.source.sync_now.
 type KnowledgeSourceSyncNowInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	Full      *bool  `json:"full,omitempty"`
+	Org          string `json:"org"`
+	Namespace    string `json:"namespace"`
+	Name         string `json:"name"`
+	Full         *bool  `json:"full,omitempty"`
+	AcceptAbsent *bool  `json:"accept_absent,omitempty"`
 }
 
 // KnowledgeSourceSyncNowOutput is the response from knowledge.source.sync_now.
@@ -7804,6 +7822,7 @@ type KnowledgeSourceWorkerCommitOutput struct {
 	NextDueS    *int64             `json:"next_due_s,omitempty"`
 	SourceID    *string            `json:"source_id,omitempty"`
 	Retired     *int64             `json:"retired,omitempty"`
+	AbsentHeld  *int64             `json:"absent_held,omitempty"`
 }
 
 // KnowledgeSourceWorkerCounts is a model used by Loom operations.
@@ -7815,6 +7834,7 @@ type KnowledgeSourceWorkerCounts struct {
 	Failed     *int64 `json:"failed,omitempty"`
 	OverCap    *int64 `json:"over_cap,omitempty"`
 	OverBudget *int64 `json:"over_budget,omitempty"`
+	Absent     *int64 `json:"absent,omitempty"`
 }
 
 // KnowledgeSourceWorkerDisconnectInput is the request to knowledge.source.worker_disconnect.
@@ -8806,6 +8826,8 @@ type MemoryBulkSetOutput struct {
 	SkippedLocked         *[]string           `json:"skipped_locked,omitempty"`
 	SkippedBlacklisted    *[]string           `json:"skipped_blacklisted,omitempty"`
 	SkippedChecksRequired *[]ChecksHeld       `json:"skipped_checks_required,omitempty"`
+	SkippedReviewRequired *[]string           `json:"skipped_review_required,omitempty"`
+	Proposed              *[]string           `json:"proposed,omitempty"`
 	Merged                *[]string           `json:"merged,omitempty"`
 	ValueUpdatesLinked    *int64              `json:"value_updates_linked,omitempty"`
 	RejectedPinned        *[]string           `json:"rejected_pinned,omitempty"`
@@ -9170,15 +9192,16 @@ type MemoryDefinitionsDisputesInput struct {
 
 // MemoryDefinitionsDisputesOutput is the response from memory.definitions.disputes.
 type MemoryDefinitionsDisputesOutput struct {
-	IgnoredArgs *[]string           `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string  `json:"did_you_mean,omitempty"`
-	Mirrored    *bool               `json:"mirrored,omitempty"`
-	Degraded    *[]string           `json:"degraded,omitempty"`
-	Disputes    []DefinitionDispute `json:"disputes"`
-	Compared    int64               `json:"compared"`
-	Skipped     int64               `json:"skipped"`
-	Capped      bool                `json:"capped"`
-	UnreadNames *[]string           `json:"unread_names,omitempty"`
+	IgnoredArgs   *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored      *bool               `json:"mirrored,omitempty"`
+	Degraded      *[]string           `json:"degraded,omitempty"`
+	Disputes      []DefinitionDispute `json:"disputes"`
+	Compared      int64               `json:"compared"`
+	Skipped       int64               `json:"skipped"`
+	Capped        bool                `json:"capped"`
+	UnreadNames   *[]string           `json:"unread_names,omitempty"`
+	ReportsUnread *bool               `json:"reports_unread,omitempty"`
 }
 
 // MemoryDefinitionsListInput is the request to memory.definitions.list.
@@ -11202,6 +11225,7 @@ type MemorySetFromMessagesOutput struct {
 	Degraded              *[]string           `json:"degraded,omitempty"`
 	Written               *[]BulkSetResult    `json:"written,omitempty"`
 	Refused               *[]RefusedFact      `json:"refused,omitempty"`
+	Proposed              *[]string           `json:"proposed,omitempty"`
 	TokensIn              *int64              `json:"tokens_in,omitempty"`
 	TokensOut             *int64              `json:"tokens_out,omitempty"`
 	LLMProvider           *string             `json:"llm_provider,omitempty"`
@@ -14965,6 +14989,7 @@ type SearchInput struct {
 	Bodies         *string          `json:"bodies,omitempty"`
 	Explain        *bool            `json:"explain,omitempty"`
 	Live           *bool            `json:"live,omitempty"`
+	ReviewedOnly   *bool            `json:"reviewed_only,omitempty"`
 	Page           *string          `json:"page,omitempty"`
 }
 

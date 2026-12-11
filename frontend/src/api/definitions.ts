@@ -49,6 +49,16 @@ export interface AppliesTo {
   product?: string;
 }
 
+/** An open problem report on a claim's current text, as the server serves it to this
+ *  caller: no words and no reporter. */
+export interface DefinitionClaimReport {
+  report_id: string;
+  /** The report's kind and state. Strings, so a value a newer server adds still renders. */
+  kind: string;
+  state: string;
+  updated_at: string;
+}
+
 /** One live namespace-wide definition that holds a disputed name. */
 export interface DefinitionClaim {
   memory_key: string;
@@ -62,6 +72,18 @@ export interface DefinitionClaim {
   body: string | null;
   /** What the definition declares it applies to. Absent from a server that reads none. */
   applies_to?: AppliesTo;
+  // A server one release behind sends none of the five below.
+  /** Who wrote the current version: `human:<subject>` or `process:<subject>`. */
+  actor?: string;
+  /** How the current version's content entered memory. */
+  source_class?: string;
+  /** The resource the current version was lifted from; "" when none. */
+  source_resource_id?: string;
+  /** The open problem reports on this text that the caller may read, the latest change
+   *  first: every one for an administrator, the caller's own for anyone else. */
+  reports?: DefinitionClaimReport[];
+  /** The caller may read more reports on this text than `reports` lists. */
+  reports_incomplete?: boolean;
 }
 
 /** A recorded decision that two of a dispute's definitions both apply. */
@@ -76,18 +98,32 @@ export interface DefinitionException {
   current: boolean;
 }
 
+/** A recorded confirmation that two of a dispute's definitions disagree. */
+export interface DefinitionConfirmation {
+  memory_key_a: string;
+  memory_key_b: string;
+  confirmed_at: string;
+  /** Who recorded it, as the server names the caller. */
+  confirmed_by: string;
+  reason: string;
+  /** False once either definition's text changed: the confirmation no longer counts. */
+  current: boolean;
+}
+
 export interface DefinitionDispute {
   /** Every name (case and spacing folded, sorted) exactly these definitions hold. */
   names: string[];
   /** Two or more, by key. */
   claims: DefinitionClaim[];
   /** `alternatives` when the definitions that differ each declare another team or product;
-   *  `allowed` when an admin recorded that those which declare none both apply; `suspected`
-   *  otherwise. Absent from a server that tells none apart, and a state this build does not
-   *  hold reads as `suspected`. */
+   *  `allowed` when an admin recorded that those which declare none both apply; `confirmed`
+   *  when an admin recorded that they disagree; `suspected` otherwise. Absent from a server
+   *  that tells none apart, and a state this build does not hold reads as `suspected`. */
   state?: string;
   /** The decisions recorded for pairs of the claims. Absent from a server that reads none. */
   exceptions?: DefinitionException[];
+  /** The confirmations recorded for pairs of the claims. Absent from a server that reads none. */
+  confirmations?: DefinitionConfirmation[];
 }
 
 export interface DefinitionDisputes {
@@ -102,6 +138,8 @@ export interface DefinitionDisputes {
   unread_names: string[];
   /** The request fields the server did not apply: `term` from one that filters by no name. */
   ignored_args?: string[];
+  /** The problem reports could not be read: every claim's `reports` is empty whatever is filed. */
+  reports_unread?: boolean;
 }
 
 /** POST /v1/memory.definitions.disputes (viewer): the names whose current definitions in the
@@ -118,6 +156,29 @@ export async function listDefinitionDisputes(
   );
 }
 
+type Decided = Pick<DefinitionClaim, "memory_id" | "content_sha256">;
+
+/** POST /v1/conflicts.resolve (admin) with `decision` about two definitions, under the hash
+ *  each claim was read with. */
+async function decide(
+  id: Pick<Identity, "org" | "namespace">,
+  decision: "allow" | "confirm",
+  [first, second]: [Decided, Decided],
+  reason: string,
+): Promise<boolean> {
+  const answer = await post<{ resolved: boolean }>("/v1/conflicts.resolve", {
+    org: id.org,
+    namespace: id.namespace,
+    memory_id: first.memory_id,
+    peer_id: second.memory_id,
+    decision,
+    reason,
+    approved_sha256: first.content_sha256,
+    peer_approved_sha256: second.content_sha256,
+  });
+  return answer.resolved;
+}
+
 /**
  * POST /v1/conflicts.resolve (admin): records that two definitions of one name both apply,
  * under the hash each claim was read with, so a definition edited since is refused with 409
@@ -126,24 +187,21 @@ export async function listDefinitionDisputes(
  * (`first` lists `second` in `conflict_with`): the server then answers for that conflict,
  * and a declared scope, an edit or a delete settles the name.
  */
-export async function allowBoth(
+export const allowBoth = (id: Pick<Identity, "org" | "namespace">, first: Decided, second: Decided, reason: string) =>
+  decide(id, "allow", [first, second], reason);
+
+/**
+ * POST /v1/conflicts.resolve (admin): records that two definitions of one name disagree as
+ * they read now, under the hash each claim was read with, so a definition edited since is
+ * refused with 409 PRECONDITION_FAILED. It prefers neither and settles nothing. False when
+ * nothing was recorded, as for `allowBoth`.
+ */
+export const confirmDisagreement = (
   id: Pick<Identity, "org" | "namespace">,
-  first: Pick<DefinitionClaim, "memory_id" | "content_sha256">,
-  second: Pick<DefinitionClaim, "memory_id" | "content_sha256">,
+  first: Decided,
+  second: Decided,
   reason: string,
-): Promise<boolean> {
-  const answer = await post<{ resolved: boolean }>("/v1/conflicts.resolve", {
-    org: id.org,
-    namespace: id.namespace,
-    memory_id: first.memory_id,
-    peer_id: second.memory_id,
-    decision: "allow",
-    reason,
-    approved_sha256: first.content_sha256,
-    peer_approved_sha256: second.content_sha256,
-  });
-  return answer.resolved;
-}
+) => decide(id, "confirm", [first, second], reason);
 
 /** The definition's stored value is no longer an object to declare a scope in: nothing is written. */
 export class NotADefinition extends Error {}

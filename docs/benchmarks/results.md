@@ -2725,6 +2725,17 @@ version under `version`, the machine under `hardware`. `..._chat.json` holds eve
 ```bash
 # offline arms
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms writer,rules
+# the 60-note sample the loom-extract file was scored against (its Loom arm below reads it too)
+mkdir -p bench/out
+python3 - > bench/out/sample60.jsonl <<'SAMPLE'
+import collections, json
+seen = collections.Counter()
+for line in open("bench/fixtures/service_notes.jsonl"):
+    category = json.loads(line)["id"].rsplit("-", 1)[0]
+    seen[category] += 1
+    if seen[category] <= 10:
+        print(line, end="")
+SAMPLE
 # a run file's scores, or a retirement file's verdicts, again from the raw output it stores:
 # no model, no server; --out writes the result
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
@@ -2747,16 +2758,6 @@ PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms chat 
 # (--keep-namespaces keeps them)
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-stated \
     --span-model fastino/gliner2-large-v1 --threshold 0.6 --loom-url http://localhost:7777
-mkdir -p bench/out
-python3 - > bench/out/sample60.jsonl <<'SAMPLE'
-import collections, json
-seen = collections.Counter()
-for line in open("bench/fixtures/service_notes.jsonl"):
-    category = json.loads(line)["id"].rsplit("-", 1)[0]
-    seen[category] += 1
-    if seen[category] <= 10:
-        print(line, end="")
-SAMPLE
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-extract \
     --dataset bench/out/sample60.jsonl --loom-url http://localhost:7777
 # retirement check, against a server on the fake LLM provider. A note's last step erases its
