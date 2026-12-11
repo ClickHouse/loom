@@ -22,6 +22,49 @@ Each is a `SKILL.md` and a `reference.md`. The MCP skills extension serves a ski
 
 A coding-agent plugin ships its own copies of some of these skills, and others besides. The catalog does not list a plugin's skills: the server image does not hold them, and the server cannot see which plugin release a host runs. [Skills without the plugin](integrations/standalone-skills.md) covers the copies an agent installs in a skills folder.
 
+### Add a skill beside a built-in skill
+
+A built-in skill is one of the three in the table above, which `skill.list` answers with `kind` `builtin`. A skill that only a coding-agent plugin ships is not built-in: the server image does not hold its text.
+
+A team that wants its own rules for a task a built-in skill covers adds a skill beside the built-in. It does not save a copy of the built-in and edit it:
+
+- **A copy does not follow the server.** A built-in's text changes with the server's version. A copy keeps the text it was made from, with any error that text had.
+- **A session is listed both.** The built-in and the copy are served side by side, under one name when the copy kept the name.
+
+The skill to save is short. It has its own name, a description that says when it applies, and a body that tells the session to load the built-in first and then gives the team's own rules:
+
+```markdown
+---
+name: team-memory-rules
+description: Use with loom-memory when you save a fact for this team. Adds the team's rules for what to save and where.
+---
+
+# Team memory rules
+
+Load the built-in skill `loom-memory` first and follow it. The rules below add to it.
+
+- Save to the namespace `{{loom.skill_namespace}}`.
+- Start the key of a decision with the service it is about.
+- Save a deploy note only after the deploy has finished.
+- Never save the text of a customer's ticket.
+```
+
+`skill.check` and `skill.save` report two findings for a `SKILL.md` that stands in a built-in's place:
+
+| Finding        | Reported when                                                                            |
+| -------------- | ---------------------------------------------------------------------------------------- |
+| `builtin_name` | The frontmatter's `name` is the name of a built-in skill                                 |
+| `builtin_text` | The text repeats at least 10 lines of a built-in's `SKILL.md`, and at least half of them |
+
+```text
+finding    builtin_name             SKILL.md: This name is a built-in skill's, so a session is listed two skills with one name. Give the team's skill its own name and have it tell the session to load the built-in first.
+finding    builtin_text             SKILL.md: 45 of the 46 lines of the built-in skill `loom-memory` are repeated here. The built-in changes with the server: keep the team's own rules and tell the session to load the built-in first.
+```
+
+`loom skill check` reports neither finding for the skill above: it names the built-in and repeats none of its text. A line counts when it has 20 characters or more after trimming and is not a heading, so shared section names and a quoted paragraph are not a copy.
+
+Neither finding refuses anything: the folder is still a package Loom accepts, and a save stores it. `loom skill check`, the plan of `loom skill save` and `loom skill save --apply` each print them, and the dashboard lists them under **Worth a look** with a link to this section. [Skill packages](../architecture/skills.md#findings) gives the rule for a repeated line.
+
 ## A namespace's skills
 
 A memory namespace holds skills of its own, saved with `skill.save`. Each save is a numbered revision of the skill the folder's frontmatter names, and a saved revision is a **draft**: the writers of the namespace list and read it, and no session is served it. An administrator of the namespace who saved no part of a draft publishes it with `skill.decide`, and every reader of the namespace is then served that revision. The same operation rejects a draft and archives a skill, and `skill.delete` deletes a revision or a whole skill.
