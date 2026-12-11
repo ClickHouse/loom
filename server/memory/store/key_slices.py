@@ -62,8 +62,11 @@ def slice_where(key_slice: KeySlice, params: dict[str, Any], *, alias: str = "")
     )
 
 
-def range_where(org: str, after: Key | None, upto: Key | None, params: dict[str, Any]) -> str:
-    """`slice_where` for the keys of `org` above `after` up to `upto`."""
+def slice_bounds_where(
+    org: str, after: Key | None, upto: Key | None, params: dict[str, Any]
+) -> str:
+    """`slice_where` from the slice's org and bounds, for a caller outside the memory plane,
+    which holds no `KeySlice` (the integrity census)."""
     return slice_where(KeySlice(org, after, upto), params)
 
 

@@ -4911,11 +4911,9 @@ class ObservabilitySettings(BaseModel):
     # on the lease holder only.
     otel_invariants_probe_s: int = 3600
     # Seconds between two steps of the integrity census's walk; a step reads one slice of
-    # `repair_slice_rows` memory keys or `otel_invariants_namespaces_per_step` namespaces
-    # of one org. The state probe refreshes every 30 s, so a shorter value steps at that.
+    # `repair_slice_rows` memory keys of one org. The state probe refreshes every 30 s, so
+    # a shorter value steps at that.
     otel_invariants_step_s: Annotated[int, LIVE] = Field(default=30, ge=1)
-    # Namespaces of one org a step of the census's namespace pass reads.
-    otel_invariants_namespaces_per_step: Annotated[int, LIVE] = Field(default=500, ge=1)
     # Who takes the whole-table censuses (invariants, code-tier lags, agent
     # trusts, storage): "leader" = only the supervisor-lease holder, "process" =
     # every process (costly).

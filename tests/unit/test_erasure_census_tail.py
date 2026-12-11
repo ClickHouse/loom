@@ -1462,13 +1462,13 @@ def test_bench_census_coverage_names_the_census_tables_the_scan_misses() -> None
 
 
 def test_the_probe_and_the_cli_read_the_same_orphan_residue() -> None:
-    # The census reads the orphaned graph namespaces in its namespace pass; an
-    # integration test holds a finished walk equal to this CLI statement on real rows.
-    # Entity vectors are the CLI's alone: no slice of the memory key holds them.
+    # The census reads the orphaned graph namespaces of each slice; an integration test
+    # holds a finished walk equal to this CLI statement on real rows. Entity vectors are
+    # the CLI's alone: no slice of the memory key holds them.
     from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
     from server.observability import integrity_census
 
-    sql = integrity_census.namespace_sql("")
+    sql = integrity_census.graph_sql("1")
     assert "FROM loom.entity_edges" in sql and "entity_vectors" not in sql
     # knowledge-only namespaces are not orphans, in either statement
     assert (

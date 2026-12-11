@@ -5535,13 +5535,9 @@ settings:
   # otel_invariants_probe_s: 3600
 
   # Seconds between two steps of the integrity census's walk; a step reads one slice of
-  # `repair_slice_rows` memory keys or `otel_invariants_namespaces_per_step` namespaces
-  # of one org. The state probe refreshes every 30 s, so a shorter value steps at that.
-  # [live]
+  # `repair_slice_rows` memory keys of one org. The state probe refreshes every 30 s, so
+  # a shorter value steps at that. [live]
   # otel_invariants_step_s: 30
-
-  # Namespaces of one org a step of the census's namespace pass reads. [live]
-  # otel_invariants_namespaces_per_step: 500
 
   # Who takes the whole-table censuses (invariants, code-tier lags, agent trusts,
   # storage): "leader" = only the supervisor-lease holder, "process" = every process

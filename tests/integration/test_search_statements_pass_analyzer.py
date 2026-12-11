@@ -488,8 +488,8 @@ async def test_erasure_census_and_orphan_statements_pass_the_analyzer(ch_client)
 
 def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeypatch) -> None:
     """Every statement of the integrity census's walk (its state, next org, slice end,
-    slice, keys passed, namespace range and counts) and the census levels, with the
-    parameters the shared probe client binds."""
+    slice, edges, keys passed) and the census levels, with the parameters the shared
+    probe client binds."""
     from server.observability import integrity_census, otel_probes
     from server.observability.otel_probe_client import database_parameters
     from server.observability.state_inputs import state_inputs
@@ -517,11 +517,9 @@ def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeyp
                 return _Rows([("n", "a", "u", "s", "k")])
             if "uniqExact" in sql:
                 return _Rows([(1,)])
-            if "FROM loom.namespaces" in sql and "OFFSET {skip:UInt32}" in sql:
-                return _Rows([("n",), ("n2",)])
-            if "AS live_ns_unregistered" in sql:
-                return _Rows([(0,) * len(integrity_census.NAMESPACE_COUNTS)])
-            return _Rows([(0,) * len(integrity_census.SLICE_COUNTS)])
+            if "AS embed_pending" in sql:  # a namespace emptied: the edges are read
+                return _Rows([(*[0] * len(integrity_census.SLICE_COUNTS), ["n0"], 0)])
+            return _Rows([(0,)])
 
         def command(self, sql: str, parameters: dict[str, Any]) -> None:
             self.state = parameters["detail"]
@@ -531,16 +529,11 @@ def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeyp
     integrity_census.forget()
     integrity_census.step(sync)  # the first slice of org o, up to a key
     integrity_census.forget()  # a restart: the agent's key is found again
-    integrity_census.step(sync)
-    walk = integrity_census._parse(sync.state)
-    assert walk is not None
-    walk.agent, walk.namespaces = None, True
-    sync.state = integrity_census._text(walk)
-    integrity_census.step(sync)  # a namespace range
+    integrity_census.step(sync)  # a slice inside one namespace, carrying its live rows
     shapes = {sql for sql, _ in captured}
     assert state_inputs().memory_key_slices.AGENT_KEY_AT_SQL in shapes
-    assert any("AS embed_pending" in sql for sql in shapes)
-    assert any("AS live_ns_unregistered" in sql for sql in shapes)
+    assert any("{open_live:UInt64}" in sql for sql in shapes)
+    assert any("FROM loom.entity_edges" in sql and "OR 0)" in sql for sql in shapes)
     for sql, params in captured:
         try:
             ch_client.query(

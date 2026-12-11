@@ -3,12 +3,13 @@ repair is broken, and the embed backlog (docs/operations/monitoring.md, "Integri
 invariants").
 
 The census walks every org on the process that holds the census lease, one bounded step per
-`otel_invariants_step_s`. In an org it first reads the memory keys, one slice of
-`repair_slice_rows` keys a step (the repair walks' slice bound), then the namespaces, a
-range of `otel_invariants_namespaces_per_step` registered namespaces a step. Every statement
-fixes the org and bounds its key or namespace range, so a step costs what its range holds,
-not what the deployment holds. A new walk starts once `otel_invariants_probe_s` has passed
-since the last one started.
+`otel_invariants_step_s`. A step reads one slice of `repair_slice_rows` memory keys of one
+org (the repair walks' slice bound): the memory and vector counts of the keys it holds, and
+the namespace counts of the namespaces whose last key it holds. Every statement fixes the
+org and bounds its key or namespace range, so a step reads the memory rows its slice holds,
+not what the deployment holds, and entity edges and chunks only in the namespaces its slice
+spans whole or ends with no live memory. A new walk starts once `otel_invariants_probe_s`
+has passed since the last one started.
 
 The walk is kept in `loom.worker_status` under WORKER, one row a step: where it stands, the
 running totals of the walk in progress and the totals and duration of the last finished
@@ -33,8 +34,9 @@ log = logging.getLogger(__name__)
 
 WORKER = "integrity_census"
 
-# Read from the memory slices: per memory identity, so a slice holds every row of the
-# identities it covers on both tables.
+# Read by the slice statement, in its column order. The first seven are per memory
+# identity, so a slice holds every row of the identities it covers on both tables; the two
+# registry counts are per namespace, taken in the slice that holds its last key.
 SLICE_COUNTS = (
     "embed_pending",
     "divergent_entities",
@@ -43,10 +45,10 @@ SLICE_COUNTS = (
     "tombstone_status_drift",
     "active_past_valid_to",
     "high_with_embedding",
+    "live_ns_unregistered",
+    "live_rows_unregistered",
 )
-# Read from the namespace pass: per namespace.
-NAMESPACE_COUNTS = ("live_ns_unregistered", "live_rows_unregistered", "orphan_graph_namespaces")
-COUNTS = SLICE_COUNTS + NAMESPACE_COUNTS
+COUNTS = (*SLICE_COUNTS, "orphan_graph_namespaces")
 
 # Parallel FINAL splits intersecting part ranges into layers and reads the granules at
 # every layer boundary again: 1.3-1.5x the rows on unmerged parts, measured. Off, a FINAL
@@ -68,154 +70,174 @@ ORDER BY org LIMIT 1
 """
 
 
-def slice_sql(where: str) -> str:
+def slice_sql(where: str, *, after: bool = False, upto: bool = False) -> str:
     """The counts of one slice of an org's memory keys, `where` its key range on both
-    tables (` AND org = ... AND ...`).
+    tables (` AND org = ... AND ...`). `after` and `upto` say whether the range is bounded
+    below and above, by keys in the namespaces bound as `{ns_lo}` and `{ns_hi}`.
 
     The rows are grouped by the full tenancy identity (org, namespace, agent, user_id,
     session_id, memory_key): the same memory_key under two agents, users or sessions is
     two memories. loom.memory_embeddings sorts scope and model between the session and the
     memory key, so the range prunes its index by the five-column prefix and filters the
     rest. The per-invariant statements the CLIs run (`integrity-repair`,
-    `erasure-re-verify`) are their own, and an integration test holds a finished walk's
-    totals equal to them.
+    `erasure-re-verify`, the namespace census) are their own, and an integration test
+    holds a finished walk's totals equal to them.
+
+    A namespace is counted in the slice that holds its last key. The namespace of `upto`
+    may go on into the next slice: its live rows so far come back as `open_live`, and the
+    next slice adds them back as `{open_live}` for `{ns_lo}`. `emptied` lists the closed
+    namespaces with memory rows and none live, for `graph_sql`.
     """
+    carry = ""
+    if after:
+        carry = """
+            UNION ALL
+            SELECT {ns_lo:String}, 0, 0, 0, 0, 0, 0, 0, {open_live:UInt64}, 1"""
+    closes = "namespace != {ns_hi:String}" if upto else "1"
+    registry = " AND namespace >= {ns_lo:String}" if after else ""
+    if upto:
+        registry += " AND namespace <= {ns_hi:String}"
     return f"""
         SELECT
             -- Memories that search should find and cannot: live rows of an embedded
             -- type and sensitivity (the memory plane's `is_embedded`) with no live
             -- vector, whether an `embedding_dim = 0` row waits or no embedding row
             -- exists. Episodic, profile and `high` rows never get a vector.
-            sum(pending) AS embed_pending,
+            sum(n_pending) AS embed_pending,
             -- INVARIANTS, not levels: 0 is the only right reading for every one below.
             -- A live vector whose sorted entities differ from its live memory's.
-            sum(div) AS divergent_entities,
+            sum(n_div) AS divergent_entities,
             -- A live vector whose memory is gone: a search hit that resolves to nothing.
-            sum(orphan_vec) AS orphan_vectors,
+            sum(n_orphan_vec) AS orphan_vectors,
             -- A live vector row with `embedding_dim = 0` and a vector (never returned); a
             -- tombstoned memory whose status is not `tombstoned`; an active memory past
             -- its own `valid_to`; a live `high` memory with a live embedding row.
-            sum(dim0_vec) AS dim0_with_vector,
-            sum(drift) AS tombstone_status_drift,
-            sum(past) AS active_past_valid_to,
-            sum(high_emb) AS high_with_embedding
+            sum(n_dim0_vec) AS dim0_with_vector,
+            sum(n_drift) AS tombstone_status_drift,
+            sum(n_past) AS active_past_valid_to,
+            sum(n_high_emb) AS high_with_embedding,
+            -- Registry census: live memory in a namespace with no loom.namespaces row.
+            countIf(closes AND live > 0 AND NOT registered) AS live_ns_unregistered,
+            sumIf(live, closes AND NOT registered) AS live_rows_unregistered,
+            groupArrayIf(namespace, closes AND has_m AND live = 0) AS emptied,
+            sumIf(live, NOT closes) AS open_live
         FROM (
-            SELECT org, namespace, agent, user_id, session_id, memory_key,
-                   sum(is_m AND live) AS m_live,
-                   sum(is_m AND NOT live AND st != 'tombstoned') AS drift,
-                   sum(is_m AND live AND st = 'active' AND valid_to IS NOT NULL
-                       AND assumeNotNull(valid_to) < now()) AS past,
-                   sum(is_e AND dim > 0) AS e_vec,
-                   sum(is_e AND dim = 0 AND vlen > 0) AS dim0_vec,
-                   if(m_live > 0,
-                      arrayCount(x -> x != anyIf(ents, is_m), groupArrayIf(ents, is_e)),
-                      0) AS div,
-                   if(m_live = 0, e_vec, 0) AS orphan_vec,
-                   if(e_vec = 0, sum(is_m AND live AND embeds), 0) AS pending,
-                   if(m_live > 0 AND maxIf(high, is_m) = 1, countIf(is_e), 0) AS high_emb
+            SELECT namespace,
+                   sum(pending) AS n_pending, sum(div) AS n_div,
+                   sum(orphan_vec) AS n_orphan_vec, sum(dim0_vec) AS n_dim0_vec,
+                   sum(drift) AS n_drift, sum(past) AS n_past, sum(high_emb) AS n_high_emb,
+                   sum(m_live) AS live, max(m_any) AS has_m, {closes} AS closes,
+                   namespace IN (
+                       SELECT namespace FROM loom.namespaces
+                       WHERE org = {{org:String}}{registry}) AS registered
             FROM (
-                -- Every memory row after FINAL (the drift count reads the tombstoned
-                -- ones) and the live vector rows. `entities` is an unordered set: both
-                -- sides arraySort()ed. `embedding.size0` is length(embedding) without
-                -- reading the vectors.
-                SELECT org, namespace, agent, user_id, session_id, memory_key,
-                       1 AS is_m, 0 AS is_e,
-                       tombstoned_at IS NULL AS live, toString(status) AS st,
-                       valid_to, sensitivity = 'high' AS high,
-                       memory_type NOT IN {{unembedded:Array(String)}}
-                           AND sensitivity != 'high' AS embeds,
-                       arraySort(entities) AS ents, 0 AS dim, 0 AS vlen
-                FROM loom.memory FINAL
-                WHERE 1{where}
-                UNION ALL
-                SELECT org, namespace, agent, user_id, session_id, memory_key,
-                       0, 1, 1, '', NULL, 0, 0, arraySort(entities),
-                       embedding_dim, embedding.size0
-                FROM loom.memory_embeddings FINAL
-                WHERE tombstoned_at IS NULL{where}
+                SELECT namespace, pending, div, orphan_vec, dim0_vec, drift, past,
+                       high_emb, m_live, m_any
+                FROM (
+                    SELECT org, namespace, agent, user_id, session_id, memory_key,
+                           sum(is_m AND live) AS m_live, max(is_m) AS m_any,
+                           sum(is_m AND NOT live AND st != 'tombstoned') AS drift,
+                           sum(is_m AND live AND st = 'active' AND valid_to IS NOT NULL
+                               AND assumeNotNull(valid_to) < now()) AS past,
+                           sum(is_e AND dim > 0) AS e_vec,
+                           sum(is_e AND dim = 0 AND vlen > 0) AS dim0_vec,
+                           if(m_live > 0,
+                              arrayCount(x -> x != anyIf(ents, is_m), groupArrayIf(ents, is_e)),
+                              0) AS div,
+                           if(m_live = 0, e_vec, 0) AS orphan_vec,
+                           if(e_vec = 0, sum(is_m AND live AND embeds), 0) AS pending,
+                           if(m_live > 0 AND maxIf(high, is_m) = 1, countIf(is_e), 0) AS high_emb
+                    FROM (
+                        -- Every memory row after FINAL (the drift count reads the
+                        -- tombstoned ones) and the live vector rows. `entities` is an
+                        -- unordered set: both sides arraySort()ed. `embedding.size0` is
+                        -- length(embedding) without reading the vectors.
+                        SELECT org, namespace, agent, user_id, session_id, memory_key,
+                               1 AS is_m, 0 AS is_e,
+                               tombstoned_at IS NULL AS live, toString(status) AS st,
+                               valid_to, sensitivity = 'high' AS high,
+                               memory_type NOT IN {{unembedded:Array(String)}}
+                                   AND sensitivity != 'high' AS embeds,
+                               arraySort(entities) AS ents, 0 AS dim, 0 AS vlen
+                        FROM loom.memory FINAL
+                        WHERE 1{where}
+                        UNION ALL
+                        SELECT org, namespace, agent, user_id, session_id, memory_key,
+                               0, 1, 1, '', NULL, 0, 0, arraySort(entities),
+                               embedding_dim, embedding.size0
+                        FROM loom.memory_embeddings FINAL
+                        WHERE tombstoned_at IS NULL{where}
+                    )
+                    GROUP BY org, namespace, agent, user_id, session_id, memory_key
+                ){carry}
             )
-            GROUP BY org, namespace, agent, user_id, session_id, memory_key
+            GROUP BY namespace
         )
         SETTINGS {FINAL_SINGLE_PASS}
     """
 
 
-def namespace_end_sql(namespaces: str) -> str:
-    """The `{n}`-th registered namespace of an org above the pass's cursor (`namespaces`:
-    ` AND namespace > ...` or nothing) and the one after it: one row when the `{n}`-th is
-    the org's last, none when the org has fewer, so the step runs to the org's end.
-
-    The registry bounds the ranges. A namespace of memory or entity edges with no registry
-    row falls in the range that spans it. Enumerating loom.memory or loom.entity_edges
-    instead would read the rest of the org at every step: ClickHouse does not stop a
-    DISTINCT read early (11 namespaces read 180,000 of 200,000 rows, measured)."""
-    return f"""
-SELECT DISTINCT namespace FROM loom.namespaces
-WHERE org = {{org:String}}{namespaces}
-ORDER BY namespace LIMIT 2 OFFSET {{skip:UInt32}}
-"""
-
-
-def namespace_sql(namespaces: str) -> str:
-    """The namespace counts of one range of an org's namespaces (`namespaces`: its bounds,
-    ` AND namespace > ... AND namespace <= ...`): live memory with no registry row, and
-    namespaces holding entity edges with neither live memory nor live chunks. Only the
-    namespaces of the range that hold edges are looked for in loom.chunks."""
+def graph_sql(gap: str) -> str:
+    """How many namespaces of one slice hold entity edges and neither live memory nor live
+    chunks: those the slice closed with memory rows and none live (`{emptied}`), and those
+    in its gap with no memory row at all. The gap (`gap`, a condition on `namespace`) is
+    the namespaces strictly between the namespaces of the slice's bounding keys, so the
+    gaps of an org's slices hold each namespace without memory once. Its memory rows are
+    the slice's own, and edges and chunks are read only for the namespaces it names."""
     live_chunk_sql = state_inputs().live_chunk_sql
-    scope = f"org = {{org:String}}{namespaces}"
+    edges = f"org = {{org:String}} AND (namespace IN {{emptied:Array(String)}} OR {gap})"
     return f"""
-        SELECT
-            -- Registry census: live memory in a namespace with no loom.namespaces row.
-            countIf(m.live_rows > 0 AND r.registered = 0) AS live_ns_unregistered,
-            sumIf(m.live_rows, r.registered = 0) AS live_rows_unregistered,
-            -- Erasure residue: a namespace with graph rows and neither live memory nor
-            -- live chunks.
-            countIf(g.has_graph = 1 AND m.live_rows = 0 AND c.has_chunks = 0)
-                AS orphan_graph_namespaces
-        FROM (
-            SELECT namespace, countIf(tombstoned_at IS NULL) AS live_rows
-            FROM loom.memory FINAL WHERE {scope}
+        SELECT count() FROM (
+            SELECT namespace FROM loom.entity_edges
+            WHERE {edges}
             GROUP BY namespace
-        ) AS m
-        FULL OUTER JOIN (
-            SELECT namespace, 1 AS has_graph FROM loom.entity_edges WHERE {scope}
-            GROUP BY namespace
-        ) AS g USING (namespace)
-        LEFT JOIN (
-            SELECT namespace, 1 AS registered FROM loom.namespaces WHERE {scope}
-            GROUP BY namespace
-        ) AS r USING (namespace)
-        LEFT JOIN (
-            SELECT namespace, 1 AS has_chunks FROM loom.chunks
-            WHERE {scope} AND {live_chunk_sql}
-              AND namespace IN (SELECT namespace FROM loom.entity_edges WHERE {scope})
-            GROUP BY namespace
-        ) AS c USING (namespace)
-        SETTINGS join_use_nulls = 0, {FINAL_SINGLE_PASS}
+        )
+        WHERE (namespace IN {{emptied:Array(String)}} OR namespace NOT IN (
+                  SELECT namespace FROM loom.memory
+                  WHERE org = {{org:String}} AND {gap}))
+          AND namespace NOT IN (
+                  SELECT namespace FROM loom.chunks
+                  WHERE org = {{org:String}} AND {live_chunk_sql}
+                    AND namespace IN (SELECT namespace FROM loom.entity_edges WHERE {edges}))
     """
 
 
-# The walk's state, the newest row of WORKER whichever process wrote it.
+def _gap(after: SliceKey | None, upto: SliceKey | None) -> str | None:
+    """`graph_sql`'s gap for a slice from `after` to `upto`; None when both keys are in one
+    namespace, which leaves none between them."""
+    if after is not None and upto is not None and after[0] == upto[0]:
+        return None
+    bounds = []
+    if after is not None:
+        bounds.append("namespace > {ns_lo:String}")
+    if upto is not None:
+        bounds.append("namespace < {ns_hi:String}")
+    return " AND ".join(bounds) or "1"
+
+
+# The walk's state: the newest row of WORKER whichever process wrote it. Only the version
+# column is read across the worker's rows, and the detail of the one row that has it.
 STATE_SQL = f"""
-SELECT argMax(detail, version) FROM loom.worker_status WHERE worker = '{WORKER}'
+SELECT detail FROM loom.worker_status
+WHERE worker = '{WORKER}'
+  AND version = (SELECT max(version) FROM loom.worker_status WHERE worker = '{WORKER}')
+LIMIT 1
 """
 
 
 @dataclass
 class Walk:
-    """Where the walk that began at `started` (Unix seconds) stands. In `org`, the memory
-    slices run until `namespaces`, then the namespace pass; `org` None once the walk
-    ended. `agent` is the namespace and agent of the last memory key read (None: none of
-    the org's yet) and `passed` counts the agent's keys up to it; `after` is the last
-    namespace the pass read (None: none yet). `totals` sums the walk so far; `last` and
+    """Where the walk that began at `started` (Unix seconds) stands: in `org`, None once
+    the walk ended. `agent` is the namespace and agent of the last memory key read (None:
+    none of the org's yet), `passed` counts the agent's keys up to it and `live` the live
+    memory rows read so far in its namespace. `totals` sums the walk so far; `last` and
     `last_seconds` are the totals and the duration of the last finished walk."""
 
     started: int
     org: str | None = None
     agent: tuple[str, str] | None = None
     passed: int = 0
-    namespaces: bool = False
-    after: str | None = None
+    live: int = 0
     totals: dict[str, int] = field(default_factory=dict)
     last: dict[str, int] | None = None
     last_seconds: int | None = None
@@ -283,8 +305,7 @@ def _add(walk: Walk, names: tuple[str, ...], row: Any) -> None:
 def _finish(walk: Walk, now: int) -> None:
     walk.last = {name: walk.totals.get(name, 0) for name in COUNTS}
     walk.last_seconds = max(now - walk.started, 0)
-    walk.totals, walk.org, walk.agent, walk.passed = {}, None, None, 0
-    walk.namespaces, walk.after = False, None
+    walk.totals, walk.org = {}, None
 
 
 def _resume_key(client: Any, walk: Walk, text: str) -> SliceKey | None:
@@ -306,9 +327,9 @@ def _resume_key(client: Any, walk: Walk, text: str) -> SliceKey | None:
     return (namespace, agent, "", "", "")
 
 
-def _memory_step(client: Any, walk: Walk, text: str) -> SliceKey | None:
-    """Read the org's next slice of memory keys; returns the last key it read, None once
-    the org's last slice is read and its namespace pass is next."""
+def _slice_step(client: Any, walk: Walk, text: str, now: int) -> SliceKey | None:
+    """Read the org's next slice of memory keys; returns the last key it read. Past the
+    org's last slice, move to the next org, or end the walk, and return None."""
     slices = state_inputs().memory_key_slices
     org = str(walk.org)
     after = _resume_key(client, walk, text)
@@ -317,47 +338,36 @@ def _memory_step(client: Any, walk: Walk, text: str) -> SliceKey | None:
         client, slices.slice_end_sql(org, after, settings.repair_slice_rows, params), params
     )
     upto = _key(row) if row is not None else None
-    params = {"unembedded": list(state_inputs().unembedded_memory_types)}
-    where = slices.range_where(org, after, upto, params)
-    _add(walk, SLICE_COUNTS, client.query(slice_sql(where), parameters=params).result_rows[0])
+    bounds: dict[str, Any] = {}
+    if after is not None:
+        bounds["ns_lo"] = after[0]
+    if upto is not None:
+        bounds["ns_hi"] = upto[0]
+    params = {"org": org, "unembedded": list(state_inputs().unembedded_memory_types), **bounds}
+    if after is not None:
+        params["open_live"] = walk.live
+    where = slices.slice_bounds_where(org, after, upto, params)
+    sql = slice_sql(where, after=after is not None, upto=upto is not None)
+    *counts, emptied, live = client.query(sql, parameters=params).result_rows[0]
+    _add(walk, SLICE_COUNTS, counts)
+    gap = _gap(after, upto)
+    if gap is not None or emptied:
+        params = {"org": org, "emptied": list(emptied), **bounds}
+        graph = client.query(graph_sql(gap or "0"), parameters=params).result_rows[0]
+        _add(walk, ("orphan_graph_namespaces",), graph)
     if upto is None:
-        walk.agent, walk.passed, walk.namespaces = None, 0, True
+        walk.org = _next_org(client, org)
+        walk.agent, walk.passed, walk.live = None, 0, 0
+        if walk.org is None:
+            _finish(walk, now)
         return None
     params = {}
     row = _first_row(client, slices.agent_keys_through_sql(org, after, upto, params), params)
     passed = int(row[0]) if row is not None else 0
     if after is not None and after[:2] == upto[:2]:
         passed += walk.passed
-    walk.agent, walk.passed = (upto[0], upto[1]), passed
+    walk.agent, walk.passed, walk.live = (upto[0], upto[1]), passed, int(live)
     return upto
-
-
-def _namespace_step(client: Any, walk: Walk, now: int) -> None:
-    """Read the counts of the org's next namespaces; past its last, move to the next org,
-    or end the walk."""
-    org = str(walk.org)
-    n = settings.otel_invariants_namespaces_per_step
-    params: dict[str, Any] = {"org": org, "skip": n - 1}
-    namespaces = ""
-    if walk.after is not None:
-        namespaces, params["after"] = " AND namespace > {after:String}", walk.after
-    found = client.query(namespace_end_sql(namespaces), parameters=params).result_rows
-    # The org's namespaces go on past this step only when an (n + 1)-th follows.
-    end = str(found[0][0]) if len(found) == 2 else None
-    if end is not None:
-        namespaces, params["end"] = namespaces + " AND namespace <= {end:String}", end
-    _add(
-        walk,
-        NAMESPACE_COUNTS,
-        client.query(namespace_sql(namespaces), parameters=params).result_rows[0],
-    )
-    if end is not None:
-        walk.after = end
-        return
-    walk.org = _next_org(client, org)
-    walk.namespaces, walk.after = False, None
-    if walk.org is None:
-        _finish(walk, now)
 
 
 # One row a step. Its times and version are the server's clock: the gauges' client does
@@ -374,7 +384,12 @@ SELECT generateUUIDv4(), '{WORKER}', {{instance_label:String}}, {{instance:Strin
 
 def _store(client: Any, walk: Walk, key: SliceKey | None) -> None:
     text = _text(walk)
-    params = {**stamps(), "interval_s": settings.otel_invariants_step_s, "detail": text}
+    # The row that ends a walk is the last until the next walk starts: its interval tells
+    # the workers' status page to wait that long before it calls the census stalled.
+    interval = settings.otel_invariants_step_s
+    if walk.org is None:
+        interval = max(interval, settings.otel_invariants_probe_s)
+    params = {**stamps(), "interval_s": interval, "detail": text}
     client.command(STORE_SQL, parameters=params)
     _HELD.text, _HELD.key, _HELD.walk = text, key, walk
 
@@ -391,18 +406,17 @@ def step(client: Any) -> Walk | None:
         if walk is not None and now - walk.started < settings.otel_invariants_probe_s:
             _HELD.walk = walk
             return walk
-        last = walk or Walk(started=now)
-        walk = Walk(started=now, last=last.last, last_seconds=last.last_seconds)
+        walk = Walk(
+            started=now,
+            last=walk.last if walk else None,
+            last_seconds=walk.last_seconds if walk else None,
+        )
         walk.org = _next_org(client, "")
         if walk.org is None:
             _finish(walk, now)
             _store(client, walk, None)
             return walk
-    key = None
-    if walk.namespaces:
-        _namespace_step(client, walk, now)
-    else:
-        key = _memory_step(client, walk, text)
+    key = _slice_step(client, walk, text, now)
     _store(client, walk, key)
     return walk
 

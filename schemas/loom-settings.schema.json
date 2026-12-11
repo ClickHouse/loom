@@ -6541,12 +6541,6 @@
           "type": "integer",
           "description": "Write a gauge point only when its value changed or this many seconds after the last write; 0 = every export. The ClickHouse exporter only (LOOM_OTEL_EXPORTER=ch); OTLP exports every point. Off because gauge tiles fill gaps with 0 and would draw a sawtooth."
         },
-        "otel_invariants_namespaces_per_step": {
-          "default": 500,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Namespaces of one org a step of the census's namespace pass reads."
-        },
         "otel_invariants_probe_s": {
           "default": 3600,
           "type": "integer",
@@ -6556,7 +6550,7 @@
           "default": 30,
           "minimum": 1,
           "type": "integer",
-          "description": "Seconds between two steps of the integrity census's walk; a step reads one slice of `repair_slice_rows` memory keys or `otel_invariants_namespaces_per_step` namespaces of one org. The state probe refreshes every 30 s, so a shorter value steps at that."
+          "description": "Seconds between two steps of the integrity census's walk; a step reads one slice of `repair_slice_rows` memory keys of one org. The state probe refreshes every 30 s, so a shorter value steps at that."
         },
         "otel_metrics_cardinality_limit": {
           "default": 20000,

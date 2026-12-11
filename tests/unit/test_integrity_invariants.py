@@ -59,8 +59,7 @@ def test_probe_returns_every_invariant_key() -> None:
         )
     # The readings are named by position: each statement computes them in this order.
     for names, sql in (
-        (integrity_census.SLICE_COUNTS, _census_sql()),
-        (integrity_census.NAMESPACE_COUNTS, integrity_census.namespace_sql("")),
+        ((*integrity_census.SLICE_COUNTS, "emptied", "open_live"), _census_sql()),
         (("mutations_pending", "graph_facts_unlinked"), otel_probes._LEVELS_SQL),
     ):
         at = [sql.index(f" AS {key}") for key in names]
@@ -105,7 +104,7 @@ def test_embed_pending_counts_only_memories_that_get_a_vector() -> None:
     assert "memory_type NOT IN {unembedded:Array(String)}" in sql
     assert "AND sensitivity != 'high' AS embeds" in sql
     assert "if(e_vec = 0, sum(is_m AND live AND embeds), 0) AS pending" in sql
-    assert "sum(pending) AS embed_pending" in sql
+    assert "sum(pending) AS n_pending" in sql and "sum(n_pending) AS embed_pending" in sql
     assert list(state_inputs().unembedded_memory_types) == sorted(NON_SEARCHABLE_TYPES)
 
 

@@ -113,7 +113,6 @@ def test_census_clocks_default_to_an_hour() -> None:
     fields = ObservabilitySettings.model_fields
     assert fields["otel_invariants_probe_s"].default == 3600
     assert fields["otel_invariants_step_s"].default == 30
-    assert fields["otel_invariants_namespaces_per_step"].default == 500
     # Under FINAL the length() -> size-subcolumn rewrite does not happen: the
     # census names the subcolumn, or it reads every vector and every value.
     sql = integrity_census.slice_sql("")

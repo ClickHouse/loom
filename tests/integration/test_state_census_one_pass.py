@@ -1,7 +1,7 @@
 """A finished walk of the integrity census equals the per-invariant statements.
 
-The census walks each org's memory keys a slice at a time and then its namespaces
-(`server/observability/integrity_census.py`). The CLIs (`integrity-repair`,
+The census walks each org's memory keys a slice at a time, and counts each namespace in
+the slice that holds its last key (`server/observability/integrity_census.py`). The CLIs (`integrity-repair`,
 `erasure-re-verify`, the namespace census) run one statement per invariant over every
 org. This test seeds copies of the tables with multi-version keys, tombstones, versions
 in different partitions, vectors without memories, memories without vectors, memories
@@ -258,7 +258,7 @@ def _row(ch: Any, sql: str, params: dict[str, Any] | None = None) -> dict[str, i
 
 class _Copies:
     """The probe client's shape, reading and writing the seeded copies of the census
-    tables, and keeping each statement it sends."""
+    tables, and keeping each statement it sends, tagged with the prefix in the query log."""
 
     def __init__(self, ch: Any, prefix: str) -> None:
         self.ch = ch
@@ -271,7 +271,9 @@ class _Copies:
         params = {**database_parameters(), **parameters}
         sql = _retarget(sql, self.prefix)
         self.sent.append((sql, params))
-        return getattr(self.ch, method)(sql, parameters=params)
+        # Blocks of a granule: a read in key order stops within a granule of its limit.
+        tag = {"log_comment": self.prefix, "max_block_size": 16}
+        return getattr(self.ch, method)(sql, parameters=params, settings=tag)
 
     def query(self, sql: str, parameters: dict[str, Any]) -> Any:
         return self._send("query", sql, parameters)
@@ -306,36 +308,38 @@ def _walk(copies: _Copies) -> dict[str, int]:
     raise AssertionError("the walk did not end")
 
 
-# A slice of one key, of seven, and one larger than any org; namespaces one or all a step.
-@pytest.mark.parametrize(
-    ("seed", "slice_rows", "namespaces"), [(3, 1, 1), (17, 7, 2), (17, 100_000, 500)]
-)
-def test_a_finished_census_walk_equals_the_per_invariant_statements(
-    ch_client, monkeypatch, seed: int, slice_rows: int, namespaces: int
-) -> None:
+def _create_copies(ch: Any, prefix: str) -> None:
+    """Empty copies of the census tables, with granules of 16 rows so the query log's
+    read_rows follows what a statement's range holds."""
+    for t in TABLES:
+        ch.command(f"CREATE TABLE loom.{prefix}{t} AS loom.{t} SETTINGS index_granularity = 16")
+        if t == "worker_status":
+            continue  # the walk's own rows: one part a step
+        try:
+            ch.command(f"SYSTEM STOP MERGES loom.{prefix}{t}")
+        except Exception:  # noqa: BLE001 — no grant: compare on merged parts
+            pass
+
+
+def _expected(ch: Any, prefix: str) -> dict[str, int]:
     from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 
+    sql = _retarget(_reference_sql(), prefix)
+    return _row(ch, sql, {"unembedded": sorted(NON_SEARCHABLE_TYPES)})
+
+
+# A slice of one key, of seven, and one larger than any org.
+@pytest.mark.parametrize(("seed", "slice_rows"), [(3, 1), (17, 7), (17, 100_000)])
+def test_a_finished_census_walk_equals_the_per_invariant_statements(
+    ch_client, monkeypatch, seed: int, slice_rows: int
+) -> None:
     prefix = f"census_eq_{uuid.uuid4().hex[:8]}_"
-    created: list[str] = []
     try:
-        for t in TABLES:
-            ch_client.command(f"CREATE TABLE loom.{prefix}{t} AS loom.{t}")
-            created.append(t)
-            if t == "worker_status":
-                continue  # the walk's own rows: one part a step
-            try:
-                ch_client.command(f"SYSTEM STOP MERGES loom.{prefix}{t}")
-            except Exception:  # noqa: BLE001 — no grant: compare on merged parts
-                pass
+        _create_copies(ch_client, prefix)
         _seed(ch_client, prefix, random.Random(seed))
-        expected = _row(
-            ch_client,
-            _retarget(_reference_sql(), prefix),
-            {"unembedded": sorted(NON_SEARCHABLE_TYPES)},
-        )
+        expected = _expected(ch_client, prefix)
         copies = _Copies(ch_client, prefix)
         monkeypatch.setattr(settings, "repair_slice_rows", slice_rows)
-        monkeypatch.setattr(settings, "otel_invariants_namespaces_per_step", namespaces)
         got = _walk(copies)
         assert {k: got[k] for k in COUNTS} == expected
         assert all(expected[k] != 0 for k in COUNTS), expected
@@ -365,7 +369,57 @@ def test_a_finished_census_walk_equals_the_per_invariant_statements(
             walk = integrity_census.step(copies)
         assert walk is not None and walk.last == got
     finally:
-        for t in created:
+        for t in TABLES:
+            ch_client.command(f"DROP TABLE IF EXISTS loom.{prefix}{t}")
+
+
+def test_a_step_reads_its_slice_not_the_namespace(ch_client, monkeypatch) -> None:
+    """One namespace of 3,000 memory rows and 3,000 entity edges, read 100 keys a step: no
+    statement of any step reads more than three slices' rows, while the walk still counts
+    the namespace once, with all its live rows."""
+    now = dt.datetime.now().replace(microsecond=0)
+    prefix = f"census_rows_{uuid.uuid4().hex[:8]}_"
+    try:
+        _create_copies(ch_client, prefix)
+        rows = [["o", "big", "a", "-", "-", f"k{i:05}", "v", 1, now, []] for i in range(3000)]
+        rows += [["o", "gone", "a", "-", "-", "k", "v", 1, now, []]]
+        ch_client.insert(
+            f"loom.{prefix}memory",
+            rows,
+            column_names=[
+                "org", "namespace", "agent", "user_id", "session_id", "memory_key", "value",
+                "version", "created_at", "entities",
+            ],
+        )  # fmt: skip
+        ch_client.command(
+            f"INSERT INTO loom.{prefix}memory (org, namespace, agent, user_id, session_id, "
+            "memory_key, value, version, created_at, tombstoned_at) "
+            "VALUES ('o', 'gone', 'a', '-', '-', 'k', 'v', 2, now(), now())"
+        )
+        edges = [["o", "big", f"e{i}", "x", 1, now] for i in range(3000)]
+        edges += [["o", ns, f"e{i}", "x", 1, now] for ns in ("edge", "gone") for i in range(10)]
+        ch_client.insert(
+            f"loom.{prefix}entity_edges",
+            edges,
+            column_names=["org", "namespace", "entity_a", "entity_b", "co_occur", "last_seen"],
+        )
+        expected = _expected(ch_client, prefix)
+        assert expected["live_rows_unregistered"] == 3000
+        assert expected["orphan_graph_namespaces"] == 2  # edge, and gone's tombstoned row
+        copies = _Copies(ch_client, prefix)
+        monkeypatch.setattr(settings, "repair_slice_rows", 100)
+        got = _walk(copies)
+        assert {k: got[k] for k in COUNTS} == expected
+        ch_client.command("SYSTEM FLUSH LOGS")
+        read = ch_client.query(
+            "SELECT max(read_rows), count() FROM system.query_log "
+            "WHERE log_comment = {tag:String} AND type = 'QueryFinish' "
+            "AND query_kind = 'Select' AND event_date >= yesterday()",
+            parameters={"tag": prefix},
+        ).result_rows[0]
+        assert read[1] > 30 and read[0] <= 300, read
+    finally:
+        for t in TABLES:
             ch_client.command(f"DROP TABLE IF EXISTS loom.{prefix}{t}")
 
 

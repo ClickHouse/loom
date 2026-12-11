@@ -27,16 +27,21 @@ def _bound(params: dict[str, Any], side: str) -> Key | None:
 
 
 class _Store:
-    """The census's statements answered from `keys` (org -> memory key -> its counts)
-    and `namespaces` (org -> namespace -> its counts), with the walk's state rows."""
+    """The census's statements answered from `keys` (org -> memory key -> its counts, and
+    `live`: 0 for a tombstoned key), the registered namespaces, the namespaces holding
+    entity edges and those holding live chunks, with the walk's state rows."""
 
     def __init__(
         self,
         keys: dict[str, dict[Key, dict[str, int]]],
-        namespaces: dict[str, dict[str, dict[str, int]]] | None = None,
+        registry: dict[str, set[str]] | None = None,
+        edges: dict[str, set[str]] | None = None,
+        chunks: dict[str, set[str]] | None = None,
     ) -> None:
         self.keys = {org: dict(sorted(k.items())) for org, k in keys.items()}
-        self.namespaces = namespaces or {}
+        self.registry = registry or {}
+        self.edges = edges or {}
+        self.chunks = chunks or {}
         self.rows: list[str] = []
         self.sent: list[str] = []
 
@@ -52,6 +57,37 @@ class _Store:
         self.sent.append("store")
         self.rows.append(parameters["detail"])
 
+    def _slice(self, p: dict[str, Any]) -> tuple[Any, ...]:
+        org = p["slice_org"]
+        keys = self._keys(org, _bound(p, "after"), _bound(p, "upto"))
+        counts = [self.keys[org][k] for k in keys]
+        live: dict[str, int] = {}
+        if "ns_lo" in p:
+            live[p["ns_lo"]] = p["open_live"]
+        for k in keys:
+            live[k[0]] = live.get(k[0], 0) + self.keys[org][k].get("live", 1)
+        closed = {ns: n for ns, n in live.items() if ns != p.get("ns_hi")}
+        unregistered = [n for ns, n in closed.items() if ns not in self.registry.get(org, ())]
+        return (
+            *(sum(c.get(n, 0) for c in counts) for n in integrity_census.SLICE_COUNTS[:7]),
+            sum(1 for n in unregistered if n > 0),
+            sum(unregistered),
+            [ns for ns, n in closed.items() if n == 0],
+            live.get(p.get("ns_hi"), 0),
+        )
+
+    def _graph(self, sql: str, p: dict[str, Any]) -> int:
+        org = p["org"]
+        memory = {k[0] for k in self.keys.get(org, {})}
+        found = 0
+        for ns in self.edges.get(org, ()):
+            gap = "OR 0)" not in sql
+            gap = gap and ("ns_lo" not in p or ns > p["ns_lo"])
+            gap = gap and ("ns_hi" not in p or ns < p["ns_hi"])
+            if ns in p["emptied"] or (gap and ns not in memory):
+                found += ns not in self.chunks.get(org, ())
+        return found
+
     def query(self, sql: str, parameters: dict[str, Any]) -> _Rows:
         p = parameters
         if sql is integrity_census.STATE_SQL:
@@ -59,40 +95,26 @@ class _Store:
             return _Rows([(self.rows[-1] if self.rows else "",)])
         if sql is integrity_census.NEXT_ORG_SQL:
             self.sent.append("next_org")
-            orgs = sorted(o for o in {*self.keys, *self.namespaces} if o > p["after"])
+            orgs = sorted(o for o in {*self.keys, *self.edges} if o > p["after"])
             return _Rows([(orgs[0],)] if orgs else [])
         if "AS embed_pending" in sql:
             self.sent.append("slice")
-            keys = self._keys(p["slice_org"], _bound(p, "after"), _bound(p, "upto"))
-            counts = [self.keys[p["slice_org"]][k] for k in keys]
-            return _Rows(
-                [tuple(sum(c.get(n, 0) for c in counts) for n in integrity_census.SLICE_COUNTS)]
-            )
-        if "LIMIT 1 OFFSET {skip:UInt64}" in sql and "FROM loom.memory" in sql:
-            if "{agent:String}" in sql:  # the agent's passed-th key, on a resume
-                self.sent.append("agent_key_at")
-                agent = [k for k in self.keys.get(p["org"], {}) if k[:2] == (p["ns"], p["agent"])]
-                return _Rows([agent[p["skip"]]] if p["skip"] < len(agent) else [])
+            return _Rows([self._slice(p)])
+        if "FROM loom.entity_edges" in sql:
+            self.sent.append("graph")
+            return _Rows([(self._graph(sql, p),)])
+        if "namespace = {ns:String}" in sql:  # the passed-th key, on a resume
+            self.sent.append("agent_key_at")
+            agent = [k for k in self.keys.get(p["org"], {}) if k[:2] == (p["ns"], p["agent"])]
+            return _Rows([agent[p["skip"]]] if p["skip"] < len(agent) else [])
+        if "LIMIT 1 OFFSET {skip:UInt64}" in sql:
             self.sent.append("slice_end")
             keys = self._keys(p["slice_org"], _bound(p, "after"), None)
             return _Rows([keys[p["skip"]]] if p["skip"] < len(keys) else [])
-        if "uniqExact" in sql:
-            self.sent.append("agent_keys")
-            keys = self._keys(p["slice_org"], _bound(p, "after"), _bound(p, "upto"))
-            return _Rows([(sum(1 for k in keys if k[:2] == (p["agent_ns"], p["agent"])),)])
-        names = sorted(self.namespaces.get(p["org"], {}))
-        names = [n for n in names if "after" not in p or n > p["after"]]
-        if "OFFSET {skip:UInt32}" in sql:
-            self.sent.append("namespace_end")
-            assert "FROM loom.namespaces" in sql and "FROM loom.memory" not in sql
-            return _Rows([(n,) for n in names[p["skip"] : p["skip"] + 2]])
-        assert "AS live_ns_unregistered" in sql
-        self.sent.append("namespaces")
-        names = [n for n in names if "end" not in p or n <= p["end"]]
-        counts = [self.namespaces[p["org"]][n] for n in names]
-        return _Rows(
-            [tuple(sum(c.get(n, 0) for c in counts) for n in integrity_census.NAMESPACE_COUNTS)]
-        )
+        assert "uniqExact" in sql
+        self.sent.append("agent_keys")
+        keys = self._keys(p["slice_org"], _bound(p, "after"), _bound(p, "upto"))
+        return _Rows([(sum(1 for k in keys if k[:2] == (p["agent_ns"], p["agent"])),)])
 
 
 def _key(ns: str, agent: str, user: str, session: str, memory_key: str) -> Key:
@@ -100,7 +122,9 @@ def _key(ns: str, agent: str, user: str, session: str, memory_key: str) -> Key:
 
 
 # Two orgs: one memory key in two sessions (a slice boundary may fall between them),
-# breaches in both orgs, and an org with namespaces and no memory.
+# breaches in both orgs, and an org with entity edges and no memory. In o1, n1 holds live
+# memory and no registry row, n3 holds only tombstoned memory and edges, n0 only edges,
+# n4 edges and chunks, and n2 edges and live memory.
 KEYS: dict[str, dict[Key, dict[str, int]]] = {
     "o1": {
         _key("n1", "a", "u", "s1", "k"): {"orphan_vectors": 1},
@@ -109,14 +133,14 @@ KEYS: dict[str, dict[Key, dict[str, int]]] = {
         _key("n1", "b", "-", "-", "k"): {"dim0_with_vector": 1},
         _key("n2", "a", "-", "-", "k"): {},
         _key("n2", "a", "-", "-", "k3"): {"divergent_entities": 3},
+        _key("n3", "a", "-", "-", "k"): {"live": 0},
+        _key("n3", "a", "-", "-", "k2"): {"live": 0},
     },
     "o2": {_key("m", "a", "-", "-", f"k{i:02}"): {"high_with_embedding": i % 2} for i in range(9)},
 }
-NAMESPACES: dict[str, dict[str, dict[str, int]]] = {
-    "o1": {"n1": {"live_ns_unregistered": 1, "live_rows_unregistered": 4}, "n2": {}},
-    "o2": {"m": {}},
-    "o3": {"g": {"orphan_graph_namespaces": 1}},
-}
+REGISTRY = {"o1": {"n2", "n3"}, "o2": {"m"}}
+EDGES = {"o1": {"n0", "n2", "n3", "n4"}, "o3": {"g"}}
+CHUNKS = {"o1": {"n4"}}
 EXPECTED = {
     "embed_pending": 2,
     "divergent_entities": 3,
@@ -127,15 +151,18 @@ EXPECTED = {
     "high_with_embedding": 4,
     "live_ns_unregistered": 1,
     "live_rows_unregistered": 4,
-    "orphan_graph_namespaces": 1,
+    "orphan_graph_namespaces": 3,
 }
+
+
+def _store() -> _Store:
+    return _Store(KEYS, REGISTRY, EDGES, CHUNKS)
 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
     integrity_census.forget()
     monkeypatch.setattr(settings, "otel_invariants_probe_s", 3600)
-    monkeypatch.setattr(settings, "otel_invariants_namespaces_per_step", 500)
     monkeypatch.setattr(settings, "repair_slice_rows", 2)
 
 
@@ -156,13 +183,13 @@ def test_a_walk_at_any_slice_size_reads_every_key_once(
     monkeypatch: pytest.MonkeyPatch, rows: int
 ) -> None:
     monkeypatch.setattr(settings, "repair_slice_rows", rows)
-    walk = _walk(_Store(KEYS, NAMESPACES))
+    walk = _walk(_store())
     assert walk.last == EXPECTED
     assert walk.totals == {}
 
 
 def test_a_walk_interrupted_by_restarts_ends_with_the_totals_of_one_that_was_not() -> None:
-    store = _Store(KEYS, NAMESPACES)
+    store = _store()
     walk = _walk(store, restart_every=2)
     assert walk.last == EXPECTED
     # A resumed process found its key again as the agent's passed-th.
@@ -171,33 +198,44 @@ def test_a_walk_interrupted_by_restarts_ends_with_the_totals_of_one_that_was_not
     assert not any(re.search(r'"u"|"s1"|"s2"|"k\d*"', row) for row in store.rows)
 
 
-def test_a_step_is_a_fixed_number_of_statements(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An org with 2,000 namespaces at 500 a step takes four namespace steps; a memory
-    step reads its slice end, the slice and the agent's keys passed."""
-    store = _Store({}, {"o": {f"n{i:04}": {"live_ns_unregistered": 1} for i in range(2000)}})
-    integrity_census.step(store)  # the org's (empty) memory slice
-    store.sent.clear()
-    for _ in range(4):
-        integrity_census.step(store)
-    assert store.sent == ["state", "namespace_end", "namespaces", "store"] * 3 + [
-        "state",
-        "namespace_end",
-        "namespaces",
-        "next_org",
-        "store",
-    ]
-    walk = integrity_census._parse(store.rows[-1])
-    assert walk is not None and walk.last is not None
-    assert walk.last["live_ns_unregistered"] == 2000
-    store = _Store(KEYS)
+def test_a_step_is_a_fixed_number_of_statements() -> None:
+    """A step reads its slice end, the slice and the agent's keys passed, and the edges
+    of its gap and of the namespaces it ends with no live memory; a step inside one
+    namespace has neither, and reads no edge."""
+    keys = {_key("n", "a", "-", "-", f"k{i}"): {} for i in range(6)}
+    store = _Store({"o": keys}, edges={"o": {"g"}})
     integrity_census.step(store)
-    assert store.sent == ["state", "next_org", "slice_end", "slice", "agent_keys", "store"]
+    assert store.sent == ["state", "next_org", "slice_end", "slice", "graph", "agent_keys", "store"]
+    store.sent.clear()
+    integrity_census.step(store)
+    assert store.sent == ["state", "slice_end", "slice", "agent_keys", "store"]
+    walk = _walk(store)
+    assert walk.last is not None
+    assert walk.last["live_ns_unregistered"] == 1 and walk.last["live_rows_unregistered"] == 6
+    assert store.sent[-6:] == ["state", "slice_end", "slice", "graph", "next_org", "store"]
+
+
+def test_a_namespace_split_across_slices_counts_once_with_all_its_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace's live rows carry from slice to slice, through restarts too: one
+    namespace counted once, an emptied one found where its last key is."""
+    keys = {_key("n", "a", "-", "-", f"k{i}"): {} for i in range(5)}
+    keys |= {_key("t", "a", "-", "-", f"k{i}"): {"live": 0} for i in range(5)}
+    for rows in (1, 2, 3):
+        monkeypatch.setattr(settings, "repair_slice_rows", rows)
+        store = _Store({"o": keys}, edges={"o": {"n", "t"}})
+        walk = _walk(store, restart_every=2)
+        assert walk.last is not None
+        assert walk.last["live_ns_unregistered"] == 1
+        assert walk.last["live_rows_unregistered"] == 5
+        assert walk.last["orphan_graph_namespaces"] == 1
 
 
 def test_the_next_walk_starts_once_the_probe_interval_has_passed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store = _Store(KEYS, NAMESPACES)
+    store = _store()
     clock = {"t": 1_000_000.0}
     monkeypatch.setattr(integrity_census.time, "time", lambda: clock["t"])
     walk = _walk(store)
@@ -237,7 +275,7 @@ def test_readings_follow_the_last_walk_and_a_breach_shows_at_once() -> None:
 def test_the_census_runs_on_the_lease_and_stops_when_it_is_lost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store = _Store(KEYS, NAMESPACES)
+    store = _store()
     held = {"lease": True}
     monkeypatch.setattr(otel_probes, "_census_reads_here", lambda: held["lease"])
     monkeypatch.setattr(otel_probes, "_probe_client", lambda: store)
@@ -247,7 +285,11 @@ def test_the_census_runs_on_the_lease_and_stops_when_it_is_lost(
     clock = {"t": 1000.0}
     monkeypatch.setattr(integrity_census.time, "monotonic", lambda: clock["t"])
     # The first slice of o1 holds an orphan vector: a first walk shows it at once.
-    assert otel_probes._probe_invariants_cached() == {"orphan_vectors": 1, "mutations_pending": 0}
+    assert otel_probes._probe_invariants_cached() == {
+        "orphan_vectors": 1,
+        "orphan_graph_namespaces": 1,  # n0, below o1's first slice
+        "mutations_pending": 0,
+    }
     stored = len(store.rows)
     otel_probes._probe_invariants_cached()  # within the step interval: no step
     assert len(store.rows) == stored == 1
@@ -264,12 +306,27 @@ def test_the_census_runs_on_the_lease_and_stops_when_it_is_lost(
 def test_a_failed_step_keeps_the_walk_and_the_fast_readings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class _Down:
-        def query(self, *_a: Any, **_k: Any) -> Any:
+    class _FastOnly:
+        """Answers the fast statement and fails every census read."""
+
+        def query(self, sql: str, **_k: Any) -> _Rows:
+            if "AS vectors_stored_rows" in sql:
+                return _Rows([(7, 0, 0, 0, 0, 0, 0.0)])
             raise RuntimeError("ClickHouse away")
 
-    integrity_census._HELD.walk = integrity_census.Walk(started=0, last={"orphan_vectors": 0})
-    assert integrity_census.step_when_due(_Down()) == integrity_census._HELD.walk
+    walk = integrity_census.Walk(started=0, last={"orphan_vectors": 2})
+    integrity_census._HELD.walk = walk
+    monkeypatch.setattr(otel_probes, "_census_reads_here", lambda: True)
+    monkeypatch.setattr(otel_probes, "_probe_client", _FastOnly)
+    # The levels were read an hour ago and are due again.
+    monkeypatch.setattr(
+        otel_probes, "_LEVELS_CACHE", {"at": 1.0, "value": {"mutations_pending": 3}}
+    )
+    monkeypatch.setattr(otel_probes.time, "monotonic", lambda: 3602.0)
+    out = otel_probes._probe_state()
+    assert out["vectors_stored_rows"] == 7
+    assert out["orphan_vectors"] == 2 and out["mutations_pending"] == 3
+    assert integrity_census._HELD.walk is walk
 
 
 def test_the_stored_state_reads_back() -> None:
@@ -285,11 +342,10 @@ def test_every_statement_fixes_the_org() -> None:
     from server.observability.state_inputs import state_inputs
 
     params: dict[str, Any] = {}
-    where = state_inputs().memory_key_slices.range_where("o", None, None, params)
+    where = state_inputs().memory_key_slices.slice_bounds_where("o", None, None, params)
     for sql in (
-        integrity_census.slice_sql(where),
-        integrity_census.namespace_sql(""),
-        integrity_census.namespace_end_sql(""),
+        integrity_census.slice_sql(where, after=True, upto=True),
+        integrity_census.graph_sql("namespace > {ns_lo:String}"),
     ):
         for table in ("memory", "memory_embeddings", "entity_edges", "namespaces", "chunks"):
             for read in sql.split(f"FROM loom.{table}")[1:]:

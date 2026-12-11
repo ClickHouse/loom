@@ -41,7 +41,7 @@ class MemoryKeySlices(Protocol):
 
     AGENT_KEY_AT_SQL: str
 
-    def range_where(
+    def slice_bounds_where(
         self,
         org: str,
         after: SliceKey | None,
@@ -67,7 +67,7 @@ class MemoryKeySlices(Protocol):
 @dataclass(frozen=True, slots=True)
 class StateInputs:
     # `loom.chunks` rows that are live, in every namespace (the knowledge plane's
-    # unscoped predicate: the invariant census reads one slice of orgs per statement)
+    # unscoped predicate: the integrity census reads the namespaces of one slice)
     live_chunk_sql: str
     # the memory types that never get an embedding row (the memory plane's)
     unembedded_memory_types: tuple[str, ...]

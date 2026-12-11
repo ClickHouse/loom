@@ -164,11 +164,16 @@ def _probe_invariants_cached() -> dict[str, Any]:
         return {}
     ttl = float(settings.otel_invariants_probe_s)
     now_m = time.monotonic()
-    if _LEVELS_CACHE["value"] is None or ttl <= 0 or now_m - float(_LEVELS_CACHE["at"]) >= ttl:
-        _LEVELS_CACHE["value"] = _probe_levels()
+    at = float(_LEVELS_CACHE["at"])
+    if not at or ttl <= 0 or now_m - at >= ttl:
+        # A failed read keeps the last levels until the next try, on the same clock.
         _LEVELS_CACHE["at"] = now_m
+        try:
+            _LEVELS_CACHE["value"] = _probe_levels()
+        except Exception as e:  # noqa: BLE001 — a failed levels read must not drop the fast readings
+            log.warning("census levels: read failed (%s: %s)", type(e).__name__, str(e)[:200])
     walk = integrity_census.step_when_due(_probe_client())
-    return {**integrity_census.readings(walk), **_LEVELS_CACHE["value"]}
+    return {**integrity_census.readings(walk), **(_LEVELS_CACHE["value"] or {})}
 
 
 _LEVELS_SQL = """
