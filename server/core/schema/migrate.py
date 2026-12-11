@@ -106,8 +106,7 @@ def client(
         **connection_kwargs(),
         # A statement waits for its mutation on every replica; the read
         # timeout must outlast that wait, which the runner bounds itself.
-        send_receive_timeout=receive_timeout_s
-        or max(300, int(settings.migrate_mutation_wait_s) + 60),
+        send_receive_timeout=receive_timeout_s or max(300, settings.migrate_mutation_wait_s + 60),
         connect_timeout=connect_timeout_s,
         query_retries=2 if retries else 0,
         autogenerate_session_id=session,
@@ -816,8 +815,8 @@ def _run_file(
     mutations = FileMutations(
         ch,
         level=sync.level,
-        wait_s=float(_s.migrate_mutation_wait_s),
-        cluster=str(_s.ch_cluster or ""),
+        wait_s=_s.migrate_mutation_wait_s,
+        cluster=_s.ch_cluster,
     )
     _apply_file(
         ch,
