@@ -1358,29 +1358,37 @@ and writes nothing either.
 The entity types and relation verbs extraction is offered are the namespace's accepted
 ontology entries ([entity types](entity-graph.md#entity-types)). `namespace.tune` drafts
 them as `namespace.ontology` proposals, at most `max_ontology_proposals` of each kind
-(default 5). A drafted name is one no entry of the namespace holds at any status, a verb
-compared as triples store it, so a name an admin rejected is not drafted again.
+(default 5; at most 8 entity types). A drafted name is one no entry of the namespace holds
+at any status, so a name an admin rejected is not drafted again. Each draft names as
+affected the agents whose rows extraction wrote, the only writes an accepted entry
+reaches.
 
 - **Relation verbs**, with no model: each relation that extraction stated in the live
   revision of at least `min_rows` rows, across at least `min_rows` distinct subject and
-  object pairs, most rows first. Inferred facts are not counted. The evidence cites the
-  rows. The name is the stem triples store for every inflection of the verb (`managed by`
-  and `manages` are both `manag_by`), so a registered `works at` keeps `work_at` from being
+  object pairs, most rows first. Inferred facts are not counted, and a relation that is not
+  a plain lower-case name (letters, digits and `_`) is not drafted. The evidence cites the
+  rows. The name is the stemmed form triples store (`managed by` is stored as `manag_by`).
+  A point write stems a verb once and extraction twice (`founded by` is `found_by` from a
+  point write and `find_by` from extraction), so a registered name blocks the draft of
+  each form: a registered `founded_by` keeps both `found_by` and `find_by` from being
   drafted.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
   admin of the namespace: one model call over the namespace's 200 most connected entities
-  that no accepted type labels and whose name has no identifier shape (a path, a URL, a
-  commit, an error code, a version), each with the three relations it takes part in most.
-  The call runs under the namespace's daily spend cap and its customer policy, and waits at
-  most `namespace_tune_types_timeout_s` (default 20). The server keeps a type whose name is
+  by their live edges, leaving out those a live row types with an accepted type and those
+  whose name has an identifier shape (a path, a URL, a commit, an error code, a version),
+  each with the three relations it takes part in most in live rows. The call runs under the
+  namespace's daily spend cap and its customer policy, and waits at most
+  `namespace_tune_types_timeout_s` (default 20). The server keeps a type whose name is
   lower case (letters, digits and `_`, at most 32 characters) and that groups at least
   `min_rows` of the sampled entities; its `rationale` lists them. A name that spells a
-  sampled entity is dropped. A definition that names a sampled entity, however it is
-  spelled or cased, is dropped, and one that does not is cut to 160 characters, so
-  accepting a draft stores no memory text in the ontology. A caller who is not an admin or
-  whose access could not be read, a `min_rows` above 12 (a type lists at most 12 members),
-  an over-cap namespace, a reply that stopped early or did not parse, and a call past the
-  timeout each draft nothing and are listed in `skipped` under `ontology.entity_types`.
+  sampled entity is dropped. A definition that names a sampled entity, in any case and with
+  any separators between its words, is dropped, and one that does not is cut to 160
+  characters, so accepting a draft stores no memory text in the ontology; a dropped
+  definition is written by registering the name again with a `description`. A caller who
+  is not an admin or whose access could not be read, a `min_rows` above 12 (a type lists
+  at most 12 members), an over-cap namespace, a reply that stopped early or did not parse,
+  and a call past the timeout each draft nothing and are listed in `skipped` under
+  `ontology.entity_types`.
 
 A draft's `apply` is `namespace.register_ontology` with `status: "accepted"` and its
 `reject` the same write with `status: "tombstoned"`, both an admin's. Neither has a guard:

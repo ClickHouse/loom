@@ -73,7 +73,8 @@ export function TuneBody({
   const [outcomes, setOutcomes] = useState<Record<string, TuneApplyResult>>({});
   const [undone, setUndone] = useState<ReadonlySet<string>>(new Set());
   const [decided, setDecided] = useState<Record<string, "Accepted" | "Rejected">>({});
-  const [deciding, setDeciding] = useState<string | null>(null);
+  // The drafts whose Accept or Reject is in flight: each locks only its own buttons.
+  const [deciding, setDeciding] = useState<ReadonlySet<string>>(new Set());
   const reasonId = useId();
   if (!identity) return null;
   const scope = { org: identity.org, namespace: tune.namespace };
@@ -129,7 +130,7 @@ export function TuneBody({
   };
 
   const decide = async (p: TuneProposal, write: TuneApply, word: "Accepted" | "Rejected") => {
-    setDeciding(p.id);
+    setDeciding((was) => new Set(was).add(p.id));
     try {
       await decideOntologyDraft(write);
       setDecided((was) => ({ ...was, [p.id]: word }));
@@ -137,7 +138,11 @@ export function TuneBody({
     } catch (e) {
       toastError(word === "Accepted" ? "Accepting the draft failed" : "Rejecting the draft failed", e);
     } finally {
-      setDeciding(null);
+      setDeciding((was) => {
+        const next = new Set(was);
+        next.delete(p.id);
+        return next;
+      });
     }
   };
 
@@ -158,7 +163,7 @@ export function TuneBody({
             <Button
               type="secondary"
               htmlType="button"
-              disabled={deciding === p.id}
+              disabled={deciding.has(p.id)}
               aria-label={`${label} ${p.proposed}`}
               onClick={() => void decide(p, write, word)}
             >

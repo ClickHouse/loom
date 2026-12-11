@@ -955,3 +955,40 @@ def test_the_documents_tab_labels_the_memory_checks_as_the_audit_panel_does() ->
 
 def test_a_count_of_one_is_said_in_the_singular() -> None:
     assert tune._memories(1) == "1 memory" and tune._memories(2) == "2 memories"
+
+
+@pytest.mark.parametrize("admin", [False, True])
+@pytest.mark.asyncio
+async def test_the_ontology_drafts_follow_the_guide_under_the_callers_policy(
+    world: World, monkeypatch: pytest.MonkeyPatch, admin: bool
+) -> None:
+    from server.identity.app import namespace_tune_ontology as onto
+
+    world.admin = admin
+    verb = {"relation": "depend_on", "memories": 6, "triples": 6, "samples": []}
+
+    async def verbs(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return [verb]
+
+    async def untyped(*_a: Any, **_k: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(tune.store, "relation_verbs", verbs)
+    monkeypatch.setattr(onto.store, "untyped_entities", untyped)
+    out = await tune.handle_namespace_tune(_inp(draft_entity_types=True))
+    targets = [p.target for p in out.proposals]
+    assert targets.index("namespace.ontology") > targets.index("namespace.guide")
+    (d,) = _by_target(out, "namespace.ontology")
+    # Only extraction reads an accepted entry: its writers, not every agent, are named.
+    assert (d.proposed, d.affected_agents, d.affected_agents_total) == ("depend_on", ["bot"], 1)
+    # The type drafts take the report's own read of the caller's policy: an admin passes
+    # to the sample, anyone else is told why not.
+    skipped = [s for s in out.skipped if s.startswith("ontology.entity_types")]
+    assert skipped == (
+        ["ontology.entity_types: 0 untyped entities"]
+        if admin
+        else [
+            "ontology.entity_types: only the org's admin or an admin of the namespace reads "
+            "the extraction rules"
+        ]
+    )

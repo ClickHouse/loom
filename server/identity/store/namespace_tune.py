@@ -21,6 +21,8 @@ _LIVE = (
     "AND tombstoned_at IS NULL"
 )
 _IDENTITY = "agent, user_id, session_id, memory_key"
+# A graph link row that belongs to a live row's current value.
+_OF_LIVE_VALUE = f"(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 {_LIVE})"
 # Spellings of one name a category draft names.
 MAX_SPELLINGS = 20  # not a setting: bounds one draft's text
 
@@ -276,18 +278,20 @@ async def relation_verbs(
 async def untyped_entities(
     org: str, namespace: str, types: Sequence[str], *, limit: int, ch: _CHClient | None = None
 ) -> list[str]:
-    """The namespace's most connected entities (by co-occurrence degree) that no row
-    labels with one of `types`, up to `limit`."""
+    """The namespace's most connected entities (by the co-occurrence of their live edges)
+    that no live row labels with one of `types`, up to `limit`. Not `loom.entity_degree`:
+    it sums every edge ever written, so a deleted row's entities would stay on top."""
     rows = await (ch or _default_client()).query_all(
-        """
-        SELECT entity, sum(degree) AS d
-        FROM loom.entity_degree
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND entity NOT IN (
+        f"""
+        SELECT node AS entity, sum(co_occur) AS d
+        FROM loom.entity_edges
+        ARRAY JOIN [entity_a, entity_b] AS node
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND invalid_at IS NULL
+          AND node NOT IN (
               SELECT entity FROM loom.entity_type_rows
-              WHERE org = {org:String} AND namespace = {ns:String}
-                AND entity_type IN {types:Array(String)})
-        GROUP BY entity ORDER BY d DESC, entity LIMIT {lim:UInt32}
+              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                AND entity_type IN {{types:Array(String)}} AND {_OF_LIVE_VALUE})
+        GROUP BY node ORDER BY d DESC, entity LIMIT {{lim:UInt32}}
         """,
         params={"org": org, "ns": namespace, "types": list(types), "lim": int(limit)},
     )
@@ -298,17 +302,17 @@ async def relation_profiles(
     org: str, namespace: str, entities: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """(entity, relation, role, n): the three relations each of `entities` takes part in
-    most often in stated triples, `role` being `subject` or `object`."""
+    most often in the triples live rows state, `role` being `subject` or `object`."""
     return await (ch or _default_client()).query_all(
-        """
+        f"""
         SELECT entity, relation, role, count() AS n FROM (
             SELECT subject AS entity, relation, 'subject' AS role FROM loom.entity_triple_rows
-            WHERE org = {org:String} AND namespace = {ns:String} AND NOT inferred
-              AND subject IN {ents:Array(String)}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
+              AND subject IN {{ents:Array(String)}} AND {_OF_LIVE_VALUE}
             UNION ALL
             SELECT object AS entity, relation, 'object' AS role FROM loom.entity_triple_rows
-            WHERE org = {org:String} AND namespace = {ns:String} AND NOT inferred
-              AND object IN {ents:Array(String)})
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
+              AND object IN {{ents:Array(String)}} AND {_OF_LIVE_VALUE})
         GROUP BY entity, relation, role
         ORDER BY entity, n DESC, relation, role LIMIT 3 BY entity
         """,

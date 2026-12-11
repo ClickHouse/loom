@@ -180,8 +180,9 @@ class TuneProposal(BaseModel):
     proposed: str
     evidence: TuneEvidence
     # The writers whose future memories the change shapes, most rows first, at most 20
-    # (`affected_agents_total` counts all): for extraction instructions, the agents whose
-    # rows extraction wrote; for a category or the guide, every agent that wrote live rows.
+    # (`affected_agents_total` counts all): for extraction instructions and an ontology
+    # entry, the agents whose rows extraction wrote; for a category or the guide, every
+    # agent that wrote live rows.
     affected_agents: list[str] = Field(default_factory=list)
     # None when the namespace's writers could not be read.
     affected_agents_total: int | None = 0

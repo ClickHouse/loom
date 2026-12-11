@@ -55,6 +55,9 @@ class World:
         async def verbs(*a: Any, **k: Any) -> Any:
             return self.verbs
 
+        async def writers(*a: Any, **k: Any) -> Any:
+            return [{"agent": "bot", "rows": 3, "total": 1, "total_rows": 3}]
+
         async def untyped(org: str, ns: str, types: Any, *, limit: int) -> Any:
             self.typed_with = list(types)
             return SAMPLE
@@ -92,6 +95,7 @@ class World:
 
         monkeypatch.setattr(onto, "handle_namespace_list_ontology", listed)
         monkeypatch.setattr(onto.store, "relation_verbs", verbs)
+        monkeypatch.setattr(onto.store, "extraction_writers", writers)
         monkeypatch.setattr(onto.store, "untyped_entities", untyped)
         monkeypatch.setattr(onto.store, "relation_profiles", profiles)
         monkeypatch.setattr(onto, "namespace_over_cap", over_cap)
@@ -115,7 +119,7 @@ async def _drafts(
     run = tune.TuneRun(NamespaceTuneInput(org="o", namespace="ns", **kw))
     out = NamespaceTuneOutput(org="o", namespace="ns", computed_at=tune.naive_utc_now())
     out.extraction_policy_unavailable = unavailable
-    return await onto.ontology_drafts(run, out, (["bot"], 1), policy), out, run
+    return await onto.ontology_drafts(run, out, policy), out, run
 
 
 def _verb(name: str, memories: int = 7) -> dict[str, Any]:
@@ -143,7 +147,7 @@ async def test_a_stated_verb_drafts_an_accept_and_a_reject(world: World) -> None
     args = {"org": "o", "namespace": "ns", "kind": "relation_verb", "name": "depend_on"}
     assert (d.target, d.proposed, d.current) == ("namespace.ontology", "depend_on", "")
     assert d.id == tune._proposal_id("namespace.ontology", "relation_verb:depend_on")
-    assert "the stem triples store for every inflection" in d.rationale
+    assert "the stemmed form triples store it in" in d.rationale
     assert (d.apply.op, d.apply.required_role) == ("namespace.register_ontology", "admin")
     assert d.apply.args == {**args, "description": "", "status": "accepted"}
     assert d.reject is not None and d.reject.op == "namespace.register_ontology"
@@ -151,6 +155,27 @@ async def test_a_stated_verb_drafts_an_accept_and_a_reject(world: World) -> None
     assert d.evidence.supporting_count == 7 and "9 distinct facts across 7 memories" in d.rationale
     assert (d.affected_agents, d.affected_agents_total) == (["bot"], 1)
     assert world.calls == [] and out.model_used is False and run.skipped == []
+
+
+@pytest.mark.parametrize(
+    ("registered", "stored"),
+    [
+        # Rejected as drafted, from a point write's stem or an extraction's double stem.
+        ("found_by", "found_by"),
+        ("find_by", "find_by"),
+        # Registered by hand: blocks both the point write's and the extraction's form.
+        ("founded_by", "found_by"),
+        ("founded_by", "find_by"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_registered_verb_blocks_every_form_a_write_stores(
+    world: World, registered: str, stored: str
+) -> None:
+    world.verbs = [_verb(stored)]
+    world.entries = [_entry("relation_verb", registered, "tombstoned")]
+    drafts, _, _ = await _drafts()
+    assert drafts == []
 
 
 @pytest.mark.asyncio
@@ -257,7 +282,7 @@ async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> 
         "`alice`, `bob`, `carol`, `dave`, `erin`" in person.rationale
         and "zed" not in person.rationale
     )
-    assert "left for you to write" in drafts[1].limits
+    assert "register the name again with namespace.register_ontology" in drafts[1].limits
     (call,) = world.calls
     assert (call["stage"], call["shape"]) == ("namespace_tune_types", onto.MODEL_SHAPE)
     assert call["max_tokens"] == onto.llm_max_tokens("namespace_tune_types")
@@ -312,10 +337,13 @@ def _memory(n: int, *, ns: str = "ns", gone: bool = False) -> str:
     )
 
 
-def _triple(n: int, s: str, r: str, o: str, *, sha: str = "a", inferred: bool = False) -> str:
+def _triple(
+    n: int, s: str, r: str, o: str, *, sha: str = "a", inferred: bool = False, ns: str = "ns"
+) -> str:
     return (
         "INSERT INTO loom.entity_triple_rows VALUES "
-        f"('o', 'ns', '{_id(n)}', '-', '{sha * 64}', '{s}', '{r}', '{o}', {str(inferred).lower()})"
+        f"('o', '{ns}', '{_id(n)}', '-', '{sha * 64}', '{s}', '{r}', '{o}', "
+        f"{str(inferred).lower()})"
     )
 
 
@@ -324,8 +352,11 @@ def _triple(n: int, s: str, r: str, o: str, *, sha: str = "a", inferred: bool = 
 async def test_a_verb_counts_stated_triples_of_live_revisions_only() -> None:
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
-    rows = [_memory(n) for n in range(1, 7)] + [_memory(7, gone=True), _memory(9, ns="other")]
+    rows = [_memory(n) for n in range(1, 7)] + [_memory(7, gone=True)]
+    rows += [_memory(n, ns="other") for n in range(9, 15)]
     rows += [_triple(n, f"svc{n}", "depend_on", "db", sha="a") for n in range(1, 6)]
+    # Another namespace's live rows state `use` on enough facts: not this namespace's.
+    rows += [_triple(n, f"x{n}", "use", "y", ns="other") for n in range(9, 15)]
     rows += [
         _triple(6, "svc6", "depend_on", "db", sha="b"),  # an older revision's fact
         _triple(7, "svc7", "depend_on", "db"),  # a deleted row's fact
@@ -353,30 +384,60 @@ async def test_a_verb_counts_stated_triples_of_live_revisions_only() -> None:
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
-async def test_the_sample_is_the_most_connected_entities_no_accepted_type_labels() -> None:
-    degree = [("alice", 6), ("alice", 4), ("billing-api", 8), ("src/app.py", 20), ("bob", 3)]
-    rows = [f"INSERT INTO loom.entity_degree VALUES ('o', 'ns', '{e}', {d})" for e, d in degree]
-    rows += [
-        "INSERT INTO loom.entity_degree VALUES ('o', 'other', 'zed', 99)",
-        f"INSERT INTO loom.entity_type_rows VALUES ('o', 'ns', 'billing-api', 'service', '{_id(1)}', '-')",
-        f"INSERT INTO loom.entity_type_rows VALUES ('o', 'ns', 'bob', 'person', '{_id(2)}', '-')",
+async def test_the_sample_is_the_most_connected_entities_no_live_row_types() -> None:
+    def edge(a: str, b: str, n: int, *, ns: str = "ns", gone: bool = False) -> str:
+        return (
+            "INSERT INTO loom.entity_edges (org, namespace, entity_a, entity_b, co_occur, "
+            f"invalid_at) VALUES ('o', '{ns}', '{a}', '{b}', {n}, {'now()' if gone else 'NULL'})"
+        )
+
+    def typed(entity: str, entity_type: str, n: int, sha: str = "a") -> str:
+        return (
+            "INSERT INTO loom.entity_type_rows VALUES "
+            f"('o', 'ns', '{entity}', '{entity_type}', '{_id(n)}', '-', '{sha * 64}')"
+        )
+
+    rows = [
+        edge("alice", "bob", 3),
+        edge("alice", "carol", 7),
+        edge("billing-api", "src/app.py", 8),
+        edge("src/app.py", "zed", 12),
+        edge("dave", "erin", 50, gone=True),  # a retired edge
+        edge("zed", "yan", 99, ns="other"),
+        _memory(1),
+        _memory(2),
+        _memory(3, gone=True),
+        typed("billing-api", "service", 1),
+        typed("bob", "person", 2, sha="b"),  # a revised row's type: no longer live
+        typed("carol", "service", 3),  # a deleted row's type
     ]
-    ch = LocalCH(ddl("entity_degree"), ddl("entity_type_rows"), *rows)
-    assert await onto.store.untyped_entities("o", "ns", ["service"], limit=10, ch=ch) == [
+    ch = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("entity_edges"),
+        ddl("entity_type_rows"),
+        *rows,
+    )
+    # Degree: src/app.py 20, zed 12, alice 10, carol 7, bob 3; billing-api is typed.
+    assert await onto.store.untyped_entities("o", "ns", ["service", "person"], limit=10, ch=ch) == [
         "src/app.py",
+        "zed",
         "alice",
+        "carol",
         "bob",
     ]
     assert await onto.store.untyped_entities("o", "ns", [], limit=2, ch=ch) == [
         "src/app.py",
-        "alice",
+        "zed",
     ]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_a_profile_is_an_entitys_three_most_used_stated_relations() -> None:
-    rows = [_triple(n, "alice", "own", f"svc{n}") for n in range(1, 4)]
+    rows = [_memory(n) for n in range(1, 10)] + [_memory(10, gone=True)]
+    rows += [_triple(10, "alice", "hate", "x")]  # a deleted row's fact
+    rows += [_triple(n, "alice", "own", f"svc{n}") for n in range(1, 4)]
     rows += [_triple(n, "alice", "use", f"tool{n}") for n in range(4, 6)]
     rows += [
         _triple(6, "alice", "know", "bob"),
@@ -384,7 +445,7 @@ async def test_a_profile_is_an_entitys_three_most_used_stated_relations() -> Non
         _triple(8, "alice", "admire", "x", inferred=True),
         _triple(9, "alice", "admire", "y", inferred=True),
     ]
-    ch = LocalCH(ddl("entity_triple_rows"), *rows)
+    ch = LocalCH("SET enable_quantized_codec = 1", ddl("memory"), ddl("entity_triple_rows"), *rows)
     found = await onto.store.relation_profiles("o", "ns", ["alice", "bob"], ch=ch)
     assert [(r["entity"], r["relation"], r["role"], int(r["n"])) for r in found] == [
         ("alice", "own", "subject", 3),
