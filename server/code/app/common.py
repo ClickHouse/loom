@@ -242,14 +242,33 @@ async def seeding(org: str, ns: str) -> bool:
 
 
 async def seeding_among(pairs: list[tuple[str, str]]) -> tuple[str, str] | None:
-    """The first of `pairs` (org, namespace) that is `seeding`, read from the store on
-    every call: one point read for one namespace, one statement (`all_state_many`) for
-    several. The as-of cache is no answer here: it is per process and keyed by name, so a
-    name removed and added again within its TTL would read as published while it holds
-    copied rows."""
+    """The first of `pairs` (org, namespace) that is `seeding` (`seeding_each`)."""
+    held = await seeding_each(pairs)
+    return held[0] if held else None
+
+
+def seeding_refusal(ns: str) -> Exception:
+    """The refusal of a read of `ns` while it is `seeding`: BackendUnavailableError, which
+    names the retry. The transport gate and the fan-out choke points raise this one."""
+    from server.core.errors import BackendUnavailableError
+
+    return BackendUnavailableError(
+        f"{ns} is being built from another branch and is not readable until it is "
+        "published; retry once its first index is done (code.index_status)"
+    )
+
+
+async def seeding_each(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Every one of `pairs` (org, namespace) that is `seeding`, in order, read from the
+    store on every call: one point read for one namespace, one statement
+    (`all_state_many`) for several. The as-of cache is no answer here: it is per process
+    and keyed by name, so a name removed and added again within its TTL would read as
+    published while it holds copied rows."""
     from server.code.app.index.seed import CHOOSE, CURSOR_KEY
     from server.code.store.index import CodeRepo
 
+    if not pairs:
+        return []
     repo = CodeRepo()
     held: dict[tuple[str, str], dict[str, str]]
     if len(pairs) == 1:
@@ -260,12 +279,13 @@ async def seeding_among(pairs: list[tuple[str, str]]) -> tuple[str, str] | None:
             pair: {k: str((e or {}).get("value") or "") for k, e in state.items()}
             for pair, state in (await repo.all_state_many(pairs)).items()
         }
-    for pair in pairs:
+    out: list[tuple[str, str]] = []
+    for pair in dict.fromkeys(pairs):
         values = held.get(pair, {})
         cursor = values.get(CURSOR_KEY, "")
         if cursor and cursor != CHOOSE and not values.get("git_head", ""):
-            return pair
-    return None
+            out.append(pair)
+    return out
 
 
 # (org, ns) -> (note, failed read's text or ""). Sixty seconds per namespace; the count
