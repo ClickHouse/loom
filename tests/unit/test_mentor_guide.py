@@ -65,9 +65,9 @@ def test_every_op_the_guide_names_carries_its_experimental_and_not_on_mcp_marker
 def test_the_guide_reads_a_proposed_receipt() -> None:
     """Fails when "Read every answer" has no row for a `memory.set` the review rule
     stored as a proposal, under the code the server puts in `advisories`: the row above
-    it reads every advisory as a wrong shape, so an agent would reshape a write that
-    only waits for an admin. Fails too when the row sends the agent to another op than
-    the one the server's refusal over an accepted fact names."""
+    it reads an advisory about the value's shape, so without this one an agent has no
+    reading of a write that only waits for an admin. Fails too when the row sends the
+    agent to another op than the one the server's refusal over an accepted fact names."""
     from server.memory.domain import review_policy
 
     code = review_policy.SET_ADVISORY.split(":", 1)[0]

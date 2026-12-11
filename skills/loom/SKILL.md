@@ -129,7 +129,7 @@ change between releases, and ops MCP does not serve with ‡.
 | 409 `PINNED_CONFLICT` | a pinned fact holds that key, or one close to it; a write that does not pin never replaces it | if the pinned fact is wrong, `memory.update` it (the pin stays); if yours is a different fact, store it under its own key |
 | `conflict_verdict: "refines"` | your write updates the peer; the older row retires (history kept) | nothing to do; a background resolver may also retire an older row later, recorded and undoable |
 | `noop`, `merged_into_key`, `duplicate_of` | already known | nothing more to store |
-| `advisories` on a write | the shape is wrong (a blob, double-encoded JSON) | fix the shape, by the table above |
+| `advisories` about the value's shape on a write | the shape is wrong (a blob, double-encoded JSON) | fix the shape, by the table above |
 | `status: "proposed"` with `review_required` in `advisories` on a `memory.set` | the namespace requires independent review: the write waits for an admin and is not recalled until it is accepted | go on with your task; to change a fact that is already there, prepare a correction (`knowledge.corrections.open`†) |
 | `abstain: true` on a read | nothing cleared the relevance floor | treat it as "not in Loom" and use your other context; never present the nearest weak hit as the answer |
 | `pending_extraction` > 0 (dropped over MCP unless `explain: true`) | extraction has not run yet | an empty result is not evidence of absence |
