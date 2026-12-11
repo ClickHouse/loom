@@ -1798,8 +1798,10 @@ authority on the same build is the control.
   `memory.pin` draws when it lands close to one of the run's pinned rows, a correct answer
   the report counts apart as `pinned_conflicts`.
 - **Code**: each run and each server start records its git head and a hash of its
-  uncommitted diff under `server/`, `schemas/` and the harness; the report refuses a run
-  whose servers ran other code or restarted inside its window.
+  uncommitted diff and new files under `server/`, `schemas/` and the harness, and each
+  run its servers' ports; `run` stops if its own stamp changes while its clients run. The
+  report refuses probe files that are not one per port of the run, and a run whose servers
+  ran other code or restarted inside its window.
 - **Bulk returns**: the passes a `memory.bulk_set` call made through its verdicts after its
   first, under Postgres; a ClickHouse-only batch writes once.
 - **Saturation**: each run counts the statements ClickHouse refused for memory in its window
@@ -1895,13 +1897,14 @@ $B slow-send --ms 100
 $B load --ports 7961 7962
 $B run --ports 7961 7962 --mode users --seconds 90 --out users.json   # or --mode dash
 $B slow-send --ms 0
-$B report --run users.json --probe probe_*.jsonl --pg-log pg.log
+$B report --run users.json --probe probe_7961.jsonl probe_7962.jsonl --pg-log pg.log
 ```
 
 The control's processes and `run` take `LOOM_STORAGE_AUTHORITY=clickhouse` and no
-`LOOM_PG_DSN`, and its `report` no `--pg-log`. An edit under `server/`, `schemas/` or the
-harness, or any commit, between `serve` and the end of `run` voids the run, which the report
-refuses: commit write-ups after the run's report.
+`LOOM_PG_DSN`, and its `report` no `--pg-log`. An edit or a new file under `server/`,
+`schemas/` or the harness, or any commit, between `serve` and the end of `run` voids the
+run: `run` stops on one made while its clients run, and the report refuses one made before.
+Commit write-ups after the run's report.
 
 ### Documents at scale
 

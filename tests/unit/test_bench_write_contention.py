@@ -28,6 +28,7 @@ from server.memory.store import pg_memory, refusals
 T0 = datetime(2026, 1, 1, tzinfo=UTC).timestamp()
 WINDOW = [T0, T0 + 60]
 SOURCE = {"head": "a" * 40, "dirty": False, "diff_sha256": ""}
+PORTS = [7961, 7962]
 OIDS = {"memory_current": 16400, "scope_generations": 16412, "org_usage_counts": 16500}
 PG_LOG_SETTINGS = {
     "log_lock_waits": "on",
@@ -133,7 +134,7 @@ def _report(
 ) -> dict[str, Any]:
     source = source or SOURCE
     if server_sources is None:
-        server_sources = [[(T0 - 10, source)]]
+        server_sources = [[(T0 - 10, source)] for _ in PORTS]
     if pg_probes is None:
         pg_probes = authority == "postgres"
     if log_settings is None:
@@ -143,6 +144,7 @@ def _report(
         "mode": "users",
         "source": source,
         "processes": 2,
+        "ports": PORTS,
         "window": WINDOW,
         "requests": 300,
         "rps": 3.3,
@@ -161,12 +163,23 @@ def _report(
                 "calls": 200,
                 "status": status or {"200": 199, "503": 1},
                 "codes_5xx": codes,
+                "codes_4xx": {},
             },
-            "memory.get": {"calls": 100, "status": get_status or {"200": 100}, "codes_5xx": {}},
+            "memory.get": {
+                "calls": 100,
+                "status": get_status or {"200": 100},
+                "codes_5xx": {},
+                "codes_4xx": {},
+            },
         },
     }
     for op, op_status in (extra_ops or {}).items():
-        run["ops"][op] = {"calls": sum(op_status.values()), "status": op_status, "codes_5xx": {}}
+        run["ops"][op] = {
+            "calls": sum(op_status.values()),
+            "status": op_status,
+            "codes_5xx": {},
+            "codes_4xx": {},
+        }
     for op, op_codes in (codes_4xx or {}).items():
         run["ops"][op]["codes_4xx"] = op_codes
     probes = [
@@ -184,7 +197,9 @@ def _report(
     (tmp_path / "run.json").write_text(json.dumps(run))
     probe_files = []
     for i, lines in enumerate(server_sources):
-        stamped = [{"t": t, "kind": "source", **stamp} for t, stamp in lines]
+        # File i is of the server on the run's port i unless its stamp names another.
+        port = PORTS[i] if i < len(PORTS) else None
+        stamped = [{"t": t, "kind": "source", "port": port, **stamp} for t, stamp in lines]
         path = tmp_path / f"probe_{i}.jsonl"
         # The first file holds the probes of the window; every file holds its server starts.
         records = sorted(stamped + (probes if i == 0 else []), key=lambda r: r["t"])
@@ -217,7 +232,8 @@ def test_a_run_under_the_bars_passes(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert out["gets"] == {"found": 100, "missed": 0, "failed": 0}
     assert out["source"] == SOURCE
     assert out["server_sources"] == {
-        str(tmp_path / "probe_0.jsonl"): {"t": T0 - 10, "kind": "source", **SOURCE}
+        str(tmp_path / f"probe_{i}.jsonl"): {"t": T0 - 10, "kind": "source", "port": port, **SOURCE}
+        for i, port in enumerate(PORTS)
     }
     assert out["gate"]["no_missed_get"] is True and out["gate"]["no_4xx"] is True
     assert out["gate"]["passed"] is True
@@ -506,7 +522,7 @@ async def test_each_get_reads_a_key_as_the_user_that_wrote_it(
         user = body.get("user_id", "-")
         assert user == wc.seed_writer(body["org"], body["namespace"], body["memory_key"])
     assert run["gets"] == {"found": len(gets), "missed": 0, "failed": 0}
-    assert run["source"] == STAMP
+    assert run["source"] == STAMP and run["ports"] == [1]
     assert run["host_memory_stall_unread"] is None
     assert "host memory stall not read" not in (server.stderr_at_first_call or "")
 
@@ -531,6 +547,17 @@ async def test_a_run_without_a_stall_reading_says_why_before_it_starts(
     assert run["host_memory_stall_pct_max"] is None
     said = f"host memory stall not read ({reason}): this run can give no verdict"
     assert said in (server.stderr_at_first_call or "")
+
+
+async def test_a_run_whose_code_changed_while_its_clients_ran_is_not_written(
+    server: FakeServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(wc, "memory_stall_pct", functools.partial(_psi, tmp_path))
+    stamps = iter([STAMP, {**STAMP, "diff_sha256": "d" * 64}])
+    monkeypatch.setattr(wc, "_source", lambda: next(stamps))
+    with pytest.raises(SystemExit, match="changed while the run's clients ran"):
+        await _load_and_run(server, tmp_path, seconds=0.1)
+    assert not (tmp_path / "run.json").exists()
 
 
 async def test_the_load_refuses_a_seed_it_cannot_read_back(
@@ -655,11 +682,11 @@ def test_only_a_pinned_conflict_of_a_write_is_an_allowed_4xx(
     assert out["pinned_conflicts"] == ({op: 1} if passes and "409" in status else {})
 
 
-@pytest.mark.parametrize("key", ["gets", "source"])
-def test_a_run_taken_before_the_harness_counted_gets_is_refused(
+@pytest.mark.parametrize("key", ["gets", "source", "ports"])
+def test_a_run_without_gets_source_or_ports_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], key: str
 ) -> None:
-    run = {"window": WINDOW, "gets": {}, "source": SOURCE}
+    run = {"window": WINDOW, "gets": {}, "source": SOURCE, "ports": PORTS}
     del run[key]
     (tmp_path / "run.json").write_text(json.dumps(run))
     args = argparse.Namespace(run=tmp_path / "run.json", probe=[], pg_log=None)
@@ -703,10 +730,17 @@ OTHER = {"head": "b" * 40, "dirty": False, "diff_sha256": ""}
 @pytest.mark.parametrize(
     ("server_sources", "refusal"),
     [
-        ([[(T0 - 10, OTHER)]], "the servers ran"),
-        ([[(T0 - 10, {**SOURCE, "dirty": True, "diff_sha256": "c" * 64})]], "the servers ran"),
+        ([[(T0 - 10, SOURCE)], [(T0 - 10, OTHER)]], "the servers ran"),
+        (
+            [[(T0 - 10, SOURCE)], [(T0 - 10, {**SOURCE, "dirty": True, "diff_sha256": "c" * 64})]],
+            "the servers ran",
+        ),
         ([[(T0 - 10, SOURCE)], []], "start `serve`"),
-        ([[(T0 - 10, SOURCE), (T0 + 30, SOURCE)]], "restarted inside the run"),
+        ([[(T0 - 10, SOURCE)], [(T0 - 10, SOURCE), (T0 + 30, SOURCE)]], "restarted inside"),
+        # A server of the run with no probe file given: its build is never checked.
+        ([[(T0 - 10, SOURCE)]], r"ports \[7961\], the run sent to \[7961, 7962\]"),
+        # Two files of one server, none of the other.
+        ([[(T0 - 10, SOURCE)], [(T0 - 10, {**SOURCE, "port": 7961})]], "one probe file per port"),
     ],
 )
 def test_a_report_whose_servers_ran_other_code_is_refused(
@@ -724,23 +758,39 @@ def test_the_server_start_before_the_window_is_the_one_that_served_it(
 ) -> None:
     # An older start, then the run's, then a restart for a later run on another build.
     lines = [(T0 - 20, OTHER), (T0 - 10, SOURCE), (T0 + 100, OTHER)]
-    out = _report(tmp_path, capsys, QUIET, {}, server_sources=[lines])
+    out = _report(tmp_path, capsys, QUIET, {}, server_sources=[lines, [(T0 - 10, SOURCE)]])
     assert out["server_sources"][str(tmp_path / "probe_0.jsonl")]["t"] == T0 - 10
     assert out["gate"]["passed"] is True
+
+
+def test_a_stale_probe_file_of_another_port_is_refused_by_its_port(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A probe file left by an earlier 3-process run on another head, given with the run's.
+    stale = [(T0 - 500, {**OTHER, "port": 7963})]
+    with pytest.raises(SystemExit, match="is of the server on port 7963") as refused:
+        _report(tmp_path, capsys, QUIET, {}, server_sources=[[(T0 - 10, SOURCE)]] * 2 + [stale])
+    assert "the servers ran" not in str(refused.value)
 
 
 def test_the_source_stamp_reads_fixed_git_commands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    diff, refuse = b"diff --git a/server/x.py b/server/x.py\n", ""
+    diff, new, refuse = b"diff --git a/server/x.py b/server/x.py\n", b"", ""
+    (tmp_path / "server").mkdir()
+    (tmp_path / "server" / "n.py").write_bytes(b"x = 1\n")
 
     def git(argv: list[str], **kwargs: Any) -> SimpleNamespace:
         assert kwargs == {"cwd": tmp_path, "capture_output": True, "timeout": 5, "check": False}
         if argv == ["git", "rev-parse", "HEAD"]:
             out = b"a" * 40 + b"\n"
-        else:
+        elif argv[1] == "diff":
             assert argv == ["git", "diff", "HEAD", "--binary", "--", *wc.STAMPED_PATHS]
             out = diff
+        else:
+            others = ["ls-files", "--others", "--exclude-standard", "-z"]
+            assert argv == ["git", *others, "--", *wc.STAMPED_PATHS]
+            out = new
         return SimpleNamespace(returncode=128 if refuse in argv else 0, stdout=out, stderr=b"no")
 
     monkeypatch.setattr(wc, "_root", lambda: tmp_path)
@@ -750,9 +800,13 @@ def test_the_source_stamp_reads_fixed_git_commands(
         "dirty": True,
         "diff_sha256": hashlib.sha256(diff).hexdigest(),
     }
-    diff = b""
+    new = b"server/n.py\0"
+    assert wc._source()["diff_sha256"] == (
+        hashlib.sha256(diff + b"\0server/n.py\0x = 1\n").hexdigest()
+    )
+    diff = new = b""
     assert wc._source() == {"head": "a" * 40, "dirty": False, "diff_sha256": ""}
-    for refuse in ("rev-parse", "diff"):
+    for refuse in ("rev-parse", "diff", "ls-files"):
         with pytest.raises(SystemExit, match=refuse):
             wc._source()
 
@@ -779,9 +833,9 @@ def test_the_source_stamp_hashes_only_the_served_code(
     monkeypatch.setattr(wc, "_root", lambda: tmp_path)
     clean = wc._source()
     assert clean["dirty"] is False and clean["diff_sha256"] == ""
-    # A new file nothing imports, a probe file and a results write-up serve nothing.
-    (tmp_path / "server/new.py").write_text("two\n")
+    # A probe file, a run file and a results write-up serve nothing.
     (tmp_path / "probe_1.jsonl").write_text("{}\n")
+    (tmp_path / "users.json").write_text("{}\n")
     (tmp_path / "docs/r.md").write_text("two\n")
     assert wc._source() == clean
     stamps = set()
@@ -790,7 +844,12 @@ def test_the_source_stamp_hashes_only_the_served_code(
         stamp = wc._source()
         assert stamp["dirty"] is True
         stamps.add(stamp["diff_sha256"])
-    assert len(stamps) == 3
+    # A new module an edited file may import, and then an edit to it, change the stamp.
+    (tmp_path / "server/new.py").write_text("one\n")
+    stamps.add(wc._source()["diff_sha256"])
+    (tmp_path / "server/new.py").write_text("two\n")
+    stamps.add(wc._source()["diff_sha256"])
+    assert len(stamps) == 5
 
 
 def test_a_server_package_from_another_checkout_is_refused(
@@ -832,5 +891,5 @@ def test_serve_stamps_its_source_before_uvicorn_starts(
     assert order == ["source", "uvicorn"]
     assert seen[: len(earlier.splitlines())] == earlier.splitlines()
     line = json.loads(seen[-1])
-    assert line["kind"] == "source"
+    assert line["kind"] == "source" and line["port"] == 1
     assert {k: line[k] for k in STAMP} == STAMP

@@ -9,39 +9,41 @@ user id at '-', so the writes of an org share one user scope, which a Postgres f
 whole. Free: the fake embedder and LLM.
 
 - `serve` runs one server process with probes that append timed JSON lines to `--probe`:
-  first the git head of the code it serves and a hash of its uncommitted diff under
-  `server/`, `schemas/` and this harness, then how long each memory commit held its locks
-  (from the refusal locks to the end of the transaction; `bulk_commit` for a
-  `memory.bulk_set` commit) and the error it rolled back on, how long each search-document
-  send held its KeeperMap fence and, under Postgres, its heads (from the head lock to the
-  end of the transaction), and how many passes each `memory.bulk_set` call made through
-  its verdicts (Postgres only).
+  first its port, the git head of the code it serves and a hash of its uncommitted diff
+  and new files under `server/`, `schemas/` and this harness, then how long each memory
+  commit held its locks (from the refusal locks to the end of the transaction;
+  `bulk_commit` for a `memory.bulk_set` commit) and the error it rolled back on, how long
+  each search-document send held its KeeperMap fence and, under Postgres, its heads (from
+  the head lock to the end of the transaction), and how many passes each
+  `memory.bulk_set` call made through its verdicts (Postgres only).
 - `slow-send` makes every insert into `loom.memory_embeddings` sleep `--ms` in a
   materialized view of a database of its own (`contention_probe`); `--ms 0` removes it.
   A search-document send inserts there while it holds its fence and heads.
 - `load` seeds ~2,000 memories in `org00/main` under user ids u0-u4 and 20 under u0 in each
   other namespace, each value starting with its key, and reads every seed back.
 - `run` drives the profile for `--seconds` and writes every answer's status and 4xx or 5xx
-  code to `--out`, with its git head and diff hash, the deletes that tombstoned a key, the
-  gets that found their row (each get reads a seeded key as the user id that seeded it,
-  in both modes), the host's highest 1-minute load, its cores and its highest memory stall
-  (the share of time its tasks all waited for memory) or why it could not read one, and
-  the statements ClickHouse refused for memory in the run's window. Under Postgres it
-  waits once on an advisory lock of its own past `deadlock_timeout`, so the window's log
-  holds a wait the report must find, and records the key of each user scope's refusal lock,
-  so the report names a wait on one.
+  code to `--out`, with its ports, git head and diff hash (it stops if the head or hash
+  changes while its clients run), the deletes that tombstoned a key, the gets that found
+  their row (each get reads a seeded key as the user id that seeded it, in both modes), the
+  host's highest 1-minute load, its cores and its highest memory stall (the share of time
+  its tasks all waited for memory) or why it could not read one, and the statements
+  ClickHouse refused for memory in the run's window. Under Postgres it waits once on an
+  advisory lock of its own past `deadlock_timeout`, so the window's log holds a wait the
+  report must find, and records the key of each user scope's refusal lock, so the report
+  names a wait on one.
 - `report` reads a run and the probe lines and Postgres log lines of the run's window, and
   prints the gate: every op under 1% 503s, no other 5xx or dropped connection, no 4xx but
   the 409 `PINNED_CONFLICT` a set or pin close to a pinned row draws (counted apart), no get
   that missed its row, no `ADMISSION_CONTENDED`, no statement ClickHouse refused, a host
   load under its cores and a memory stall under 5% (a saturated host is no verdict), and
   under Postgres no lock wait over 200 ms on `memory_current`, `scope_generations` or
-  `org_usage_counts`. It refuses a run that counted no gets or stamped no code, a run
-  whose servers ran another head or diff or restarted inside its window, a Postgres run
-  whose server did not log with `log_lock_waits = on`, `deadlock_timeout = 200ms` and a
-  `log_line_prefix` starting `%m [%p]` (`run` records them), a log with no line stamped
-  that way or stamped outside UTC, a log without the run's own wait, and a run whose
-  probes timed no Postgres transaction under Postgres or some under ClickHouse-only.
+  `org_usage_counts`. It refuses a run that counted no gets or stamped no code, probe files
+  that are not one per port of the run, a run whose servers ran another head or diff or
+  restarted inside its window, a Postgres run whose server did not log with
+  `log_lock_waits = on`, `deadlock_timeout = 200ms` and a `log_line_prefix` starting
+  `%m [%p]` (`run` records them), a log with no line stamped that way or stamped outside
+  UTC, a log without the run's own wait, and a run whose probes timed no Postgres
+  transaction under Postgres or some under ClickHouse-only.
 
 Under ClickHouse-only (`LOOM_STORAGE_AUTHORITY=clickhouse`) the same profile runs with no
 Postgres: the slowed insert holds the search document's KeeperMap fence alone, and the
@@ -58,7 +60,7 @@ of your own.
     PYTHONPATH=$PWD .venv/bin/python bench/write_contention.py run --ports 7961 7962 \\
         --mode users --seconds 90 --out /tmp/users.json
     PYTHONPATH=$PWD .venv/bin/python bench/write_contention.py report --run /tmp/users.json \\
-        --probe /tmp/probe_*.jsonl --pg-log /tmp/pg.log
+        --probe /tmp/probe_7961.jsonl /tmp/probe_7962.jsonl --pg-log /tmp/pg.log
 """
 
 from __future__ import annotations
@@ -257,7 +259,8 @@ def serve(args: argparse.Namespace) -> None:
 
     source = _source()
     probe = open(args.probe, "a", buffering=1)  # open for the process's life
-    probe.write(json.dumps({"t": round(time.time(), 3), "kind": "source", **source}) + "\n")
+    line = {"t": round(time.time(), 3), "kind": "source", "port": args.port, **source}
+    probe.write(json.dumps(line) + "\n")
     install_probes(probe)
     uvicorn.run("server.main:app", host="127.0.0.1", port=args.port, loop="asyncio")
 
@@ -294,9 +297,15 @@ def _git(*argv: str) -> bytes:
 
 def _source() -> dict[str, Any]:
     """The git head of the code a run or a server ran and a hash of its uncommitted diff
-    under STAMPED_PATHS ('' when clean): a report refuses a run and servers that differ."""
+    and new files under STAMPED_PATHS ('' when clean): a report refuses a run and servers
+    that differ."""
     head = _git("rev-parse", "HEAD").decode().strip()
     diff = _git("diff", "HEAD", "--binary", "--", *STAMPED_PATHS)
+    # A new module is served once an edited file imports it, so its content counts too.
+    new = _git("ls-files", "--others", "--exclude-standard", "-z", "--", *STAMPED_PATHS)
+    root = _root()
+    for name in sorted(filter(None, new.split(b"\0"))):
+        diff += b"\0" + name + b"\0" + (root / os.fsdecode(name)).read_bytes()
     return {
         "head": head,
         "dirty": bool(diff),
@@ -469,14 +478,14 @@ class Clients:
         if r.status_code >= 400:
             detail = out.get("detail") if isinstance(out, dict) else None
             code = detail.get("code", "?") if isinstance(detail, dict) else str(detail)[:60]
-        if 400 <= r.status_code < 500:
-            self.codes_4xx.setdefault(op, Counter())[code] += 1
-        elif r.status_code >= 500:
-            self.codes.setdefault(op, Counter())[code] += 1
-            if isinstance(detail, dict):
-                said = self.messages.setdefault(op, {}).setdefault(code, set())
-                if len(said) < 3:
-                    said.add(str(detail.get("message", ""))[:200])
+            if r.status_code < 500:
+                self.codes_4xx.setdefault(op, Counter())[code] += 1
+            else:
+                self.codes.setdefault(op, Counter())[code] += 1
+                if isinstance(detail, dict):
+                    said = self.messages.setdefault(op, {}).setdefault(code, set())
+                    if len(said) < 3:
+                        said.add(str(detail.get("message", ""))[:200])
         return out
 
     def summary(self) -> dict[str, Any]:
@@ -515,7 +524,11 @@ def _namespaces(org: str) -> list[str]:
 
 def seed_writer(org: str, ns: str, key: str) -> str:
     """The user id the load seeds a key under, and so the one a get reads it as: bucket b
-    of org00/main (`fact/{b:02d}/...`) as u{b % 5}, every other namespace as u0."""
+    of org00/main (`fact/{b:02d}/...`) as u{b % 5}, every other namespace as u0.
+
+    A seed is never deleted. A set of its key by its seed writer rewrites it; one by another
+    user id or at '-' writes another row, and one at '-' may mark the seed conflicted, which
+    a get still serves."""
     if (org, ns) == ("org00", "main"):
         return f"u{int(key.split('/')[1]) % 5}"
     return "u0"
@@ -633,9 +646,7 @@ async def _run(args: argparse.Namespace) -> None:
             i = next(counter)
             body: dict[str, Any]
             if op == "memory.get":
-                # A seed is never deleted. A set of its key by its seed writer rewrites it,
-                # one by another user id or at '-' writes another row (one at '-' may mark
-                # the seed conflicted, which a get still serves): a get reads a live row.
+                # A seed is never deleted and stays readable whoever writes its key.
                 key = stored_key(org, ns)
                 body = {**_ident(org, ns, seed_writer(org, ns, key)), "memory_key": key}
             elif op == "memory.set":
@@ -679,20 +690,21 @@ async def _run(args: argparse.Namespace) -> None:
 
     loads: list[float] = []
     stalls: list[float | None] = []
-    unread: list[str] = []
+    unread: str | None = None  # the first reason a sample read no stall
     done = asyncio.Event()
 
     def sample_stall() -> None:
+        nonlocal unread
         value, reason = memory_stall_pct()
         stalls.append(value)
-        if reason:
-            unread.append(reason)
+        if reason and unread is None:
+            unread = reason
 
     # Told before the clients start, so an operator need not wait out the run to learn it.
     sample_stall()
     if unread:
         print(
-            f"host memory stall not read ({unread[0]}): this run can give no verdict",
+            f"host memory stall not read ({unread}): this run can give no verdict",
             file=sys.stderr,
         )
 
@@ -708,6 +720,11 @@ async def _run(args: argparse.Namespace) -> None:
     await asyncio.gather(*(client() for _ in range(args.clients)))
     done.set()
     await sampler
+    if (now := _source()) != source:
+        raise SystemExit(
+            f"the code changed while the run's clients ran, from {_stamp(source)} to "
+            f"{_stamp(now)}: take the run again"
+        )
     if pg.enabled():
         await _logged_wait()
     ended = time.time()
@@ -718,6 +735,7 @@ async def _run(args: argparse.Namespace) -> None:
         "seed": seed,
         "source": source,
         "processes": len(args.ports),
+        "ports": args.ports,
         "clients": args.clients,
         "window": [started, ended],
         "requests": calls,
@@ -725,7 +743,7 @@ async def _run(args: argparse.Namespace) -> None:
         "host_load_1m_max": round(max(loads), 1),
         "host_cores": os.cpu_count(),
         "host_memory_stall_pct_max": None if None in stalls else max(s or 0.0 for s in stalls),
-        "host_memory_stall_unread": unread[0] if unread else None,
+        "host_memory_stall_unread": unread,
         "clickhouse_memory_refusals": await _memory_refusals(started, ended),
         "deletes": {k: deletes[k] for k in ("tombstoned", "missed", "failed")},
         "gets": {k: gets[k] for k in ("found", "missed", "failed")},
@@ -856,6 +874,11 @@ def _server_source(path: str, records: list[dict[str, Any]], run: dict[str, Any]
             f"{path} names no server start before the run: start `serve` on this build"
         )
     source = sources[-1]
+    if source.get("port") not in run["ports"]:
+        raise SystemExit(
+            f"{path} is of the server on port {source.get('port')}, the run sent to "
+            f"{run['ports']}: pass one probe file per port of the run"
+        )
     if _stamp(source) != _stamp(run["source"]):
         raise SystemExit(
             f"the servers ran {_stamp(source)}, the run {_stamp(run['source'])} ({path})"
@@ -866,7 +889,7 @@ def _server_source(path: str, records: list[dict[str, Any]], run: dict[str, Any]
 def _pinned_conflicts(op: str, o: dict[str, Any]) -> int:
     if op not in PINNED_CONFLICT_OPS:
         return 0
-    return int(min(o["status"].get("409", 0), o.get("codes_4xx", {}).get("PINNED_CONFLICT", 0)))
+    return int(min(o["status"].get("409", 0), o["codes_4xx"].get("PINNED_CONFLICT", 0)))
 
 
 def _rejected(op: str, o: dict[str, Any]) -> int:
@@ -877,9 +900,9 @@ def _rejected(op: str, o: dict[str, Any]) -> int:
 
 def report(args: argparse.Namespace) -> None:
     run = json.loads(Path(args.run).read_text())
-    # A run taken before the harness counted its gets and stamped its code cannot pass a
-    # gate it was not measured for.
-    for key in ("gets", "source"):
+    # A run taken before the harness counted its gets and stamped its code and ports cannot
+    # pass a gate it was not measured for.
+    for key in ("gets", "source", "ports"):
         if key not in run:
             raise SystemExit(f"the run records no `{key}`: take it again with this harness")
     start, end = run["window"]
@@ -889,6 +912,12 @@ def report(args: argparse.Namespace) -> None:
         records = [json.loads(line) for line in Path(p).read_text().splitlines()]
         server_sources[str(p)] = _server_source(str(p), records, run)
         probes += [r for r in records if start <= r["t"] <= end]
+    served = sorted(s["port"] for s in server_sources.values())
+    if served != sorted(run["ports"]):
+        raise SystemExit(
+            f"the probe files are of the servers on ports {served}, the run sent to "
+            f"{sorted(run['ports'])}: pass one probe file per port of the run"
+        )
     postgres = run["authority"] == "postgres"
     # `run` labels the authority from its own environment: the probes show the servers'.
     if postgres != any(p["kind"] in PG_PROBES for p in probes):
@@ -948,7 +977,7 @@ def report(args: argparse.Namespace) -> None:
         "share_503_pct": shares,
         "slowest_call_ms": {op: o.get("max_ms") for op, o in ops.items()},
         "codes_5xx": {op: o["codes_5xx"] for op, o in ops.items() if o["codes_5xx"]},
-        "codes_4xx": {op: o["codes_4xx"] for op, o in ops.items() if o.get("codes_4xx")},
+        "codes_4xx": {op: o["codes_4xx"] for op, o in ops.items() if o["codes_4xx"]},
         "pinned_conflicts": pinned,
         "admission_contended": contended,
         "pg_log_lines_read": None if lines is None else len(lines),
