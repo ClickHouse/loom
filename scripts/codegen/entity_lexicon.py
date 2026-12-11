@@ -15,8 +15,9 @@ spelling of `graph_quality.entity_spelling` (lower case, folded, no leading arti
     [proper]  names WordNet writes with a capital (`Mars`, `United_States`) that end in "s".
               The singular step never cuts one of them, nor a name that ends in one. A
               name that is also the plural of a common noun stays only as a place or a
-              natural object (`Wales`, `Mars`); `Sessions`, a surname, and `Numbers`, a
-              book, are left out, so `user sessions` and `phone numbers` are plurals.
+              natural object (`Wales`, `Mars`) or written in capitals (`AIDS`);
+              `Sessions`, a surname, and `Numbers`, a book, are left out, so `user
+              sessions` and `phone numbers` are plurals.
     [common]  common nouns of one segment (`kit`, `service`). The singular step cuts a
               plural ending only when what is left is one of them.
 
@@ -87,18 +88,21 @@ def license_comment(license_text: str) -> str:
 def lexicon_text(data_noun: str, license_text: str) -> str:
     """The lexicon file for the WordNet noun database `data_noun`."""
     proper: dict[str, set[int]] = {}
+    capitals: set[str] = set()  # names WordNet writes in capitals: acronyms
     common: set[str] = set()
     for lemma, lex_file in noun_lemmas(data_noun):
         name = entity_spelling(lemma.replace("_", " "))
         if lemma[:1].isupper():
             if name.endswith("s"):
                 proper.setdefault(name, set()).add(lex_file)
+                if lemma.isupper():
+                    capitals.add(name)
         elif len(name) >= MIN_SINGULAR_CHARS and not any(c in name for c in _SEGMENT_ENDS):
             common.add(name)
     names = sorted(
         name
         for name, files in proper.items()
-        if files & PLACE_FILES or not _plural_of_a_common_noun(name, common)
+        if files & PLACE_FILES or name in capitals or not _plural_of_a_common_noun(name, common)
     )
     body = ["[proper]", *names, "[common]", *sorted(common)]
     return HEADER + license_comment(license_text) + "\n".join(body) + "\n"

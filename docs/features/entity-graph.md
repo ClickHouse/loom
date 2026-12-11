@@ -47,7 +47,9 @@ edges of the entities its writer declared, never its text.
    are one node. The head noun loses a plural ending only when what is left is an English common noun and the name
    does not end in a proper noun, per a noun lexicon derived from WordNet 3.0 that ships with the server: `kits` is
    `kit` and `Billing Services` is `billing service`, while `Texas`, `United States`, `Tomas`, `Kubernetes` and
-   `Postgres` keep their "s". A word the lexicon does not know keeps its "s" too (`repos`, `webhooks`). A
+   `Postgres` keep their "s". A name that is also an ordinary plural folds unless it is a place, a natural object
+   or an acronym: `Gates` and `Windows` are `gate` and `window`, while `Wales`, `AIDS` and the full name `Bill Gates`
+   are kept. A word the lexicon does not know keeps its "s" too (`repos`, `webhooks`). A
    `commit:<sha>` or `error:<name>` name is an identifier, canonicalised the same way but never
    singularised: `error:Timeouts`, or the same name in backticks or quotes, is the node `error:timeouts`. A blank or
    markup right after the colon (`Error: the build failed`, ``error:`Timeouts` ``) makes it prose. Pronouns,
@@ -146,9 +148,8 @@ spelling a stored node can have for it, in the one statement the operation sends
 given in lower case (a `commit:` or `error:` facet row can hold it), and the canonical form in the other number. That
 last one finds a plural that the noun lexicon keeps from its singular and back (`repos` and `repo`, `webhooks` and
 `webhook`), and a node an older version stored without its final "s" (`toma` for `Tomas`). A plural is offered only
-where a writer keeps it, so
-`kit` matches no `kits`, and a word without a vowel is no plural, so `HTTP` does not match `https`; nor does `API`
-match `apis`, a plural the spelling rule does not read as one. An identifier (a
+where a writer keeps it, so `kit` matches no `kits`, and a word without a vowel is no plural, so `HTTP` does not match
+`https`; nor does `API` match `apis`, a plural the spelling rule does not read as one. An identifier (a
 URL, a commit, an error name, a version, a file path) has no other number: it names one thing exactly. Rows keep the
 spelling they were stored in: `facts.list` shows `toma` until the triple is written again. `facts.traverse` walks
 from every spelling with edges at once and reports the first of them as `seed`; `facts.path` starts each end from all
@@ -275,8 +276,8 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
   did when both were stored `luca`.
 - **A new value closes an older one only under the same spelling of the subject.** A single-valued fact about `Tomas`
   leaves open the value a row holds for `toma`, and one about `repos` the value held for `repo`: a spelling that a
-  lookup also tries is no proof of one entity. `facts.list` by the name returns both values until the older row is
-  written again or expired.
+  lookup also tries is no proof of one entity. `facts.list` by the name returns both values until the older row
+  expires or is deleted.
 
 ## Related
 

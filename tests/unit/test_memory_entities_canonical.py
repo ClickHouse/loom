@@ -171,6 +171,8 @@ def test_a_name_that_ends_in_one_that_keeps_its_s_keeps_it(raw: str) -> None:
         ("form fields", "form field"),
         ("phone numbers", "phone number"),
         ("browser windows", "browser window"),
+        # A surname alone reads as the plural; the full name WordNet lists is kept below.
+        ("Gates", "gate"),
     ],
 )
 def test_a_name_that_is_also_a_common_plural_still_folds(raw: str, canonical: str) -> None:
