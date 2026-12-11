@@ -17407,6 +17407,8 @@ class MemoryBulkSetOutput(TypedDict, total=False):
     skipped_locked: NotRequired[list[str]]
     skipped_blacklisted: NotRequired[list[str]]
     skipped_checks_required: NotRequired[list["ChecksHeld"]]
+    skipped_review_required: NotRequired[list[str]]
+    proposed: NotRequired[list[str]]
     merged: NotRequired[list[str]]
     value_updates_linked: NotRequired[int]
     rejected_pinned: NotRequired[list[str]]
@@ -19736,6 +19738,7 @@ class MemoryImportResult(TypedDict, total=False):
             "locked",
             "pinned_peer",
             "checks_required",
+            "review_required",
             "merge",
             "identity_duplicate",
             "unchanged",
@@ -21811,6 +21814,7 @@ class MemorySetFromMessagesOutput(TypedDict, total=False):
 
     written: NotRequired[list["BulkSetResult"]]
     refused: NotRequired[list["RefusedFact"]]
+    proposed: NotRequired[list[str]]
     tokens_in: NotRequired[int]
     tokens_out: NotRequired[int]
     llm_provider: NotRequired[str]

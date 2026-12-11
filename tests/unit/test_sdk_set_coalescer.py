@@ -312,13 +312,16 @@ async def test_a_coalesced_set_against_a_pinned_row_raises_as_alone(agent: Agent
     [
         ("skipped_pinned", "pinned", "PINNED_CONFLICT", 409),
         ("skipped_locked", "locked", "LOCKED", 423),
+        ("skipped_review_required", "review_required", "KEY_HOLDS_FACT", 409),
     ],
 )
 async def test_a_coalesced_set_to_a_pinned_or_locked_key_raises_as_alone(
     agent: Agent, skipped: str, verdict: str, code: str, status: int
 ) -> None:
-    # Alone, a set to a pinned key answers 409 and to a read_only key 423; the
-    # batch skips the entry, gives it that verdict and names it in its skipped list.
+    # Alone, a set to a pinned key answers 409 and to a read_only key 423, and a
+    # service account's set over a fact answers 409 where the namespace requires
+    # review; the batch skips the entry, gives it that verdict and names it in its
+    # skipped list.
     from loom.errors import LoomError
 
     t: Any = agent.transport

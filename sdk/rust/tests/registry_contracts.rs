@@ -1378,6 +1378,16 @@ fn memory_bulk_set() {
         "memory.bulk_set:skipped_checks_required"
     );
     assert_eq!(
+        encoded["skipped_review_required"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.bulk_set:skipped_review_required"
+    );
+    assert_eq!(
+        encoded["proposed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.bulk_set:proposed"
+    );
+    assert_eq!(
         encoded["merged"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.bulk_set:merged"
@@ -1456,6 +1466,16 @@ fn memory_append_batch() {
         "memory.append_batch:skipped_checks_required"
     );
     assert_eq!(
+        encoded["skipped_review_required"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.append_batch:skipped_review_required"
+    );
+    assert_eq!(
+        encoded["proposed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.append_batch:proposed"
+    );
+    assert_eq!(
         encoded["merged"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.append_batch:merged"
@@ -1521,6 +1541,11 @@ fn memory_set_from_messages() {
         encoded["refused"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.set_from_messages:refused"
+    );
+    assert_eq!(
+        encoded["proposed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.set_from_messages:proposed"
     );
     assert_eq!(
         encoded["tokens_in"],

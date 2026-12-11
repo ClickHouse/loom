@@ -2395,7 +2395,10 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
         "hold changed. " + revision_policy("memory.set") + "\n"
         "WHEN NOT: Task-local state — put that in working_memory.set.\n"
         "ARGS: memory_key, value (plain text or JSON — never base64; stored "
-        "verbatim); memory_type (semantic|procedural|preference). " + REPOSITORY_MEMORY_TAGS
+        "verbatim); memory_type (semantic|procedural|preference). "
+        + REPOSITORY_MEMORY_TAGS
+        + " Where a namespace requires review, a service account's write is a proposal "
+        "until an admin accepts it."
     ),
     "memory.get": (
         "WHAT: READ one memory by its exact memory_key.\n"

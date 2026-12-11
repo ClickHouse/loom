@@ -153,6 +153,19 @@ def _kept_embeddings(
     return kept
 
 
+def stamp_proposals(plan: BulkVerdictPlan) -> None:
+    """The rows of a batch the namespace's review rule decides land as proposals, on the
+    memory row and on its embedding row, as memory.set stamps a proposed write: a
+    duplicate verdict (the canonical already holds the fact) wins."""
+    for row in plan.memory_rows:
+        if row.get("status") != "duplicate":
+            row["status"] = "proposed"
+            row["requires_review"] = 1
+    for row in plan.embedding_rows:
+        if row.get("status") != "duplicate":
+            row["status"] = "proposed"
+
+
 def verdict_target(v: Any) -> str:
     """The stored row a merge or duplicate verdict matched, else ''."""
     return str(getattr(v, "existing_memory_id", "") or getattr(v, "duplicate_of_id", "") or "")

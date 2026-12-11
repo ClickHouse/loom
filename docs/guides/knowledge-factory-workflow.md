@@ -136,7 +136,7 @@ knowledge: no request of the example holds one of them.
 | Deciding a proposal needs `admin` on the namespace          | Enforced: `memory.proposal_decide` answers 403 to a `writer`                                                                                                                                |                                                                                                             |
 | A person other than the proposer accepts a proposal         | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                                                                                                 | The reviewer cannot accept a note it proposed: 200 with nothing decided                                     |
 | A proposal is not served                                    | Enforced: a `proposed` row is in no search result                                                                                                                                           | The same search returns the row once it is accepted                                                         |
-| A `writer` cannot change an active team row without review  | Not enforced                                                                                                                                                                                | A limit, below                                                                                              |
+| A `writer` cannot change an active team row without review  | Enforced for a writer who is not a person where the namespace's `review_policy` is `independent` ([the review rule](../features/memory/writing.md#the-review-rule)); not enforced otherwise | The example leaves the rule off: a limit, below                                                             |
 | The approved definition stays served during review          | No: an edit of its source row ends governance until the next approval                                                                                                                       | The reporter uses a definition only from a governed hit                                                     |
 | The link from the problem to the correction                 | Held: a report keeps the revision it was filed against and, once resolved, its `resolution_revision` ([knowledge reports](../architecture/knowledge-reports.md))                            | Files the report and resolves it with the revision the promotion published                                  |
 | The link from missing knowledge to the definition           | Held: a report with no target is resolved by a reference, `resolution_kind` `shared` with the promoted definition's key, and keeps the copy's version the server read                       | Not run: the example reports a definition that exists                                                       |
@@ -421,7 +421,9 @@ them runs in the agent host. In the example a script plays every part.
 
 - **A `writer` can end governance.** Any `writer` of the namespace can edit a
   definition's source row, which stops it being served as governed, and can write an
-  active team row without a proposal.
+  active team row without a proposal. Where the namespace's `review_policy` is
+  `independent`, this holds for a person only: a service account's `memory.set` of a
+  new shared key is stored as a proposal, and its write over a shared fact is refused.
 - **A service account can publish.** Loom requires `admin` for `memory.promote`, not a
   person, and not someone other than the author. Proposal acceptance requires both.
 - **Review has a gap.** While a candidate awaits review the approved definition is not

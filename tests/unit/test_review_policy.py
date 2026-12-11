@@ -644,3 +644,291 @@ async def test_a_turn_on_whose_audit_row_is_not_written_still_moves_the_policy_g
         "audit",
         ("generation", "o"),
     ]
+
+
+# ------------------------------------------- what a covered memory.set is stored as
+
+
+def test_the_write_tool_description_names_the_rule() -> None:
+    """Fails when the write tool of the atomic listing stops saying that a service
+    account's write waits as a proposal where a namespace requires review. The core
+    and coding texts sit at their listing ceiling and hold no such sentence: the
+    answer's advisory says it when it happens."""
+    from server.transport.mcp_descriptions import ATOMIC_TOOL_DESCRIPTIONS
+
+    text = ATOMIC_TOOL_DESCRIPTIONS["memory.set"]
+    assert "requires review, a service account's write is a proposal" in text
+    assert "until an admin accepts it" in text
+
+
+def test_the_refusal_over_a_fact_names_a_registered_op() -> None:
+    """Fails when the refusal sends a writer to an op that is not registered."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    named = re.findall(r"`([a-z_.]+)`", rp.SET_OVER_FACT)
+    assert named == ["knowledge.corrections.open"]
+    assert set(named) <= {op.name for op in ALL_OPERATIONS}
+
+
+def test_the_advisory_line_begins_with_its_code() -> None:
+    """A client matches the line by its code. Fails when the line no longer begins
+    `review_required: `, or names another reason than the commit check's."""
+    code, _, text = rp.SET_ADVISORY.partition(": ")
+    assert code == "review_required"
+    assert text.startswith("This namespace requires independent review")
+
+
+def test_only_a_dry_run_honours_the_judging_permit() -> None:
+    """Inside the permit a dry run is judged as a person's write and a write that
+    stores a row is still decided by the rule. Fails when the permit lets a service
+    account store a served row, or when it outlives its block."""
+    for writer in NOT_PEOPLE:
+        assert rp.decides(writer, "-", "-", dry_run=True)
+        with rp.judging():
+            assert not rp.decides(writer, "-", "-", dry_run=True)
+            assert rp.decides(writer, "-", "-", dry_run=False)
+        assert rp.decides(writer, "-", "-", dry_run=True)
+    # What the rule never covers stays uncovered, inside the permit and outside it.
+    assert not rp.decides(ALICE, "-", "-", dry_run=False)
+    assert not rp.decides(BOT, "u1", "-", dry_run=False)
+    assert not rp.decides(BOT, "-", "s1", dry_run=False)
+    with rp.restoring():
+        assert not rp.decides(BOT, "-", "-", dry_run=False)
+
+
+def test_only_the_plans_dry_run_enters_the_judging_permit() -> None:
+    """Fails when another module enters the permit: its dry runs would skip the rule."""
+    callers = [
+        str(path.relative_to(ROOT))
+        for path in sorted((ROOT / "server").rglob("*.py"))
+        if _calls(ast.parse(path.read_text()), "judging")
+    ]
+    assert callers == ["server/knowledge/app/correction_plan.py"]
+
+
+def test_a_write_that_replaces_a_row_is_never_stored_as_a_proposal() -> None:
+    """A move retires its source for the row it writes. Fails when the rule decides
+    that write, which would leave a proposal and nothing served, or when the permit
+    outlives its block."""
+    for writer in NOT_PEOPLE:
+        with rp.replacing():
+            assert not rp.decides(writer, "-", "-", dry_run=False)
+            assert not rp.decides(writer, "-", "-", dry_run=True)
+            # The commit check still covers the write.
+            assert rp.applies(writer, "-", "-")
+        assert rp.decides(writer, "-", "-", dry_run=False)
+
+
+def test_only_a_move_enters_the_replacing_permit() -> None:
+    """Fails when another module enters the permit: its writes would be refused at the
+    commit where the rule stores a proposal."""
+    callers = [
+        str(path.relative_to(ROOT))
+        for path in sorted((ROOT / "server").rglob("*.py"))
+        if _calls(ast.parse(path.read_text()), "replacing")
+    ]
+    assert callers == ["server/memory/app/move.py"]
+
+
+@pytest.mark.parametrize(
+    ("rule", "status", "restated", "proposal"),
+    [
+        (rp.INDEPENDENT, None, False, True),  # a new key
+        (rp.INDEPENDENT, "active", False, True),  # a changed value: refused over the fact
+        (rp.INDEPENDENT, "active", True, False),  # a restatement of the served row
+        (rp.INDEPENDENT, "conflicted", True, False),
+        (rp.INDEPENDENT, "proposed", True, True),  # a restatement of a pending proposal
+        (rp.INDEPENDENT, "superseded", True, True),
+        ("a word this build does not know", None, False, True),
+        ("", None, False, False),  # the rule off
+        ("", "active", False, False),
+    ],
+)
+def test_under_the_rule_every_write_but_a_restatement_of_the_served_row_is_a_proposal(
+    rule: str, status: str | None, restated: bool, proposal: bool
+) -> None:
+    """Fails when a restatement of a row that is not served is stored as served, when a
+    restatement of the served row becomes a proposal, or when an unparseable rule
+    stores a served row."""
+    existing = None if status is None else _row(status=status)
+    assert rp.proposes(rule, existing, restated) is proposal
+
+
+def test_a_restatement_of_a_retired_row_is_a_proposal() -> None:
+    """Fails when the same bytes over a deleted row count as served content."""
+    assert rp.proposes(rp.INDEPENDENT, _row(tombstoned_at=NOW), True) is True
+
+
+# --------------------------------------------- what a covered batch does per entry
+
+
+def test_review_required_is_a_refused_verdict() -> None:
+    """Fails when a reader of the refused verdicts (the two extraction paths and the
+    import) would report an entry the rule skipped as written."""
+    from server.memory.api import models_bulk
+
+    assert models_bulk.REVIEW_REQUIRED == "review_required"
+    assert models_bulk.REVIEW_REQUIRED in models_bulk.REFUSED
+    skipped = models_bulk._BulkSetResult(
+        memory_key="facts/held", version=0, conflict_verdict=models_bulk.REVIEW_REQUIRED
+    )
+    assert [f.model_dump() for f in models_bulk.refused_facts([skipped])] == [
+        {"memory_key": "facts/held", "verdict": "review_required"}
+    ]
+
+
+def test_the_import_names_a_reason_for_every_refused_verdict() -> None:
+    """Fails when a verdict of `REFUSED` has no reason: the import would raise on the
+    first entry a bulk write refuses with it."""
+    from typing import get_args
+
+    from server.memory.api.models_bulk import REFUSED, REVIEW_REQUIRED, _BulkSetResult
+    from server.memory.app import memory_import
+    from server.memory.domain.memory_import import Reason
+
+    assert set(memory_import._CHECK_OF) == set(REFUSED)
+    assert set(memory_import._CHECK_OF.values()) <= set(get_args(Reason))
+    skipped = _BulkSetResult(memory_key="k", version=0, conflict_verdict=REVIEW_REQUIRED)
+    assert memory_import._entry_outcome("k", skipped, None) == ("refused", "review_required", "")
+    stored = _BulkSetResult(memory_key="k", version=7, conflict_verdict="conflict")
+    assert memory_import._entry_outcome("k", stored, None, proposed=True) == (
+        "written",
+        "proposed",
+        "",
+    )
+    assert memory_import._entry_outcome("k", stored, None) == ("written", "conflicted", "")
+
+
+async def _batch(monkeypatch: pytest.MonkeyPatch, state: Any, *keys: str) -> Any:
+    """`state` after the entries of `keys` are built over an empty store."""
+    from server.memory.api.models_bulk import MemoryBulkSetInput
+    from server.memory.app import blacklist_guard
+    from server.memory.app.bulk_rows import _bulk_build_rows
+
+    async def no_match(**_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(blacklist_guard, "find_match", no_match)
+    entries = [{"memory_key": key, "value": f"the value of {key}"} for key in keys]
+    inp = MemoryBulkSetInput(org="o", namespace="ns", agent="a", entries=entries)
+    await _bulk_build_rows(inp, state, {}, {})
+    return inp
+
+
+@pytest.mark.asyncio
+async def test_a_held_key_entry_builds_no_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when an entry over a key that holds a fact builds a row or queues an
+    embedding, or when the entry beside it is not built."""
+    from server.memory.app.bulk_rows import _BulkWriteState
+
+    state = _BulkWriteState(now_utc=NOW, review=True, fact_keys={"facts/held"})
+    await _batch(monkeypatch, state, "facts/held", "facts/new", "facts/held")
+    assert [(r.memory_key, bool(r.version), r.conflict_verdict) for r in state.results] == [
+        ("facts/held", False, "review_required"),
+        ("facts/new", True, ""),
+        ("facts/held", False, "review_required"),
+    ]
+    assert state.skipped_review_required == ["facts/held", "facts/held"]
+    assert [r["memory_key"] for r in state.memory_rows] == ["facts/new"]
+    assert [state.memory_rows[i]["memory_key"] for i, *_ in state.pending] == ["facts/new"]
+    assert (state.n_created, state.n_updated) == (1, 0)
+
+
+def test_a_covered_batch_lands_as_proposals_but_for_a_duplicate() -> None:
+    """Fails when a row of a covered batch, or its embedding row, lands served, or when
+    a duplicate verdict is stored as a proposal."""
+    from server.memory.app.bulk_verdicts import BulkVerdictPlan, stamp_proposals
+
+    plan = BulkVerdictPlan()
+    plan.memory_rows = [
+        {"memory_key": "a", "status": "active", "requires_review": 0},
+        {"memory_key": "b", "status": "duplicate", "requires_review": 0},
+    ]
+    plan.embedding_rows = [{"memory_key": "a", "status": "active"}, {"status": "duplicate"}]
+    stamp_proposals(plan)
+    assert [(r["status"], r["requires_review"]) for r in plan.memory_rows] == [
+        ("proposed", 1),
+        ("duplicate", 0),
+    ]
+    assert [r["status"] for r in plan.embedding_rows] == ["proposed", "duplicate"]
+
+
+class _NoRead:
+    """A client that fails the test on any statement."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"the pass issued a statement ({name})")
+
+
+@pytest.mark.asyncio
+async def test_a_batch_inside_the_restore_permit_takes_no_review_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a batch inside the restore permit, a person's batch, a private-scope
+    batch or a strict append reads the rule or the held keys, or builds proposals."""
+    from server.memory.api.models_bulk import MemoryBulkSetInput
+    from server.memory.app import bulk_set
+    from server.memory.app.bulk_rows import _BulkWriteState
+
+    def _input(**scope: str) -> MemoryBulkSetInput:
+        entries = [{"memory_key": "facts/new", "value": "v"}]
+        return MemoryBulkSetInput(org="o", namespace="ns", agent="a", entries=entries, **scope)
+
+    monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
+    with rp.restoring():
+        state = _BulkWriteState(now_utc=NOW)
+        assert await bulk_set._bulk_review(_NoRead(), _input(), state) == {}
+        await _batch(monkeypatch, state, "facts/new")
+    assert not state.review and not state.fact_keys
+    assert [r["status"] for r in state.memory_rows] == ["active"]
+    for scope in ({"user_id": "u1"}, {"session_id": "s1"}):
+        state = _BulkWriteState(now_utc=NOW)
+        assert await bulk_set._bulk_review(_NoRead(), _input(**scope), state) == {}
+        assert not state.review
+    state = _BulkWriteState(now_utc=NOW, strict_append=True)
+    assert await bulk_set._bulk_review(_NoRead(), _input(), state) == {}
+    monkeypatch.setattr(review_gate, "_writer", lambda: ALICE)
+    state = _BulkWriteState(now_utc=NOW)
+    assert await bulk_set._bulk_review(_NoRead(), _input(), state) == {}
+    assert not state.review
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("rule", "review"), [(rp.INDEPENDENT, True), ("", False)])
+async def test_a_covered_batch_reads_the_rule_once_and_the_held_keys_only_under_it(
+    monkeypatch: pytest.MonkeyPatch, rule: str, review: bool
+) -> None:
+    """Fails when a covered batch reads the held keys in a namespace with the rule off,
+    does not read them with it on, or does not hand the rule to the commit check."""
+    from server.memory import store as memory_repo
+    from server.memory.api.models_bulk import MemoryBulkSetInput
+    from server.memory.app import bulk_set
+    from server.memory.app.bulk_rows import _BulkWriteState
+
+    reads: list[tuple[str, ...]] = []
+
+    async def _rule(_ch: Any, org: str, namespaces: Any) -> dict[str, str]:
+        reads.append(("rule", org, *namespaces))
+        return dict.fromkeys(namespaces, rule)
+
+    async def _held(org: str, namespace: str, keys: Any, **_kw: Any) -> set[str]:
+        reads.append(("held", org, namespace, *keys))
+        return {"facts/held"}
+
+    monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
+    monkeypatch.setattr(review_gate, "read", _rule)
+    monkeypatch.setattr(memory_repo, "keys_holding_facts", _held)
+    entries = [{"memory_key": key, "value": "v"} for key in ("facts/held", "facts/new")]
+    inp = MemoryBulkSetInput(org="o", namespace="ns", agent="a", entries=entries)
+    state = _BulkWriteState(now_utc=NOW)
+    assert await bulk_set._bulk_review(None, inp, state) == {SCOPE: rule}
+    assert state.review is review
+    assert state.fact_keys == ({"facts/held"} if review else set())
+    held = [("held", "o", "ns", "facts/held", "facts/new")] if review else []
+    assert reads == [("rule", "o", "ns"), *held]
+
+
+@pytest.mark.asyncio
+async def test_no_key_reads_no_held_keys() -> None:
+    """Fails when the held-keys read issues a statement for an empty key list."""
+    assert await store.keys_holding_facts("o", "ns", [], ch=_NoRead()) == set()

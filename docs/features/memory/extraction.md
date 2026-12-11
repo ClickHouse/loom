@@ -841,6 +841,26 @@ whether another principal's batch exists:
   refused: these ops take no `user_id` or `session_id` to complete it.
 - **Auth off.** A call carries no principal and sees the batches queued without one.
 
+### Under the review rule
+
+In a namespace whose `review_policy` is `independent`
+([the review rule](./writing.md#the-review-rule)), an extraction into the
+namespace-wide scope by a writer who is not a person finishes and serves nothing new:
+
+- **Inline.** The call answers 200. Each new fact is stored as a proposal: it is in
+  `written[]` and its key in `proposed[]`. A fact over a key that holds an accepted fact
+  is not written and is listed in `refused[]` with the verdict `review_required`.
+  Evidence links attach to a proposal as to any written fact.
+- **Deferred.** The replay writes as the writer who queued it. A job a service account
+  queued stores proposals and ends `done`: a skipped key is a final answer, never an
+  error and never retried, and the job's written count includes its proposals. The
+  queue keeps no list of refusals: the server log line of the bulk write counts the
+  entries skipped under the rule, and `loom.memory.writes` counts them under the
+  outcome `rejected`. A job a person queued is served as that person's write.
+- **A job delivered twice** leaves one proposal a key: the second delivery restates it.
+- **A typed record** (`record_schema`) is outside the rule: its memory row is stored as
+  a proposal or skipped as above, and the record is written whenever the row is.
+
 ## Operator extraction policy
 
 An org admin can say once what extraction never stores, for the whole org or for one
@@ -983,10 +1003,13 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 ### Response fields
 
 - `written[]`: key, version, `conflict_verdict`, `peers`.
+- `proposed[]`: the keys among `written[]` stored as a proposal
+  ([under the review rule](#under-the-review-rule)).
 - `refused[]`: the facts not written, each with its `memory_key` and `verdict`:
-  `blacklisted`, `blacklist_unchecked`, `pinned`, `locked`, `rejected`, or `forgotten` for
+  `blacklisted`, `blacklist_unchecked`, `pinned`, `locked`, `rejected`, `forgotten` for
   a value that is, or contains, one its writer deleted
-  ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)).
+  ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)), or `review_required`
+  for a key that holds an accepted fact ([under the review rule](#under-the-review-rule)).
 - `tokens_in`, `tokens_out`, `cached_tokens_in`: cost attribution.
 - `segments`, `segmenter` (`whole` or `size`).
 - `forgotten`, `forgotten_keys`, `evidence_ids`.
