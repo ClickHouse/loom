@@ -153,7 +153,8 @@ where a writer keeps it, so `kit` matches no `kits`, and a word without a vowel 
 `https`; nor does `API` match `apis`, a plural the spelling rule does not read as one. An identifier (a
 URL, a commit, an error name, a version, a file path) has no other number: it names one thing exactly. Rows keep the
 spelling they were stored in: `facts.list` shows `toma` until the triple is written again. `facts.traverse` walks
-from every spelling with edges at once and reports the first of them as `seed`; `facts.path` starts each end from all
+from every spelling with edges at once and reports the first of them as `seed`; a node's `path` starts at the spelling
+its first edge is stored on (`mar` for a neighbour of `mar` reached from `Mars`). `facts.path` starts each end from all
 its spellings, and its `path` names the stored nodes. In `memory.search`, an `entity_filter` name also matches the
 other spellings of it that the namespace holds.
 

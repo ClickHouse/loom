@@ -564,8 +564,8 @@ async def test_traverse_walks_from_every_spelling_that_has_edges(
 ) -> None:
     """The noun lexicon keeps "repos" (a word it does not know), so one namespace can
     hold both "repo" and "repos". A walk from either reaches the neighbours of both in
-    one first hop; no spelling of the seed is a node, and every path starts at the
-    seed."""
+    one first hop; no spelling of the seed is a node, and a path starts at the spelling
+    its first edge is stored on."""
     from server.memory.api.models_facts import FactsTraverseInput
     from server.memory.app import facts as facts_handlers
 
@@ -586,11 +586,33 @@ async def test_traverse_walks_from_every_spelling_that_has_edges(
     assert out.seed == seed_entity
     got = {n.entity: (n.hop, n.via_co_occur, n.path) for n in out.nodes}
     assert got == {
-        "ci": (1, 4, [seed_entity, "ci"]),
-        "fork": (1, 2, [seed_entity, "fork"]),
-        "upstream": (2, 5, [seed_entity, "fork", "upstream"]),
+        "ci": (1, 4, ["repo", "ci"]),
+        "fork": (1, 2, ["repos", "fork"]),
+        "upstream": (2, 5, ["repos", "fork", "upstream"]),
     }
     assert len(walks) == 2, "one query per hop"
+
+
+@pytest.mark.asyncio
+async def test_traverse_names_no_edge_between_two_entities_that_share_a_spelling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ "Mars" and "mar" each offer the other as a spelling and are two entities. A walk
+    from "Mars" reaches the neighbours of both, each by the edge the graph holds."""
+    from server.memory.api.models_facts import FactsTraverseInput
+    from server.memory.app import facts as facts_handlers
+
+    ch = _HopCH({"mars": [("planet", 3)], "mar": [("blemish", 2)], "blemish": [("skin", 1)]})
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    out = await facts_handlers.handle_facts_traverse(
+        FactsTraverseInput(org="o", namespace="n", seed_entity="Mars", max_hops=2)
+    )
+    assert out.seed == "mars"
+    assert {n.entity: n.path for n in out.nodes} == {
+        "planet": ["mars", "planet"],
+        "blemish": ["mar", "blemish"],
+        "skin": ["mar", "blemish", "skin"],
+    }
 
 
 @pytest.mark.asyncio

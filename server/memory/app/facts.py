@@ -659,7 +659,8 @@ async def _walk(
     seed at once (each one a parent, none of them reported as a node), then the walk
     expands frontier by frontier until max_hops, an empty frontier, or the node ceiling.
     Returns (the seed: the first spelling with an edge, else the first; nodes ordered by
-    hop then weight; truncated; hubs). Every path starts at that seed.
+    hop then weight; truncated; hubs). A path starts at the spelling its first edge is
+    stored on, which is another entity when two names share a spelling ("mars", "mar").
 
     `hub_fn`, when given, takes the hop's new (entity, via_co_occur) pairs and names which
     are hubs, with every node's degree; hubs are reported like any other node but leave the
@@ -673,7 +674,7 @@ async def _walk(
     hubs: list[str] = []
     visited: list[str] = list(seed_spellings)
     weight_of: dict[str, float] = dict.fromkeys(seed_spellings, 1.0)
-    path_of: dict[str, list[str]] = {s: [seed] for s in seed_spellings}
+    path_of: dict[str, list[str]] = {s: [s] for s in seed_spellings}
     hop = 1
     capped = False
     while True:
