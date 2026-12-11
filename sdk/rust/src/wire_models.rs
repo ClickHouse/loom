@@ -45251,6 +45251,15 @@ impl MemoryDedupResolveInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct DefinitionClaimReport {
+    pub report_id: String,
+    pub kind: String,
+    pub state: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DefinitionClaim {
     pub memory_key: String,
     pub memory_id: String,
@@ -45263,6 +45272,16 @@ pub struct DefinitionClaim {
     pub body: Option<String>,
     #[serde(default = "default_definition_claim_applies_to")]
     pub applies_to: std::collections::HashMap<String, String>,
+    #[serde(default = "default_definition_claim_actor")]
+    pub actor: String,
+    #[serde(default = "default_definition_claim_source_class")]
+    pub source_class: String,
+    #[serde(default = "default_definition_claim_source_resource_id")]
+    pub source_resource_id: String,
+    #[serde(default = "default_definition_claim_reports")]
+    pub reports: Vec<DefinitionClaimReport>,
+    #[serde(default = "default_definition_claim_reports_incomplete")]
+    pub reports_incomplete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45322,6 +45341,8 @@ pub struct MemoryDefinitionsDisputesOutput {
     pub capped: bool,
     #[serde(default = "default_memory_definitions_disputes_output_unread_names")]
     pub unread_names: Vec<String>,
+    #[serde(default = "default_memory_definitions_disputes_output_reports_unread")]
+    pub reports_unread: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84453,6 +84474,21 @@ fn default_definition_claim_body() -> Option<String> {
 fn default_definition_claim_applies_to() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_definition_claim_actor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_definition_claim_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_definition_claim_source_resource_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_definition_claim_reports() -> Vec<DefinitionClaimReport> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_definition_claim_reports_incomplete() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_definition_dispute_state() -> DefinitionDisputeState {
     serde_json::from_str("\"suspected\"").expect("schema default")
 }
@@ -84464,6 +84500,9 @@ fn default_definition_dispute_confirmations() -> Vec<DefinitionConfirmation> {
 }
 fn default_memory_definitions_disputes_output_unread_names() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_definitions_disputes_output_reports_unread() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_definition_entry_capped() -> bool {
     serde_json::from_str("false").expect("schema default")

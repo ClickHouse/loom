@@ -1344,6 +1344,11 @@ fn memory_definitions_disputes() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.definitions.disputes:unread_names"
     );
+    assert_eq!(
+        encoded["reports_unread"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.definitions.disputes:reports_unread"
+    );
 }
 #[test]
 fn memory_bulk_set() {

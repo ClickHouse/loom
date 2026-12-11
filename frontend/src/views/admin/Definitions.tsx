@@ -6,6 +6,7 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   allowBoth,
+  confirmDisagreement,
   declareAppliesTo,
   listDefinitionDisputes,
   listDefinitions,
@@ -16,6 +17,7 @@ import {
   type DefinitionEntry,
   type DefinitionList,
 } from "../../api/definitions";
+import { removeAllowlist } from "../../api/review";
 import { useIdentity, useStore } from "../../lib/state";
 import { useAbortableEffect } from "../../lib/hooks";
 import { callReason } from "../../lib/callReason";
@@ -24,6 +26,7 @@ import { errorLine, toastCommitted } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { kindLabel, stateLabel, stateTone } from "../../lib/reportWords";
 import { useRowNav } from "../../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
 import { Alert, fieldError, LoadingSkeleton, Panel, SectionHeading, Unavailable } from "../../components/ui";
@@ -32,8 +35,10 @@ import { ListTime } from "../../components/ui/ListTime";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { SkeletonCard, TableSkeleton } from "../../components/Skeleton";
+import { confirmAction } from "../../components/ConfirmDialog";
 import { appliesTo } from "../../components/GuidanceLabel";
-import { toast } from "../../components/Toast";
+import { toast, toastError } from "../../components/Toast";
+import { ReportProblemButton } from "../../flows/ReportProblemButton";
 
 /** Why a shared definition lapsed and what brings it back, by the server's reason. A reason
  *  this build does not hold shows as lapsed with no line. */
@@ -191,6 +196,8 @@ function Served({ winners, onOpen }: { winners: Winner[]; onOpen: (key: string) 
 
 // A definition's text past this many characters is cut, the rest behind "Show all".
 const LONG_BODY = 600;
+// One empty list for every claim the server sent no reports for: the chips' memo keys on it.
+const NO_REPORTS: NonNullable<DefinitionClaim["reports"]> = [];
 
 /** A claim's text, whole: a long one is cut until the reader asks for all of it. */
 function ClaimBody({ body }: { body: string | null }) {
@@ -222,20 +229,52 @@ function ClaimBody({ body }: { body: string | null }) {
   );
 }
 
+/** A claim's open problem reports as the server served them to the caller, one chip each
+ *  with its kind and state. A memo over the claim's list, which is the same object between
+ *  reads: Click UI's Badge measures its text on every render. */
+const ClaimReports = memo(function ClaimReports({
+  reports,
+  more,
+}: {
+  reports: NonNullable<DefinitionClaim["reports"]>;
+  more: boolean;
+}) {
+  if (reports.length === 0) return null;
+  return (
+    <ul aria-label="Open problem reports" className="m-0 mt-2 flex list-none flex-wrap items-center gap-1 p-0">
+      {reports.map((r) => (
+        <li key={r.report_id}>
+          <Badge text={`${kindLabel(r.kind)} · ${stateLabel(r.state)}`} state={stateTone(r.state)} size="sm" />
+        </li>
+      ))}
+      {more && <li className="text-xs text-text-muted">More reports</li>}
+    </ul>
+  );
+});
+
 /** One definition that holds a disputed name: its key, its names as written, its text, what
- *  it applies to and the buttons that open it and declare that. No claim is marked as the
- *  right one. `setReason` is why the caller cannot edit a definition. */
+ *  it applies to, who wrote it and from what, its open problem reports, and the buttons that
+ *  open it, declare what it applies to and report a problem with it. No claim is marked as
+ *  the right one. `setReason` is why the caller cannot edit a definition; `onReported` hears
+ *  the report dialog close. */
 function Claim({
   claim,
   setReason,
   onOpen,
   onScope,
+  onReported,
 }: {
   claim: DefinitionClaim;
   setReason: string | null;
   onOpen: (key: string) => void;
   onScope: (claim: DefinitionClaim) => void;
+  onReported: () => void;
 }) {
+  const identity = useIdentity();
+  const place = useMemo(
+    () => ({ org: identity.org, namespace: identity.namespace }),
+    [identity.org, identity.namespace],
+  );
   return (
     <li className="flex min-w-0 flex-col rounded-sm border border-border p-3">
       <div className="break-all font-mono text-xs text-text-muted">{claim.memory_key}</div>
@@ -245,7 +284,17 @@ function Claim({
       </div>
       <ClaimBody body={claim.body} />
       <div className="mt-2 text-xs text-text-muted wrap-anywhere">Applies to: {appliesTo(claim.applies_to)}</div>
-      <div className="mt-2 flex flex-wrap gap-2">
+      {claim.actor && (
+        <div className="mt-1 text-xs text-text-muted wrap-anywhere">
+          Written by {claim.actor}
+          {claim.source_class && ` · ${claim.source_class}`}
+        </div>
+      )}
+      {claim.source_resource_id && (
+        <div className="mt-1 text-xs text-text-muted wrap-anywhere">Source: {claim.source_resource_id}</div>
+      )}
+      <ClaimReports reports={claim.reports ?? NO_REPORTS} more={claim.reports_incomplete === true} />
+      <div className="mt-2 flex flex-wrap items-center gap-2">
         <Button
           type="secondary"
           htmlType="button"
@@ -264,6 +313,14 @@ function Claim({
             Applies to…
           </Button>
         </Unavailable>
+        {/* The definition saved for the whole namespace, at the text on screen: the dialog
+            reads the row's exact version and files nothing when it holds another text. */}
+        <ReportProblemButton
+          place={place}
+          target={{ kind: "memory", key: claim.memory_key, agent: "-" }}
+          read={{ write: { kind: "memory", sha256: claim.content_sha256 } }}
+          onClosed={onReported}
+        />
       </div>
     </li>
   );
@@ -382,23 +439,48 @@ const NOT_RECORDED =
 const EDITED =
   "A definition changed after the list was read, so nothing was recorded. Close this and decide on the text as it reads now.";
 
+/** What an admin records about the two definitions of a name: that both apply, or that
+ *  they disagree. */
+type Decision = "allow" | "confirm";
+const DECISIONS = {
+  allow: {
+    send: allowBoth,
+    title: "Allow both definitions",
+    description:
+      "Records that both definitions apply as they read now. An edit to either one ends the decision, and the name needs review again.",
+    missing: "Say why both apply.",
+    submit: "Allow both",
+  },
+  confirm: {
+    send: confirmDisagreement,
+    title: "Confirm the disagreement",
+    description:
+      "Records that you looked and the two definitions disagree as they read now. It prefers neither and settles nothing. An edit to either one ends it, and the name needs review again.",
+    missing: "Say why they disagree.",
+    submit: "Confirm disagreement",
+  },
+};
+
 /**
- * The dialog in which an admin records that the two definitions of a name both apply, with
+ * The dialog in which an admin records a decision about the two definitions of a name, with
  * the reason. The decision is sent under the hash each claim was read with, so it is about
  * the two texts on screen. A recorded decision is reported to `onRecorded`; a refused one
  * stays open with what happened, and `onRefused` reads the list behind it again.
  */
-function AllowBothDialog({
+function DecisionDialog({
+  decision,
   claims: [first, second],
   onRecorded,
   onRefused,
   onClose,
 }: {
+  decision: Decision;
   claims: [DefinitionClaim, DefinitionClaim];
   onRecorded: () => void;
   onRefused: () => void;
   onClose: () => void;
 }) {
+  const words = DECISIONS[decision];
   const identity = useIdentity();
   const id = useId();
   const [reason, setReason] = useState("");
@@ -415,7 +497,7 @@ function AllowBothDialog({
     setBusy(true);
     setRefusal(null);
     try {
-      if (await allowBoth(identity, first, second, why)) {
+      if (await words.send(identity, first, second, why)) {
         toast("Recorded", "ok");
         onRecorded();
         onClose();
@@ -435,8 +517,8 @@ function AllowBothDialog({
     <Modal
       open
       onOpenChange={(open) => !open && !busy && onClose()}
-      title="Allow both definitions"
-      description="Records that both definitions apply as they read now. An edit to either one ends the decision, and the name needs review again."
+      title={words.title}
+      description={words.description}
       className="w-full max-w-[520px]"
     >
       <form
@@ -457,7 +539,7 @@ function AllowBothDialog({
           label="Reason"
           value={reason}
           onChange={setReason}
-          {...fieldError(`${id}reason-error`, missing && !reason.trim() ? "Say why both apply." : null)}
+          {...fieldError(`${id}reason-error`, missing && !reason.trim() ? words.missing : null)}
         />
         {refusal && <Alert role="alert" state="danger" text={refusal} />}
         <ModalFooter>
@@ -465,7 +547,7 @@ function AllowBothDialog({
             Cancel
           </Button>
           <Button type="primary" htmlType="submit" loading={busy}>
-            Allow both
+            {words.submit}
           </Button>
         </ModalFooter>
       </form>
@@ -474,15 +556,20 @@ function AllowBothDialog({
 }
 
 /** What a dispute's state asks of the reader: nothing when its definitions are alternatives
- *  or an admin allowed them. Any other state, one this build does not hold and none (a
- *  server that tells none apart) need review. */
-type Standing = "alternatives" | "allowed" | "review";
+ *  or an admin allowed them, and nothing new when an admin confirmed that they disagree.
+ *  Any other state, one this build does not hold and none (a server that tells none apart)
+ *  need review. */
+type Standing = "alternatives" | "allowed" | "confirmed" | "review";
 const standingOf = ({ state }: DefinitionDispute): Standing =>
-  state === "alternatives" || state === "allowed" ? state : "review";
+  state === "alternatives" || state === "allowed" || state === "confirmed" ? state : "review";
+// Those that need review first, then the confirmed disagreements, then the settled names.
+const ORDER: Record<Standing, number> = { review: 0, confirmed: 1, alternatives: 2, allowed: 2 };
 
 const BADGES = {
   alternatives: <Badge text="Alternatives" state="neutral" size="sm" />,
   allowed: <Badge text="Allowed" state="success" size="sm" />,
+  // Never "Confirmed" alone, which reads as approval of a definition.
+  confirmed: <Badge text="Disagreement confirmed" state="warning" size="sm" />,
   review: <Badge text="Disputed" state="warning" size="sm" />,
 };
 
@@ -492,14 +579,65 @@ const StateBadge = memo(function StateBadge({ standing }: { standing: Standing }
 });
 
 /** The decisions recorded for a dispute's definitions, one line each: who allowed the pair
- *  and why, or that a definition changed since. A pair is named where the dispute holds
- *  more than one. */
-function Decisions({ dispute }: { dispute: DefinitionDispute }) {
+ *  or confirmed that it disagrees, and why, or that a definition changed since. A pair is
+ *  named where the dispute holds more than one. A confirmation carries Withdraw, which
+ *  removes its record (`withdrawReason` is why the caller cannot); `onWithdrawn` hears of
+ *  a removed one. */
+function Decisions({
+  dispute,
+  withdrawReason,
+  onWithdrawn,
+}: {
+  dispute: DefinitionDispute;
+  withdrawReason: string | null;
+  onWithdrawn: () => void;
+}) {
+  const identity = useIdentity();
   const exceptions = dispute.exceptions ?? [];
-  if (exceptions.length === 0) return null;
+  const confirmations = dispute.confirmations ?? [];
+  if (exceptions.length + confirmations.length === 0) return null;
   const named = dispute.claims.length > 2;
+  const withdraw = async (a: string, b: string) => {
+    if (withdrawReason) return;
+    const sure = await confirmAction({
+      title: "Withdraw this confirmation?",
+      message: "The record that the two definitions disagree is removed, and the name needs review again.",
+      confirmLabel: "Withdraw",
+      danger: true,
+    });
+    if (!sure) return;
+    try {
+      await removeAllowlist({ org: identity.org, namespace: identity.namespace }, a, b);
+      toast("Withdrawn", "ok");
+      onWithdrawn();
+    } catch (e) {
+      toastError("Couldn't withdraw it", e);
+    }
+  };
   return (
     <div className="mb-3 space-y-1 text-xs text-text-muted wrap-anywhere">
+      {confirmations.map((c) => (
+        <p key={`confirmed ${c.memory_key_a} ${c.memory_key_b}`} className="m-0">
+          {c.current ? "Disagreement confirmed" : "Changed since it was confirmed"}
+          {named && (
+            <span className="font-mono">
+              {" "}
+              ({c.memory_key_a}, {c.memory_key_b})
+            </span>
+          )}
+          . Confirmed by {c.confirmed_by} <ListTime time={c.confirmed_at} />: {c.reason}{" "}
+          <Unavailable reason={withdrawReason}>
+            <Button
+              type="empty"
+              htmlType="button"
+              aria-label={`Withdraw the confirmation of ${c.memory_key_a} and ${c.memory_key_b}`}
+              onClick={() => void withdraw(c.memory_key_a, c.memory_key_b)}
+            >
+              Withdraw
+            </Button>
+          </Unavailable>
+        </p>
+      ))}
       {exceptions.map((e) => (
         <p key={`${e.memory_key_a} ${e.memory_key_b}`} className="m-0">
           {e.current ? "Both apply" : "Changed since it was allowed"}
@@ -528,9 +666,15 @@ const plural = (n: number, one: string, many: string) => `${fmtInt(n)} ${n === 1
  * `onAnswered` gets the store's version each read that answered, or failed, was started at.
  *
  * A name that needs review and holds exactly two definitions offers Allow both, an admin's
- * decision that both apply (`allowReason` is why the caller cannot record one); the list
- * is read again after it, and `onAllowed` hears of a recorded one. With more definitions
- * the name says what settles it instead.
+ * decision that both apply, and Confirm disagreement, an admin's record that they disagree
+ * (`allowReason` is why the caller cannot record either); the list is read again after
+ * each, and `onAllowed` hears of a recorded Allow both. A name whose disagreement is
+ * confirmed still offers Allow both. With more definitions the name says what settles it
+ * instead. `withdrawReason` is why the caller cannot withdraw a confirmation.
+ *
+ * Each definition shows the open problem reports the server served this caller and takes a
+ * new one; the list is read again when the report dialog closes. A read whose reports
+ * could not be read says so under the list, with a retry.
  *
  * `term` filters the read to the one name it holds: a line above the list says so, with
  * the button that drops it (`onClearTerm`). A server that did not apply the filter
@@ -540,6 +684,7 @@ function DisputesSection({
   reason,
   setReason,
   allowReason,
+  withdrawReason,
   governed,
   onOpen,
   onAnswered,
@@ -550,6 +695,7 @@ function DisputesSection({
   reason: string | null;
   setReason: string | null;
   allowReason: string | null;
+  withdrawReason: string | null;
   governed: (key: string) => boolean | null;
   onOpen: (key: string) => void;
   onAnswered: (version: number) => void;
@@ -565,15 +711,15 @@ function DisputesSection({
   const [reload, setReload] = useState(0);
   // The claim whose Applies to dialog is open.
   const [scoping, setScoping] = useState<DefinitionClaim | null>(null);
-  // The two claims whose Allow both dialog is open.
-  const [allowing, setAllowing] = useState<[DefinitionClaim, DefinitionClaim] | null>(null);
+  // The decision whose dialog is open, and the two claims it is about.
+  const [deciding, setDeciding] = useState<{
+    decision: Decision;
+    claims: [DefinitionClaim, DefinitionClaim];
+  } | null>(null);
   const heading = useId();
   // Those that need review first; each group keeps the server's order.
   const disputes = useMemo(
-    () =>
-      [...(read?.disputes ?? [])].sort(
-        (a, b) => Number(standingOf(a) !== "review") - Number(standingOf(b) !== "review"),
-      ),
+    () => [...(read?.disputes ?? [])].sort((a, b) => ORDER[standingOf(a)] - ORDER[standingOf(b)]),
     [read],
   );
   const readAgain = () => setReload((n) => n + 1);
@@ -665,33 +811,62 @@ function DisputesSection({
                     </div>
                   }
                 >
-                  <Decisions dispute={d} />
+                  <Decisions dispute={d} withdrawReason={withdrawReason} onWithdrawn={readAgain} />
                   <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 md:grid-cols-2">
                     {d.claims.map((c) => (
-                      <Claim key={c.memory_key} claim={c} setReason={setReason} onOpen={onOpen} onScope={setScoping} />
+                      <Claim
+                        key={c.memory_key}
+                        claim={c}
+                        setReason={setReason}
+                        onOpen={onOpen}
+                        onScope={setScoping}
+                        onReported={readAgain}
+                      />
                     ))}
                   </ul>
-                  {standingOf(d) === "review" &&
+                  {(standingOf(d) === "review" || standingOf(d) === "confirmed") &&
                     (d.claims.length === 2 ? (
-                      <div className="mt-3">
+                      <div className="mt-3 flex flex-wrap gap-2">
                         <Unavailable reason={allowReason}>
                           <Button
                             type="secondary"
                             htmlType="button"
                             aria-label={`Allow both… ${d.names.join(", ")}`}
-                            onClick={() => setAllowing([d.claims[0], d.claims[1]])}
+                            onClick={() => setDeciding({ decision: "allow", claims: [d.claims[0], d.claims[1]] })}
                           >
                             Allow both…
                           </Button>
                         </Unavailable>
+                        {standingOf(d) === "review" && (
+                          <Unavailable reason={allowReason}>
+                            <Button
+                              type="secondary"
+                              htmlType="button"
+                              aria-label={`Confirm disagreement… ${d.names.join(", ")}`}
+                              onClick={() => setDeciding({ decision: "confirm", claims: [d.claims[0], d.claims[1]] })}
+                            >
+                              Confirm disagreement…
+                            </Button>
+                          </Unavailable>
+                        )}
                       </div>
-                    ) : (
+                    ) : standingOf(d) === "confirmed" ? null : (
                       <p className="m-0 mt-3 text-xs text-text-muted">
                         More than two definitions hold this name: declare what each applies to, or correct them.
                       </p>
                     ))}
                 </Panel>
               ))}
+            </div>
+          )}
+          {read.reports_unread && (
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+              <p className="m-0" role="status">
+                Problem reports could not be read.
+              </p>
+              <Link component="button" type="button" size="sm" onClick={readAgain}>
+                Read them again
+              </Link>
             </div>
           )}
           <div className="mt-2 space-y-1 text-xs text-text-muted">
@@ -736,15 +911,16 @@ function DisputesSection({
       {scoping && (
         <AppliesToDialog claim={scoping} governed={governed(scoping.memory_key)} onClose={() => setScoping(null)} />
       )}
-      {allowing && (
-        <AllowBothDialog
-          claims={allowing}
+      {deciding && (
+        <DecisionDialog
+          decision={deciding.decision}
+          claims={deciding.claims}
           onRecorded={() => {
             readAgain();
-            onAllowed?.();
+            if (deciding.decision === "allow") onAllowed?.();
           }}
           onRefused={readAgain}
-          onClose={() => setAllowing(null)}
+          onClose={() => setDeciding(null)}
         />
       )}
     </section>
@@ -790,8 +966,9 @@ export function DefinitionsPanel({
   const disputesReason = callReason("memory.definitions.disputes", roleRead, whoami, identity.namespace);
   // Declaring what a definition applies to is an edit of it: a writer's.
   const setReason = callReason("memory.set", roleRead, whoami, identity.namespace);
-  // Recording that two definitions both apply is an admin's decision.
+  // Recording that two definitions both apply, or that they disagree, is an admin's decision.
   const allowReason = callReason("conflicts.resolve", roleRead, whoami, identity.namespace);
+  const withdrawReason = callReason("conflicts.allowlist_remove", roleRead, whoami, identity.namespace);
   const [list, setList] = useState<DefinitionList | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -884,6 +1061,7 @@ export function DefinitionsPanel({
             reason={disputesReason}
             setReason={setReason}
             allowReason={allowReason}
+            withdrawReason={withdrawReason}
             governed={governed}
             onOpen={(key) => open(key, key)}
             onAnswered={setCompared}

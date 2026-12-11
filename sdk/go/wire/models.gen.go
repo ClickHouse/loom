@@ -4846,14 +4846,27 @@ type DedupDuplicate struct {
 
 // DefinitionClaim is a model used by Loom operations.
 type DefinitionClaim struct {
-	MemoryKey     string             `json:"memory_key"`
-	MemoryID      string             `json:"memory_id"`
-	Version       int64              `json:"version"`
-	ContentSHA256 string             `json:"content_sha256"`
-	Term          string             `json:"term"`
-	Aliases       *[]string          `json:"aliases,omitempty"`
-	Body          Optional[string]   `json:"body,omitempty"`
-	AppliesTo     *map[string]string `json:"applies_to,omitempty"`
+	MemoryKey         string                   `json:"memory_key"`
+	MemoryID          string                   `json:"memory_id"`
+	Version           int64                    `json:"version"`
+	ContentSHA256     string                   `json:"content_sha256"`
+	Term              string                   `json:"term"`
+	Aliases           *[]string                `json:"aliases,omitempty"`
+	Body              Optional[string]         `json:"body,omitempty"`
+	AppliesTo         *map[string]string       `json:"applies_to,omitempty"`
+	Actor             *string                  `json:"actor,omitempty"`
+	SourceClass       *string                  `json:"source_class,omitempty"`
+	SourceResourceID  *string                  `json:"source_resource_id,omitempty"`
+	Reports           *[]DefinitionClaimReport `json:"reports,omitempty"`
+	ReportsIncomplete *bool                    `json:"reports_incomplete,omitempty"`
+}
+
+// DefinitionClaimReport is a model used by Loom operations.
+type DefinitionClaimReport struct {
+	ReportID  string `json:"report_id"`
+	Kind      string `json:"kind"`
+	State     string `json:"state"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 // DefinitionConfirmation is a model used by Loom operations.
@@ -9164,15 +9177,16 @@ type MemoryDefinitionsDisputesInput struct {
 
 // MemoryDefinitionsDisputesOutput is the response from memory.definitions.disputes.
 type MemoryDefinitionsDisputesOutput struct {
-	IgnoredArgs *[]string           `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string  `json:"did_you_mean,omitempty"`
-	Mirrored    *bool               `json:"mirrored,omitempty"`
-	Degraded    *[]string           `json:"degraded,omitempty"`
-	Disputes    []DefinitionDispute `json:"disputes"`
-	Compared    int64               `json:"compared"`
-	Skipped     int64               `json:"skipped"`
-	Capped      bool                `json:"capped"`
-	UnreadNames *[]string           `json:"unread_names,omitempty"`
+	IgnoredArgs   *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored      *bool               `json:"mirrored,omitempty"`
+	Degraded      *[]string           `json:"degraded,omitempty"`
+	Disputes      []DefinitionDispute `json:"disputes"`
+	Compared      int64               `json:"compared"`
+	Skipped       int64               `json:"skipped"`
+	Capped        bool                `json:"capped"`
+	UnreadNames   *[]string           `json:"unread_names,omitempty"`
+	ReportsUnread *bool               `json:"reports_unread,omitempty"`
 }
 
 // MemoryDefinitionsListInput is the request to memory.definitions.list.

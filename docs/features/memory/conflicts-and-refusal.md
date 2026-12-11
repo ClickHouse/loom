@@ -290,6 +290,29 @@ Recency decides nothing between two definitions: neither replaces the other beca
 was written later. A dispute is compared inside one namespace, so definitions of one
 name in two namespaces are not compared.
 
+A dispute is identified by the names its claims share and is derived at each read, so
+writing a definition again or filing a report about one changes the dispute that is
+already listed and makes no second one. Each claim carries what its head row holds about
+its origin: `actor` (who wrote the current version), `source_class` (how its content
+entered memory) and `source_resource_id` (the resource it was lifted from, empty when
+none). It also carries `reports`: the open reports that ask for a correction of the text
+the claim holds now, each as `report_id`, `kind`, `state` and `updated_at`, the latest
+change first and at most twenty, with `reports_incomplete` true when more exist. A
+report is listed on a claim when it is about the claim's key in the row saved for the
+whole namespace, names the claim's current `content_sha256` and is neither `resolved`
+nor `dismissed`; a report about an earlier text of the definition is not listed. An
+administrator of the namespace reads every such report and anyone else reads the ones
+they filed, as [`knowledge.reports.get`](../../architecture/knowledge-reports.md#reading-reports)
+decides it, so a caller who filed none and administers nothing reads the answer of a
+namespace that holds no report. A report decides nothing about a dispute: its state,
+its order and its counts are the same with and without one. When the reports cannot be
+read, the disputes are served with every `reports` empty and `reports_unread: true`.
+
+A correction is requested with `knowledge.reports.submit`, naming the claim as it was
+read: `kind: incorrect`, `target_kind: memory`, the claim's key as `target_key`, agent,
+user and session `-`, its `version` as `target_version` and its `content_sha256` as
+`target_sha256`.
+
 ```python
 from loom import Agent
 
