@@ -1,4 +1,4 @@
-import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -8,6 +8,7 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { browseNamespaces, type BrowseEntry, type MyNamespaceEntry } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waitingRequests";
+import { joinsThroughCreator } from "../lib/joinActions";
 import { MembersDialog } from "../flows/MembersDialog";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { GuideDialog } from "../flows/GuideDialog";
@@ -436,12 +437,13 @@ export function Browse() {
         standing={standingOf(r.namespace)}
         role={myRole.get(r.namespace)}
         inherited={inherited.has(r.namespace)}
+        delegated={!!whoami?.delegated}
         entry={r}
         joining={joining === r.namespace}
         actions={rowActions}
       />
     ));
-  }, [shown, mine, pending, myRole, inherited, joining, rowActions]);
+  }, [shown, mine, pending, myRole, inherited, joining, rowActions, whoami?.delegated]);
 
   return (
     <PageContainer>
@@ -785,6 +787,7 @@ const SpaceRow = memo(function SpaceRow({
   standing,
   role,
   inherited = false,
+  delegated = false,
   entry,
   joining = false,
   actions,
@@ -800,17 +803,22 @@ const SpaceRow = memo(function SpaceRow({
   role?: string;
   /** The role is the creator's grant a client token reads through, not one of its own. */
   inherited?: boolean;
+  delegated?: boolean;
   /** The browse row the join dialog opens on; a managed row has none (it is never joined). */
   entry?: BrowseEntry;
   joining?: boolean;
   actions: SpaceActions;
 }) {
+  const hintId = useId();
   const join = () => {
     if (entry) actions.join(entry);
   };
   const withdraw = () => actions.withdraw(namespace);
   const settings = () => actions.settings(namespace);
-  const open = standing === "pending" ? withdraw : standing === "admin" ? settings : join;
+  // namespace.browse excludes restricted non-code rows; Browse removes its code rows.
+  const creatorJoins =
+    !!entry && joinsThroughCreator(delegated, "standard") && (standing === "none" || standing === "member");
+  const open = creatorJoins ? undefined : standing === "pending" ? withdraw : standing === "admin" ? settings : join;
   const member = standing === "member" || standing === "admin";
   // Reading a guide takes a role on the namespace (a public row's visibility widens no
   // read); a viewer waiting on an upgrade still holds one.
@@ -857,6 +865,10 @@ const SpaceRow = memo(function SpaceRow({
           Invite
         </Button>
       </Tip>
+    ) : creatorJoins ? (
+      <span id={hintId} className="text-xs text-text-muted">
+        Not joinable with this token — the account that created it joins
+      </span>
     ) : standing === "member" ? (
       <Tip
         content={
@@ -884,6 +896,8 @@ const SpaceRow = memo(function SpaceRow({
               type="button"
               data-row-open=""
               onClick={open}
+              aria-disabled={creatorJoins || undefined}
+              aria-describedby={creatorJoins ? hintId : undefined}
               className="list-row-open min-w-0 break-all font-mono text-sm text-text"
             >
               <code>{namespace}</code>
