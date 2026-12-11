@@ -143,7 +143,7 @@ async def test_the_stewardship_stage_passes_and_its_entry_reads_exercised(
     assert json.loads(printed.out) == result
     said = printed.err.splitlines()
     assert "  stewardship: never_reviewed -> current, next review in 90 days" in said
-    assert said[-1] == "13 of 24 coverage entries exercised; qualified: false"
+    assert said[-1] == "15 of 24 coverage entries exercised; qualified: true"
     assert result["stages_selected"] == [STAGE]
     assert [entry["stage"] for entry in result["stages"]] == [*kf.STAGES, STAGE]
     entry = stage(result, STAGE)

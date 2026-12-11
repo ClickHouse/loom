@@ -3635,6 +3635,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      gate does not check this rule
      ([document sources](document-sources.md#rolling-upgrades)).
 
+194. **A name taken back registers again** (no migration): N's `code.repo.add`,
+     `code.repo.add_branch` and `tracker.source.add` write a soft-deleted namespace of
+     their own kind they take back as a first directory row, before the entry or source,
+     and write the soft-deleted row back when the add fails after it. The first row is
+     live, built from the add, with the retention, review rule, cost caps and capture
+     choice it had, and never versioned behind the soft-deleted row. A restricted name
+     stays restricted with a `closed` rule it had: N writes the repository's entry
+     restricted and refuses a tracker source a standard namespace there, where N-1 writes
+     both as asked. N refuses a soft-deleted namespace of another kind as in use
+     (`REPO_EXISTS`, `NAMESPACE_TAKEN`), which N-1 takes back, so during the rollout such
+     an add succeeds on an N-1 replica and is refused on an N one. N-1 leaves the row
+     soft-deleted, so a name taken back on an N-1 replica stays out of `namespace.browse`
+     and `namespace.list`, and a restricted one out of every sign-in's claim, and no pass
+     of either build brings it back later. After the rollout or a rollback its admin
+     registers it with `namespace.register` and `active: true`. A restricted name an N-1
+     replica took back as standard then keeps a standard entry or source under its
+     restricted row: the gate still treats it as restricted, and the tracker source
+     reads public rows only. `tests/unit/test_take_back_registers_again.py` checks N's
+     side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
