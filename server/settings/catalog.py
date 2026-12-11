@@ -2924,6 +2924,11 @@ class KnowledgeSettings(BaseModel):
     # the content-sync budget. Cleanup continues while syncing is switched off. Also the
     # documents one commit of a worker's turn may report as removed, 500 at most.
     knowledge_source_retire_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
+    # The share of the copies of a source assigned to a worker subject that one full turn may
+    # retire because its listing no longer names them. A turn that finds more absent retires none
+    # of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source
+    # of fewer than 20 copies is not held; 1 never holds.
+    knowledge_source_absent_share_max: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=1.0)
     # Seconds a source assigned to a worker subject keeps its copies after its last turn with no
     # error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a
     # turn's bound and one sweep. Lowering it retires the copies of sources not verified within it.

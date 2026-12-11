@@ -51,7 +51,7 @@ const entry = (memory_key: string): MemoryListEntry => ({
 
 async function score(text = "deploy") {
   fireEvent.change(screen.getByLabelText("Recall query"), { target: { value: text } });
-  return screen.findByRole("table", { name: "Recall scores" }, { timeout: 3000 });
+  return screen.findByRole("table", { name: "Recall scores" });
 }
 
 describe("Recall Lab: the scores table", () => {
@@ -345,11 +345,11 @@ describe("Recall Lab: the scores table", () => {
     searchMemory.mockRejectedValueOnce(new Error("search down"));
     render(<RecallLab />);
     fireEvent.change(screen.getByLabelText("Recall query"), { target: { value: "deploy" } });
-    expect(await screen.findByText("Couldn't load scores", {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(await screen.findByText("Couldn't load scores")).toBeInTheDocument();
     expect(screen.queryByText("No candidates")).toBeNull();
     searchMemory.mockResolvedValue({ results: [hit("deploy_note", 0.9)], embedding_model: "m" });
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByRole("table", { name: "Recall scores" }, { timeout: 3000 })).toBeInTheDocument();
+    expect(await screen.findByRole("table", { name: "Recall scores" })).toBeInTheDocument();
     await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(2));
   });
 });

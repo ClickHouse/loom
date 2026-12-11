@@ -3,6 +3,7 @@ share: the loaded example and the form in which two result documents are compare
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import sys
 from pathlib import Path
@@ -26,9 +27,10 @@ RUN = frozenset(
     }
 )
 # What differs between two runs, by case. The default loop adds hashes, versions, the
-# revision a report was resolved with, waits, and the ids of its correction's attempts
-# with the hash of each plan. The two-source case adds the names of the collections a
-# run created, the ids of its two runs and each document revision.
+# revision a report was resolved with, waits, the ids of its correction's attempts with
+# the hash of each plan, and over MCP the session's id and the run a read was filed
+# under. The two-source case adds the names of the collections a run created, the ids of
+# its two runs and each document revision.
 VOLATILE = {
     "correction": RUN
     | {
@@ -44,6 +46,8 @@ VOLATILE = {
         "correction_id",
         "correction_ids",
         "plan_sha256",
+        "mcp_session_id",
+        "filed_under",
     },
     "two-source": RUN | {"collections", "run_id", "revision"},
 }
@@ -51,6 +55,29 @@ VOLATILE = {
 COUNTED = frozenset({"promotion_events", "collections", "correction_ids"})
 # The file under the fixture folder that holds each case's expected result.
 EXPECTED = {"correction": "expected.json", "two-source": "two-source/expected.json"}
+# The file that holds what a flag adds to a case's expected result, by case and flag.
+OVERLAYS: dict[str, dict[str, str]] = {
+    "correction": {
+        "--transport mcp": "stage-mcp-run/expected.json",
+        "--stage stewardship": "stage-stewardship/expected.json",
+    },
+    "two-source": {},
+}
+
+
+def overlaid(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+    """The expected result `base` with what the overlay `over` adds, field by field of
+    the top level: the items of a list after the base's, the entries of an object over
+    the base's, and any other value in the base's place."""
+    out = copy.deepcopy(base)
+    for name, value in over.items():
+        if isinstance(value, list):
+            out[name] = [*out.get(name, []), *value]
+        elif isinstance(value, dict):
+            out[name] = {**out.get(name, {}), **value}
+        else:
+            out[name] = value
+    return out
 
 
 def siblings() -> list[Path]:

@@ -120,6 +120,26 @@ const draft = (name: string, revision: number): WorklistEntry =>
     label: name,
   });
 
+/** An answer the curator drafted, as the `curator_draft` kind lists it: its ref is the
+ *  candidate, its label the draft's key, and it carries no text. */
+const drafted = (key: string, candidate: string): WorklistEntry =>
+  entry({
+    kind: "curator_draft",
+    target_kind: "memory",
+    target_key: key,
+    agent: "curator",
+    ref: candidate,
+    revision: null,
+    state: "pending",
+    label: key,
+  });
+
+/** A fact whose cited document changed or is gone, as the `evidence_changed` kind lists it. */
+const cited = (id: string, state: string | undefined, over: Partial<WorklistItem> = {}): WorklistItem =>
+  item({ kind: "evidence_changed", memory_id: id, memory_key: `refunds/${id}`, agent: "docs-agent", state, ...over });
+
+const CHANGED_KIND = { settle_op: "memory.update_by_id", settle_role: "writer" };
+
 /** An open problem report, as the `report` kind lists it: its label is the report's
  *  kind as the wire spells it, and it names a target only when the answer serves one. */
 const report = (ref: string, over: Partial<WorklistEntry> = {}): WorklistEntry =>
@@ -243,7 +263,8 @@ const person: WhoAmI = {
 
 const STARTER = "What waits for a decision here?";
 const ADMIN_LINE = "A namespace admin resolves conflicts and decides proposals in the Review queue.";
-const CLOSING = "Learnings and duplicates are decided in the Review queue and are not listed here.";
+const CLOSING =
+  "Learnings other than drafted answers and duplicates are decided in the Review queue and are not listed here.";
 const ABSENT = "The worklist is not available on this deployment yet.";
 
 /** Choose the worklist starter; the card, once its read landed. */
@@ -867,8 +888,131 @@ describe("Assistant: the worklist card", () => {
 
   it("no longer says definitions are not listed", async () => {
     const card = await openWorklist();
-    expect(card).toHaveTextContent("Learnings and duplicates are decided in the Review queue and are not listed here.");
+    expect(card).toHaveTextContent(CLOSING);
     expect(card).not.toHaveTextContent(/definitions are decided/);
+  });
+
+  // Fails when the closing line still says no learning is listed: a drafted answer is one.
+  it("says learnings other than drafted answers are not listed", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("curator_draft", 1, { settle_op: "learnings.review", listing_role: "admin" })],
+      entries: [drafted("faq/refund-window", "cand-1")],
+    });
+    expect(rowsOf(card, "Drafted answers")).toHaveLength(1);
+    expect(card).toHaveTextContent(
+      "Learnings other than drafted answers and duplicates are decided in the Review queue and are not listed here.",
+    );
+    expect(card).not.toHaveTextContent(/(^|[^a-z] )Learnings and duplicates/);
+    // A role below the kind's is told so, by the section's label.
+    cleanup();
+    resetInsights();
+    const withheldCard = await openWorklist({ ...WORKLIST, not_listed: [withheld("curator_draft")] });
+    expect(
+      within(withheldCard).getByText("Drafted answers: not shown to your role (needs admin)."),
+    ).toBeInTheDocument();
+  });
+
+  // Fails when a drafted answer opens nothing, the Learnings tab without its candidate, or
+  // another candidate, when its state reads as the wire's word, or when the row shows more
+  // than the draft's key.
+  it("opens a drafted answer at its candidate", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("curator_draft", 2, { settle_op: "learnings.review", listing_role: "admin" })],
+      entries: [drafted("faq/refund-window", "cand-1"), drafted("faq/vpn-setup", "cand-2")],
+    });
+    const [first, second] = rowsOf(card, "Drafted answers");
+    expect(first).toHaveTextContent("Waiting for review · waiting since");
+    expect(first).not.toHaveTextContent(/pending/i);
+    // The key is the label and the address: it shows once.
+    expect(first.textContent?.match(/faq\/refund-window/g)).toHaveLength(1);
+    await userEvent.click(
+      within(second).getByRole("button", { name: "Open the drafted answer faq/vpn-setup in the Review queue" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
+      query: { tab: "learnings", candidate: "cand-2" },
+    });
+    await userEvent.click(
+      within(first).getByRole("button", { name: "Open the drafted answer faq/refund-window in the Review queue" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
+      query: { tab: "learnings", candidate: "cand-1" },
+    });
+    expect(useStore.getState().inspectedMemoryKey).toBeNull();
+    expect(await axeViolations(card)).toEqual([]);
+    // The header moved to another namespace: the key is text.
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "other", agent: "loom-ui" } }));
+    expect(within(first).queryByRole("button")).toBeNull();
+    expect(first).toHaveTextContent("faq/refund-window");
+  });
+
+  // Fails when a state reads as its wire word, does not start the line of the row's own
+  // facts, or shows on a row that carries none.
+  it("shows the state of changed evidence in words", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("evidence_changed", 4, CHANGED_KIND)],
+      items: [
+        ...WORKLIST.items,
+        cited("changed", "source_changed", { used_count: 2 }),
+        cited("gone", "source_gone"),
+        cited("later", "source_moved"),
+        cited("older", undefined),
+      ],
+    });
+    const [changed, gone, later, older] = rowsOf(card, "Evidence changed").map(linesOf);
+    expect(changed).toHaveLength(1);
+    expect(changed[0]).toMatch(/^Source changed · Recalled 12× by 3 agents in the last 30 days · used 2×, harm 0× /);
+    expect(gone[0]).toMatch(/^Source gone · Recalled 12× /);
+    // A state a later server answers shows as its own words.
+    expect(later[0]).toMatch(/^Source moved · Recalled 12× /);
+    // An answer without the field, as a server a release behind sends, shows no state.
+    expect(older[0]).toMatch(/^Recalled 12× /);
+    // A row of another kind carries no state.
+    expect(linesOf(rowsOf(card, "Conflicts")[0])[0]).toMatch(/^Recalled 12× /);
+    expect(card).not.toHaveTextContent(/source_(changed|gone|moved)/);
+    cleanup();
+    resetInsights();
+    // Where the window's numbers have a line of their own, the state starts the row's.
+    const lined = await openWorklist(
+      evidence(
+        { kind: "evidence_changed", state: "source_gone" },
+        { kinds: [kind("evidence_changed", 1, CHANGED_KIND)] },
+      ),
+    );
+    const lines = linesOf(rowsOf(lined, "Evidence changed")[0]);
+    expect(lines.filter((line) => line.includes("Source gone"))).toEqual([
+      expect.stringMatching(/^Source gone · used 4×, harm 1× \(this row, all time\) · last written /),
+    ]);
+    expect(lines.find((line) => line.startsWith("Served"))).not.toMatch(/Source gone/);
+  });
+
+  // Fails when a changed-evidence row opens nothing, the Review queue, or a copy of the
+  // key under another writer.
+  it("a changed-evidence row opens the drawer under the writer's identity", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("evidence_changed", 2, CHANGED_KIND)],
+      items: [
+        ...WORKLIST.items,
+        cited("a", "source_changed", { memory_key: "refunds/window" }),
+        cited("b", "source_gone", { memory_key: "refunds/window", agent: "billing-bot" }),
+      ],
+    });
+    const [, second] = rowsOf(card, "Evidence changed");
+    await userEvent.click(within(second).getByRole("button", { name: "Open memory refunds/window" }));
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "refunds/window",
+      inspectedAgent: "billing-bot",
+      inspectedOwner: { user_id: "-", session_id: "-" },
+    });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(await axeViolations(card)).toEqual([]);
   });
 
   // Fails when a draft opens the Review queue, another namespace's skill, the skill's

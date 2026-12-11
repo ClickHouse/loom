@@ -110,7 +110,7 @@ async def tombstone_source_links_by_user(
 
 # The row-link tables a build older than their migrations did not know, so its
 # erasures left them (`graph_holders._ROW_LINKS_MIGRATION`,
-# `projections.EDGE_ROW_LINKS_MIGRATION`, and `190_entity_type_rows.sql` for
+# `projections.EDGE_ROW_LINKS_MIGRATION`, and `191_entity_type_rows.sql` for
 # `entity_type_rows`).
 # `loom erasure-re-verify --completed-since` checks a completed saga's scope for
 # links whose memory has no live row (rolling-upgrades rule 14). A link of a live

@@ -35,7 +35,7 @@ from server.memory.api.models_crud import (
     MemoryUpdateInput,
     MemoryUpdateOutput,
 )
-from server.memory.app import after_write, webhooks
+from server.memory.app import after_write, graph_write_marks, webhooks
 from server.memory.app import provenance as app_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.conflicts import same_key_mark
@@ -522,6 +522,7 @@ async def _revised_edges(
     after the response; so do the links of an unchanged value to the pairs the entities
     declared for it do not make."""
     revalued = new_sha != existing.content_sha256
+    graph_write_marks.note_revision(existing, memory_row, new_sha)
     if revalued or entities is not None:
         await project_revised_edges(
             memory_row,

@@ -3853,6 +3853,13 @@
           "type": "integer",
           "description": "How many fused hits a rerank reads (the legs fetch at least this many)."
         },
+        "knowledge_source_absent_share_max": {
+          "default": 0.1,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source of fewer than 20 copies is not held; 1 never holds."
+        },
         "knowledge_source_acl_max_entries": {
           "default": 10000,
           "minimum": 1,

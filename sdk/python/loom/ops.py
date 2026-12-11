@@ -10557,6 +10557,7 @@ class ContextPackInput(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
 
 
@@ -10605,6 +10606,7 @@ class ContextPackBody(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
 
 
@@ -15725,6 +15727,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     reason: NotRequired[str]
     verified_at: NotRequired[str]
     copies_expired_at: NotRequired[str]
+    last_full_at: NotRequired[str]
+    absent_held: NotRequired[int]
+    copies: NotRequired[int]
     silent: NotRequired[bool]
     copies_withheld_at: NotRequired[str]
     copies_delete_at: NotRequired[str]
@@ -16050,6 +16055,7 @@ class KnowledgeSourceSyncNowInput(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     full: NotRequired[bool]
+    accept_absent: NotRequired[bool]
 
 
 class KnowledgeSourceSyncNowBody(TypedDict, total=False):
@@ -16059,6 +16065,7 @@ class KnowledgeSourceSyncNowBody(TypedDict, total=False):
     namespace: NotRequired[str]
     name: Required[str]
     full: NotRequired[bool]
+    accept_absent: NotRequired[bool]
 
 
 class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
@@ -16197,6 +16204,7 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     failed: NotRequired[int]
     over_cap: NotRequired[int]
     over_budget: NotRequired[int]
+    absent: NotRequired[int]
 
 
 class KnowledgeSourceWorkerObservation(TypedDict, total=False):
@@ -16227,6 +16235,7 @@ class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
     next_due_s: NotRequired[int]
     source_id: NotRequired[str]
     retired: NotRequired[int]
+    absent_held: NotRequired[int]
 
 
 class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
@@ -17473,6 +17482,8 @@ class MemoryBulkSetOutput(TypedDict, total=False):
     skipped_locked: NotRequired[list[str]]
     skipped_blacklisted: NotRequired[list[str]]
     skipped_checks_required: NotRequired[list["ChecksHeld"]]
+    skipped_review_required: NotRequired[list[str]]
+    proposed: NotRequired[list[str]]
     merged: NotRequired[list[str]]
     value_updates_linked: NotRequired[int]
     rejected_pinned: NotRequired[list[str]]
@@ -19817,6 +19828,7 @@ class MemoryImportResult(TypedDict, total=False):
             "locked",
             "pinned_peer",
             "checks_required",
+            "review_required",
             "merge",
             "identity_duplicate",
             "unchanged",
@@ -21892,6 +21904,7 @@ class MemorySetFromMessagesOutput(TypedDict, total=False):
 
     written: NotRequired[list["BulkSetResult"]]
     refused: NotRequired[list["RefusedFact"]]
+    proposed: NotRequired[list[str]]
     tokens_in: NotRequired[int]
     tokens_out: NotRequired[int]
     llm_provider: NotRequired[str]
@@ -23963,6 +23976,7 @@ class WorklistItem(TypedDict, total=False):
     harm_count: Required[int]
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
+    state: NotRequired[str]
     steward: NotRequired[Optional[str]]
     responsible: NotRequired[Optional[str]]
     steward_problem: NotRequired[Optional[str]]
@@ -25773,6 +25787,7 @@ class SearchQueryInput(TypedDict, total=False):
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     page: NotRequired[str]
 
 
@@ -25795,6 +25810,7 @@ class SearchQueryBody(TypedDict, total=False):
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     page: NotRequired[str]
 
 
@@ -26626,6 +26642,7 @@ class StewardshipItem(TypedDict, total=False):
     ]
     next_review_at: NotRequired[Optional[str]]
     last_review: NotRequired[Optional["StewardshipReview"]]
+    rewritten_since_review: NotRequired[bool]
 
 
 class StewardshipReview(TypedDict, total=False):
@@ -26634,6 +26651,7 @@ class StewardshipReview(TypedDict, total=False):
     result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
     target_version: Required[int]
     target_version_text: Required[str]
+    target_revision: NotRequired[Optional[int]]
 
 
 class StewardshipGetInput(TypedDict, total=False):
@@ -26668,6 +26686,7 @@ class StewardshipReviewRow(TypedDict, total=False):
     result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
     target_version: Required[int]
     target_version_text: Required[str]
+    target_revision: NotRequired[Optional[int]]
     of_current_content: Required[bool]
 
 

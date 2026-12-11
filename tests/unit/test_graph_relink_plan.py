@@ -3,11 +3,13 @@ the worker's place in the registry."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
 import pytest
 
+from server.core.errors import BackendTimeoutError
 from server.memory.app import graph_support
 from server.memory.domain import graph_relink as plan
 from server.memory.domain import triples_follow_rows as tfr
@@ -182,26 +184,111 @@ def test_a_namespace_is_passed_once_the_sweep_is_in_a_later_one() -> None:
     assert Cursor(1).passed("zeta", "a")
 
 
+@pytest.mark.relink_cursor
 async def test_the_gate_never_moves_back(monkeypatch: pytest.MonkeyPatch) -> None:
     # Fails when a lost or older cursor row closes a namespace's gate again.
-    from server.workers import status_store
-
     stored = [Cursor(0, "acme", "team").text(), "", Cursor(0, "acme", "a").text()]
 
     async def cursor_row(worker: str, **_: object) -> str:
         assert worker == plan.WORKER
         return stored.pop(0)
 
-    monkeypatch.setattr(status_store, "resume_cursor", cursor_row)
+    monkeypatch.setattr(status_store, "read_resume_cursor", cursor_row)
     monkeypatch.setattr(graph_support, "_REFRESH_SECONDS", 0.0)
-    graph_support.forget()
-    try:
-        assert await graph_support.applies("acme", "b")
-        assert not await graph_support.applies("acme", "zoo")  # reads the lost row
-        assert not await graph_support.applies("acme", "zoo")  # reads the older row
-        assert await graph_support.applies("acme", "b") and not stored
-    finally:
-        graph_support.forget()
+    assert await graph_support.applies("acme", "b")
+    assert not await graph_support.applies("acme", "zoo")  # reads the lost row
+    assert not await graph_support.applies("acme", "zoo")  # reads the older row
+    assert await graph_support.applies("acme", "b") and not stored
+
+
+@pytest.mark.relink_cursor
+async def test_a_cursor_that_cannot_be_read_raises_and_is_read_again_by_the_next_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a failed read answers as before the sweep, or is trusted for the
+    # refresh period: a swept namespace would follow every open pair meanwhile.
+    reads: list[str] = []
+
+    async def cursor_row(worker: str, **_: object) -> str:
+        reads.append(worker)
+        if len(reads) == 1:
+            raise ConnectionError("cursor unread")
+        return Cursor(1).text()
+
+    monkeypatch.setattr(status_store, "read_resume_cursor", cursor_row)
+    with pytest.raises(ConnectionError, match="cursor unread"):
+        await graph_support.applies("acme", "team")
+    # The refresh period has not passed: only a read that answered starts it.
+    assert await graph_support.applies("acme", "team")
+    assert reads == [plan.WORKER, plan.WORKER]
+
+
+async def test_the_cursor_read_raises_where_a_loops_read_starts_afresh() -> None:
+    # Fails when the read a graph read's switch and the relink pass use swallows a
+    # store that cannot answer, or when a worker's loop stops starting afresh on one.
+    class _Down:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            raise ConnectionError("store down")
+
+    class _Stored:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            assert sql == status_store.RESUME_CURSOR_SQL and params == {"worker": plan.WORKER}
+            return {"cursor": Cursor(2).text()}
+
+    with pytest.raises(ConnectionError, match="store down"):
+        await status_store.read_resume_cursor(plan.WORKER, ch=_Down())
+    assert await status_store.resume_cursor(plan.WORKER, ch=_Down()) == ""
+    for read in (status_store.read_resume_cursor, status_store.resume_cursor):
+        assert await read(plan.WORKER, ch=_Stored()) == Cursor(2).text()
+
+
+class _Slow:
+    """A store whose cursor read does not answer in the time a test gives it."""
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(5.0)
+        return {"cursor": Cursor(2).text()}
+
+
+async def test_a_cursor_read_past_its_bound_raises_the_stores_timeout() -> None:
+    # Fails when the bound of the read raises the builtin `TimeoutError`: a walk would
+    # answer 500 where a statement past its deadline answers 504, and the supervisor
+    # would take the relink pass for one cut at its deadline.
+    with pytest.raises(BackendTimeoutError) as late:
+        await status_store.read_resume_cursor(plan.WORKER, ch=_Slow(), timeout_s=0.01)
+    assert not isinstance(late.value, TimeoutError)
+    assert late.value.to_detail() == {
+        "code": "BACKEND_TIMEOUT",
+        "message": f"the cursor of {plan.WORKER} was not read in 0.01 s",
+        "statement_class": "read",
+        "timeout_s": 0.01,
+    }
+    # The read a worker's loop makes still starts afresh on it.
+    assert await status_store.resume_cursor(plan.WORKER, ch=_Slow(), timeout_s=0.01) == ""
+
+
+async def test_a_cursor_read_cut_from_outside_is_not_the_stores_timeout() -> None:
+    # Fails when a deadline around the read, a cancelled task or a timeout the read
+    # itself raised is reported as the read's own bound.
+    with pytest.raises(TimeoutError) as outer:
+        async with asyncio.timeout(0.01):
+            await status_store.read_resume_cursor(plan.WORKER, ch=_Slow(), timeout_s=5.0)
+    assert not isinstance(outer.value, BackendTimeoutError)
+
+    reading = asyncio.ensure_future(
+        status_store.read_resume_cursor(plan.WORKER, ch=_Slow(), timeout_s=5.0)
+    )
+    await asyncio.sleep(0.01)
+    reading.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reading
+
+    class _TimesOut:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            raise TimeoutError("the connection timed out")
+
+    with pytest.raises(TimeoutError, match="the connection timed out"):
+        await status_store.read_resume_cursor(plan.WORKER, ch=_TimesOut(), timeout_s=5.0)
 
 
 def test_the_worker_is_always_on_at_its_interval(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -222,14 +309,20 @@ def test_the_worker_is_always_on_at_its_interval(monkeypatch: pytest.MonkeyPatch
 
 class _Store:
     """The relink pass's reads over one namespace: `unlinked` triples its key links name
-    and no row link does, and nothing else to link."""
+    and no row link does, nothing else to link, and `stored`, the cursor the worker's
+    status row holds."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, unlinked: list[Candidate]) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, unlinked: list[Candidate], *, stored: str = ""
+    ) -> None:
         from server.memory.app import graph_relink, triple_follow, triple_projections
         from server.memory.store import graph_relink as store
 
         self.unlinked = {store.TRIPLES: unlinked, store.PAIRS: []}
         self.linked: list[tfr.RowLink] = []
+        self.stored = stored
+        self.cursor_reads = 0
+        monkeypatch.setattr(status_store, "read_resume_cursor", self.read_resume_cursor)
         monkeypatch.setattr(store, "namespaces_from", self.namespaces_from)
         monkeypatch.setattr(store, "unlinked_page", self.unlinked_page)
         monkeypatch.setattr(store, "rows_linking_another_value", self.no_page)
@@ -238,6 +331,11 @@ class _Store:
         monkeypatch.setattr(triple_follow, "kept_links", self.none)
         monkeypatch.setattr(graph_relink, "_triples_held_by_key", self.held)
         monkeypatch.setattr(triple_projections, "link_rows", self.link_rows)
+
+    async def read_resume_cursor(self, worker: str, **_: Any) -> str:
+        assert worker == plan.WORKER
+        self.cursor_reads += 1
+        return self.stored
 
     async def namespaces_from(self, ch: Any, *, org: str, namespace: str, limit: int) -> list:
         return [n for n in [("acme", "team")] if n >= (org, namespace)][:limit]
@@ -324,3 +422,67 @@ async def test_the_gauge_reads_the_facts_a_pass_found_unlinked(
     assert status_store.counts(outcome)[0] == 0
     assert status_store.classify(success=True, outcome=outcome) == "idle"
     assert Cursor.parse(ctx.cursor).sweeps == 2
+    # Only the first pass, handed no cursor, read the stored one.
+    assert store.cursor_reads == 1
+
+
+async def test_a_pass_handed_no_cursor_fails_when_the_stored_one_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A loop that could not read its cursor hands the pass none. Fails when that pass
+    # starts a sweep at zero: its status row would carry a sweep count behind one
+    # already written, and a new process would read a swept namespace as before the
+    # sweep.
+    from server.memory.workers import graph_relink as worker
+
+    store = _Store(monkeypatch, [_row("m1", JAZZ)])
+
+    async def unread(name: str, **_: object) -> str:
+        raise ConnectionError("cursor unread")
+
+    monkeypatch.setattr(status_store, "read_resume_cursor", unread)
+    _deadline(monkeypatch, 900.0)
+    ctx = pass_context.begin(plan.WORKER)
+    try:
+        with pytest.raises(ConnectionError, match="cursor unread"):
+            await worker.run_pass(ch=object())
+    finally:
+        pass_context.clear()
+    assert (ctx.cursor, ctx.idle, store.linked) == ("", False, [])
+
+
+async def test_a_pass_handed_no_cursor_continues_from_the_stored_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a pass handed no cursor starts at zero where its status row holds
+    # one: the fact in a namespace the stored sweep is past would be linked, and the
+    # sweeps already finished counted from zero again.
+    from server.memory.workers import graph_relink as worker
+
+    store = _Store(monkeypatch, [_row("m1", JAZZ)], stored=Cursor(1, "acme", "zoo").text())
+    _deadline(monkeypatch, 900.0)
+    ctx = pass_context.begin(plan.WORKER)
+    try:
+        outcome = await worker.run_pass(ch=object())
+    finally:
+        pass_context.clear()
+    assert (store.cursor_reads, store.linked) == (1, [])
+    assert (Cursor.parse(ctx.cursor).sweeps, outcome["sweeps"]) == (2, 2)
+
+
+async def test_a_pass_handed_no_cursor_starts_at_zero_when_none_is_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a pass handed no cursor starts its sweep without reading the stored
+    # one, or when a worker that has stored none does not start a first sweep.
+    from server.memory.workers import graph_relink as worker
+
+    store = _Store(monkeypatch, [_row("m1", JAZZ)])
+    _deadline(monkeypatch, 900.0)
+    ctx = pass_context.begin(plan.WORKER)
+    try:
+        outcome = await worker.run_pass(ch=object())
+    finally:
+        pass_context.clear()
+    assert (store.cursor_reads, len(store.linked)) == (1, 1)
+    assert (Cursor.parse(ctx.cursor).sweeps, outcome["sweeps"]) == (1, 1)

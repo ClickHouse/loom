@@ -960,7 +960,7 @@ Each entry is the answer of one function of `server/memory/app/curator_gates.py`
 
 ## Drafted answers
 
-A draft is an answer the curator wrote to a question several people asked, from one shared document. Until a person accepts it, it is text nobody has reviewed, so only the namespace's administrators read it. It is stored as a candidate of the [learnings review queue](../features/memory/procedures-and-learnings.md#learnings-review-queue) with `source_kind` `curator_draft`, and never as a memory row: no memory read, search or count holds it, and `memory.proposals` does not list it, because the proposal policy, the advice and the suite checks judge proposals and a draft is judged on the document it cites. This section describes the candidate, its review and the fact it becomes. [The draft step](#the-draft-step) of a pass writes it.
+A draft is an answer the curator wrote to a question several people asked, from one shared document. Until a person accepts it, it is text nobody has reviewed, so only the namespace's administrators read it. It is stored as a candidate of the [learnings review queue](../features/memory/procedures-and-learnings.md#learnings-review-queue) with `source_kind` `curator_draft`, and never as a memory row: no memory read, search or count holds it, and `memory.proposals` does not list it, because the proposal policy, the advice and the suite checks judge proposals and a draft is judged on the document it cites. This section describes the candidate, its review and the fact it becomes. [The draft step](#the-draft-step) of a pass writes it. An open draft is listed on [the namespace's worklist](../features/namespaces-and-sharing.md#drafted-answers-in-the-worklist) to its administrators, without its text.
 
 ### The candidate
 

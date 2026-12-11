@@ -50,6 +50,13 @@ const STATE_TONE: Record<string, "neutral" | "info" | "warning"> = {
 };
 export const stateTone = (state: string) => STATE_TONE[state] ?? "neutral";
 
+/** The mark of a document whose text was stored again after its last review under the
+ *  reviewed content hash. It stands beside the state's label and never replaces it: the
+ *  review is still the review of these words. */
+export const REWRITTEN_SINCE = "Text stored again since the review";
+export const REWRITTEN_SINCE_WHY =
+  "This document's text was stored again after the review and its content hash is the same: the words are the same, and at most spacing, line breaks or Unicode form differ. The review stands.";
+
 /** The states the register filters by, in the order the server lists them. */
 export const FILTER_STATES = ["out_of_date", "overdue", "due", "current"] as const;
 

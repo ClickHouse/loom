@@ -4683,7 +4683,8 @@
                 "server_url",
                 "token",
                 "name",
-                "full"
+                "full",
+                "accept_absent"
                ]
               }
              ],
@@ -4793,6 +4794,21 @@
                "type": null,
                "required": false,
                "help": "List every document, not only those changed since the last sync",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--accept-absent"
+               ],
+               "dest": "accept_absent",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Run a full turn that may retire every document the source no longer lists. Use after `loom knowledge source list` shows a held retirement you have checked.",
                "metavar": null
               }
              ]

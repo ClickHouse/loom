@@ -389,8 +389,12 @@ class _Seed:
         self.cited_uri = ""
         self.cited_key = ""
         # A served fact of namespace A that cites a deleted document whose address holds
-        # a nonce: the address `curator.status` names beside the fact.
+        # a nonce: the address `curator.status` names beside the fact. The fact's key
+        # holds a nonce of its own, which the worklist lists as changed evidence.
         self.stale_cited_uri = ""
+        self.stale_cited_key = ""
+        # A pending answer the curator drafted in namespace A: its key holds a nonce.
+        self.answer_draft_key = ""
         # The agent one memory of namespace A is written under: its name holds a nonce,
         # for the reads that list who writes.
         self.agent_canary = ""
@@ -1155,6 +1159,7 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     _seed_suite(control_plane_url, tok_a, s)
     _seed_cited_proposal(control_plane_url, tok_a, s)
     _seed_stale_citing_fact(control_plane_url, tok_a, s, mint_test_token)
+    _seed_answer_draft(ch_client, s)
     _seed_planned_correction(control_plane_url, tok_a, s)
     _seed_report_canaries(control_plane_url, tok_a, s)
     _SEED_CACHE[control_plane_url] = s
@@ -1217,9 +1222,10 @@ def _seed_stale_citing_fact(base: str, tok_a: str, s: _Seed, mint_test_token: An
     `curator.status` lists the fact as stale beside the document's address for A's
     administrator, so the walk's reads of A as another principal must hold no nonce.
     The seed waits until tenant A reads the address through the report."""
-    n = _canary()
-    s.nonces.append(n)
-    s.stale_cited_uri, key = f"canary://retired-{n}", f"canary_stale_{uuid.uuid4().hex[:4]}"
+    n, n_key = _canary(), _canary()
+    s.nonces.extend([n, n_key])
+    s.stale_cited_uri, key = f"canary://retired-{n}", f"canary_stale_{n_key}"
+    s.stale_cited_key = key
     here = {"org": s.org, "namespace": s.ns_a}
     document = {**here, "source_uri": s.stale_cited_uri}
     added = _past_own_pace(
@@ -1263,6 +1269,29 @@ def _seed_stale_citing_fact(base: str, tok_a: str, s: _Seed, mint_test_token: An
         interval=0.5,
         description="tenant A to read the deleted document's address through curator.status",
     )
+
+
+def _seed_answer_draft(ch_client: Any, s: _Seed) -> None:
+    """A pending answer the curator drafted in namespace A, written as the queue's writer
+    writes one, whose key holds a nonce. The worklist lists it to A's administrator
+    alone, so the walk's reads of A as another principal must hold no nonce."""
+    from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+
+    n = _canary()
+    s.nonces.append(n)
+    s.answer_draft_key = f"curator/gap/{n}"
+    row = {
+        "org": s.org,
+        "namespace": s.ns_a,
+        "candidate_id": str(uuid.uuid4()),
+        "memory_key": s.answer_draft_key,
+        "memory_type": "semantic",
+        "proposed_value": json.dumps("Retired canaries are archived for a year."),
+        "source_kind": CURATOR_DRAFT_KIND,
+        "agent": "loom-curator",
+        "version": 1,
+    }
+    ch_client.insert("loom.learnings_queue", [list(row.values())], column_names=list(row))
 
 
 def _names_the_retired_document(s: _Seed, response: httpx.Response) -> bool:
@@ -3979,8 +4008,9 @@ def test_positive_control_tenant_a_finds_its_canaries_on_the_worklist(
     control_plane_url, seed, tokens
 ) -> None:
     """The worklist's canaries are real: tenant A reads the key of its never-reviewed
-    item, the name its two definitions disagree on and the name of its skill draft
-    among the worklist's entries, with the body the walk sends as B."""
+    item, the name its two definitions disagree on, the key of its drafted answer and
+    the name of its skill draft among the worklist's entries, and the key of the fact
+    whose cited document is gone among its items, with the body the walk sends as B."""
     from server.operations.registry import ALL_OPERATIONS
 
     worklist = next(op for op in ALL_OPERATIONS if op.name == "namespace.worklist")
@@ -3992,8 +4022,17 @@ def test_positive_control_tenant_a_finds_its_canaries_on_the_worklist(
     assert ("review", seed.review_key, "never_reviewed") in waiting, r.text[:600]
     assert ("definition_dispute", seed.dispute_name, "suspected") in waiting, r.text[:600]
     assert ("skill_draft", seed.draft_skill, "draft") in waiting, r.text[:600]
-    # Each of the three names carries its own nonce, which the walk looks for.
-    named = {seed.review_key, seed.dispute_name, seed.draft_skill}
+    assert ("curator_draft", seed.answer_draft_key, "pending") in waiting, r.text[:600]
+    rows = {(i["kind"], i["memory_key"], i["state"]) for i in r.json()["items"]}
+    assert ("evidence_changed", seed.stale_cited_key, "source_gone") in rows, r.text[:600]
+    # Each of the five names carries its own nonce, which the walk looks for.
+    named = {
+        seed.review_key,
+        seed.dispute_name,
+        seed.draft_skill,
+        seed.answer_draft_key,
+        seed.stale_cited_key,
+    }
     found = seed.leaked(r.text)
     assert all(any(nonce in name for nonce in found) for name in named), found
 
@@ -4946,8 +4985,11 @@ def _sign_in_enforced(base: str) -> bool:
 
 
 async def _registered_sources(*found: Any) -> None:
-    """Write each of `found` as a registry row, the way a registration leaves it."""
+    """Write each of `found` as a registry row, the way a registration leaves it: a
+    connected one without a connection id gets one minted as an account's is, the only
+    kind the connected-account cleanup of `loom reconcile` accepts."""
     from server.core.ch import get_client, set_query_tag
+    from server.knowledge.app import connected_accounts as accounts
     from server.knowledge.store import sources
 
     ch = get_client()
@@ -4955,6 +4997,8 @@ async def _registered_sources(*found: Any) -> None:
     try:
         await ch.connect()
         for src in found:
+            if src.credential_mode == "connected" and not src.connection_id:
+                src = dataclasses.replace(src, connection_id=accounts._next_connection())
             await sources.insert_source(src)
     finally:
         await ch.disconnect()
@@ -4992,7 +5036,6 @@ async def test_a_sources_owner_is_named_to_the_collections_administrators_only(
             access="mirrored",
             credential_mode="connected",
             owner_subject=owner,
-            connection_id="c" * 32,
             created_by=owner,
             active=True,
         )
@@ -5069,7 +5112,6 @@ async def test_another_organizations_administrator_gets_the_missing_collection_a
             access="mirrored",
             credential_mode="connected",
             owner_subject=owner,
-            connection_id="c" * 32,
             created_by=owner,
             active=True,
         )

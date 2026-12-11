@@ -318,7 +318,8 @@ async def _set_record_from_messages(
 
     identity = input.model_dump(include={"org", "namespace", "agent", "user_id", "session_id"})
     kept, forgotten = await drop_deleted_values(get_client(), identity, bulk_input.entries)
-    results = (await handle_memory_bulk_set(bulk_input)).written if kept else []
+    bulk_out = await handle_memory_bulk_set(bulk_input) if kept else None
+    results = bulk_out.written if bulk_out is not None else []
     # A refused record (a value its writer deleted, a blacklisted value, a pinned or
     # locked key) gets no evidence, typed record or count: the message did not produce
     # the stored row. A restatement of the stored value keeps its evidence.
@@ -368,6 +369,7 @@ async def _set_record_from_messages(
     return MemorySetFromMessagesOutput(
         written=[r.model_copy() for r in written],
         refused=[*forgotten, *refused_facts(results)],
+        proposed=list(getattr(bulk_out, "proposed", None) or []),
         tokens_in=llm.tokens_in,
         tokens_out=llm.tokens_out,
         llm_provider=llm.provider,
@@ -721,6 +723,7 @@ async def _set_from_messages(
     return MemorySetFromMessagesOutput(
         written=[_BulkSetResult.model_validate(w) for w in state.written],
         refused=[_RefusedFact.model_validate(r) for r in state.refused],
+        proposed=list(state.proposed),
         tokens_in=state.tokens_in,
         tokens_out=state.tokens_out,
         llm_provider=state.llm_provider,
