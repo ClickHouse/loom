@@ -411,3 +411,17 @@ def test_the_discard_flag_with_nothing_applied_says_nothing_was_discarded(
     )
     assert serve._cmd_migrate(ns) == 0
     assert "no model change was discarded" in capsys.readouterr().err
+
+
+def test_a_failed_run_with_the_discard_flag_gives_no_discard_advice(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(migrate, "main", lambda argv, *, fence: 1)
+    ns = argparse.Namespace(
+        status=False,
+        dry_run=False,
+        strict=False,
+        target=None,
+        migrations_dir=None,
+        discard_failed_model_change=True,
+    )
+    assert serve._cmd_migrate(ns) == 1
+    assert "no model change was discarded" not in capsys.readouterr().err

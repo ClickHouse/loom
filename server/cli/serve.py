@@ -120,7 +120,7 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
         )
 
     rc = migrate_main(_migrate_argv(args), fence=fence)
-    if args.discard_failed_model_change and not fenced:
+    if rc == 0 and args.discard_failed_model_change and not fenced:
         print(
             "  ! no files applied, so no model change was discarded: discard a failed one "
             "in Admin > Models",

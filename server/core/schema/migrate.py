@@ -1100,4 +1100,7 @@ def main(
 
 
 if __name__ == "__main__":
-    sys.exit("run `loom migrate`: it applies the files under the provider fence")
+    sys.exit(
+        "run `loom migrate` (`python -m server.cli migrate`): it applies the files under "
+        "the provider fence"
+    )
