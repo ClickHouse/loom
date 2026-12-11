@@ -511,13 +511,18 @@ class RunClient:
         The answer holds `found`, `baseline` and `compared` (each with `runs`,
         `grades`, `pass_share` and its 95% Wilson interval
         `pass_share_interval`, the reliance counts of a memory, the duration
-        quantiles and `values`: the agents, environments, models and consumers
-        of its runs), `served_both`, `outside_task_set`, `differs`, a
-        `statement` and a `note`. A side holds the runs that were served its
-        revision and not the other, with one row in the namespace or in
-        `run_namespaces` (each needs `viewer`), inside `task_set`: up to 20
-        exact values for each of `agent`, `environment`, `model` and
-        `consumer`, an empty string taking the runs that recorded none.
+        quantiles, `values`: the agents, environments, models and consumers
+        of its runs, and `cost`: what its runs cost in agent execution, its
+        `agent_execution_usd` null where no run has a known cost),
+        `served_both`, `outside_task_set`, `differs`, `cost_not_included`,
+        `shared_preparation`, `suites` (for a memory, to an administrator of
+        its namespace, the regression suites' result sets of the two
+        contents), a `statement` and a `note`. A side holds the runs that
+        were served its revision and not the other, with one row in the
+        namespace or in `run_namespaces` (each needs `viewer`), inside
+        `task_set`: up to 20 exact values for each of `agent`, `environment`,
+        `model` and `consumer`, an empty string taking the runs that recorded
+        none.
 
         A version the record does not hold answers `found` false with the side
         in `missing`. The answer states an association, not a cause."""

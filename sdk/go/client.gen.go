@@ -3557,6 +3557,9 @@ type RunBeginInput = wire.RunBeginInput
 // RunBeginOutput is the response from run.begin.
 type RunBeginOutput = wire.RunBeginOutput
 
+// RunCompareRevisionsCost is a model used by Loom operations.
+type RunCompareRevisionsCost = wire.RunCompareRevisionsCost
+
 // RunCompareRevisionsInput is the request to run.compare_revisions.
 type RunCompareRevisionsInput = wire.RunCompareRevisionsInput
 
@@ -3571,6 +3574,12 @@ type RunCompareRevisionsSide = wire.RunCompareRevisionsSide
 
 // RunCompareRevisionsSideValues is a model used by Loom operations.
 type RunCompareRevisionsSideValues = wire.RunCompareRevisionsSideValues
+
+// RunCompareRevisionsSuite is a model used by Loom operations.
+type RunCompareRevisionsSuite = wire.RunCompareRevisionsSuite
+
+// RunCompareRevisionsSuiteCounts is a model used by Loom operations.
+type RunCompareRevisionsSuiteCounts = wire.RunCompareRevisionsSuiteCounts
 
 // RunCompareRevisionsTaskSet is a model used by Loom operations.
 type RunCompareRevisionsTaskSet = wire.RunCompareRevisionsTaskSet

@@ -22719,6 +22719,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[str]]
+    review_policy: NotRequired[Optional[str]]
     tag_registry: NotRequired[Optional[list[dict[str, Any]]]]
     classification: NotRequired[Optional[Literal["standard", "restricted"]]]
     guide_revision: NotRequired[Optional[int]]
@@ -22981,6 +22982,7 @@ class NamespaceEntry(TypedDict, total=False):
     warm_days: NotRequired[int]
     visibility: NotRequired[Literal["private", "public"]]
     curator_mode: NotRequired[str]
+    review_policy: NotRequired[str]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
 
@@ -23121,6 +23123,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
+    review_policy: NotRequired[Optional[Literal["off", "independent"]]]
 
 
 class NamespaceRetrievalDefaults(TypedDict, total=False):
@@ -23200,6 +23203,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
+    review_policy: NotRequired[Optional[Literal["off", "independent"]]]
 
 
 class NamespaceRegisterOutput(TypedDict, total=False):
@@ -23208,6 +23212,7 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
     visibility: NotRequired[Literal["private", "public"]]
     retention_applies_by: NotRequired[Optional[str]]
+    review_policy: NotRequired[str]
 
 
 class NamespaceRegisterCategoryInput(TypedDict, total=False):
@@ -25139,6 +25144,11 @@ class RunCompareRevisionsOutput(TypedDict, total=False):
     served_both: NotRequired[int]
     outside_task_set: NotRequired[int]
     differs: NotRequired[list[str]]
+    cost_not_included: Required[list[str]]
+    shared_preparation: Required[str]
+    suites: NotRequired[Optional[list["RunCompareRevisionsSuite"]]]
+    suites_note: NotRequired[str]
+    suites_truncated: NotRequired[bool]
     statement: Required[str]
     note: NotRequired[str]
 
@@ -25160,6 +25170,7 @@ class RunCompareRevisionsSide(TypedDict, total=False):
     runs_elsewhere: NotRequired[int]
     runs_ambiguous: NotRequired[int]
     session_runs: NotRequired[int]
+    cost: Required["RunCompareRevisionsCost"]
 
 
 class RunCompareRevisionsInterval(TypedDict, total=False):
@@ -25182,6 +25193,27 @@ class RunCompareRevisionsValues(TypedDict, total=False):
 class RunCompareRevisionsValue(TypedDict, total=False):
     value: Required[str]
     runs: Required[int]
+
+
+class RunCompareRevisionsCost(TypedDict, total=False):
+    agent_execution_usd: NotRequired[Optional[float]]
+    turns: NotRequired[int]
+    runs_with_cost: NotRequired[int]
+    runs_cost_unknown: NotRequired[int]
+
+
+class RunCompareRevisionsSuite(TypedDict, total=False):
+    suite: Required[str]
+    revision: Required[int]
+    baseline: NotRequired[Optional["RunCompareRevisionsSuiteCounts"]]
+    compared: NotRequired[Optional["RunCompareRevisionsSuiteCounts"]]
+
+
+class RunCompareRevisionsSuiteCounts(TypedDict, total=False):
+    sets: Required[int]
+    passed: Required[int]
+    failed: Required[int]
+    unavailable: Required[int]
 
 
 class RunCompleteInput(TypedDict, total=False):

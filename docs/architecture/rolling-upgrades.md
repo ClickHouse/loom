@@ -3566,6 +3566,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      mixed-version gate does not check this rule
      ([a source's exclusion list](document-sources.md#a-sources-exclusion-list)).
 
+191. **A namespace's review rule** (migration `188_namespace_review_policy.sql`, the
+     column `loom.namespaces.review_policy`). N refuses new shared memory from a writer
+     who is not a person in a namespace whose rule is on. N-1 ignores the column and
+     stores such a write, so `namespace.register` turns the rule on only once every live
+     replica runs the migration (`machines.fleet_at`, 503 `OVERLOADED` with
+     `retry_after_s: 30` until then, and when the fleet cannot be read). N-1's
+     `namespace.register` rewrites the row without the column, which then reads as off.
+     Before starting a replica of the previous build, list the namespaces with the rule
+     on and either turn the rule off or keep that replica out of service; after a
+     rollback, set the rule again. The statement that lists them:
+     `SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String} AND review_policy != ''`.
+     The fleet gate protects the roll forward only. `tests/integration/test_review_policy.py` writes a row without the
+     column and reads it as off, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -11214,6 +11214,7 @@ export interface NamespaceGetOutput {
   proposal_policy?: ProposalPolicy | null;
   code_change_policy?: "retire_removed" | "flag" | "revise" | null;
   curator_mode?: string | null;
+  review_policy?: string | null;
   tag_registry?: Array<Record<string, unknown>> | null;
   classification?: "standard" | "restricted" | null;
   guide_revision?: number | null;
@@ -11397,6 +11398,7 @@ export interface NamespaceEntry {
   warm_days?: number;
   visibility?: "private" | "public";
   curator_mode?: string;
+  review_policy?: string;
   created_at: string; // date-time
   updated_at: string; // date-time
 }
@@ -11543,6 +11545,8 @@ export interface NamespaceRegisterInput {
   code_change_policy?: "retire_removed" | "flag" | "revise" | null;
   /** `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's */
   curator_mode?: "off" | "findings" | "assist" | null;
+  /** Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_requir */
+  review_policy?: "off" | "independent" | null;
 }
 
 export interface NamespaceRegisterOutput {
@@ -11551,6 +11555,7 @@ export interface NamespaceRegisterOutput {
   updated_at: string; // date-time
   visibility?: "private" | "public";
   retention_applies_by?: string | null;
+  review_policy?: string;
 }
 
 export interface NamespaceRegisterCategoryInput {
@@ -12919,6 +12924,7 @@ export interface RunCompareRevisionsSide {
   runs_elsewhere?: number;
   runs_ambiguous?: number;
   session_runs?: number;
+  cost: RunCompareRevisionsCost;
 }
 
 export interface RunCompareRevisionsInterval {
@@ -12943,6 +12949,27 @@ export interface RunCompareRevisionsValue {
   runs: number;
 }
 
+export interface RunCompareRevisionsCost {
+  agent_execution_usd?: number | null;
+  turns?: number;
+  runs_with_cost?: number;
+  runs_cost_unknown?: number;
+}
+
+export interface RunCompareRevisionsSuite {
+  suite: string;
+  revision: number;
+  baseline?: RunCompareRevisionsSuiteCounts | null;
+  compared?: RunCompareRevisionsSuiteCounts | null;
+}
+
+export interface RunCompareRevisionsSuiteCounts {
+  sets: number;
+  passed: number;
+  failed: number;
+  unavailable: number;
+}
+
 export interface RunCompareRevisionsOutput {
   found: boolean;
   kind: string;
@@ -12956,6 +12983,11 @@ export interface RunCompareRevisionsOutput {
   served_both?: number;
   outside_task_set?: number;
   differs?: string[];
+  cost_not_included: string[];
+  shared_preparation: string;
+  suites?: RunCompareRevisionsSuite[] | null;
+  suites_note?: string;
+  suites_truncated?: boolean;
   statement: string;
   note?: string;
 }
