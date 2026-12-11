@@ -24,6 +24,8 @@ The run does not exercise the following, and its result lists each under `covera
   `run --stage stewardship` exercises the extension `stewardship`
 - a report from two collections, which `run --case two-source` exercises with the
   extension `audience`
+- two definitions of one name that disagree, which `run --case dispute` exercises with
+  the extension `disputes`
 
 A run that passed reads `qualified: true`. Every gating coverage entry is then
 exercised: the investigation as a recorded pass, its retry after a stop, an approval
@@ -186,7 +188,9 @@ operations and fields beside the loop's, so a build without one ends the run
 `unavailable` before any write.
 
 Every case accepts the flag. A case without an MCP stage, such as `two-source`, records
-`transport: "mcp"` and sends nothing to `/mcp`.
+`transport: "mcp"` and sends nothing to `/mcp`. With the flag the case `dispute` reads
+its dispute over MCP in three of its stages
+([A dispute](knowledge-factory-cases.md#a-dispute)).
 
 On each surface:
 
@@ -478,7 +482,7 @@ means that it holds no count, not zero
 | `source_schema_check`                                                                                | nothing yet           | `registered_database_source`: a check of data-access guidance against a registered database source ([schema checks](../architecture/schema-checks.md)); does not gate |
 | `required_suite`                                                                                     | nothing yet           | `required_suite_stage`: a stage with a [regression suite](../features/regression-suites.md) required for the namespace; does not gate                                 |
 | `two_source_report`, `audience`                                                                      | `--case two-source`   | does not gate                                                                                                                                                         |
-| `disputes`                                                                                           | nothing yet           | `dispute_case`: a case with [two definitions of one name](../concepts/identities-and-namespaces.md#definitions-that-differ); does not gate                            |
+| `disputes`                                                                                           | `--case dispute`      | does not gate                                                                                                                                                         |
 | `use_guidance`                                                                                       | nothing yet           | `use_guidance_stage`: a stage that reads the [use guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance) of served items; does not gate     |
 
 An entry reads exercised in a run that ran its checks. In any other run its `needs`
@@ -503,6 +507,12 @@ another reply when the audience holds the third collection. The
 `stewardship` is a steward and a dated review of the corrected definition
 ([stewardship](../features/memory/history-and-provenance.md#stewardship)). The opt-in
 stage [`stewardship`](knowledge-factory-cases.md#stewardship) runs it.
+
+`disputes` is a name that two definitions hold with different texts
+([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)):
+the name reads `suspected`, then `allowed` once an administrator records that both
+apply, and `suspected` again after an edit of either text. The
+[dispute case](knowledge-factory-cases.md#a-dispute) runs it.
 
 ## Clean up, and what remains
 
@@ -668,7 +678,7 @@ On each surface:
   A reviewer signed in through an identity provider, and a token pinned to one user,
   are not covered by the example's tests.
 - **Preview ops.** The example calls these ops that the [status page](../reference/status.md) lists as preview:
-  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.history`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.list`, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`, `knowledge.corrections.close`, `knowledge.corrections.get`, `knowledge.corrections.list`, `knowledge.corrections.cancel`, `knowledge.corrections.apply`, `run.reliance`, `run.grade`, `search.query`, `audit.list`, `erasure.status`, `erasure.list`, in the case `two-source` `collection.create`, `collection.list`, `collection.delete`, and with `--stage stewardship` `stewardship.assign`, `stewardship.list`, `stewardship.review`, `stewardship.get`
+  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.history`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.list`, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`, `knowledge.corrections.close`, `knowledge.corrections.get`, `knowledge.corrections.list`, `knowledge.corrections.cancel`, `knowledge.corrections.apply`, `run.reliance`, `run.grade`, `search.query`, `audit.list`, `erasure.status`, `erasure.list`, in the case `two-source` `collection.create`, `collection.list`, `collection.delete`, in the case `dispute` `memory.definitions.disputes`, and with `--stage stewardship` `stewardship.assign`, `stewardship.list`, `stewardship.review`, `stewardship.get`
 
 ## Related
 
