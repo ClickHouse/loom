@@ -606,7 +606,8 @@ On each surface:
   erases it with the team namespace.
 - **An MCP answer leaves out empty fields.** A field whose value is null, an empty
   string, an empty list or an empty object is absent from an answer over MCP, except a
-  list at the top level of the answer and a list of rows such as `results`, and a hit
+  list at the top level of the answer, a list of rows such as `results` and the
+  `coverage` block of an answer such as `run.reliance`'s, which stays whole, and a hit
   of the search carries no version. The MCP stage reads an absent field as empty and
   takes the version from `run.reliance`.
 - **Minted, flat tokens only.** The tokens come from `loom mint-token` with
