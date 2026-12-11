@@ -451,7 +451,7 @@ async def test_a_failed_send_leaves_the_block_lease_to_expire_and_logs_its_id(
 @pytest.mark.parametrize("op", ["replace", "append"])
 async def test_a_failed_check_sends_nothing_inside_the_lease(monkeypatch, op) -> None:
     ch = StubCH()
-    ch.query_one_returns.append(_head(content="x" * 8))
+    ch.query_one_returns.append(_head())
     _patch_ch(monkeypatch, ch)
     _record_lease(monkeypatch, ch)
 
