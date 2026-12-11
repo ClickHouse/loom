@@ -232,7 +232,8 @@ def test_a_target_sent_an_empty_user_or_session_names_the_namespace_wide_row(
     item is then judged as one user's row, so the rule on what an item for the whole
     namespace may cite is skipped, where its write stores the row under `-`; a
     `procedure` item reads under `-` and holds the row it finds to the empty string; and
-    two items that spell one row `""` and `-` pass as two targets."""
+    two items that spell one row `""` and `-` pass as two targets. Fails too when a
+    stored `add` item that holds the empty string is not stale at its accept."""
     empty = {"user_id": "", "session_id": ""}
     scope = {"org": "o", "namespace": "ns"}
     (added,) = _asked(_add("a", "pricing/new", **empty))
@@ -240,12 +241,8 @@ def test_a_target_sent_an_empty_user_or_session_names_the_namespace_wide_row(
     assert rules.readers(added["target"]) == "namespace"
     assert (write.agent, write.user_id, write.session_id) == ("-", "-", "-")
     assert [added["target"][part] for part in ("agent", "user_id", "session_id")] == ["-"] * 3
-    # A plan the build before this one stored holds the empty string: its write goes
-    # under `-` too.
-    kept = plans.item_write(
-        scope, {**added, "target": {**added["target"], **empty}}, None, dry_run=True
-    )
-    assert (kept.user_id, kept.session_id) == ("-", "-")
+    kept = {**added, "target": {**added["target"], **empty}}
+    assert rules.stale_reason(kept, None, []) == "target_changed"
 
     with pytest.raises(ValidationError) as refused:
         _asked(_add("a", "pricing/new", **empty), _add("b", "pricing/new"))
