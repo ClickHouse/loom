@@ -112,7 +112,7 @@ Read a namespace's stored finding counts by day, newest first: how many findings
 | `cadence_seconds` | `int` | The seconds between two scheduled passes of a namespace. |
 | `codes` | `list[StoredFindingCode]` | Every code an answered day counted, zero included, once: by source (`audit`, `validate`, `worklist`), then by code. |
 | `days` | `list[StoredFindingDay]` | The stored days of the window, newest first; a day with no row is absent. |
-| `not_shown` | `list[str]` | The stored keys of worklist kinds the caller's role may not list: named, and in no other list or map of the answer. |
+| `not_shown` | `list[str]` | The stored keys of worklist kinds whose count the caller is not shown: named, and in no other list or map of the answer. |
 
 ## `namespace.get`
 

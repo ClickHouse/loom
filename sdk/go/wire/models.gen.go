@@ -4855,6 +4855,7 @@ type DefinitionClaim struct {
 	Aliases           *[]string                `json:"aliases,omitempty"`
 	Body              Optional[string]         `json:"body,omitempty"`
 	AppliesTo         *map[string]string       `json:"applies_to,omitempty"`
+	AppliesToInvalid  *bool                    `json:"applies_to_invalid,omitempty"`
 	Actor             *string                  `json:"actor,omitempty"`
 	SourceClass       *string                  `json:"source_class,omitempty"`
 	SourceResourceID  *string                  `json:"source_resource_id,omitempty"`
@@ -7790,6 +7791,12 @@ type KnowledgeSourceWorkerAttention struct {
 	Status    string  `json:"status"`
 	Reason    *string `json:"reason,omitempty"`
 }
+
+// KnowledgeSourceWorkerCapabilitiesInput is the request to knowledge.source.worker_capabilities.
+type KnowledgeSourceWorkerCapabilitiesInput = WorkerCapabilitiesInput
+
+// KnowledgeSourceWorkerCapabilitiesOutput is the response from knowledge.source.worker_capabilities.
+type KnowledgeSourceWorkerCapabilitiesOutput = WorkerCapabilitiesOutput
 
 // KnowledgeSourceWorkerClaimInput is the request to knowledge.source.worker.claim.
 type KnowledgeSourceWorkerClaimInput struct {
@@ -17406,6 +17413,32 @@ type WorkerApproveOutput struct {
 	Degraded           *[]string          `json:"degraded,omitempty"`
 	Status             string             `json:"status"`
 	ApprovalGeneration Optional[string]   `json:"approval_generation,omitempty"`
+}
+
+// WorkerCapabilitiesInput is a model used by Loom operations.
+type WorkerCapabilitiesInput struct {
+	Org           string `json:"org"`
+	Namespace     string `json:"namespace"`
+	WorkerID      string `json:"worker_id"`
+	ProfileDigest string `json:"profile_digest"`
+	ConnectionID  string `json:"connection_id"`
+}
+
+// WorkerCapabilitiesOutput is a model used by Loom operations.
+type WorkerCapabilitiesOutput struct {
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	Status              string             `json:"status"`
+	Listing             Optional[string]   `json:"listing,omitempty"`
+	Search              Optional[string]   `json:"search,omitempty"`
+	Revisions           Optional[string]   `json:"revisions,omitempty"`
+	RemovalEvidence     Optional[string]   `json:"removal_evidence,omitempty"`
+	Subscriptions       Optional[string]   `json:"subscriptions,omitempty"`
+	ListChanges         Optional[string]   `json:"list_changes,omitempty"`
+	CompleteEnumeration Optional[string]   `json:"complete_enumeration,omitempty"`
+	DocumentPermissions Optional[string]   `json:"document_permissions,omitempty"`
 }
 
 // WorkerDisconnectInput is a model used by Loom operations.

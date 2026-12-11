@@ -36,12 +36,13 @@ Run `loom-source-worker`, or build the image from the repository root with
 `docker build -f source_worker/Dockerfile .`. The worker serves a private Unix
 socket. Put a TLS proxy in front of that socket and limit it to the authorized
 Loom service. Disable proxy access, header, body and trace logging and response
-caching. Forward only `POST /v1/live`, `POST /v1/check-access` and
-`POST /v1/list`, with enrollment on `POST /v1/enroll`, and for a worker whose
+caching. Forward only `POST /v1/live`, `POST /v1/check-access`,
+`POST /v1/list` and `POST /v1/capabilities`, with enrollment on `POST /v1/enroll`,
+and for a worker whose
 profile has an [authorization block](#a-persons-own-authorization)
 `POST /v1/authorize/start`, `POST /v1/authorize/finish` and
-`POST /v1/authorize/revoke`; the bundled `proxy.conf` forwards all seven, and a
-worker that does not serve one answers `404` itself. No read, listing or
+`POST /v1/authorize/revoke`; the bundled `proxy.conf` forwards all eight, and a
+worker that does not serve one answers `404` itself. No read, listing, capabilities or
 authorization route accepts a query string or request body; the enrollment route accepts no query string and
 only the body `{}` as `application/json`. The worker verifies an issuer-pinned,
 short-lived Ed25519 grant in the authorization header, scoped to the worker, operation,
@@ -543,6 +544,56 @@ and the one mapped tool; nothing the upstream returns selects another call. A
 query or cursor that contains the account's token is `denied`, and a page whose
 id, title or next cursor contains it is `unsupported`.
 
+## Capabilities
+
+`POST /v1/capabilities` answers what the server behind an account supports under
+the account's profile. The grant is a listing grant whose `operation` is
+`capabilities`, with an empty `query` and a `null` `cursor`; a `list` or `search`
+grant is `denied` on this route, and this grant is `denied` on `POST /v1/list`.
+The answer is eight words:
+
+```json
+{
+  "status": "ok",
+  "request_id": "0b9f6a0e-2a3f-4c50-9b0e-6d1f5f0e9a11",
+  "capabilities": {
+    "listing": "supported",
+    "search": "unsupported",
+    "revisions": "unsupported",
+    "removal_evidence": "unsupported",
+    "subscriptions": "supported",
+    "list_changes": "unsupported",
+    "complete_enumeration": "unknown",
+    "document_permissions": "unsupported"
+  }
+}
+```
+
+- `listing` is `supported` when the server advertises resources and the profile
+  has no `read` mapping, which is when `list` answers a page.
+- `search` is `supported` when the profile has a `search` mapping and the
+  server's tool list holds that tool with the mapping's schemas.
+- `revisions` is `supported` when the profile's `read` mapping has a
+  `revision_path`.
+- `subscriptions` and `list_changes` are `supported` when `listing` is and the
+  server advertises `resources.subscribe` or `resources.listChanged`.
+- `complete_enumeration` is `unknown` when `listing` is `supported` and
+  `unsupported` otherwise: a server's pages are no proof of everything an account
+  holds.
+- `removal_evidence` and `document_permissions` are always `unsupported`.
+
+The worker resolves the account's record and credential as a read does and takes
+one read slot. It sends `initialize`, and `tools/list` when the profile has a
+`read` mapping, or a `search` mapping on a server that advertises tools. It sends
+no `resources/list`, reads no resource and calls no tool. It reads no tool
+description, annotation or hint: a tool counts when its name and schemas equal the
+mapping, and a listed tool past the profile's data bounds counts as not listed, as
+a search refuses it. A `read` tool that is absent or differs answers `unsupported`
+for the call, as it does for a read; a `search` tool that is absent or differs
+answers `search: "unsupported"`, as does a server that advertises no tools when
+the profile has no `read` mapping. The worker keeps nothing of the answer, so two
+calls ask the server twice.
+
 ## Enrollment
 
 Enrollment lets Loom link an account to a record the operator wrote, without the
@@ -883,10 +934,10 @@ limit is reached, the listener returns a plain-text `503` that the TLS proxy
 passes through. Callers must handle that `503` without expecting the worker's
 JSON envelope. The TLS proxy also answers with nginx's HTML error page, without
 that envelope: `404` for any request other than an HTTP/1.1 `POST` to one of the
-seven routes, query strings included, `413` for a body over one byte on a read,
-listing or authorization route or over two on the enrollment route, `400` for a
-one-byte body on a read, listing or authorization route or an enrollment request whose declared
-length is not two bytes, chunked transfer
+eight routes, query strings included, `413` for a body over one byte on a read,
+listing, capabilities or authorization route or over two on the enrollment route,
+`400` for a one-byte body on a read, listing, capabilities or authorization route or
+an enrollment request whose declared length is not two bytes, chunked transfer
 encoding, a duplicate `Authorization` header, an oversized header or a missing,
 untrusted or expired client certificate (some TLS stacks see a handshake alert
 for the last two instead), `414` for a request line over the header buffer, and

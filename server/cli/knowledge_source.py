@@ -13,7 +13,8 @@ worker source say what becomes of its stored copies (`_copies_sentence`). The `w
 commands call the source worker setup ops: a selection is given as `--resource` flags or
 a JSON file, and `worker-preview --save` writes the answer `worker-register
 --preview-file` reads. `worker-resources` prints one page of the ids and titles of the
-caller's own worker account, which `--resource` takes. `live` reads one resource of a
+caller's own worker account, which `--resource` takes, and `worker-capabilities` what
+the server behind that account supports. `live` reads one resource of a
 worker source and stores nothing. Those ops answer only a call that declares session
 protection (`server.cli._client.declares`). `search` names up to three connected sources
 in one `knowledge.search` and prints each source's hits and outcome, never the stored
@@ -165,6 +166,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _register_exclude(ssub)
     _register_worker_setup(ssub)
     _register_worker_resources(ssub)
+    _register_worker_capabilities(ssub)
     _register_worker_links(ssub)
     _register_live(ssub)
     _register_search(ssub)
@@ -329,6 +331,19 @@ def _register_worker_resources(ssub: Any) -> None:
     )
     p_resources.add_argument("--json", action="store_true", help="Print the answer as JSON")
     p_resources.set_defaults(func=_cmd_worker_resources)
+
+
+def _register_worker_capabilities(ssub: Any) -> None:
+    p_capabilities = _worker_parser(
+        ssub,
+        "worker-capabilities",
+        "Show what the server behind your own worker account supports",
+    )
+    _common(p_capabilities, _COLLECTION)
+    _profile(p_capabilities)
+    p_capabilities.add_argument("--connection-id", required=True, help="Your worker account's ID")
+    p_capabilities.add_argument("--json", action="store_true", help="Print the answer as JSON")
+    p_capabilities.set_defaults(func=_cmd_worker_capabilities)
 
 
 def _register_worker_links(ssub: Any) -> None:
@@ -956,6 +971,38 @@ def _cmd_worker_resources(args: argparse.Namespace) -> int:
     }
     show = None if args.json else _show_resources
     return _call(args, "knowledge.source.worker_resources", body, has_status=True, show=show)
+
+
+# The keys of a capabilities answer, in the order the command prints them.
+_CAPABILITY_KEYS = (
+    "listing",
+    "search",
+    "revisions",
+    "removal_evidence",
+    "subscriptions",
+    "list_changes",
+    "complete_enumeration",
+    "document_permissions",
+)
+
+
+def _show_capabilities(out: dict[str, Any]) -> None:
+    """What a server supports in words: on standard output a line a key, the key and its
+    word, each kept on its line (`_one_line`). A status other than `ok` prints none."""
+    if out.get("status") != "ok":
+        return
+    for key in _CAPABILITY_KEYS:
+        print(f"{key}: {_one_line(str(out.get(key)))}")
+
+
+def _cmd_worker_capabilities(args: argparse.Namespace) -> int:
+    body = {
+        "worker_id": args.worker_id,
+        "profile_digest": args.profile_digest,
+        "connection_id": args.connection_id,
+    }
+    show = None if args.json else _show_capabilities
+    return _call(args, "knowledge.source.worker_capabilities", body, has_status=True, show=show)
 
 
 def _cmd_worker_link(args: argparse.Namespace) -> int:

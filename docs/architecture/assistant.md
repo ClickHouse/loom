@@ -135,7 +135,8 @@ for a decision read `namespace.worklist`, and that rule is checked before the co
 rule; one that also asks for a count or a trend reads the analysis catalog after the
 worklist, because the SQL tools are offered only with the catalog and the worklist
 counts conflicts, disputed definitions, changed evidence, open reports, stale
-verifications, reviews, proposals, drafted answers and skill drafts alone. Named code
+verifications, reviews, proposals, drafted answers, skill drafts and waiting corrections
+alone. Named code
 questions use a symbol lookup;
 conceptual code questions use code search; Loom usage questions use help search;
 counts use the analysis catalog; other questions use memory and document search.

@@ -1125,6 +1125,8 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             reused=result.reused,
             failed=result.failed,
             poisoned=result.poisoned,
+            switched_off=result.switched_off,
+            credentials_refused=result.credentials_refused,
         )
         await _compact_after_bulk(total, embedder.model_name)
         if declared:
@@ -1136,12 +1138,13 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             started=started,
             done=total,
             rows_written=total,
-            errors=result.failed,
+            errors=result.failed + result.credentials_refused,
             counters={
                 "embedded": total,
                 "embed_reused": result.reused,
                 "failed": result.failed,
                 "poisoned": result.poisoned,
+                "credentials_refused": result.credentials_refused,
             },
             phase="embed",
         )
@@ -1194,6 +1197,15 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
         if result.switched_off:
             # Its rows stay as they are, so the next page would be the same one.
             print(f"  {org}'s model calls are switched off — stopping", file=sys.stderr)
+            return await _finish(1)
+        if result.credentials_refused:
+            # Its rows stay as they are, so the next page would be the same one.
+            print(
+                f"  the embedding provider refused the credentials "
+                f"({result.key_refused.get(org, '')}) — "
+                "stopping; fix the key and re-run",
+                file=sys.stderr,
+            )
             return await _finish(1)
         if n == 0 and result.failed:
             print("  stalling on failures — stopping; re-run to retry", file=sys.stderr)
