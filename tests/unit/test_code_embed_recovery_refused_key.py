@@ -6,6 +6,7 @@ a failed row once the key is fixed."""
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -124,6 +125,88 @@ def test_the_embed_phase_stops_on_a_refused_key(monkeypatch, capsys) -> None:
     monkeypatch.setattr(code_backfill, "_record_manual_pass", nothing)
     monkeypatch.setattr(code_backfill, "_compact_after_bulk", nothing)
     monkeypatch.setattr(code_backfill, "connect_code_plane", nothing)
+    monkeypatch.setattr(code_backfill, "_republish_counts", nothing)
     rc = asyncio.run(code_backfill._backfill_embed(_Repo(), "acme", "code-a", argparse.Namespace()))
     assert rc == 1 and pages == [1]
     assert "refused the credentials (HTTP 401 invalid_api_key)" in capsys.readouterr().err
+
+
+def test_a_refused_orgs_repositories_wait_for_the_next_full_scan(monkeypatch) -> None:
+    """Its stubs stay where the version-ordered scan reads first: scanned every pass,
+    they would fill the page and starve the other orgs."""
+    from types import SimpleNamespace
+
+    from server.code.store import index as code_index
+
+    scanned: list[list[tuple[str, str]]] = []
+    refuse = {"acme"}
+
+    async def recover(table: str, repos: list[tuple[str, str]], *a: Any, **k: Any) -> int:
+        scanned.append(repos)
+        result = a[3]
+        result.refused_orgs.update(org for org, _ns in repos if org in refuse)
+        return 0
+
+    class _Counts:
+        async def published_chunks_behind(self, org: str, ns: str) -> bool:
+            return False
+
+    class _CodeRepo(code_index.CodeRepo):
+        def __new__(cls) -> Any:
+            return _Counts()
+
+    configured = [SimpleNamespace(org=o, namespace=f"code-{o}") for o in ("acme", "beta")]
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: configured)
+    monkeypatch.setattr(w, "_recover_table", recover)
+    monkeypatch.setattr(code_index, "CodeRepo", _CodeRepo)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: object())
+    monkeypatch.setattr(w, "_unpublished", set())
+    monkeypatch.setattr(w, "_refused_orgs", set())
+    monkeypatch.setattr(settings, "code_embed_recovery_full_scan_seconds", 3600)
+    both = [("acme", "code-acme"), ("beta", "code-beta")]
+
+    def one_pass(full: bool) -> list[tuple[str, str]]:
+        scanned.clear()
+        monkeypatch.setattr(w, "_full_scan_at", 0.0 if full else 1e18)
+        asyncio.run(w._run(w.CodeEmbedRecoveryResult()))
+        return scanned[0]
+
+    assert one_pass(full=True) == both  # refused here
+    assert one_pass(full=False) == [("beta", "code-beta")]
+    refuse.clear()  # the key is fixed
+    assert one_pass(full=False) == [("beta", "code-beta")]
+    assert one_pass(full=True) == both
+
+
+def test_a_refused_org_still_lands_its_copied_vectors(monkeypatch) -> None:
+    from server.code.domain.index import repos
+    from tests.unit.test_code_embed_recovery_reuse import _stub as _reuse_stub
+
+    monkeypatch.setattr(settings, "code_embed_recovery_batch", 2)  # both arms: two groups
+    monkeypatch.setattr(
+        repos,
+        "repo_for_namespace",
+        lambda org, ns: SimpleNamespace(embed_reuse_from="code-main"),
+    )
+    rows = [
+        _reuse_stub("code-rel", "h1", "a.py def f"),  # copied from code-main
+        _reuse_stub("code-rel", "hx", "a.py def x"),  # sent: refused
+        _reuse_stub("code-rel", "h2", "a.py def g"),  # copied; the org is refused already
+        _reuse_stub("code-rel", "hy", "a.py def y"),  # not sent
+    ]
+    repo, result = _Repo(), w.CodeEmbedRecoveryResult()
+    emb = _RefusesOrg("acme", 403)
+    asyncio.run(
+        w._embed_rows(
+            repo,
+            "code_chunks",
+            rows,
+            emb,
+            text_of=lambda r: str(r["context_text"]),
+            max_attempts=5,
+            result=result,
+            refused=[],
+        )
+    )
+    assert sorted(r["content_hash"] for r in repo.written) == ["h1", "h2"]
+    assert emb.calls == {"acme": 1} and result.credentials_refused == 2

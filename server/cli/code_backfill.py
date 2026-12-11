@@ -1136,12 +1136,13 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             started=started,
             done=total,
             rows_written=total,
-            errors=result.failed,
+            errors=result.failed + result.credentials_refused,
             counters={
                 "embedded": total,
                 "embed_reused": result.reused,
                 "failed": result.failed,
                 "poisoned": result.poisoned,
+                "credentials_refused": result.credentials_refused,
             },
             phase="embed",
         )

@@ -448,11 +448,13 @@ with bounded text (`embed_text.py`). With `LOOM_CODE_CONTEXT_DESCRIPTION_ENABLED
 default) a chunk gets a one-line LLM description prepended to its embedded text,
 best-effort and budget-gated. A provider failure leaves an `embedding_dim = 0` stub that
 `code_embed_recovery` fills, with per-text fallback and poisoning after
-`LOOM_CODE_EMBED_MAX_ATTEMPTS`. A provider's refusal of an org's credentials
-(a 403, or a 401 outside the workload-token bearer mode) charges none of its rows an
-attempt: they wait for the next full scan, and each pass that reaches them records
-a failed leg (`workers.status` names it), at least once per full scan. Until `LOOM_CODE_READY_EMBED_COVERAGE` of a
-namespace's chunks have vectors, `code.search` answers from its lexical legs and says so.
+`LOOM_CODE_EMBED_MAX_ATTEMPTS`. A provider's refusal of an org's credentials (a 403,
+or a 401 outside the workload-token bearer mode) charges none of its rows an attempt:
+the pass records a failed leg (`workers.status` names it), and the org's repositories
+are left out of the scans until the next full scan asks again, so its stubs do not
+fill the version-ordered page every pass reads. Until `LOOM_CODE_READY_EMBED_COVERAGE`
+of a namespace's chunks have vectors, `code.search` answers from its lexical legs and
+says so.
 
 | Table                                     | Filled by                                          | Use                                                                                                   |
 | ----------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |

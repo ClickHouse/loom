@@ -68,6 +68,10 @@ _full_scan_at: float = 0.0
 # The (org, namespace) pairs whose chunks this process embedded since their
 # counts and coverage rows were last republished.
 _unpublished: set[tuple[str, str]] = set()
+# The orgs whose embed calls the provider refused: their repositories are left out of
+# the scans until the next full scan asks again, so their stubs, which stay where the
+# version-ordered scan reads first, never fill the page of every pass.
+_refused_orgs: set[str] = set()
 
 
 def _full_scan_due(*, now: float | None = None) -> bool:
@@ -95,7 +99,8 @@ class CodeEmbedRecoveryResult:
     switched_off: int = 0
     # Stubs left as they are: the provider refused the credentials of their org's call.
     credentials_refused: int = 0
-    # The orgs whose calls the provider refused this pass: not asked again until the next.
+    # The orgs whose calls the provider refused this pass: not asked again in it, and
+    # left out of the scans until the next full scan (`_refused_orgs`).
     refused_orgs: set[str] = field(default_factory=set)
     # The last refusal's status and error code (`CredentialsRefused`).
     refusal: str = ""
@@ -159,16 +164,19 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
     refused = await org_registry.work_refused()
     if refused is None:  # a shut cell gate: nothing may be taken
         return
+    result.full_scan = _full_scan_due()
+    if result.full_scan:
+        _refused_orgs.clear()  # a refused org's repositories are scanned again
     # A namespace being erased is not scanned either: a row written after the purge
     # would fail the erasure's residue check.
     repos = [
         (cfg.org, cfg.namespace)
         for cfg in configured_repos()
         if cfg.org not in off
+        and cfg.org not in _refused_orgs
         and org_registry.takes_work(cfg.org, refused)
         and not await erasing.being_erased(cfg.org, cfg.namespace)
     ]
-    result.full_scan = _full_scan_due()
     for table, text_of in _TABLES:
         embedded = await _recover_table(
             table,
@@ -185,6 +193,7 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
             result.chunks_embedded += embedded
         else:
             result.summaries_embedded += embedded
+    _refused_orgs.update(result.refused_orgs)
     if result.full_scan:
         await _note_behind(repo, set(repos) - _unpublished, result)
     await _republish(repo, set(repos), embedder, max_attempts, result, refused)
@@ -527,7 +536,7 @@ async def _group_vectors(
         result.switched_off += len(todo)
         return _only_reused(group, reused)
     except CredentialsRefused as e:
-        # The other orgs' groups go on; the failed leg marks the pass degraded.
+        # The other orgs' groups go on; the failed leg is the pass's partial failure.
         result.credentials_refused += len(todo)
         result.refused_orgs.add(org)
         result.refusal = e.args[0]  # Loom's own text: status and error code
