@@ -1,6 +1,7 @@
 """`knowledge_factory.py run --stage NAME` against a live server, one case per opt-in
 stage of the default loop: the stage's entry and checks, the default stages beside it,
-and the cleanup; then, for the stewardship stage, two reviews of the item sent at once.
+and the cleanup; then, for the stewardship stage, two reviews of the item sent at once,
+and for the skill stage, ten runs that fetch the published skill at once.
 
 Skips without LOOM_BASE_URL."""
 
@@ -14,6 +15,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import httpx
 import pytest
 import pytest_asyncio
 
@@ -31,6 +33,8 @@ DEFINITION = "definition/active-account"
 TARGET = {"target_kind": "memory", "target_key": DEFINITION, "agent": "-"}
 # How long a review is sent again while the server answers that it is busy.
 BUSY_S = 60.0
+# The runs that fetch the published skill at once, inside the rate bucket of a read.
+FETCHING_RUNS = 10
 
 
 @pytest.fixture(scope="module")
@@ -128,3 +132,62 @@ async def test_two_reviews_sent_at_once_leave_one_live_review(reviewed: Setup) -
     # The reviews changed no text: the row holds the hash that was reviewed.
     after = await reviewed.call("reporter", "memory.get", agent="-", memory_key=DEFINITION)
     assert after["content_sha256"] == sha256
+
+
+@pytest_asyncio.fixture(scope="module")
+async def published(example: ModuleType, control_plane_url: str, results: Path) -> Setup:
+    """A whole run with the skill stage, whose skill stays published for the fetches."""
+    return await selecting(control_plane_url, results / "published.json", "skill").run(example)
+
+
+async def begun(setup: Setup, number: int) -> str:
+    """The id of a run the reader opens, the `number`-th of the fetching runs."""
+    session = f"kf-{setup.result['run']['id']}-skill-at-once-{number}"
+    opened = {"session_id": session, "goal": "Fetch the published skill"}
+    began = await past_rate_limit(lambda: setup.send("reporter", "run.begin", **opened))
+    assert began.status_code == 200, began.text
+    return str(began.json()["run_id"])
+
+
+async def labelled(setup: Setup, run_id: str, name: str) -> httpx.Response:
+    """One fetch of the skill by the reader, labelled with the run `run_id`."""
+    body = {"org": setup.org, "namespace": setup.team, "agent": "kf-reporter", "name": name}
+    headers = {"Authorization": f"Bearer {setup.keys['reporter']}", "X-Loom-Run-Id": run_id}
+    async with httpx.AsyncClient(base_url=setup.base, timeout=120, headers=headers) as client:
+        return await past_rate_limit(lambda: client.post("/v1/skill.get", json=body))
+
+
+async def test_ten_labelled_runs_fetching_at_once_leave_ten_receipts_of_one_revision(
+    published: Setup,
+) -> None:
+    assert published.code == 0, [c for c in published.result["checks"] if not c["passed"]]
+    name = published.result["stages"][-1]["skill"]["name"]
+    served = await published.call("reporter", "skill.get", name=name)
+    revision = served["revision"]
+    assert (revision, served["revision_state"]) == (2, "published")
+    run_ids = [await begun(published, number) for number in range(FETCHING_RUNS)]
+    assert len(set(run_ids)) == FETCHING_RUNS
+    # Every run fetches under its own label, all at once.
+    fetches = await asyncio.gather(*(labelled(published, run_id, name) for run_id in run_ids))
+    for fetch in fetches:
+        assert fetch.status_code == 200, fetch.text
+        got = fetch.json()
+        assert (got["revision"], got["content"]) == (revision, served["content"])
+
+    def skill_items(got: dict[str, Any]) -> list[dict[str, Any]]:
+        return [item for item in got["items"] if item["kind"] == "skill"]
+
+    for run_id in run_ids:
+
+        async def receipt(run_id: str = run_id) -> dict[str, Any] | None:
+            read = lambda: published.send("reporter", "run.reliance", run_id=run_id)  # noqa: E731
+            got = await past_rate_limit(read)
+            assert got.status_code == 200, got.text
+            return got.json() if skill_items(got.json()) else None
+
+        # A receipt is written after its fetch answered. Each run holds one skill item,
+        # of the skill, at the published revision alone: no run holds another's fetch.
+        got = await eventually(receipt, description=f"the receipt of the run {run_id}")
+        (item,) = skill_items(got)
+        assert (item["key"], item["state"]) == (name, "returned")
+        assert [found["versions"] for found in item["revisions"]] == [[str(revision)]]

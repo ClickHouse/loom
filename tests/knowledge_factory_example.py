@@ -60,6 +60,7 @@ OVERLAYS: dict[str, dict[str, str]] = {
     "correction": {
         "--transport mcp": "stage-mcp-run/expected.json",
         "--stage stewardship": "stage-stewardship/expected.json",
+        "--stage skill": "stage-skill/expected.json",
     },
     "two-source": {},
 }
@@ -100,21 +101,31 @@ def load_example(file_name: str = EXAMPLE.name) -> ModuleType:
     return module
 
 
-def comparable(value: Any, case: str = "correction") -> Any:
+# What differs between two runs inside the entry of one opt-in stage, by the stage: the
+# usage report of the skill stage counts principals as a lower bound and holds the time
+# of the last fetch. Outside that entry the names are compared as they are.
+STAGE_VOLATILE = {"skill": frozenset({"subjects", "last_at"})}
+
+
+def comparable(value: Any, case: str = "correction", stage: str = "") -> Any:
     """`value`, a result of `case` or a part of one, with every volatile value replaced
     by its field name, and without the request ids of a stage, whose count grows with
-    every repeated read. An empty value stays empty, so a check that carries no request
-    id is told from one that does."""
+    every repeated read. Inside the entry of `stage`, or of the stage an entry names,
+    the volatile names of that stage are replaced too. An empty value stays empty, so a
+    check that carries no request id is told from one that does."""
     if isinstance(value, list):
-        return [comparable(item, case) for item in value]
+        return [comparable(item, case, stage) for item in value]
     if not isinstance(value, dict):
         return value
+    named = value.get("stage")
+    stage = stage or (named if isinstance(named, str) else "")
+    volatile = VOLATILE[case] | STAGE_VOLATILE.get(stage, frozenset())
     out: dict[str, Any] = {}
     for name, item in value.items():
         if name == "request_ids":
             continue
-        if name in VOLATILE[case] and item not in ("", None):
+        if name in volatile and item not in ("", None):
             out[name] = [f"<{name}>" for _ in item] if name in COUNTED else f"<{name}>"
         else:
-            out[name] = comparable(item, case)
+            out[name] = comparable(item, case, stage)
     return out

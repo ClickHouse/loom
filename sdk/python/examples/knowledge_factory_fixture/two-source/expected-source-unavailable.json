@@ -251,7 +251,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "skill_stage"
+        "needs": "--case correction"
       },
       "stewardship": {
         "kind": "extension",
@@ -805,7 +805,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "skill_stage"
+        "needs": "--case correction"
       },
       "stewardship": {
         "kind": "extension",
