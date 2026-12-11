@@ -1,9 +1,10 @@
 """Knowledge reports against a real ClickHouse: a report version stored and read back with
 every column, the latest version winning, the queue's filters, the handlers' submit,
 update and evidence under the per-report claim, a report with no target resolved by a
-reference to the fact that answers it, and both erasure steps. The handlers run
-in-process with auth off, where the reporter is the identity's agent; one report is filed
-through the Python SDK against the server."""
+reference to the fact that answers it, a report that names the search that found nothing
+usable, and both erasure steps. The handlers run in-process with auth off, where the
+reporter is the identity's agent; the reports filed after a search over HTTP, and one
+more, go through the Python SDK against the server."""
 
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from server.knowledge.api.models_reports import (  # noqa: E402
     KnowledgeReportsUpdateInput,
 )
 from server.knowledge.app import reports as reports_app  # noqa: E402
+from server.knowledge.domain import reports as rules  # noqa: E402
 from server.knowledge.store import reports as reports_store  # noqa: E402
 from server.memory.api.models_crud import MemoryGetInput, MemorySetInput  # noqa: E402
 from server.memory.api.models_lifecycle import MemoryPromoteInput  # noqa: E402
@@ -85,6 +87,7 @@ def _row(org: str, report_id: str, **kw: Any) -> dict[str, Any]:
         "resolution_kind": "",
         "resolution_key": "",
         "resolution_agent": "",
+        "search": "",
         "actor": "human:alice",
         "written_by": "alice",
         "source_class": "asserted",
@@ -113,7 +116,8 @@ async def test_a_version_stores_every_column_and_the_latest_wins() -> None:
     )
     await reports_store.insert_version(taken)
     assert await reports_store.latest(org, NS, "r-1") == taken
-    # A reference's columns are stored and read back beside the revision read at it.
+    # A reference's columns are stored and read back beside the revision read at it, and
+    # the search the report was filed with as its text.
     named = _row(
         org,
         "r-2",
@@ -128,6 +132,9 @@ async def test_a_version_stores_every_column_and_the_latest_wins() -> None:
         resolution_kind="memory",
         resolution_key="policy/refunds",
         resolution_agent="docs-bot",
+        search=rules.search_text(
+            rules.check_search("", {"request_id": "req-1", "op": "memory.search"})
+        ),
     )
     await reports_store.insert_version(named)
     assert await reports_store.latest(org, NS, "r-2") == named
@@ -834,3 +841,228 @@ async def test_a_user_erasure_keeps_a_reference_and_clears_the_words_beside_it()
     # The reporter's own erasure deletes the report, reference included.
     await steps_ledgers.delete_knowledge_reports_by_user(org, ["carol"])
     assert await reports_store.latest(org, NS, "named") is None
+
+
+async def _misses(org: str) -> int:
+    row = await get_client().query_one(
+        "SELECT count() AS n FROM loom.search_misses WHERE org = {org:String}", {"org": org}
+    )
+    assert row is not None
+    return int(row["n"])
+
+
+async def test_filing_a_report_writes_no_miss_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A report that names a search holds the search's verdict and no query, and adds no
+    miss to the ones searches record. The count is read once the report's own row is
+    stored and the work the filing left running has ended."""
+    from server.memory.app import after_write
+    from server.settings import settings
+
+    org = unique_org("reportsg")
+    monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
+    monkeypatch.setattr(reports_app, "_require_fleet", AsyncMock())
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
+    miss = {"org": org, "namespace": NS, "asker": "u1", "normalized": "refund policy"}
+    await get_client().insert("loom.search_misses", [miss])
+    before = await _misses(org)
+    assert before == 1
+
+    out = await reports_app.handle_knowledge_reports_submit(
+        KnowledgeReportsSubmitInput(
+            org=org,
+            namespace=NS,
+            agent="cli",
+            kind="missing",
+            problem="No refund policy.",
+            search={"request_id": "req-1", "op": "memory.search", "abstain_code": "no_match"},
+        )
+    )
+    await after_write.drain()
+    row = await reports_store.latest(org, NS, out.report_id)
+    assert row is not None
+    stored = rules.parse_search(row["search"])
+    assert stored is not None and stored["abstain_code"] == "no_match"
+    assert "refund" not in row["search"]
+    assert await _misses(org) == before
+
+
+async def test_a_report_after_an_abstained_search_reads_back_its_verdict(agent: Any) -> None:
+    """A search that finds nothing answers a request id and a verdict over HTTP; the
+    report filed with them reads both back, as the caller's account of the search."""
+    searched = await agent.call_with_meta("memory.search", query="zebra migration in Kenya")
+    answer = searched.data
+    assert answer["abstain"] is True and answer["abstain_code"] and searched.request_id
+    verdict = {
+        "request_id": searched.request_id,
+        "op": "memory.search",
+        "abstain_code": answer["abstain_code"],
+        "term_leg": answer["term_leg"],
+        "retrieval_risk": answer["retrieval_risk"],
+        "degraded": answer.get("degraded", []),
+    }
+    filed = await agent.call(
+        "knowledge.reports.submit",
+        kind="missing",
+        problem="No page on zebra migration.",
+        search=verdict,
+    )
+    got = await agent.call("knowledge.reports.get", report_id=filed["report_id"])
+    assert got["found"] and got["report"]["target_kind"] == ""
+    assert got["report"]["search"] == {"client_reported": True, **verdict, "hits": []}
+    # The queue serves the report and no search.
+    listed = await agent.call("knowledge.reports.list")
+    assert [r["report_id"] for r in listed["reports"]] == [filed["report_id"]]
+    assert "search" not in listed["reports"][0]
+
+
+async def test_a_served_hit_is_recorded_once_its_receipt_lands(agent: Any, ch_client: Any) -> None:
+    """A hit the search served is marked once the read record holds it under the search's
+    request id; a key the search never served is stored beside it, unmarked."""
+    from tests.integration._eventually import eventually
+
+    await agent.memory.set(
+        "backup_window",
+        "the nightly backup of the orders cluster runs at 02:00 UTC",
+        memory_type="semantic",
+    )
+
+    async def served() -> Any:
+        out = await agent.call_with_meta(
+            "memory.search", query="when does the nightly backup of the orders cluster run"
+        )
+        return out if any(h["memory_key"] == "backup_window" for h in out.data["results"]) else None
+
+    searched = await eventually(served, description="the search returns the fact")
+    hit = next(h for h in searched.data["results"] if h["memory_key"] == "backup_window")
+
+    async def receipt() -> list[Any]:
+        return list(
+            ch_client.query(
+                "SELECT item_key FROM loom.read_receipts WHERE org = {org:String}"
+                " AND namespace = {ns:String} AND kind = 'memory'"
+                " AND item_key = 'backup_window' AND request_id = {rid:String}",
+                parameters={"org": agent.org, "ns": agent.namespace, "rid": searched.request_id},
+            ).result_rows
+        )
+
+    await eventually(receipt, description="the search's read record lands")
+    filed = await agent.call(
+        "knowledge.reports.submit",
+        kind="missing",
+        problem="No backup window for the billing cluster.",
+        search={
+            "request_id": searched.request_id,
+            "op": "memory.search",
+            "retrieval_risk": searched.data["retrieval_risk"],
+            "hits": [
+                {"kind": "memory", "key": "backup_window", "version": str(hit["version"])},
+                {"kind": "memory", "key": "never_served"},
+            ],
+        },
+    )
+    got = await agent.call("knowledge.reports.get", report_id=filed["report_id"])
+    assert got["report"]["search"]["hits"] == [
+        {
+            "kind": "memory",
+            "key": "backup_window",
+            "version": hit["version"],
+            "version_text": str(hit["version"]),
+            "recorded": True,
+        },
+        {
+            "kind": "memory",
+            "key": "never_served",
+            "version": 0,
+            "version_text": "0",
+            "recorded": False,
+        },
+    ]
+
+
+async def test_many_reports_with_hits_each_make_one_bounded_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Thirty-two reports filed at once, each naming twenty hits of its own search. Each
+    filing reads the read record with one statement over at most twenty pairs, and every
+    report is stored with the one hit its own request was served marked: a second
+    statement, a longer list, a lost report or another request's mark fails."""
+    org = unique_org("reportsb")
+    monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
+    monkeypatch.setattr(reports_app, "_require_fleet", AsyncMock())
+    tag = uuid.uuid4().hex[:8]
+    reports = range(32)
+
+    def request_id(i: int) -> str:
+        return f"req-{tag}-{i}"
+
+    def keys(i: int) -> list[str]:
+        return [f"plan-{i}/fact-{j}" for j in range(20)]
+
+    # What the record holds: each request was served its first key, and the next request
+    # (not this one) its second.
+    receipt = {"org": org, "namespace": NS, "kind": "memory", "operation": "memory.search"}
+    await get_client().insert(
+        "loom.read_receipts",
+        [
+            {**receipt, "item_key": keys(i)[j], "request_id": request_id(i + j)}
+            for i in reports
+            for j in (0, 1)
+        ],
+    )
+    # The pairs of each match statement one call of the handler sent.
+    sending: ContextVar[list[int] | None] = ContextVar("sending", default=None)
+    calls: dict[int, list[list[int]]] = {i: [] for i in reports}
+    send = CHClient._query_fail_open
+
+    async def counted(self: Any, op_name: str, sql: str, params: Any, *a: Any, **kw: Any) -> Any:
+        sent = sending.get()
+        if sent is not None and "FROM loom.read_receipts" in sql:
+            assert params["rid"] in {request_id(i) for i in reports}
+            sent.append(len(params["items"]))
+        return await send(self, op_name, sql, params, *a, **kw)
+
+    monkeypatch.setattr(CHClient, "_query_fail_open", counted)
+
+    async def file(i: int) -> str:
+        """One report, sent again while the org's report writers are busy, as a client
+        answered 503 does."""
+        body = KnowledgeReportsSubmitInput(
+            org=org,
+            namespace=NS,
+            agent="cli",
+            kind="missing",
+            problem=f"No policy for plan {i}.",
+            search={
+                "request_id": request_id(i),
+                "op": "memory.search",
+                "hits": [{"kind": "memory", "key": key} for key in keys(i)],
+            },
+        )
+        for _ in range(20):
+            sent: list[int] = []
+            calls[i].append(sent)
+            mark = sending.set(sent)
+            try:
+                return (await reports_app.handle_knowledge_reports_submit(body)).report_id
+            except LoomServerError as e:
+                assert e.status_code == 503, e
+            finally:
+                sending.reset(mark)
+        raise AssertionError(f"report {i} was not filed")
+
+    filed = await asyncio.gather(*(file(i) for i in reports))
+    monkeypatch.setattr(CHClient, "_query_fail_open", send)
+    assert len(set(filed)) == 32
+    for sent_by_call in calls.values():
+        # One statement of twenty pairs for a call that reached the mark; none for a call
+        # that found the report an earlier one stored.
+        assert [20] in sent_by_call
+        assert all(sent in ([20], []) for sent in sent_by_call), sent_by_call
+    rows = await reports_store.latest_many(org, NS, filed)
+    assert len(rows) == 32
+    for row in rows:
+        stored = rules.parse_search(row["search"])
+        assert stored is not None
+        i = int(stored["request_id"].rsplit("-", 1)[1])
+        assert [h["key"] for h in stored["hits"]] == keys(i)
+        assert [h["key"] for h in stored["hits"] if h["recorded"]] == [keys(i)[0]]

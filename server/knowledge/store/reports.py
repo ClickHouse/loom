@@ -42,6 +42,7 @@ COLUMNS: tuple[str, ...] = (
     "resolution_kind",
     "resolution_key",
     "resolution_agent",
+    "search",
     "actor",
     "written_by",
     "source_class",

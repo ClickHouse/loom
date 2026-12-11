@@ -127,6 +127,50 @@ new row, so a repeat that names the version it read answers 409, and one that na
 none files a report on the new row. A retry with the same Idempotency-Key replays the
 first answer either way.
 
+### The search a report names
+
+A report with no target can name the search that found nothing usable, in `search`:
+
+| Field                                        | Holds                                                                                                                                |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `request_id`                                 | The `X-Request-Id` of the search's response: 1 to 64 letters, digits, `.`, `_` or `-`, the form the transport accepts                |
+| `op`                                         | `search.query`, `memory.search` or `knowledge.search`                                                                                |
+| `abstain_code`, `term_leg`, `retrieval_risk` | The verdict the caller read on the answer, each up to 40 lower-case letters and underscores, so a code a later build answers is kept |
+| `degraded`                                   | Up to 8 entries of the answer's `degraded`, each up to 200 characters                                                                |
+| `hits`                                       | Up to 20 of the items the search served: a `kind` (`memory` or `document`), a `key` and a `version`, a number or its decimal text    |
+
+Any other field in `search` or in a hit is a 422, and so is a `search` on a report that
+names a target. The reference holds no query and no text of an answer. It is the
+caller's account of the search: the server confirms no field of it, a request id that no
+search answered is stored as sent, and every read serves it with `client_reported: true`.
+A hit sent twice under one kind and key is stored once, and the stored form, compact
+JSON, is at most 16 KB (`check_search` and `search_text` in
+`server/knowledge/domain/reports.py`).
+
+The reference is stored once, with the first filing. A repeat of the report returns it
+as it stands with the search it was filed with, whatever the repeat sends, and an update
+or added evidence carries the search to the next version unchanged. No op adds a search
+to a filed report or replaces one.
+
+As the report is filed, one statement reads the read record for its hits (`recorded` in
+`server/memory/app/read_receipts.py`), after every check of the filing and before the
+report's claim. A hit is stored `recorded: true` when a
+[receipt](read-receipts.md#reading-the-table) of the last day in the report's namespace
+holds its kind and key under the reference's request id and the subject of the token
+that files the report. The mark is a hint:
+
+- It is made once. A receipt is written after the search answers, so a report filed
+  before its receipts land marks none of them, and a later read does not look again.
+- It compares no version: a receipt holds the version of the row the answer's text came
+  from, which can differ from the one the search served.
+- A hit the search served from another namespace has its receipt there, and is not
+  marked in this one.
+- With `read_receipts_enabled` off no statement runs and nothing is marked. A read of
+  the record that fails marks nothing either: the report is filed, and the answer's
+  `degraded` lists `knowledge: search_hits_unmarked` with the kind of the failure.
+
+So `recorded: false` does not say that the search did not serve the hit.
+
 ## Reading reports
 
 `knowledge.reports.get` serves a report to its reporter and to the namespace's admins;
@@ -169,6 +213,26 @@ The three fields are empty on every other report and are served where
 served (below), so its address is not withheld. The get reads no referenced item: a
 reference says where the knowledge was when the report was resolved, and the item can
 change or be deleted after. The list's rows carry no reference.
+
+A report filed with a [search](#the-search-a-report-names) carries it in `search`, with
+`client_reported: true` and each hit's `recorded` mark as it was stored. Its request id,
+op, verdict and `degraded` entries are served to everyone who reads the report. Its hits
+depend on the reader (`_served_search` in `server/knowledge/app/reports.py`):
+
+| Reader       | Hits served                                                                                                                                                                                                                                     |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The reporter | Every hit they sent                                                                                                                                                                                                                             |
+| An admin     | A `memory` hit while the report's namespace holds a row at its key that is not deleted (`keys_held` in `server/memory/app/key_holders.py`), and a `document` hit while the namespace itself holds a document at its address (`known_documents`) |
+
+A search can serve its caller rows of other namespaces and mirrored copies, which an
+admin of the report's namespace may not read, so a hit of another namespace, a hit on a
+mirrored copy and a hit whose key the namespace no longer holds are left out. Nothing
+counts them: the answer is the one a report with fewer hits gives. Both checks run on
+every such read of a report with hits. Under the Postgres memory authority the memory
+check starts once ClickHouse holds every revision the namespace committed
+(`published_reads`). A check that fails fails the read, never serving the hits
+unchecked. A hit's key is an identifier, as `target_key` is, and the read serves no text
+of the item. The list's rows carry no search.
 
 A mirrored copy's access list can change with each revision its source publishes, and no
 copy keeps the list of an earlier revision, so reading the copy now does not prove the
@@ -416,6 +480,13 @@ both build on the same version; the second is told to retry (503). Each version 
 inserted synchronously and every read, the queue included, uses
 `select_sequential_consistency`, so the next read on any replica sees it.
 
+The [search](#the-search-a-report-names) a report names is one `String` column,
+`search`: the reference as compact JSON with each hit's `recorded` mark, and empty for a
+report with none. Every version of the report carries the text of version 1, and a text
+that does not parse reads as no search (`parse_search`). The column leaves with the
+report's row in its reporter's and its namespace's erasure; the scrub of a maintainer's
+words does not change it.
+
 Server code outside the report ops that needs a namespace's open reports reads them
 through two functions of `server/knowledge/app/report_counts.py` and issues no statement
 of its own. Erasure is the one other reader and writer of the table (below).
@@ -555,6 +626,19 @@ a worded resolution, and its erasure of the maintainer who wrote the report's re
 clears that revision
 ([rolling upgrades](rolling-upgrades.md#the-rules), rule 121).
 
+The [search](#the-search-a-report-names) a report names is the `search` column that
+migration `192_knowledge_report_search.sql` adds, and the same rule holds it. While any
+live replica of any deployment kind sharing the database is below that migration, or no
+heartbeat can be read, a submit that sends `search` answers 503 with `retry_after_s` 30,
+after the field rules and the check for a repeat and before the read record is read. A
+submit with no `search`, and a repeat of a report already filed, are not held. A replica
+one release behind has no field for the search: it files the report without it and names
+`search` in `ignored_args`, and a repeat that reaches a replica of this build then
+returns that report, with no search. Such a replica serves a report that holds a search
+without it, and its next write of that report, a take or added evidence, stores the
+version without the column, so the search is gone from then on. The same holds after a
+rollback.
+
 A `schema_check:` reference is a value in the stored evidence list and needs no gate:
 nothing a replica stores or erases depends on it. A replica one release behind refuses
 the reference on `knowledge.reports.submit` with a 422, serves a report that holds one
@@ -659,6 +743,15 @@ Where the server left out the reporter's words and
 the maintainer's reason, the dialog says why: the item cannot be read, or the document
 changed since the report was filed. A memory opens in the memory drawer under the
 identity tuple the read answered, and a document the caller reads opens in the Library.
+
+A report that names a [search](#the-search-a-report-names) shows it under the reporter's
+words, headed **What the search answered, as the caller reported it**: the operation,
+the request id with a button that copies it, the verdict codes and `degraded` entries
+that were sent, and the hits the server served this reader, each with its kind, key and
+revision. A hit stored `recorded: true` reads **In the read record**. A line under the
+list says why a hit can be unmarked and that hits the reader may not know are left out,
+and a report with no hit to show reads **No hits to show.**, which does not say that the
+caller named none. No control of the dashboard files a search with a report.
 
 In front of a replica one release behind, the tab turns the assignment filter off and
 says it is not available until the upgrade finishes, shows no line about a cut list, and

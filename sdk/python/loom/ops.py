@@ -14969,6 +14969,28 @@ class KnowledgeReportDetail(TypedDict, total=False):
     target_agent: NotRequired[str]
     target_user_id: NotRequired[str]
     target_session_id: NotRequired[str]
+    search: NotRequired[Optional["KnowledgeReportSearchServed"]]
+
+
+class KnowledgeReportSearchServed(TypedDict, total=False):
+    "The search a report names, as its reporter stated it. The server confirms no field"
+
+    client_reported: NotRequired[bool]
+    request_id: Required[str]
+    op: Required[str]
+    abstain_code: NotRequired[str]
+    term_leg: NotRequired[str]
+    retrieval_risk: NotRequired[str]
+    degraded: NotRequired[list[str]]
+    hits: NotRequired[list["KnowledgeReportSearchHitServed"]]
+
+
+class KnowledgeReportSearchHitServed(TypedDict, total=False):
+    kind: Required[str]
+    key: Required[str]
+    version: NotRequired[int]
+    version_text: NotRequired[str]
+    recorded: NotRequired[bool]
 
 
 class KnowledgeReportsListInput(TypedDict, total=False):
@@ -15042,6 +15064,27 @@ class KnowledgeReportsSubmitInput(TypedDict, total=False):
     suggested_correction: NotRequired[str]
     evidence: NotRequired[list[str]]
     related: NotRequired[list[str]]
+    search: NotRequired[Optional["KnowledgeReportSearch"]]
+
+
+class KnowledgeReportSearch(TypedDict, total=False):
+    "What a search that found nothing usable answered, as its caller reports it: the"
+
+    request_id: Required[str]
+    op: Required[Literal["search.query", "memory.search", "knowledge.search"]]
+    abstain_code: NotRequired[str]
+    term_leg: NotRequired[str]
+    retrieval_risk: NotRequired[str]
+    degraded: NotRequired[list[str]]
+    hits: NotRequired[list["KnowledgeReportSearchHit"]]
+
+
+class KnowledgeReportSearchHit(TypedDict, total=False):
+    "One hit of the search a report names."
+
+    kind: Required[Literal["memory", "document"]]
+    key: Required[str]
+    version: NotRequired[Union[int, str]]
 
 
 class KnowledgeReportsSubmitBody(TypedDict, total=False):
@@ -15063,6 +15106,7 @@ class KnowledgeReportsSubmitBody(TypedDict, total=False):
     suggested_correction: NotRequired[str]
     evidence: NotRequired[list[str]]
     related: NotRequired[list[str]]
+    search: NotRequired[Optional["KnowledgeReportSearch"]]
 
 
 class KnowledgeReportsSubmitOutput(TypedDict, total=False):
