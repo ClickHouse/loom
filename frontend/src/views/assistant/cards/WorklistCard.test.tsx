@@ -1508,8 +1508,11 @@ describe("Assistant: the worklist card", () => {
     expect(line.textContent).toMatch(
       /^Last correction: Plan ready, Partly published · 1 of 3 published · \$0\.1200 · changed /,
     );
+    // The link's name holds its visible text, the outcome.
     await userEvent.click(
-      within(line).getByRole("button", { name: "Open the correction cor-00000000000000000009-01 in the Review queue" }),
+      within(line).getByRole("button", {
+        name: "Plan ready, Partly published: open the correction cor-00000000000000000009-01 in the Review queue",
+      }),
     );
     expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
       query: { tab: "corrections", correction: "cor-00000000000000000009-01" },

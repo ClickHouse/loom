@@ -2181,7 +2181,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`codes` lists each `<source>.<code>` key once with its meaning. A day holds its "
         "`counts` above zero, the keys that `rose` against the previous stored day, those "
         "whose `rule_changed`, and those `not_run`. A day with no stored row is absent, "
-        "never zero. `not_shown` names worklist kinds above the caller's role. "
+        "never zero. `not_shown` names worklist kinds whose count the caller is not shown. "
         "`scheduled: false`: no count is stored from now on."
     ),
     "namespace.summary": (

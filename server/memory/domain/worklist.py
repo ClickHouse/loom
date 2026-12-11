@@ -165,6 +165,10 @@ KINDS: tuple[Kind, ...] = (
     ),
 )
 
+# The kinds that count a caller below admin only its own. A stored count is an admin's
+# read, so `finding_history.shown_worklist` shows it to an admin alone.
+OWN_BELOW_ADMIN: frozenset[str] = frozenset({"correction"})
+
 # What the served count holds, said once on every answer.
 SERVED_COVERS = (
     "The served count holds retrieval reads by a named agent or consumer; it leaves out "

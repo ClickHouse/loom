@@ -1159,7 +1159,7 @@ whose rule did not run on a day reads "not counted" there. A code whose rule cha
 after the first stored day says "Rule changed on <day>; earlier counts are not
 comparable." and leaves its first count and its change blank; a change on the first
 stored day itself comes before every count of the window, which all compare. Further lines name the days a report did
-not finish and the worklist kinds the caller's role may not list, which show as names
+not finish and the worklist kinds the caller is not shown, which show as names
 with no count, and say that the weekly reminder speaks for critical audit findings and
 validation errors. A row of a finding the audit lists opens that finding in the card; a
 worklist row runs the worklist starter, and is off while that starter is; a validation

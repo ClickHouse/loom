@@ -1079,6 +1079,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # The kind is the table's last, and its lister reads its caller.
     assert KINDS[-1].kind == "correction"
     assert "correction" not in worklist_app.ANY_CALLER
+    # A lister that reads its caller counts a caller below admin only its own, so the
+    # stored count of its kind is shown to an admin alone.
+    assert worklist_rules.OWN_BELOW_ADMIN == set(worklist_app.LISTERS) - worklist_app.ANY_CALLER
 
 
 def test_a_reason_names_the_owning_agent_exactly_while_the_owner_rule_lists_its_settling_op() -> (

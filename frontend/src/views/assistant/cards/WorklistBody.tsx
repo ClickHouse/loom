@@ -370,7 +370,8 @@ function LastCorrection({ read, admin }: { read: LastCorrectionRead; admin: bool
           size="sm"
           className="min-h-9 pointer-coarse:min-h-11"
           onClick={() => openQueue(correctionQuery(row.correction_id))}
-          aria-label={`Open the correction ${row.correction_id} in the Review queue`}
+          // The name holds the link's visible text: the outcome is what the line is for.
+          aria-label={`${outcome}: open the correction ${row.correction_id} in the Review queue`}
         >
           {outcome}
         </Link>
