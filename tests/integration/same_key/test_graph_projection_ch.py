@@ -47,6 +47,7 @@ from tests.integration.same_key._rows import (
     _row,
     _row_and_write,
     _row_saying,
+    _sort_key,
     _stated,
     _status,
     _today,
@@ -2553,7 +2554,7 @@ async def test_a_fallback_asks_only_the_rows_holding_the_value(ch, org, monkeypa
     jazz = _row(org, "s3", "I like jazz", datetime(2026, 5, 1), memory_key="k3")
     await M.insert_memory_versions([jazz], ch=ch)
     old = triple_row_link(
-        org, NS, str(jazz["memory_id"]), "0" * 64, ("user", "live_in", "paris"), user_id=USER
+        org, NS, str(jazz["memory_id"]), "0" * 64, ("user", "live_in", "paris"), key=_sort_key(jazz)
     )
     await ch.insert("loom.entity_triple_rows", [old])
     reopen, asked = graph_undo.reopen_held_facts, []

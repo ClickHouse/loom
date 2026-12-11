@@ -1,8 +1,8 @@
-"""The reads and inserts of the relink pass (`memory.app.graph_relink`): the key links
-of a namespace that no row link covers, the rows that link a fact at a value they no
-longer hold, and the rows retired behind another. Every statement is scoped to one org
-and namespace, but the list of the namespaces that hold key links, and none of them
-deletes or updates."""
+"""The reads and inserts of the relink pass (`memory.app.graph_relink`): the row links
+stored without their row's sort key, the key links of a namespace that no row link
+covers, the rows that link a fact at a value they no longer hold, and the rows retired
+behind another. Every statement is scoped to one org and namespace, but the list of the
+namespaces that hold links, and none of them deletes or updates."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Any, NamedTuple
 from server.memory.domain import graph_relink as plan
 from server.memory.domain import triples_follow_rows as tfr
 from server.memory.domain.graph_relink import Candidate
-from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
+from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, GRAPH_HOLDER_SQL
 
 
 @dataclass(frozen=True)
@@ -54,8 +54,9 @@ class Retired(NamedTuple):
 async def namespaces_from(
     ch: Any, *, org: str, namespace: str, limit: int
 ) -> list[tuple[str, str]]:
-    """The first `limit` (org, namespace) pairs holding a key link, in order, from
-    (`org`, `namespace`) on."""
+    """The first `limit` (org, namespace) pairs holding a key link or a row link, in
+    order, from (`org`, `namespace`) on. An erasure removes key links by key name and
+    can leave a namespace with row links alone."""
     rows = await ch.query_all(
         """
         SELECT org, namespace FROM (
@@ -63,6 +64,12 @@ async def namespaces_from(
             WHERE (org, namespace) >= ({org:String}, {ns:String})
             UNION DISTINCT
             SELECT DISTINCT org, namespace FROM loom.entity_edge_memories
+            WHERE (org, namespace) >= ({org:String}, {ns:String})
+            UNION DISTINCT
+            SELECT DISTINCT org, namespace FROM loom.entity_triple_rows
+            WHERE (org, namespace) >= ({org:String}, {ns:String})
+            UNION DISTINCT
+            SELECT DISTINCT org, namespace FROM loom.entity_edge_rows
             WHERE (org, namespace) >= ({org:String}, {ns:String})
         )
         ORDER BY org, namespace
@@ -117,18 +124,20 @@ def _unlinked_sql(tables: LinkTables, keys_where: str, heads_where: str) -> str:
             LIMIT {{limit:UInt32}}
         ),
         heads AS (
-            SELECT memory_id, memory_key, user_id, content_sha256
+            SELECT memory_id, memory_key, agent, user_id, session_id, content_sha256
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND memory_key IN (SELECT memory_key FROM keys) {heads_where}
         )
-        SELECT w.size AS size, w.last AS last, c.id AS id, c.user_id AS user_id,
+        SELECT w.size AS size, w.last AS last, c.id AS id, c.agent AS agent,
+               c.user_id AS user_id, c.session_id AS session_id,
                c.sha AS sha, c.memory_key AS memory_key,
                {", ".join(f"c.{col} AS {col}" for col in tables.fact)}
         FROM (SELECT 1 AS one, count() AS size, max(({key})) AS last FROM keys) AS w
         LEFT JOIN (
             SELECT 1 AS one, h.memory_id AS row_id, toString(h.memory_id) AS id,
-                   h.user_id AS user_id, toString(h.content_sha256) AS sha,
+                   toString(h.agent) AS agent, h.user_id AS user_id,
+                   h.session_id AS session_id, toString(h.content_sha256) AS sha,
                    k.memory_key AS memory_key,
                    {", ".join(f"k.{col} AS {col}" for col in tables.fact)}
             FROM keys AS k
@@ -152,10 +161,14 @@ def _unlinked_sql(tables: LinkTables, keys_where: str, heads_where: str) -> str:
 def _candidate(tables: LinkTables, row: dict[str, Any]) -> Candidate:
     return Candidate(
         str(row["id"]),
-        str(row["user_id"]),
+        tfr.SortKey(
+            str(row["agent"]),
+            str(row["user_id"]),
+            str(row["session_id"]),
+            str(row["memory_key"]),
+        ),
         str(row["sha"]),
         tuple(str(row[col]) for col in tables.fact),
-        str(row.get("memory_key") or ""),
     )
 
 
@@ -213,12 +226,13 @@ async def unlinked_of_rows(
     found = await ch.query_all(
         f"""
         WITH heads AS (
-            SELECT memory_id, memory_key, user_id, content_sha256
+            SELECT memory_id, memory_key, agent, user_id, session_id, content_sha256
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND memory_id IN {{rows:Array(UUID)}}
         )
-        SELECT toString(h.memory_id) AS id, h.user_id AS user_id,
+        SELECT toString(h.memory_id) AS id, toString(h.agent) AS agent,
+               h.user_id AS user_id, h.session_id AS session_id,
                toString(h.content_sha256) AS sha, k.memory_key AS memory_key,
                {", ".join(f"k.{col} AS {col}" for col in tables.fact)}
         FROM (
@@ -280,18 +294,21 @@ async def rows_linking_another_value(
             LIMIT {{limit:UInt32}}
         ),
         heads AS (
-            SELECT memory_id, user_id, content_sha256
+            SELECT memory_id, memory_key, agent, user_id, session_id, content_sha256
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND memory_id IN (SELECT memory_id FROM page)
               AND {GRAPH_HOLDER_SQL} {written}
         )
-        SELECT w.size AS size, toString(w.last) AS last, c.id AS id,
-               c.user_id AS user_id, c.sha AS sha,
+        SELECT w.size AS size, toString(w.last) AS last, c.id AS id, c.agent AS agent,
+               c.user_id AS user_id, c.session_id AS session_id,
+               c.memory_key AS memory_key, c.sha AS sha,
                {", ".join(f"c.{col} AS {col}" for col in tables.fact)}
         FROM (SELECT 1 AS one, count() AS size, max(memory_id) AS last FROM page) AS w
         LEFT JOIN (
-            SELECT 1 AS one, toString(l.memory_id) AS id, any(h.user_id) AS user_id,
+            SELECT 1 AS one, toString(l.memory_id) AS id,
+                   toString(any(h.agent)) AS agent, any(h.user_id) AS user_id,
+                   any(h.session_id) AS session_id, any(h.memory_key) AS memory_key,
                    toString(any(h.content_sha256)) AS sha,
                    {", ".join(f"l.{col} AS {col}" for col in tables.fact)}
             FROM {tables.rowed} AS l
@@ -402,6 +419,155 @@ async def values_of(
         params={"org": org, "ns": namespace, "rows": rows},
     )
     return {str(r["id"]): (r["value"], [str(e) for e in r["entities"]]) for r in found}
+
+
+# A link stored without its row's sort key: every copy written before links carried
+# one, and one a build that names its columns without the three writes.
+_NO_KEY = "(agent, session_id, memory_key) = ('', '', '')"
+
+
+def link_columns(tables: LinkTables) -> tuple[str, ...]:
+    """The columns of a row link, as its row builder names them
+    (`projections.edge_row_link`, `projections.triple_row_link`)."""
+    inferred = ("inferred",) if tables is TRIPLES else ()
+    return (
+        "org",
+        "namespace",
+        "memory_id",
+        "user_id",
+        "content_sha256",
+        *tables.fact,
+        *inferred,
+        "agent",
+        "session_id",
+        "memory_key",
+    )
+
+
+class KeySlice(NamedTuple):
+    """One slice of a row-link table, in the table's own order: the last row id it
+    holds (empty when the table has no link past the place asked) and how many of its
+    links have no key in their newest copy."""
+
+    last: str
+    unkeyed: int
+
+
+async def key_slice(
+    ch: Any,
+    tables: LinkTables,
+    *,
+    org: str,
+    namespace: str,
+    after: str,
+    limit: int = 0,
+    last: str = "",
+) -> KeySlice:
+    """The slice of the namespace's row links after the row `after` (an id; from the
+    first link when it is empty) that ends at the row of the `limit`-th stored link, or
+    at the row `last` when one is given: one read of the link table. The count is of
+    each link's newest copy, the one a merge keeps."""
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    past = ""
+    if after:
+        past = "AND memory_id > {after:UUID}"
+        params["after"] = after
+    if last:
+        end = "{last:UUID}"
+        params["last"] = last
+    else:
+        end = f"""(
+            SELECT max(memory_id) FROM (
+                SELECT memory_id FROM {tables.rowed}
+                WHERE org = {{org:String}} AND namespace = {{ns:String}} {past}
+                ORDER BY memory_id
+                LIMIT {{limit:UInt32}}
+            )
+        )"""
+        params["limit"] = limit
+    rows = await ch.query_all(
+        f"""
+        WITH {end} AS slice_end
+        SELECT count() AS links, toString(slice_end) AS last, countIf({_NO_KEY}) AS unkeyed
+        FROM {tables.rowed} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} {past}
+          AND memory_id <= slice_end
+        SETTINGS select_sequential_consistency = 1
+        """,
+        params=params,
+    )
+    if not rows or not int(rows[0]["links"]):
+        return KeySlice("", 0)
+    return KeySlice(str(rows[0]["last"]), int(rows[0]["unkeyed"]))
+
+
+def _key_links_sql(tables: LinkTables, past: str) -> str:
+    """Write again, with its row's sort key, each link of a slice whose newest copy has
+    none. The copy replaces the stored one at the next merge.
+
+    `owed` reads each link's newest copy: a test over every stored copy would pass over
+    a link written again without a key while an older copy has one, and the merge
+    would then remove the key. `heads` finds a row by id as a read by id does: the keys
+    any version of the id was written under, then those keys under `FINAL`. A link
+    whose row is gone, or is stored under another user, joins nothing and is left. An
+    id two keys hold takes the key of a row that holds the link's value now, else of a
+    holder, else the least key.
+
+    A pair link of a 'high' row to a pair the row does not name gets no key: the row's
+    other links are taken to be gone (`temporal_sql.edge_holder_sql`), so a keyed copy
+    written after the drop that deleted it would read as held. Only an erasure deletes
+    triple links, so they have no such test."""
+    link = ", ".join(link_columns(tables)[2:-3])
+    of_link = ", ".join(f"l.{col}" for col in link_columns(tables)[2:-3])
+    holder, named = GRAPH_HOLDER_SQL, ""
+    if tables is PAIRS:
+        holder = EDGE_HOLDER_SQL
+        named = "AND (h.sensitivity != 'high' OR hasAll(h.entities, [l.entity_a, l.entity_b]))"
+    return f"""
+        INSERT INTO {tables.rowed}
+            ({", ".join(link_columns(tables))})
+        WITH owed AS (
+            SELECT {link}
+            FROM {tables.rowed} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} {past}
+              AND memory_id <= {{last:UUID}}
+              AND {_NO_KEY}
+        ),
+        heads AS (
+            SELECT memory_id, user_id, agent, session_id, memory_key, content_sha256,
+                   sensitivity, entities, ({holder}) AS holds
+            FROM loom.memory FINAL
+            PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND (agent, user_id, session_id, memory_key) IN (
+                  SELECT agent, user_id, session_id, memory_key FROM loom.memory
+                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                    AND memory_id IN (SELECT memory_id FROM owed))
+            WHERE memory_id IN (SELECT memory_id FROM owed)
+        )
+        SELECT {{org:String}}, {{ns:String}}, {of_link},
+               h.agent, h.session_id, h.memory_key
+        FROM owed AS l
+        INNER JOIN heads AS h ON h.memory_id = l.memory_id AND h.user_id = l.user_id
+        WHERE (h.agent, h.session_id, h.memory_key) != ('', '', '') {named}
+        ORDER BY (h.holds AND h.content_sha256 = l.content_sha256) DESC, h.holds DESC,
+                 h.agent, h.session_id, h.memory_key
+        LIMIT 1 BY {of_link}
+        SETTINGS select_sequential_consistency = 1
+        """
+
+
+async def key_links(
+    ch: Any, tables: LinkTables, *, org: str, namespace: str, after: str, last: str
+) -> None:
+    """Key the links of the slice after the row `after` (an id; empty for a leg's first
+    slice) up to the row `last` (`_key_links_sql`). A repeat lands a second copy, which
+    the merge collapses."""
+    params = {"org": org, "ns": namespace, "last": last}
+    past = ""
+    if after:
+        past = "AND memory_id > {after:UUID}"
+        params["after"] = after
+    await ch.execute(_key_links_sql(tables, past), params=params)
 
 
 async def insert_pair_links(ch: Any, links: list[dict[str, Any]]) -> None:

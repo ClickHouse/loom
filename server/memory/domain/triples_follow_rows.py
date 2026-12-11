@@ -252,6 +252,16 @@ def object_substitution(old: str, new: str) -> tuple[str, str] | None:
     return " ".join(old_mid), " ".join(new_mid)
 
 
+class SortKey(NamedTuple):
+    """The sort key of a memory row inside its namespace: what a row link names its
+    row by, beside the row's id and the hash of a value."""
+
+    agent: str
+    user_id: str
+    session_id: str
+    memory_key: str
+
+
 @dataclass(frozen=True)
 class RowSupersession:
     loser_text: str
@@ -263,6 +273,10 @@ class RowSupersession:
     winner_id: str = ""
     winner_sha256: str = ""
     winner_user_id: str = ""
+    # The rest of the winner's sort key (with `winner_key` and `winner_user_id`), which
+    # its links name the row by.
+    winner_agent: str = ""
+    winner_session_id: str = ""
     # When the loser's own row was replaced.
     loser_valid_to: datetime | None = None
     # The triples each row's current value stated (`entity_triple_rows`). Empty for a
@@ -283,11 +297,17 @@ class RowSupersession:
     def winner_words(self) -> tuple[str, ...]:
         return tuple(_tokens(self.winner_text))
 
+    @property
+    def winner_row(self) -> SortKey:
+        return SortKey(
+            self.winner_agent, self.winner_user_id, self.winner_session_id, self.winner_key
+        )
+
 
 class Successor(NamedTuple):
     """A triple to write in a closed one's place: the winner's key and date, the
     closed predecessor's confidence and provenance, and the winner's id, value hash
-    and writer to link it to."""
+    and sort key (`row`) to link it to."""
 
     subject: str
     relation: str
@@ -299,20 +319,26 @@ class Successor(NamedTuple):
     memory_id: str = ""
     content_sha256: str = ""
     user_id: str = ""
+    agent: str = ""
+    session_id: str = ""
 
     @property
     def triple(self) -> Triple:
         return (self.subject, self.relation, self.object)
 
+    @property
+    def row(self) -> SortKey:
+        return SortKey(self.agent, self.user_id, self.session_id, self.memory_key)
+
 
 class RowLink(NamedTuple):
     """A link to write for a triple a row holds with none at its current value: the
-    row's id, the hash of that value, its writer, and whether the triple plane wrote
+    row's id, the hash of that value, its sort key, and whether the triple plane wrote
     the link for the row (`inferred`) or its extractor stated the triple."""
 
     memory_id: str
     content_sha256: str
-    user_id: str
+    key: SortKey
     triple: Triple
     inferred: bool
 
@@ -625,7 +651,7 @@ def _kept_link(pair: RowSupersession, triple: Triple) -> list[RowLink]:
     value (it is linked already), or when no live row ends the winner's chain."""
     if not pair.winner_id or not pair.winner_sha256 or triple in pair.winner_triples:
         return []
-    return [RowLink(pair.winner_id, pair.winner_sha256, pair.winner_user_id, triple, True)]
+    return [RowLink(pair.winner_id, pair.winner_sha256, pair.winner_row, triple, True)]
 
 
 def _attested_links(
@@ -721,6 +747,8 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
                     memory_id=pair.winner_id,
                     content_sha256=pair.winner_sha256,
                     user_id=pair.winner_user_id,
+                    agent=pair.winner_agent,
+                    session_id=pair.winner_session_id,
                 )
             )
     # One pair would close it and another pair's winner attests it: that winner's.

@@ -1711,9 +1711,9 @@ async def _facts_source_status(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _facts_pair_support(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A hop of `facts.traverse` and a frontier of `facts.path` over co-occurrence pairs
-    in a namespace the relink pass has gone past, under a retention window: each pair is
-    tested against the rows that name it, now and at a past time, under each ranking of
-    a hop."""
+    in a namespace the relink pass has gone past: each pair is tested against the rows
+    its links name by their sort key, now and at a past time, under each ranking of a
+    hop."""
     from server.memory.store.fact_graph import (
         _edge_set_sql,
         _path_frontier_sql,
@@ -1726,7 +1726,6 @@ async def _facts_pair_support(ch: RecordingCH, c: dict[str, Any]) -> None:
         " AND (valid_to IS NULL OR valid_to >= {as_of:DateTime})"
     )
     params = {"org": ORG, "ns": NS, "top_k_per_hop": 5, "min_co": 1, "frontier": ["alice"]}
-    params |= {"days": 30, "now_s": 1_767_225_600}
     for validity, past in ((now, False), (then, True)):
         at = {**params, "as_of": _dt.datetime(2026, 1, 1)} if past else params
         for rank_by in ("co_occur", "specificity"):
@@ -1737,13 +1736,12 @@ async def _facts_pair_support(ch: RecordingCH, c: dict[str, Any]) -> None:
                 rank_by=rank_by,
                 supported=True,
                 past=past,
-                windowed=True,
             )
             await ch.query_all(hop, params={**at, "visited": ["alice"]})
         edges = _edge_set_sql(
             typed=False, relation_predicate="", validity_predicate=validity, open_ended=past
         )
-        frontier = _path_frontier_sql(edges, supported=True, past=past, windowed=True)
+        frontier = _path_frontier_sql(edges, supported=True, past=past)
         await ch.query_all(frontier, params=at)
 
 

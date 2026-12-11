@@ -312,8 +312,8 @@ async def _restore_kept_links(
     rows = await query_all_sliced(
         ch,
         f"""
-        SELECT toString(memory_id) AS id, user_id, toString(content_sha256) AS sha,
-               sensitivity, entities, version
+        SELECT toString(memory_id) AS id, agent, user_id, session_id, memory_key,
+               toString(content_sha256) AS sha, sensitivity, entities, version
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_id IN {{ids:Array(UUID)}} AND {EDGE_HOLDER_SQL}
@@ -348,14 +348,12 @@ async def _restore_kept_links(
             "loom.entity_edge_rows",
             [
                 projections.edge_row_link(
-                    SimpleNamespace(
-                        org=input.org,
-                        namespace=input.namespace,
-                        user_id=current[memory_id]["user_id"],
-                    ),
+                    input.org,
+                    input.namespace,
                     memory_id,
                     sha,
                     (a, b),
+                    key=graph_holders.sort_key(current[memory_id]),
                 )
                 for memory_id, sha, a, b in sorted(back)
             ],

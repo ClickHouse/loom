@@ -75,7 +75,6 @@ from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 import httpx
@@ -85,6 +84,7 @@ from bench.bench_namespaces import erase_bench_namespaces_sync, register_bench_n
 from scripts.ops.benchmark import percentile
 from server.core.hashing import sha256_value
 from server.memory.app import projections
+from server.memory.domain.triples_follow_rows import SortKey
 from server.memory.store import rows as memory_rows
 
 SUBJECT = "graph-read-cost-bench"
@@ -254,10 +254,13 @@ def _fact_rows(
     """One value's observation of its row's pair and relations, with the links to it."""
     namespace, memory_id = fixture.name, str(version["memory_id"])
     sha, key = str(version["content_sha256"]), str(version["memory_key"])
-    writer = SimpleNamespace(org=org, namespace=namespace, user_id=str(version["user_id"]))
+    # The sort key of the version row the links are built for.
+    row = SortKey(*(str(version[column]) for column in SortKey._fields))
     a, b = sorted((shape.first, shape.second))
     out[PAIRS].append(projections.entity_edge_row(org, namespace, a, b, last_seen=now))
-    out[PAIR_LINKS].append(projections.edge_row_link(writer, memory_id, sha, (a, b)))
+    out[PAIR_LINKS].append(
+        projections.edge_row_link(org, namespace, memory_id, sha, (a, b), key=row)
+    )
     # The key rows are written inline by the projections; these are their columns.
     out[PAIR_KEYS].append(
         {
@@ -285,9 +288,7 @@ def _fact_rows(
             )
         )
         out[TRIPLE_LINKS].append(
-            projections.triple_row_link(
-                org, namespace, memory_id, sha, triple, user_id=writer.user_id
-            )
+            projections.triple_row_link(org, namespace, memory_id, sha, triple, key=row)
         )
         out[TRIPLE_KEYS].append(
             {

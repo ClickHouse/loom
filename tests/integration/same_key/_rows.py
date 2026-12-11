@@ -328,9 +328,22 @@ async def _link_inferred(ch: Any, org: str, row: dict[str, Any], triple: tuple) 
     from server.memory.app.projections import triple_row_link
 
     link = triple_row_link(
-        org, NS, str(row["memory_id"]), row["content_sha256"], triple, user_id=USER, inferred=True
+        org,
+        NS,
+        str(row["memory_id"]),
+        row["content_sha256"],
+        triple,
+        key=_sort_key(row),
+        inferred=True,
     )
     await ch.insert("loom.entity_triple_rows", [link])
+
+
+def _sort_key(row: dict[str, Any]) -> Any:
+    """The sort key of the memory row `row`, which its links name it by."""
+    from server.memory.domain.triples_follow_rows import SortKey
+
+    return SortKey(*(str(row[column]) for column in SortKey._fields))
 
 
 def _today() -> datetime:
