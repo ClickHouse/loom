@@ -47,6 +47,7 @@ from server.knowledge.domain import search_cursor
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.search_cursor import PageEdge, Position
+from server.knowledge.domain.search_match import check_every_token
 from server.knowledge.domain.search_order import (
     UNSCORED_SOURCE,
     check_recent,
@@ -398,14 +399,18 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
     if input.cursor is not None:
         search_cursor.check_order(input.order)
-    if input.order == "recent":
-        from server.knowledge.app import bm25 as knowledge_bm25
+    from server.knowledge.app import bm25 as knowledge_bm25
 
+    tokens = knowledge_bm25.tokenize(input.query)
+    if input.match == "all":
+        check_every_token(tokens)
+    if input.order == "recent":
         check_recent(
             search_mode=input.search_mode,
             rerank=input.rerank,
             narrow_spans=input.narrow_spans,
-            tokens=knowledge_bm25.tokenize(input.query),
+            tokens=tokens,
+            contains=input.contains,
         )
     input = input.model_copy(deep=True)
     if is_end_user(current_auth()) and "namespace_scope" not in input.model_fields_set:
@@ -539,6 +544,8 @@ _HARD_FILTERS = (
     "source_classes",
     "formats",
     "block_types",
+    "match",
+    "contains",
 )
 
 # The filters a live source cannot honour. `namespaces` is not one: it is how a request
@@ -691,10 +698,13 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     scope = ("org", "namespace", "namespace_scope", "namespaces")
     filters = ("tags", "tags_every", "since_seconds", "since", "until", "uri_prefix")
     kinds = ("session_ids", "source_classes", "formats", "block_types")
+    # In the digest only when the request sets one, so a cursor of a request that sets
+    # neither reads the same on a build without these fields.
+    exact = tuple(name for name in ("match", "contains") if gaps_app.filtered(input, (name,)))
     return search_cursor.filters_digest(
         {
             "tokens": knowledge_bm25.tokenize(input.query),
-            **{name: getattr(input, name) for name in (*scope, *filters, *kinds)},
+            **{name: getattr(input, name) for name in (*scope, *filters, *kinds, *exact)},
         }
     )
 
@@ -789,7 +799,8 @@ def _namespaces_search(
     from server.knowledge.app.search_legs import collect
     from server.knowledge.domain.exact_keys import query_keys
 
-    tokens = knowledge_bm25.tokenize(input.query) if input.search_mode != "semantic" else []
+    words = knowledge_bm25.tokenize(input.query)
+    tokens = words if input.search_mode != "semantic" else []
     # The exact-key leg runs in hybrid mode, fused with the other two.
     keys = query_keys(input.query) if input.search_mode == "hybrid" else []
 
@@ -813,6 +824,8 @@ def _namespaces_search(
             source_classes=list(input.source_classes),
             formats=list(input.formats),
             block_types=list(input.block_types),
+            every_token=words if input.match == "all" else [],
+            contains=input.contains or "",
             tokens=tokens,
             keys=keys,
             recent=recent,

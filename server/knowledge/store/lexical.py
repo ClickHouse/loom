@@ -1,7 +1,8 @@
 """The statements of knowledge.search's ranked lexical leg over `loom.chunks`: the
 ranking, which reads the two lower-case text columns and no vector, and the read that
 orders one tie group by distance. The rows of a page are read at their keys
-(`source_candidates.chunks_at`)."""
+(`source_candidates.chunks_at`). Also the terms of the two exact matches every leg
+filters by: every word of the query, and a literal string."""
 
 from __future__ import annotations
 
@@ -19,12 +20,54 @@ CANDIDATE = "hasAny(words, {toks:Array(String)})"
 # frequencies, so it is no lexical candidate either, whatever its context.
 HAS_TEXT = "content_lc != ''"
 KEY = "namespace, source_uri, chunk_idx, doc_version"
+# A chunk holds the needle when its lower-case text does, so the match ignores case and
+# ClickHouse folds both sides. The needle is a bound parameter.
+HOLDS_NEEDLE = "position(content_lc, lowerUTF8({needle:String})) > 0"
+# A statement that names a text-index function reads the index as a skip index only:
+# its direct read can drop rows under ORDER BY ... LIMIT.
+_DIRECT_READ_OFF = {"query_plan_direct_read_from_text_index": 0}
 
 
 class _Reader(Protocol):
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = ...
+        self,
+        sql: str,
+        params: dict[str, Any] | None = ...,
+        *,
+        settings: dict[str, Any] | None = ...,
     ) -> list[dict[str, Any]]: ...
+
+
+def every_token(tokens: list[str]) -> tuple[list[str], dict[str, Any]]:
+    """One term for each of `tokens`, with its parameter: the chunk's text or its
+    context holds the token. Each is a text-index function over one token, so a part
+    that has the index is pruned by every term."""
+    where = [
+        f"(hasAnyTokens(content_lc, {{every{i}:Array(String)}}) "
+        f"OR hasAnyTokens(context_lc, {{every{i}:Array(String)}}))"
+        for i in range(len(tokens))
+    ]
+    return where, {f"every{i}": [token] for i, token in enumerate(tokens)}
+
+
+def holds(needle: str, inner: list[str]) -> tuple[list[str], dict[str, Any]]:
+    """The terms that keep the chunks whose text holds `needle` in any case, with their
+    parameters. `inner` are the needle's whole inner tokens
+    (`search_match.inner_tokens`): a text that holds the needle holds each, so with any
+    the statement also asks the text index for all of them and a part that has the
+    index is pruned. A part without the index reads `content_lc` of the scope."""
+    if not inner:
+        return [HOLDS_NEEDLE], {"needle": needle}
+    guard = "hasAllTokens(content_lc, {inner:Array(String)})"
+    return [guard, HOLDS_NEEDLE], {"needle": needle, "inner": list(inner)}
+
+
+def text_index_settings(where: list[str]) -> dict[str, Any]:
+    """The `query_all` arguments of a statement filtered by `where`: direct read from
+    the text index off when a term names a text-index function, and nothing otherwise."""
+    if any("hasAnyTokens(" in term or "hasAllTokens(" in term for term in where):
+        return {"settings": dict(_DIRECT_READ_OFF)}
+    return {}
 
 
 def score_sql() -> str:
@@ -59,6 +102,7 @@ async def ranked(
         """,
         # The ranking names no vector: the query's is not sent with it.
         params={**_without(params, "q", "top_k"), "window": int(window)},
+        **text_index_settings(where),
     )
 
 
@@ -84,6 +128,7 @@ async def tie_group(
         {vector_search_settings(table="loom.chunks")}
         """,
         params={**_without(params, "top_k"), "bits": int(bits), "places": int(places)},
+        **text_index_settings(where),
     )
 
 
