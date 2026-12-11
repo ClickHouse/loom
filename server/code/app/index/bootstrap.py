@@ -36,6 +36,7 @@ from server.code.app.index.mirror_locks import (
     partial_mirror,
     partial_temp_dir,
 )
+from server.code.app.index.pass_stream import INGEST_HOLDS
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, repo_dir_mode, set_repo_dir_mode
 from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed
 from server.code.domain.index.state import (
@@ -45,7 +46,6 @@ from server.code.domain.index.state import (
 )
 from server.core.background import gather_or_cancel
 from server.core.errors import error_kind
-from server.llm import customer
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.bootstrap")
@@ -646,8 +646,8 @@ async def index_slice(
                 counters["files"] += 1
                 counters["embedded"] += int(getattr(stats, "embedded", 0) or 0)
                 counters["embed_stubs"] += int(getattr(stats, "embed_stubs", 0) or 0)
-            except customer.HOLDS:
-                raise  # the org's model calls are held: the repository waits
+            except INGEST_HOLDS:
+                raise  # a held model call or Go-rows fence: the repository waits
             except Exception as e:  # noqa: BLE001 — per-file, keep going
                 counters["errors"] += 1
                 logger.warning("bootstrap: %s %s: %s", cfg.label, path, e)

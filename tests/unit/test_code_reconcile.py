@@ -368,7 +368,7 @@ def test_a_heal_that_raises_keeps_its_exception_when_the_state_write_fails() -> 
         raise LookupError("held")
 
     with (
-        patch("server.code.app.index.reconcile.customer.HOLDS", LookupError),
+        patch("server.code.app.index.reconcile.INGEST_HOLDS", LookupError),
         pytest.raises(LookupError, match="held"),
     ):
         asyncio.run(

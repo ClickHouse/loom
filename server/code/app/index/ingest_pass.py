@@ -201,7 +201,7 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
             with customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]):
                 plan = await _run_repo(cfg, result, commit_budget)
         except INGEST_HOLDS:
-            continue  # a held call is no failure: the repository waits, watermark unmoved
+            continue  # a hold is no failure: the repository waits, watermark unmoved
         except Exception as e:
             result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
             logger.exception("code_ingest: repo %s failed", cfg.label)
@@ -263,7 +263,7 @@ async def _run_leg(
             ):
                 await run(plan, result, budget)
         except INGEST_HOLDS:
-            # a held call is no failure: the leg runs once the org is back
+            # a hold is no failure: the leg runs once the org or the Go-rows fence is back
             result.held(plan.cfg)
         except Exception as e:
             result.errors.append(f"{plan.cfg.label}: {leg}: {type(e).__name__}: {e}")
@@ -805,7 +805,7 @@ async def _maybe_reconcile(
                 healed.files if healed else 0,
             )
     except INGEST_HOLDS:
-        raise  # the reconcile re-ingests through the embedder: the repository waits
+        raise  # the reconcile re-ingests through the embedder and writes Go rows: it waits
     except Exception as e:
         result.errors.append(f"reconcile: {type(e).__name__}: {e}")
         logger.exception("code_ingest: reconcile failed for %s", cfg.label)
@@ -1138,7 +1138,7 @@ async def _maybe_rechunk(
                 identical,
             )
     except INGEST_HOLDS:
-        raise  # the re-chunk embeds: the repository waits
+        raise  # the re-chunk embeds and writes Go rows: the repository waits
     except Exception as e:
         result.errors.append(f"rechunk: {type(e).__name__}: {e}")
         logger.exception("code_ingest: extractor re-chunk failed for %s", cfg.label)

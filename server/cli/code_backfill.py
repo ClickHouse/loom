@@ -244,7 +244,7 @@ class _Run:
 
     async def batch(self, paths: list[str]) -> str:
         """One cursor batch of the index phase: "" once written, else why it stops the
-        run: the org's switch held it, or a write of it failed."""
+        run: the org's switch or a Go-rows fence held it, or a write of it failed."""
         held = await _held_batch(
             self.repo,
             self.org,
@@ -402,9 +402,9 @@ async def _index_phase(
     started: float,
 ) -> str:
     """Run the batches, moving the cursor past each one once every earlier one is
-    written; why one stopped the run (the org's switch held it, or a write of it
-    failed), "" once all are written. A batch written beside that one is counted and
-    the cursor stays, so the next run resumes there."""
+    written; why one stopped the run (the org's switch or a Go-rows fence held it, or a
+    write of it failed), "" once all are written. A batch written beside that one is
+    counted and the cursor stays, so the next run resumes there."""
     held = ""
     paths_file = bool(getattr(run.args, "paths_file", ""))
     async with contextlib.aclosing(_index_batches(run, batches, workers)) as done:
@@ -910,8 +910,8 @@ async def _held_batch(
     reuse_from: str,
 ) -> str:
     """One cursor batch as the org's model calls, so its switch applies to them;
-    "" once written, else why the switch held it (the cursor stays). The rows its
-    failed writes left out are added to `counters` either way."""
+    "" once written, else why the switch or a Go-rows fence held it (the cursor stays).
+    The rows its failed writes left out are added to `counters` either way."""
     try:
         with customer.for_org(org, namespace=ns):
             await _backfill_batch_rounds(
