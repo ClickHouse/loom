@@ -58,9 +58,13 @@ _STATING = (
 )
 # Spellings of one name a category draft names.
 MAX_SPELLINGS = 20  # not a setting: bounds one draft's text
-# The graph reads hold sets that grow with the rows stating a triple: past this many rows
-# read one throws, and its section is named in `skipped`. About 1,000,000 stating rows, at
-# the 5 rows read per stating row the verb count measures.
+# Past this many rows read a graph read throws, and its section is named in `skipped`.
+# Each scans the namespace's live `loom.memory` rows (the type sample twice) and its triple
+# rows twice: `memory_id` is outside `loom.memory`'s sort key, and its bloom filter passes
+# nearly every granule once one row in a hundred states a triple. Where one row in ten
+# does, the type sample stops near 2,000,000 live rows and the verb count near 3,500,000.
+# ponytail: a triple row carries no memory identity; with it, as a type row has, these
+# reads would follow the rows that state a triple instead of the namespace.
 GRAPH_ROWS_READ = 5_000_000
 _CAPPED = {"max_rows_to_read": GRAPH_ROWS_READ, "read_overflow_mode": "throw"}
 
