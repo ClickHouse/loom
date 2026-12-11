@@ -349,9 +349,9 @@ def _may_retry(e: BaseException, stop_at: float) -> bool:
 
 
 def _ends_short(done: Swept, e: BaseException) -> bool:
-    """Called once a transient failure can no longer be sent again: ends the pass short,
-    with the failure logged, when an earlier batch of the pass landed. What landed stands,
-    and the next pass reads what is left."""
+    """Called once a failure can no longer be sent again: ends the pass short, with the
+    failure logged, when the failure is transient and an earlier batch of the pass landed.
+    What landed stands, and the next pass reads what is left."""
     if not (done.batches_deleted and _transient(e)):
         return False
     done.stopped_short = 1
