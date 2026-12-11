@@ -1206,8 +1206,9 @@ Reports tab's words ("Open", "Taken", "Needs evidence"), and opens the Review qu
 Reports tab at that report. It shows no word of the report. A row under Drafted answers
 is an answer the curator drafted that waits for review: it shows the key the answer
 would be written under and "Waiting for review", and opens the Review queue's Learnings
-tab at that candidate, where an admin reads and decides it. It shows no word of the
-draft. A row under
+tab at that candidate, where an admin reads and decides it. The tab lists the newest 50
+pending learnings, so a draft older than those is not on it until newer ones are decided.
+The row shows no word of the draft. A row under
 Skill drafts shows the skill's name, its revision and "Waiting for review", and opens the
 skill's page on Changes at that revision, where an admin publishes it or sends it back.
 A kind the caller's role may not

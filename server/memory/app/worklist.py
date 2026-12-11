@@ -49,6 +49,7 @@ from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import definition_disputes, stewardship
 from server.memory.app.curator_citing import stale_citing
 from server.memory.domain.definition_disputes import BOTH_STAND
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
     EVIDENCE_CHANGED,
@@ -209,7 +210,7 @@ async def _curator_drafts(
     rows = await learnings.open_curator_draft_rows(org, namespace, limit=limit)
     entries = [
         Entry(
-            kind="curator_draft",
+            kind=CURATOR_DRAFT_KIND,
             target_kind="memory",
             target_key=str(r["memory_key"]),
             agent=str(r["agent"]) or SENTINEL,
@@ -228,7 +229,7 @@ async def _curator_drafts(
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
-    "curator_draft": _curator_drafts,
+    CURATOR_DRAFT_KIND: _curator_drafts,
     "definition_dispute": _definition_disputes,
     "report": open_reports,
     "review": _reviews,
@@ -239,7 +240,7 @@ LISTERS: dict[str, Lister] = {
 # a kind answers the calls of them all. The read of a kind not named here is shared by
 # the calls of one caller only, so a lister that reads its caller is left out.
 ANY_CALLER: frozenset[str] = frozenset(
-    {"curator_draft", "definition_dispute", "report", "review", "skill_draft"}
+    {CURATOR_DRAFT_KIND, "definition_dispute", "report", "review", "skill_draft"}
 )
 
 
@@ -249,8 +250,6 @@ def _unavailable(kind: Kind, error: Exception) -> NotListed:
     text."""
     log.warning("worklist kind %s could not be read: %s", kind.kind, type(error).__name__)
     code = error.code if isinstance(error, LoomServerError) else LoomServerError.code
-    # The answer names the kind and the code in `not_listed`; the note says the answer
-    # is smaller than the whole.
     degradations.partial("namespace.worklist", "kind_unavailable", kind.kind)
     return NotListed(kind.kind, "unavailable", kind.listing_role, code)
 

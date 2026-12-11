@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Literal
 
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+
 # The roles a kind may be listed at, lowest first; a caller lists a kind whose role is
 # not above its own.
 LISTING_ROLES: tuple[str, ...] = ("viewer", "writer", "admin")
@@ -126,7 +128,7 @@ KINDS: tuple[Kind, ...] = (
         settle_role="admin",
     ),
     Kind(
-        kind="curator_draft",
+        kind=CURATOR_DRAFT_KIND,
         reason=(
             "The curator drafted an answer to a repeated question from a shared document. "
             "It is a candidate, not a fact, and no reader is served it until an admin "

@@ -2556,7 +2556,7 @@ def test_more_citing_rows_than_the_scan_cap_answer_capped_inside_the_budget(
 ) -> None:
     """One hundred more facts that cite a changed document than the citing rule scans.
     Fails on an error status, on a kind that answers an exact total for facts it did not
-    all judge, on a listed row that is not one of the newest seeded, or on calls slower
+    all judge, on a listed row that is not one of the newest seeded, or on a call slower
     than the op's budget."""
     _document(tenant, CITED_DOC, CITED_TEXT)
     keys = tenant.citing(SCAN_CAP + 100, CITED_DOC)
@@ -2579,7 +2579,8 @@ def test_more_citing_rows_than_the_scan_cap_answer_capped_inside_the_budget(
     median = took[len(took) // 2]
     print(f"\nworklist-citing-cap p50={median:.0f}ms max={took[-1]:.0f}ms")
     budget = OP_BUDGETS_P99_MS["namespace.worklist"]
-    assert median <= budget * settings.latency_budget_multiplier, took
+    # Twenty calls of one caller: the slowest stands for the p99.
+    assert took[-1] <= budget, took
 
 
 # ---------------------------------------------------------------- the curator's drafts
