@@ -1462,6 +1462,16 @@ describe("RepositoryCard — Markdown files as documents", () => {
     expect(within(section()).getByLabelText("Link template")).toHaveValue(TEMPLATE);
     reread(ON);
     expect(within(section()).getByLabelText("Link template")).toHaveValue(TEMPLATE);
+
+    // A third save over an old row: the option the card showed over that row was replaced too.
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ paths: ["README.md"], link_template: TEMPLATE }));
+    await user.clear(within(section()).getByLabelText("Paths"));
+    await user.click(within(section()).getByLabelText("Paths"));
+    await user.paste("README.md");
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(3));
+    reread({ ...ON, link_template: TEMPLATE });
+    expect(within(section()).getByLabelText("Paths")).toHaveValue("README.md");
   });
 
   it("turning it off asks for confirmation", async () => {
