@@ -220,8 +220,8 @@ def unshown_notes(hits: Sequence[tuple[str, Any]]) -> list[bool]:
 
 
 def unshown_note(*, read: bool) -> str:
-    """`DISPUTE_UNSHOWN` as a search text ends a definition with it: after
-    `DISPUTE_READ` when `read`, for a text that named that read on no line yet."""
+    """`DISPUTE_UNSHOWN` as a search text or a pack section ends a definition with it:
+    after `DISPUTE_READ` when `read`, for a text that named that read on no line yet."""
     return (DISPUTE_READ if read else "") + DISPUTE_UNSHOWN
 
 

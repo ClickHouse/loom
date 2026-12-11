@@ -367,8 +367,9 @@ working memory, profile, pins or a guide change.
   one that does not fit is left out and the list goes on. A definition whose state is `suspected` or `confirmed` ends
   with `(disputed: the definitions of this name may not all be shown in full)` when one of the listed definitions is
   not printed or its dispute object reads `incomplete`
-  ([what sets it](./memory/history-and-provenance.md#using-retrieved-guidance)). The first line that ends with the
-  note names `memory.definitions.disputes` before it when no other definition's line in the section does. Another
+  ([what sets it](./memory/history-and-provenance.md#using-retrieved-guidance)). The first line printed under a
+  definition ends with `(every claim: memory.definitions.disputes)`, the read that lists every definition of the name.
+  When the section prints no such line, the first line that ends with the note names that read before the note. Another
   definition that is itself a hit is printed once, where it ranks, and its text starts with the lead. A definition
   whose other definition is already printed under an earlier hit starts with the lead that names it. A printed other
   definition is a served row: the pack's receipts name its version and hash, and the `use_guidance` list holds no

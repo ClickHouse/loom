@@ -146,7 +146,7 @@ def _stored(text: str) -> int:
 
 
 def _stored_prefix(text: str, room: int) -> int:
-    """How many characters `text` starts with that its section stores in `room`."""
+    """The length of the longest prefix of `text` that its section stores in `room` characters."""
     for kept, char in enumerate(text):
         room -= _stored(char)
         if room < 0:
@@ -221,7 +221,7 @@ def _in_print_order(
         deduped.append(item)
     printed = {id(item) for item in deduped}
     followers: dict[str, list[EvidenceItem]] = {}
-    after: EvidenceItem | None = None  # the item the followers met next were given after
+    after: EvidenceItem | None = None  # the last item that follows none; its followers come next
     for item in items:
         if not item.follows:
             after = item
