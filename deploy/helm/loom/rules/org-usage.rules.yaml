@@ -1,0 +1,16 @@
+# Every process that holds an org limit reports how old the last count of the orgs' live
+# memories and sources it read is; it grows when the measure worker fails or none runs
+# it, and the limits then count from an old measure.
+groups:
+  - name: loom-org-usage
+    rules:
+      - alert: LoomOrgUsageStale
+        expr: max(loom_org_usage_measure_age_s{job="__JOB__"}) > 1800
+        for: 15m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "The org limits count from a measure older than 30 minutes"
+          description: "The org_usage_measure worker has not counted the orgs' live memories and sources for {{ $value | humanizeDuration }}."
+          runbook_url: __RUNBOOK_URL__#loomorgusagestale
