@@ -109,12 +109,10 @@ switches an install back to the bundled container.
 Every boot runs the same checks before it connects (the oldest replica's version, the
 database, the grants, a Keeper) and stops with one line naming the fix. Every Loom process
 is checked, on every boot, for `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`,
-`ALTER VIEW`, `DROP TABLE`, `DROP VIEW`, `INSERT`, `SELECT`, `OPTIMIZE` and `TRUNCATE` on
-`loom.*`, with boot migrations on or off: besides the migrations, it sets retention TTLs,
-compacts and rebuilds provider tables. Without `SYSTEM REFRESH VIEW` on `loom.*` it boots
-with a warning: purged code stays in the refreshable views until their next scheduled
-refresh, and user erasures, whose `agent_events.scrub` step waits on the spend rollup's
-refresh, are abandoned until an admin grants it; request them again after
+`ALTER VIEW`, `DROP TABLE`, `DROP VIEW`, `INSERT`, `SELECT`, `OPTIMIZE`, `TRUNCATE` and
+`SYSTEM REFRESH VIEW` on `loom.*`, with boot migrations on or off: besides the migrations,
+it sets retention TTLs, compacts, rebuilds provider tables, refreshes the code views after
+a purge and waits on the spend rollup's refresh in a user erasure
 ([cost budgets](../architecture/cost-budgets.md#erasure)).
 `GRANT CURRENT GRANTS ON loom.*` from an admin covers all of them. The process that
 migrates also needs `CREATE DATABASE`, `CREATE TABLE`, `CREATE VIEW`, `INSERT` and

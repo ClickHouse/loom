@@ -516,8 +516,10 @@ after each change, and takes the orgs in turn. A restamp matches only rows whose
 differs from the new value. On a lightweight-update server it is an `UPDATE … SET` that
 writes a patch part, under a guard of half the table's
 `max_uncompressed_bytes_in_patches`, and a recalculation folds old patches; elsewhere,
-and on `memory_embeddings` and `chunks` where a patch part turns off the codes-first
-vector read, it is a tagged `ALTER … UPDATE` looked for at the next pass. `ch.insert`
+on a table without the block-number columns a patch part names its rows by
+([migrations](../development/migrations.md#runner-directives)), and on `memory_embeddings`
+and `chunks` where a patch part turns off the codes-first vector read, it is a tagged
+`ALTER … UPDATE` looked for at the next pass. `ch.insert`
 refuses to start an attempt for a batch whose stamps were read longer ago than the
 cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
 holds each table's recorded default, run times and fold.
@@ -1685,13 +1687,40 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the
   usage fold only inserts `memory_reinforcement` rows
   (`server/memory/workers/usage_fold.py`). The totals' `bumped_at` is the time an event
-  reached ClickHouse, so an event that lands late is still folded on the next pass. Every
-  batch retains its boundary second because `bumped_at` has second resolution. A cursor
-  ordered by `bumped_at`, SHA-256 digests of `org` and `namespace`, and `memory_id` pages
-  through ties. Fixed-width digests fit supported identity sizes within the cursor limit.
-  `worker_status` stores the cursor when a pass stops at its time budget, and a complete
-  pass stores its watermark as `(watermark + 1 s, "", "", "")`. A cold start resumes from
-  the saved cursor.
+  reached ClickHouse, so an event that lands late is still folded on the next pass.
+
+  A batch reads about its own memories, not the table. Its cut statement finds the
+  `bumped_at` of the `memory_usage_fold_max_memories_per_pass`-th totals row past the
+  watermark in the `by_bumped` projection (migration 184), which holds each part's identity
+  and stamp sorted by the stamp. The batch picks the memories with a row stamped before the
+  second after that row's from the projection, and sums all of their part rows through the
+  table's key, so the totals stay absolute: a filter on the rows themselves would drop a
+  memory's older unmerged part rows. A memory bumped again past the cut waits for the batch
+  its newest row picks it in. A memory a retraction nets to zero keeps its merged row, since
+  `bumped_at` and `last_recalled_at` are `SimpleAggregateFunction(max)` columns, so the fold
+  still finds it. A batch reads about a granule per part per memory it picks, and the
+  projection costs a second copy of four of the table's nine columns, rebuilt by every merge
+  (`deduplicate_merge_projection_mode = 'rebuild'`). The remaining factor is the table's
+  8,192-row granule, which only a rebuild of the table changes.
+
+  A totals row reaches the fold's read some time after its `bumped_at` was stamped:
+  another replica learns of a part only after its commit, a long insert stamps before it
+  commits, and replica clocks differ. The watermark trails the earliest read of the pass
+  (`now()` in each batch's cut statement, an empty batch's too) by
+  `usage_fold_visibility_lag_seconds`, 120 by default. A row a batch did not see was not
+  visible when it read, so with visibility inside the lag it was stamped after that
+  bound, and the next pass reads it. A lag of 1 keeps only the boundary second
+  (`bumped_at` has second resolution). The window costs a re-read only while the fold is
+  less than the lag behind its reads: a fold further behind keeps its cursor's second.
+
+  A cursor ordered by `bumped_at`, SHA-256 digests of `org` and `namespace`, and
+  `memory_id` pages through ties. Fixed-width digests fit supported identity sizes within
+  the cursor limit. Every cursor a pass saves keeps the window: the cursor itself while
+  the watermark is its boundary second, `(watermark + 1 s, "", "", "")` otherwise, which a
+  complete pass always saves. The supervisor writes it to `worker_status` whether the pass
+  ends, raises, is stopped or is cut at its deadline, and a cold start resumes from it. A
+  pass that stops at its time budget with rows left runs again after
+  `usage_fold_behind_interval_seconds` (10), not the full interval.
 
   The totals are keyed by `memory_id`, so one writer's memories spread over every granule of
   the namespace's totals. A statement that orders or filters one writer's rows by the

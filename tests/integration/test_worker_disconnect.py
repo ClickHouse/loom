@@ -109,7 +109,7 @@ class _Companion(_Worker):
             grant = request.headers["authorization"].removeprefix("Bearer ")
             self.grants.append(grant)
             transport = httpx.ASGITransport(app=self.app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://worker") as client:
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                 served = await client.post(_REVOKE, headers={"Authorization": f"Bearer {grant}"})
             return _json(served.json(), served.status_code)
         finally:

@@ -999,3 +999,124 @@ def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_
     call("N-1", "memory.promote", {"memory_key": "facts/N-1"})
     with pytest.raises(AssertionError, match="SHARED_CONFLICT"):
         call("N", "memory.promote", {"memory_key": "facts/N"})
+
+
+@pytest.mark.parametrize(
+    ("flags", "order"),
+    [
+        ([], ["base start", "head start", "base stop", "base start", "next start"]),
+        (["--schema-from-head"], ["head start", "base start", "next start"]),
+    ],
+)
+def test_the_base_build_boots_first_unless_head_is_to_create_the_schema(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, flags: list[str], order: list[str]
+) -> None:
+    """Fails when `--schema-from-head` still starts the base build on the empty
+    ClickHouse, or when the gate without the flag stops booting the base build first
+    and restarting it on head's schema."""
+    import contextlib
+    import subprocess
+
+    events: list[str] = []
+
+    class Build:
+        def __init__(self, name: str, tree, _ch_port: int, _logs) -> None:
+            self.name, self.tree = name, tree
+
+        def start(self) -> None:
+            events.append(f"{self.name} start")
+
+        def stop(self) -> None:
+            events.append(f"{self.name} stop")
+
+        def restart(self) -> None:
+            self.stop()
+            self.start()
+
+    class Passing:
+        def __init__(self, *_builds: object) -> None:
+            self.booted = list(events)
+
+        def run_all(self) -> list[str]:
+            assert self.booted == order
+            return []
+
+    @contextlib.contextmanager
+    def store(_keep: bool):
+        yield 8123
+
+    monkeypatch.setattr(mixed_version.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        mixed_version.subprocess, "run", lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0)
+    )
+    monkeypatch.setattr(mixed_version, "clickhouse", store)
+    monkeypatch.setattr(mixed_version, "base_tree", lambda _rev, into: into)
+    monkeypatch.setattr(mixed_version, "worktree_copy", lambda into: into)
+    monkeypatch.setattr(mixed_version, "add_noop_migration", lambda _tree: "001_gate.sql")
+    monkeypatch.setattr(mixed_version, "build_frontend", lambda *_a, **_kw: False)
+    monkeypatch.setattr(mixed_version, "Server", Build)
+    monkeypatch.setattr(mixed_version, "Scenario", Passing)
+    monkeypatch.setattr(mixed_version.tempfile, "mkdtemp", lambda prefix: str(tmp_path))
+    assert mixed_version.main(["--base", "abc123", *flags]) == 0
+    assert events[: len(order)] == order
+
+
+class _Reader:
+    """A build that serves the passage check's reads; `receipts` is whether the fleet
+    has the receipt table, without which no build writes a receipt and the base build
+    has no `run.reliance`."""
+
+    URI, KEY = "doc://mixed-version-gaskets", "facts/gaskets"
+
+    def __init__(self, label: str, tree, *, receipts: bool) -> None:
+        self.label, self.tree, self.receipts = label, tree, receipts
+        self.ops: list[str] = []
+
+    def call(self, _token: str, op: str, body: dict, _headers: dict | None = None) -> dict:
+        self.ops.append(op)
+        if op == "run.begin":
+            return {"run_id": f"{self.label}:{len(self.ops)}"}
+        if op == "context.pack":
+            return {"rendered": f"knowledge:mixed/{self.URI}"}
+        if op == "memory.ask":
+            return {"knowledge_hits": 1}
+        if op == "run.reliance":
+            assert self.receipts or self.label == "N", f"{self.label} run.reliance: 404"
+            if not self.receipts:
+                return {"items": []}
+            if body["run_id"].startswith("N-1:"):
+                return {"items": [{"kind": "memory", "key": self.KEY}]}
+            return {"items": [{"kind": "document", "key": self.URI}]}
+        return {}
+
+
+@pytest.mark.parametrize("base_receipts", [False, True])
+def test_no_receipt_is_looked_for_beside_a_base_build_without_the_receipt_table(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, base_receipts: bool
+) -> None:
+    """Fails when the passage check reads the receipt module of a base tree that has
+    none, asks such a build for `run.reliance`, or waits for the receipt N does not
+    write beside it; and when a base build that has the table is no longer asked."""
+    monkeypatch.setattr(mixed_version, "LINK_WAIT_S", 0.0)
+    (tmp_path / "schemas" / "migrations").mkdir(parents=True)
+    if base_receipts:
+        (tmp_path / "schemas" / "migrations" / "122_read_receipts.sql").write_text("SELECT 1;\n")
+        module = tmp_path / "server" / "memory" / "app" / "read_receipts.py"
+        module.parent.mkdir(parents=True)
+        module.write_text("def pack_items() -> None: ...\n")
+    old = _Reader("N-1", tmp_path, receipts=base_receipts)
+    new = _Reader("N", tmp_path, receipts=base_receipts)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": old, "N": new}  # type: ignore[dict-item]
+    scenario.org, scenario.token, scenario.failures = "org", "token", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.passage_receipts_across()
+    assert scenario.failures == []
+    assert old.ops.count("run.reliance") == (1 if base_receipts else 0)
+    assert [op for op in old.ops if op != "run.reliance"] == [
+        "run.begin",
+        "context.pack",
+        "run.begin",
+        "memory.ask",
+    ]
+    assert new.ops.count("run.reliance") == (6 if base_receipts else 0)

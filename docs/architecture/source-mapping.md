@@ -8,8 +8,8 @@ engine runs a reader, and how a server's results are recorded as test fixtures.
 
 The reader and the engine are libraries of the worker package. No route of the
 [source worker](mcp-source-worker.md) calls them: a live read uses the tool mapping of
-the [outbound MCP source client](mcp-source-client.md), which this format does not
-replace.
+the source worker's MCP client (`source_worker/loom_source_worker/mcp_client.py`), which
+this format does not replace.
 
 The engine runs a second reader beside the mapped one:
 [the sitemap reader](#the-sitemap-reader) reads a public site over HTTPS, with no
@@ -478,5 +478,4 @@ channel's code unchanged. The package never imports the module.
 ## Related
 
 - [MCP source worker](mcp-source-worker.md)
-- [Outbound MCP source client](mcp-source-client.md)
 - [Document sources](document-sources.md)

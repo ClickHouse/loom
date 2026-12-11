@@ -41,10 +41,9 @@ def widened_window_s() -> float:
     """The live window plus what a stopping process still does after its stop beat: it
     drains its ClickHouse writes, then settles cut-off ones. A process whose last beat,
     stopped or not, is younger than this may still write."""
-    from server.boot import SHUTDOWN_DRAIN_BUDGET_S
     from server.insights.app.provider_barrier import SHUTDOWN_RETIRE_S
 
-    return instances.live_window_s() + SHUTDOWN_DRAIN_BUDGET_S + SHUTDOWN_RETIRE_S
+    return instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S + SHUTDOWN_RETIRE_S
 
 
 @dataclass(frozen=True)

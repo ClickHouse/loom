@@ -11,7 +11,7 @@ Lock order inside a commit: the organizations' refusal locks, then the namespace
 the users', sorted (shared, except a forget's user scope, which it takes exclusively),
 then the policy scopes' advisory locks (sorted, shared), then the namespaces' generation
 rows by (org, scope), then heads by key, then deliveries by seq, then the idempotency
-key's row.
+key's row, then the orgs' loom.org_usage_counts rows by org.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import org_registry, pg, pg_lease, write_stamps
+from server.core import org_quota, org_registry, pg, pg_lease, usage_counts, write_stamps
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -960,6 +960,7 @@ async def commit_versions(
                 per_row[heads[k]] |= OLD_VECTORS
         if refuse_values:
             await refusals.record_postgres(conn, stored)
+        live_change = _live_change(stored, heads, keys, current)
         seqs: list[tuple[str, str, int]] = []
         next_seq = {s: last[s] - per_scope[s] for s in scopes}
         for r in stored:
@@ -1011,6 +1012,9 @@ async def commit_versions(
             )
             if held is None:
                 raise IdempotencyFenced()
+        # Last, so the counter row is the last lock taken and held only to the commit.
+        for org, (delta, first) in sorted(live_change.items()):
+            await usage_counts.apply(conn, org, org_quota.MEMORIES, delta, key="/".join(first))
     return Committed(
         rows=[decode_row(r) for r in stored],
         audits=[dict(a) for a in audits],
@@ -1020,6 +1024,28 @@ async def commit_versions(
         if publisher_lease
         else started,
     )
+
+
+def _live_change(
+    stored: list[dict[str, Any]],
+    heads: dict[IdentityKey, int],
+    keys: list[IdentityKey],
+    current: dict[IdentityKey, dict[str, Any]],
+) -> dict[str, tuple[int, IdentityKey]]:
+    """org → (how many more live heads `_UPSERT_HEADS` leaves it, its first key): a row
+    written live over no head or a tombstone adds one, a tombstone over a live head takes
+    one away, and a row below its head's version writes nothing."""
+    change: dict[str, tuple[int, IdentityKey]] = {}
+    for k in keys:
+        row, head = stored[heads[k]], current.get(k)
+        if head is not None and int(row["version"]) < int(head["version"]):
+            continue
+        was_live = head is not None and head.get("tombstoned_at") is None
+        delta = int(row.get("tombstoned_at") is None) - int(was_live)
+        if delta:
+            total, first = change.get(k[0], (0, k))
+            change[k[0]] = (total + delta, first)
+    return change
 
 
 def _replaces_vectors(row: dict[str, Any], head: dict[str, Any] | None) -> bool:
@@ -2136,6 +2162,28 @@ async def heads_by_ids(
     return {str(r["memory_id"]): _counted(r) for r in rows}
 
 
+async def live_versions_by_ids(
+    org: str, namespace: str, memory_ids: Sequence[str], *, scope: Any
+) -> dict[str, int]:
+    """The version of the head `head_by_id` picks for each id inside `scope`, keyed by
+    the id, in one statement. An id with no head, or whose head is a `high` row past its
+    retention, is absent: a read by id serves neither, and an older copy of the id under
+    another key does not stand in for the lapsed head."""
+    ids = [UUID(mid) for mid in memory_ids]
+    if not ids or pg.unstorable(org) or pg.unstorable(namespace):
+        return {}
+    args: list[Any] = [ids, org, namespace]
+    where = "memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3"
+    where += _scope_sql(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
+    rows = await pg.fetch(
+        "SELECT DISTINCT ON (memory_id) memory_id, version, "
+        f"row->>'sensitivity' IS NOT DISTINCT FROM 'high' AND {_EXPIRED} AS lapsed "
+        f"FROM loom.memory_current WHERE {where} ORDER BY memory_id, version DESC",
+        *args,
+    )
+    return {str(r["memory_id"]): int(r["version"]) for r in rows if not r["lapsed"]}
+
+
 # The head fields a graph fence tests (`graph_holders`).
 _FENCE_FIELDS = ("status", "tombstoned_at", "expires_at", "valid_to", "sensitivity", "entities")
 # Stripping the nulls leaves a sparse field out, so `decode_row` sets its default.
@@ -2539,36 +2587,42 @@ async def duplicate_status(
 
 async def fold_usage(
     targets: Sequence[tuple[str, str, str, int, int, datetime | None]],
-) -> None:
+) -> int:
     """The usage fold's counters in loom.memory_usage_counters, each only raised:
     (org, namespace, memory_id, evidence_count, recall_count, last_recalled_at), one entry
     per memory, since a duplicate fails the ON CONFLICT statement
-    (docs/architecture/storage-authority.md#usage-counters)."""
+    (docs/architecture/storage-authority.md#usage-counters). Returns the number of
+    counter rows written."""
     targets = [t for t in targets if not pg.unstorable(t[:2])]
     if not targets:
-        return
-    await pg.execute(
+        return 0
+    done = await pg.execute(
         """
+        -- A MATERIALIZED CTE drops covered targets before any head is read: the fold
+        -- re-reads its visibility window and the reconcile walk a day of totals, so most
+        -- are covered, and ON CONFLICT would lock every row it reaches, even for no change.
+        WITH short AS MATERIALIZED (
+            SELECT t.org, t.namespace, t.memory_id, t.ev, t.rc, t.lra
+            FROM unnest($1::text[], $2::text[], $3::uuid[], $4::bigint[], $5::bigint[],
+                        $6::timestamp[]) AS t(org, namespace, memory_id, ev, rc, lra)
+            WHERE (t.ev > 1 OR t.rc > 0 OR t.lra IS NOT NULL)
+              AND NOT EXISTS (
+                SELECT 1 FROM loom.memory_usage_counters x
+                WHERE x.org = t.org AND x.namespace = t.namespace
+                  AND x.memory_id = t.memory_id
+                  AND x.evidence_count >= t.ev AND x.recall_count >= t.rc
+                  AND (t.lra IS NULL OR x.last_recalled_at >= t.lra)))
         INSERT INTO loom.memory_usage_counters AS u
             (org, namespace, memory_id, evidence_count, recall_count, last_recalled_at)
-        SELECT t.org, t.namespace, t.memory_id, t.ev, t.rc, t.lra
-        FROM unnest($1::text[], $2::text[], $3::uuid[], $4::bigint[], $5::bigint[],
-                    $6::timestamp[]) AS t(org, namespace, memory_id, ev, rc, lra)
-        WHERE (t.ev > 1 OR t.rc > 0 OR t.lra IS NOT NULL)
-          AND EXISTS (
+        SELECT s.org, s.namespace, s.memory_id, s.ev, s.rc, s.lra
+        FROM short s
+        WHERE EXISTS (
             SELECT 1 FROM loom.memory_current c
-            WHERE c.org = t.org AND c.memory_id = t.memory_id AND c.namespace = t.namespace
+            WHERE c.org = s.org AND c.memory_id = s.memory_id AND c.namespace = s.namespace
               AND c.row->>'tombstoned_at' IS NULL)
-          -- The fold re-reads its boundary second: a target it already raised is left
-          -- out here, since ON CONFLICT locks every row it reaches, even for no change.
-          AND NOT EXISTS (
-            SELECT 1 FROM loom.memory_usage_counters x
-            WHERE x.org = t.org AND x.namespace = t.namespace AND x.memory_id = t.memory_id
-              AND x.evidence_count >= t.ev AND x.recall_count >= t.rc
-              AND (t.lra IS NULL OR x.last_recalled_at >= t.lra))
         -- In the primary key's order, so two folds overlapping at a leader handover lock
         -- the counter rows alike and never deadlock.
-        ORDER BY t.org COLLATE "C", t.namespace COLLATE "C", t.memory_id
+        ORDER BY s.org COLLATE "C", s.namespace COLLATE "C", s.memory_id
         ON CONFLICT (org, namespace, memory_id) DO UPDATE SET
             evidence_count = greatest(u.evidence_count, EXCLUDED.evidence_count),
             recall_count = greatest(u.recall_count, EXCLUDED.recall_count),
@@ -2581,6 +2635,7 @@ async def fold_usage(
         [int(t[4]) for t in targets],
         [to_naive_utc_second(t[5]) if t[5] is not None else None for t in targets],
     )
+    return int(done.split()[-1])
 
 
 async def live_heads_in(
@@ -2713,20 +2768,25 @@ async def consolidated_heads(org: str, namespace: str, source_key: str) -> list[
 
 
 async def live_key_heads(
-    org: str, namespace: str, keys: Sequence[str], *, scope: Any
+    org: str, namespace: str, keys: Sequence[str], *, scope: Any, status: str = ""
 ) -> list[dict[str, Any]]:
     """The live heads of `keys` in `namespace`, of every identity `scope` may read: what a
     write's same-key read decides on, current at the commit, where ClickHouse may not
-    hold a write that answered at it yet."""
+    hold a write that answered at it yet. `status` keeps the heads in that status alone,
+    so a caller that wants one status fetches no whole row of another."""
     wanted = sorted({k for k in keys if not pg.unstorable(k)})
     if not wanted or pg.unstorable((org, namespace)):
         return []  # no head holds what Postgres cannot store
     args: list[Any] = [org, namespace, wanted]
+    in_status = ""
+    if status:
+        args.append(status)
+        in_status = f" AND coalesce(row->>'status', 'active') = ${len(args)}"
     rows = await pg.fetch(
         f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} "
         "WHERE org = $1 AND namespace = $2 "
         "AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL"
-        f"{_scope_sql(scope, args)}",
+        f"{in_status}{_scope_sql(scope, args)}",
         *args,
     )
     return [_counted(r) for r in rows]

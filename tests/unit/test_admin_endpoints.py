@@ -226,6 +226,41 @@ def test_events_tail_filters_thread_through(
     assert captured["filters"] == {"agent": "bot", "success": False}
 
 
+def test_the_tail_types_the_pack_size_and_nulls_the_rest(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pack row's size is not answered as an integer and a map of integers,
+    or a row that recorded no size answers anything but null for both."""
+    from datetime import UTC, datetime
+
+    row = {
+        "ts": datetime(2026, 1, 1, tzinfo=UTC),
+        "org": "clickhouse",
+        "namespace": "home",
+        "agent": "bot",
+        "latency_ms": 12,
+        "success": True,
+        "error_code": "",
+        "request_id": "r",
+        "trace_id": "",
+    }
+    sections = {"other_namespaces": 400, "memories": 310}
+
+    async def fake(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [
+            {**row, "operation": "context.pack", "pack_tokens": 910, "pack_sections": sections},
+            {**row, "operation": "memory.set", "pack_tokens": None, "pack_sections": {}},
+        ]
+
+    monkeypatch.setattr(admin_repo, "events_tail", fake)
+    r = client.post("/v1/admin/events.tail", json={"org": "clickhouse"})
+    assert r.status_code == 200, r.text
+    pack, other = r.json()["rows"]
+    assert pack["pack_tokens"] == 910 and pack["pack_sections"] == sections
+    assert other["pack_tokens"] is None and other["pack_sections"] is None
+
+
 def test_budget_set_install(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -665,26 +700,20 @@ def test_tenant_quota_set_writes_the_override_through_and_applies_it_here(
     org_quota.reset()
 
 
-def test_tenant_quota_set_stores_no_unenforced_limit_under_the_postgres_authority(
+def test_tenant_quota_set_stores_every_unit_under_the_postgres_authority(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The memories and documents limits wait for the Postgres authority's counters: one
-    set there answers 409 and stores nothing; code_repos is enforced in both modes."""
+    """The Postgres commits check the memories and documents limits, so a Postgres
+    deployment stores and applies them as it does code_repos."""
     from server.core import org_quota, pg
 
     org_quota.reset()
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    from server.core.errors import PreconditionFailedError
-
-    for unit in ("memories", "documents"):
-        with pytest.raises(PreconditionFailedError) as refused:
-            client.post("/v1/admin/tenant_quota.set", json={"org": "a", "unit": unit, "limit": 5})
-        assert refused.value.status_code == 409
-        assert refused.value.extra["reason"] == "quota_not_enforced"
-    assert persisted == [] and org_quota.own_limit("a", "memories") is None
-    body = {"org": "a", "unit": "code_repos", "limit": 5}
-    assert client.post("/v1/admin/tenant_quota.set", json=body).status_code == 200
-    assert org_quota.limit("a", "code_repos") == 5
+    for unit in ("memories", "documents", "code_repos"):
+        body = {"org": "a", "unit": unit, "limit": 5}
+        assert client.post("/v1/admin/tenant_quota.set", json=body).status_code == 200
+        assert org_quota.limit("a", unit) == 5
+    assert [p[1] for p in persisted] == [("a", "memories"), ("a", "documents"), ("a", "code_repos")]
     org_quota.reset()
 
 

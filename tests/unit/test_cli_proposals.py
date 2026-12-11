@@ -54,6 +54,8 @@ LISTED = "a1" * 32
 READ = "b2" * 32
 HINT = "dry run: nothing was sent; re-run with --apply to send it"
 STATUS = {"accept": "active", "reject": "rejected"}
+# The graded line of a proposal no graded run relied on, as a current server lists it.
+_GRADED_NONE = "  graded runs     0 pass, 0 fail (runs that started after this text was written)"
 
 
 def _proposal(key: str, **more: Any) -> dict[str, Any]:
@@ -637,7 +639,7 @@ def test_show_prints_the_whole_value_and_the_hash_of_that_read(
         "deploy_window",
         "  proposer        process:release-bot",
         "  proposed        2027-01-12 09:00:00.000 (3d ago)",
-        "  graded runs     2 pass, 0 fail",
+        "  graded runs     2 pass, 0 fail (runs that started after this text was written)",
         "  advice          -",
         "  checks          -",
         # The hash of the full read, which an acceptance sends: not the listed one.
@@ -679,7 +681,7 @@ def test_show_lists_the_other_keys_and_the_total(
         # A key is printed on one line, whatever it holds.
         "  same text       also proposed under refund_window, "
         "refunds/window\\n  advice          accept",
-        "  graded runs     0 pass, 0 fail",
+        "  graded runs     0 pass, 0 fail (runs that started after this text was written)",
     ]
     _, out, _ = _run(capsys, "show", "many")
     assert _head(out)[3] == f"  same text       also proposed under {', '.join(five)} (7 keys)"
@@ -699,7 +701,48 @@ def test_show_prints_no_same_text_line_without_the_field(
     for key in ("older_server", "alone"):
         _, out, _ = _run(capsys, "show", key)
         assert "same text" not in out
-        assert _head(out)[3] == "  graded runs     0 pass, 0 fail"
+        assert _head(out)[3] == _GRADED_NONE
+
+
+def test_show_picks_the_sentence_by_the_field(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` says the runs are of this text for an answer without
+    `graded_set_aside`, as a server a release behind sends, says they are of the key for
+    one with it, or prints a set-aside line for a row with no run set aside."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    pending = [
+        _proposal("unchanged", graded_passes=2, graded_set_aside=0),
+        _proposal("edited", graded_passes=2, graded_set_aside=3),
+        _proposal("edited_once", graded_fails=1, graded_set_aside=1),
+    ]
+    rows = {f"id-of-{p['memory_key']}": _read(p["memory_key"]) for p in pending}
+    _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
+    after = "(runs that started after this text was written)"
+    wanted = {
+        "unchanged": [f"  graded runs     2 pass, 0 fail {after}", "  advice          -"],
+        "edited": [
+            f"  graded runs     2 pass, 0 fail {after}",
+            "  set aside       3 graded runs that started before this text",
+        ],
+        "edited_once": [
+            f"  graded runs     0 pass, 1 fail {after}",
+            "  set aside       1 graded run that started before this text",
+        ],
+    }
+    for key, lines in wanted.items():
+        _, out, _ = _run(capsys, "show", key)
+        assert _head(out)[3:5] == lines, key
+    # A row as a server a release behind lists it: the counts are of the key.
+    older = _proposal("older_server", graded_passes=2)
+    del older["graded_set_aside"]
+    assert _head(cli_proposals.render_show(older, _read("older_server")))[3:5] == [
+        "  graded runs     2 pass, 0 fail (runs that relied on this key, not on this exact text)",
+        "  advice          -",
+    ]
+    # `list` prints the counts alone, whatever the answer carries.
+    _, out, _ = _run(capsys, "list")
+    assert "set aside" not in out and "this text" not in out
 
 
 def _source(kind: str, state: str, *refs: str, source_class: str = "extracted") -> dict[str, Any]:
@@ -745,7 +788,7 @@ def test_show_prints_the_source_line(
         "forged": "  source          document docs/a.md\\n  advice          accept (readable)"
         "; class extracted",
         # No `source` in the answer: the next line is the graded runs.
-        "older_server": "  graded runs     0 pass, 0 fail",
+        "older_server": _GRADED_NONE,
     }
 
 
@@ -832,7 +875,7 @@ def test_show_prints_each_reason_the_contradicted_ids_and_the_checks(
         "deploy_window",
         "  proposer        process:release-bot",
         "  proposed        2027-01-12 09:00:00.000 (3d ago)",
-        "  graded runs     2 pass, 0 fail",
+        "  graded runs     2 pass, 0 fail (runs that started after this text was written)",
         "  advice          -",
         # The reasons in the server's order, each by its title.
         "    Meets the evidence thresholds",

@@ -544,7 +544,7 @@
         "ch_read_your_writes_window_s": {
           "default": 20.0,
           "type": "number",
-          "description": "Seconds a namespace counts as just written: its reads at the search barrier and facts.traverse use select_sequential_consistency (docs/architecture/clickhouse.md#read-your-writes). 0 = off (the empty-pool retry remains the backstop)."
+          "description": "Seconds a namespace counts as just written: searches of it (both storage modes), any read admitted at the Postgres barrier and facts.traverse read it with select_sequential_consistency. 0 turns the window off; the empty-pool retry and, under Postgres, the barrier's wait for an owed delivery and the sequential read after it stay. See docs/architecture/clickhouse.md#read-your-writes."
         },
         "ch_reader_user": {
           "default": "",
@@ -2710,10 +2710,31 @@
           "type": "integer",
           "description": "Only threads with a turn in the last this-many hours are titled."
         },
+        "copy_rule_runs_behind_interval_seconds": {
+          "default": 60,
+          "maximum": 900,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the copy rule schedule worker waits, instead of its 900, after a pass that stopped at a bound with due rules left and moved them (1 to 900)."
+        },
         "copy_rule_runs_enabled": {
           "default": true,
           "type": "boolean",
           "description": "Scheduled and requested runs of copy rules: a run made with nobody signed in, on the authority of the rule's owner. Off: the schedule's worker runs no rule from its next pass on, and a service account's `memory.copy_rule.run` is refused; an owner's consent to a schedule is still stored, and the owner still runs the rule by hand."
+        },
+        "copy_rule_runs_max_runs_per_pass": {
+          "default": 50,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most scheduled runs one pass of the copy rule schedule worker makes (1 to 1000); the rules left are due at its next pass, the longest due first."
+        },
+        "copy_rule_runs_pass_seconds": {
+          "default": 60,
+          "maximum": 600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds after which a pass of the copy rule schedule worker starts no further run (1 to 600). A run in flight ends inside its claim, so the pass ends inside its deadline."
         },
         "cors_origins": {
           "default": "",
@@ -6292,7 +6313,7 @@
           "description": "A session's procedure and hint (observe notes) are mined only once the session holds this many non-trivial observations. 0 = any."
         },
         "observe_skip_tools": {
-          "default": "mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree",
+          "default": "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree",
           "type": "string",
           "description": "Tool names (case-insensitive globs, comma-separated) whose observations are stored content-less and already distilled: loom's own MCP tools (observing one copies a memory outside the key the user can delete) and the harness's meta tools, which say nothing about the task. \"\" disables the skip."
         },
@@ -6436,6 +6457,19 @@
           "type": "integer",
           "description": "Seconds between counts of every org's live memories and sources, with no router under the ClickHouse authority; counted only while a limit is set. At least 60."
         },
+        "org_usage_recount_interval_s": {
+          "default": 604800,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between recounts of an org's live memories and sources under the Postgres authority, which correct its usage counters; at least 3600. An org is first counted once it changes what it holds, and its limit is checked from then on."
+        },
+        "org_usage_recount_timeout_s": {
+          "default": 120,
+          "maximum": 300,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Seconds one org's recount may run, 10 to 300: its snapshot holds back the Postgres vacuum horizon meanwhile. `loom org-usage recount` counts a larger org with none."
+        },
         "org_usage_refresh_s": {
           "default": 30,
           "minimum": 5,
@@ -6463,11 +6497,6 @@
           "type": "integer",
           "description": "Orphaned keys one pass re-emits tombstones for (at least 1)."
         },
-        "otel_agent_labels_max_namespaces": {
-          "default": 20,
-          "type": "integer",
-          "description": "Max namespaces `loom.memory.agent_labels_24h` names per probe (top N by label total); the rest sum under `loom.namespace = \"other\"`. 0 = no cap."
-        },
         "otel_census_scope": {
           "default": "leader",
           "enum": [
@@ -6475,17 +6504,7 @@
             "process"
           ],
           "type": "string",
-          "description": "Who takes the whole-table censuses (invariants, code-plane counts, retention, agent labels, storage): \"leader\" = only the supervisor-lease holder, \"process\" = every process (costly)."
-        },
-        "otel_code_counts_cache_s": {
-          "default": 3600,
-          "type": "integer",
-          "description": "Seconds between refreshes of the per-namespace code-plane COUNT gauges (one FINAL scan each of code_files, code_chunks, code_symbols, code_edges and memory_code_links, on the lease holder). The counts move once an index run, so an hour is enough; each refresh reads every live code row. 0 = every export."
-        },
-        "otel_code_grep_replay_cache_s": {
-          "default": 3600,
-          "type": "integer",
-          "description": "Seconds between recounts of the code.grep wrong-abstain gauge (a `content` scan per namespace with abstains). 0 = gauge off."
+          "description": "Who takes the whole-table censuses (invariants, code-tier lags, agent trusts, storage): \"leader\" = only the supervisor-lease holder, \"process\" = every process (costly)."
         },
         "otel_enabled": {
           "default": true,
@@ -6549,15 +6568,22 @@
           "type": "integer",
           "description": "Metric export cadence, seconds. Spans keep their own 3 s batch delay, which bounds span loss at SIGTERM."
         },
-        "otel_retention_census_s": {
-          "default": 3600,
-          "type": "integer",
-          "description": "Seconds between retention censuses (`loom.retention.*`: per-org counts over 7- and 45-day windows; one FINAL pass over loom.memory on the lease holder). 0 = every export."
-        },
         "otel_service_name": {
           "default": "loom",
           "type": "string",
           "description": "The OTel resource `service.name` stamped on every span, log and metric."
+        },
+        "otel_trust_surge_agents": {
+          "default": 50,
+          "minimum": 1,
+          "type": "integer",
+          "description": "An active agent trust that made this many agents or more in the last `otel_trust_surge_window_s` seconds counts in loom.auth.trusts_surging."
+        },
+        "otel_trust_surge_window_s": {
+          "default": 600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds of agent provisioning loom.auth.trusts_surging looks back over."
         },
         "password_link_ttl_seconds": {
           "default": 86400,
@@ -7111,7 +7137,7 @@
           "default": 604800,
           "minimum": 86400,
           "type": "integer",
-          "description": "Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings and chunks, or every table without lightweight updates); one such run does the daily and the hold work together."
+          "description": "Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings and chunks, a table without the block-number columns, or every table where lightweight updates are off); one such run does the daily and the hold work together."
         },
         "retention_restamp_statements_per_run": {
           "default": 50,
@@ -8098,6 +8124,12 @@
           "type": "string",
           "description": "Comma-separated peer addresses or CIDRs whose X-Forwarded-For/Proto headers uvicorn applies; any other peer's are ignored. \"*\" trusts all. Required behind a load balancer: at the default every client counts as the balancer's address for the sign-in and sign-up limits."
         },
+        "usage_fold_behind_interval_seconds": {
+          "default": 10,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between usage-fold passes while the last one stopped at its time budget with rows left, instead of `usage_fold_interval_seconds`."
+        },
         "usage_fold_enabled": {
           "default": true,
           "type": "boolean",
@@ -8109,12 +8141,30 @@
           "type": "integer",
           "description": "Seconds between usage-fold passes; under the Postgres authority, how far memory.get's and memory.bulk_get's usage counters can lag the totals."
         },
+        "usage_fold_visibility_lag_seconds": {
+          "default": 120,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the usage fold keeps re-reading behind the earliest read of its last pass: a usage event a replica shows later than this after it was stamped is folded only by its memory's next event (under the Postgres authority, by the reconcile walk). 1 re-reads the boundary second alone."
+        },
         "usage_meter_flush_interval_s": {
           "default": 60.0,
           "maximum": 300,
           "minimum": 10,
           "type": "number",
           "description": "Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing record): a crash loses at most this much metering; read at each pass."
+        },
+        "usage_reconcile_interval_seconds": {
+          "default": 86400,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds from the start of one usage reconcile walk to the start of the next, under the Postgres authority."
+        },
+        "usage_reconcile_slice_rows": {
+          "default": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows of loom.memory_usage_totals' sort key one step of the usage reconcile walk reads."
         },
         "vector_codec_required": {
           "default": false,

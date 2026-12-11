@@ -251,6 +251,22 @@ statement reads the counter row, and no ClickHouse read of the totals follows it
 `memory.list`, `memory.outcome` and a merge's read of the row it absorbs into raise the
 row's counters to the totals (`usage_counters.raised`) and do not lag.
 
+A totals row a ClickHouse replica shows later than `usage_fold_visibility_lag_seconds`
+after its stamp is behind the fold's watermark when it appears
+([usage counters in ClickHouse](clickhouse.md)). The `usage_reconcile` worker, which runs
+under the Postgres authority only, raises such rows. Once a
+`usage_reconcile_interval_seconds` (a day) it walks `loom.memory_usage_totals` one key
+slice of one org a step and checks the memories whose newest totals row was stamped in a
+window that ends at the fold's saved cursor: a row past that cursor is still the fold's to
+read. The window starts one interval before the previous walk's start or the end of its
+window, whichever is earlier, so a row that appeared up to one interval late is checked by
+one walk or the next, however long a walk takes. The walk sends each chunk to
+`fold_usage`, which reads a memory's head only when its counter row is short, and `raised`
+in its pass outcome counts the rows written. A non-zero `raised` means rows appeared later
+than the lag, or an org returned to work within the window after the fold passed its rows
+while it was refused. A row that appeared more than an interval late, or whose org stayed
+refused longer than the window, is raised by its memory's next usage event.
+
 A read that serves a head's counters or builds a revision from a head takes the greater of
 each counter and the head's own: it reads the counter row beside the stored row, which
 Postgres sends unchanged, and takes the greater in Python (`pg_memory._counted`). A read
@@ -440,7 +456,8 @@ sequenceDiagram
    (the organizations' refusal locks, then the namespaces' and the users', sorted;
    shared, except a forget's user scope, which it takes exclusively; then the policy
    scopes' advisory locks, sorted and shared; then generation rows by `(org, scope)`;
-   then heads by key; then deliveries by seq). The organization and namespace refusal
+   then heads by key; then deliveries by seq; then the idempotency key's row; then the
+   orgs' `loom.org_usage_counts` rows by org). The organization and namespace refusal
    locks are not waited for: only an erasure takes them exclusively, and while one holds
    or waits for them the commit answers 503 POSTGRES_UNAVAILABLE at once
    (`refusals.RefusalLocked`). Each later lock is waited for at most
@@ -1048,8 +1065,8 @@ of each that no head holds) and taken-over settled deliveries past the insert bo
 `knowledge_pg_retention_sweep` deletes erased documents' ids, settled knowledge
 deliveries and ingestion jobs no run has saved for 30 days. They run whatever
 `LOOM_PG_DELIVERY_ENABLED` says, so switching delivery off around a ClickHouse incident
-does not stop retention, on the delivery passes' busy and idle intervals, and are idle
-under the ClickHouse authority. Two workers, one per plane, because each plane's sweeps
+does not stop retention, on the delivery passes' busy and idle intervals, and run only
+under the Postgres authority. Two workers, one per plane, because each plane's sweeps
 live in its own store.
 
 Each sweep is one statement in the module that owns its table (`DELETE ... WHERE ctid IN
@@ -1242,7 +1259,13 @@ Postgres. A Postgres table that holds no memory content is listed with its reaso
 never an end user (`user_id` is `-`), so only a namespace scope counts them
 (`PG_NAMESPACE_ONLY`); an owner's deletion removes the subject's rows
 (`pg_mcp_worker_enrollment.SUBJECT_TABLES`,
-[worker account stores](mcp-source-worker-boundary.md#worker-account-stores)). Under the
+[worker account stores](mcp-source-worker-boundary.md#worker-account-stores)). An
+account row names a token in its worker's secret mount, and the worker deletes it
+before the row goes: a namespace erasure's `worker_credentials.revoke` step runs after
+`memory.refusals.delivered` and before `pg_knowledge.delete`, deletes each account row
+its worker confirmed, fails as retryable while one is unconfirmed, marks nothing in
+`erasure_ledger.pg_steps` and is never part of a restore replay; an owner's deletion
+makes the same pass before it deletes the subject's rows. Under the
 ClickHouse authority the saga has no Postgres step and the census no Postgres rows.
 
 Under the Postgres authority `namespace.snapshot` reads the heads the authority holds,
@@ -1989,17 +2012,18 @@ local qualification is one host, ClickHouse latest in Docker, `postgres:16` with
 synchronous standby, the fake embedder, concurrency 5, 30 s per op
 (`scripts/ops/benchmark.py`). Control: the ClickHouse authority on the same build.
 
-| Gate                      | Threshold                                                                                                                                                                                          |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Isolation and correctness | no disclosure, lost acknowledged write, skipped protection, duplicate logical effect or resurrected erased content in the suites                                                                   |
-| Semantic admission        | concurrent writes of one fact under different keys: exactly one new fact                                                                                                                           |
-| `memory.get` latency      | p99 at most the control's, p50 at most 15 ms                                                                                                                                                       |
-| `memory.set` latency      | p99 below the control's                                                                                                                                                                            |
-| `memory.bulk_set` latency | p99 at most 1.10 × the control's                                                                                                                                                                   |
-| Parts                     | new parts of `loom.memory` and `loom.memory_embeddings` while `memory.set` runs: at most 1000 / `LOOM_PG_PUBLISH_INTERVAL_MS` a second each, per serving process and month of `created_at` written |
-| `memory.search` latency   | p99 at most 1.15 × the control's                                                                                                                                                                   |
-| Errors                    | no 5xx but explicit overload answers                                                                                                                                                               |
-| Delivery drain rate       | revisions `pg_delivery` publishes a second: below 116 fails; 116 to 347 passes below peak, recording (347 − rate) × 3,600, the backlog a peak hour adds; 347 or more keeps up at peak              |
+| Gate                       | Threshold                                                                                                                                                                                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Isolation and correctness  | no disclosure, lost acknowledged write, skipped protection, duplicate logical effect or resurrected erased content in the suites                                                                                                                       |
+| Semantic admission         | concurrent writes of one fact under different keys: exactly one new fact                                                                                                                                                                               |
+| `memory.get` latency       | p99 at most the control's, p50 at most 15 ms                                                                                                                                                                                                           |
+| `memory.set` latency       | p99 below the control's                                                                                                                                                                                                                                |
+| `memory.bulk_set` latency  | p99 at most 1.10 × the control's                                                                                                                                                                                                                       |
+| Parts                      | new parts of `loom.memory` and `loom.memory_embeddings` while `memory.set` runs: at most 1000 / `LOOM_PG_PUBLISH_INTERVAL_MS` a second each, per serving process and month of `created_at` written                                                     |
+| `memory.search` latency    | p99 at most 1.15 × the control's                                                                                                                                                                                                                       |
+| Errors                     | no 5xx but explicit overload answers                                                                                                                                                                                                                   |
+| Delivery drain rate        | revisions `pg_delivery` publishes a second: below 116 fails; 116 to 347 passes below peak, recording (347 − rate) × 3,600, the backlog a peak hour adds; 347 or more keeps up at peak                                                                  |
+| Namespace write contention | the mixed concurrent-write profile at 2 and at 4 serving processes, each search-document send slowed 100 ms: every op under 1% 503s, no `ADMISSION_CONTENDED`, no lock wait over 200 ms on `memory_current`, `scope_generations` or `org_usage_counts` |
 
 The delivery drain rate is read over 20,000 new keys' deliveries interleaved over 500
 namespaces, so each claim batch spans 500 namespaces, from the worker's first pass until
@@ -2010,3 +2034,37 @@ measured](../benchmarks/results.md#delivery-drain-rate)). It is a drain, not an 
 concurrency and time per op do not apply, and it has no control, since its thresholds are
 absolute. They are a cell's write rate: a billion requests a day, a fifth of them writes,
 over 20 cells is 116 a second, and 347 at a peak of three times that.
+
+The namespace write-contention gate runs two profiles, writes spread over user ids and every
+write's user id left at `'-'`, each at 2 and at 4 serving processes behind a round-robin
+client, each run on fresh stores; a run in which ClickHouse refused a statement for memory,
+or on a host whose 1-minute load reached its core count or that stalled on memory, does not
+pass ([how it is measured](../benchmarks/results.md#namespace-write-contention)). Its
+control runs the same profile under the ClickHouse authority, judged without the lock-wait
+bar, since that authority's writes wait on KeeperMap fences, not on Postgres rows. A wait
+over 200 ms on `scope_generations` or `memory_current` is a commit queued behind another's
+generation row or heads: a commit advances its namespace's generation before it locks its
+heads, so one held by a search-document send keeps the namespace's other commits waiting.
+One on `org_usage_counts` is a commit queued behind another's counter row: the row is one of
+its organization's 16 and is held to the end of the commit, so the commits of every
+namespace of the organization can wait on it. A 503 or an `ADMISSION_CONTENDED` is a write
+refused under load that a caller has to retry.
+
+The gate bars no latency. A forget keeps out every write its refusal could miss, and the
+refusal binds only the writes of its own namespace and user id, each of which takes one
+stripe of its namespace's and of its user's `memory_refusal/` fence. Under the ClickHouse
+authority a forget therefore takes every stripe of one of the two (`refusals.fence_names`):
+its user's, or its namespace's at user id `'-'`, the default agents share across namespaces.
+Writers take what they took before, so a forget of build N-1 or N still waits for the writes
+of either. This helps an organization whose `'-'` writes spread over several namespaces, as
+the `'-'` runs' `memory.delete` p99 shows; it does not change a fleet that writes to one
+namespace at `'-'`, where the refusal binds every write in that namespace and a forget waits
+for all of them in flight. It costs a namespace that mixes named user ids with `'-'`: a
+`'-'` forget there waits for every named-user write in flight, `memory.bulk_set` among them,
+and holds the next ones back, though its refusal binds none of them; no run measures that
+mix. A scope of the (namespace, user id) pair that writers also take a stripe of would
+remove the trade; it changes what writers take, so it falls under the rolling-upgrade rules.
+Under Postgres a forget takes its user's advisory lock exclusively
+(`refusals.lock_postgres`), and that cost stays open: a writer only tries its namespace's
+lock and answers `RefusalLocked` while another holds it exclusively, so a forget holding the
+namespace lock would refuse those writes instead of queueing them.

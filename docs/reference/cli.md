@@ -277,6 +277,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source worker-unlink` | Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--reader` |
 | `loom knowledge source worker-disconnect` | Disconnect your own worker accounts on a profile; stored copies are kept (knowledge.source.worker_disconnect; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest` |
 | `loom knowledge source live` | Read one selected resource of a worker source now, through your linked account; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--resource`, `--json` |
+| `loom knowledge source search` | Search up to three connected sources now, beside the namespace's documents, and print each source's hits and what happened to it; nothing is stored (knowledge.search). | `<query>`, `--namespace`, `--org`, `--server-url`, `--token`, `--source`, `--top-k`, `--json` |
 | `loom knowledge vector-search` | A namespace's document vector search method, over a running server. |  |
 | `loom knowledge vector-search status` | Print the namespace's method, the state of its index and the measured trade between the two methods (knowledge.vector_search_status). | `--namespace`, `--org`, `--server-url`, `--token`, `--json` |
 | `loom knowledge vector-search set` | Set the namespace's method. | `--namespace`, `--org`, `--server-url`, `--token`, `<method>`, `--apply` |
@@ -309,10 +310,10 @@ python scripts/codegen/docs_reference.py
 | `loom provider-lock` | The provider configuration lock. |  |
 | `loom provider-lock clear` | Free the provider configuration lock of a holder whose process stopped (refused while it renews, heartbeats or has a query running). | `--holder` |
 | `loom export-analytics` | Write one UTC day of usage and a namespace snapshot to S3 as Parquet, names hashed under LOOM_ANALYTICS_EXPORT_NAME_KEY. | `--bucket`, `--prefix`, `--day`, `--role-arn`, `--region`, `--expected-bucket-owner` |
-| `loom sql-access` | Make, rescope or drop a ClickHouse user that reads a tenant's memory, conversations and request ledger through the sql_v1_* views. |  |
-| `loom sql-access grant` | Make the user read exactly this scope, creating it (and printing its password once) when there is none. | `--user`, `--org`, `--namespaces`, `--all`, `--rotate` |
+| `loom sql-access` | Make, rescope or drop a ClickHouse user that reads a tenant's memory, conversations, request ledger and runs through the sql_v1_* views. |  |
+| `loom sql-access grant` | Make the user read exactly this scope through the views named, creating it (and printing its password once) when there is none. | `--user`, `--org`, `--namespaces`, `--all`, `--views`, `--rotate` |
 | `loom sql-access revoke` | Take the user's scope away, then drop the user. | `--user` |
-| `loom sql-access list` | Every granted scope row, by SQL user. |  |
+| `loom sql-access list` | Every granted scope row, by SQL user, with its views. |  |
 | `loom instance` | Move orgs between deployments: export a bundle on the source, import it on the target by a reviewed plan. |  |
 | `loom instance export` | Write the selected orgs' namespaces, accounts, grants, memories and documents into a new bundle directory. | `--org`, `--namespace`, `--out` |
 | `loom instance import` | Plan a bundle's import against this deployment and print it; with --apply and the plan's digest, write it. | `--bundle`, `--map`, `--expect-plan`, `--apply`, `--dry-run` |
@@ -354,6 +355,8 @@ python scripts/codegen/docs_reference.py
 | `loom reconcile` | After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) publish again every… | `--restored`, `--point`, `--allow-live`, `--apply`, `--dry-run` |
 | `loom authority` | The deployment's memory authority. |  |
 | `loom authority migrate` | Move the memory authority from ClickHouse to Postgres. | `--precopy`, `--status`, `--threads`, `--fingerprint-timeout`, `--loom-user`, `--next-user`, `--pg-capacity-gb` |
+| `loom org-usage` | Each org's usage counters under Postgres. |  |
+| `loom org-usage recount` | Count one org's live memories and sources with no time bound and correct its usage counters; the org's limit is checked from then on. | `--org` |
 | `loom router` | The router in front of a deployment's cells. |  |
 | `loom router serve` | Serve the placement, lookup and operator APIs; route other requests to cells. | `--host`, `--port`, `--log-level` |
 | `loom router migrate` | Apply the directory's pending migrations. |  |
@@ -405,7 +408,7 @@ python scripts/codegen/docs_reference.py
 | `loom skill` | List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, report which revisions were fetched, and fork… |  |
 | `loom copy-rule` | Preview a namespace's copy rule or run it to propose each new match, consent to its schedule, and list a namespace's rules (`loom copy-rule --help`). |  |
 | `loom proposals` | List a namespace's pending proposals, read one whole, and accept or reject by the hash of the text that was read (`loom proposals --help`). |  |
-| `loom history` | Read what a memory key or a namespace held at another time, with what the answer covers (`loom history --help`). |  |
+| `loom history` | Read what a memory key or a namespace held at another time, or what a run was served, with what the answer covers (`loom history --help`). |  |
 | `loom corrections` | List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`). |  |
 | `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). |  |
 | `loom memory` | Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash (`loom memory --help`). |  |

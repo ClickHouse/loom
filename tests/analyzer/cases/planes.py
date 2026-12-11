@@ -1303,12 +1303,21 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the run's own label, with the label of the session the run was opened in, and
     # over other namespaces the call names.
     window, session = (_DT, _DT), "mcp-" + "0" * 40
-    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window)
-    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window, session=session)
-    await runs.receipted_items(ch, ORG, NS, "r1", ["k1"], window=window, others=["team"])
-    await runs.receipted_items(
-        ch, ORG, NS, "r1", ["k1"], window=window, session=session, others=["team"]
-    )
+    own, both = runs.run_label("r1", window), runs.run_label("r1", window, session)
+    await runs.receipted_items(ch, ORG, NS, own, ["k1"])
+    await runs.receipted_items(ch, ORG, NS, both, ["k1"])
+    await runs.receipted_items(ch, ORG, NS, own, ["k1"], others=["team"])
+    await runs.receipted_items(ch, ORG, NS, both, ["k1"], others=["team"])
+    # The same read narrowed to named items, and for one request in place of a run.
+    await runs.receipted_items(ch, ORG, NS, own, ["k1"], keys=["k1"])
+    await runs.receipted_items(ch, ORG, NS, runs.request_label("q1"), [])
+    # Whether receipts were kept when the run began, the passages of the documents it
+    # was served, and the runs one item was served to.
+    await runs.receipts_kept_by(ch, ORG, NS, _DT)
+    await runs.receipted_passages(ch, ORG, NS, own, ["doc://a"])
+    await runs.receipted_passages(ch, ORG, NS, both, ["doc://a"])
+    await runs.receipted_passages(ch, ORG, NS, runs.request_label("q1"), ["doc://a"])
+    await runs.runs_served(ch, ORG, NS, "memory", "k1")
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
     # The curator worker's read of pass rows: no op reaches it.
     await runs.pass_rows(ch, ORG, [NS], 1_700_000_000, 10)
@@ -1461,6 +1470,11 @@ async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, [NS, "n2"], ("save", "reject", "delete"), every=("delete",), ch=ch
     )
     await skills_repo.skill_acts(ORG, NS, "deploy-notes", ch=ch)
+    # the acts and the texts of the skills a run was served, one statement each
+    await skills_repo.acts_of(ORG, NS, ["deploy-notes", "runbook"], ch=ch)
+    await skills_repo.contents(
+        ORG, NS, [("deploy-notes", 1, 1, "0" * 64), ("runbook", 4, 3, "1" * 64)], ch=ch
+    )
     await skills_repo.body(ORG, NS, "deploy-notes", 1, 1, "0" * 64, ch=ch)
     await skills_repo.removal_unfinished(ORG, NS, "deploy-notes", 4, revision=2, ch=ch)
     await skills_repo.remove_below(
@@ -1676,6 +1690,8 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.harmed(ORG, NS, limit=20, ch=ch)
     await store.failed_keys(ORG, NS, limit=20, ch=ch)
     await store.rows_by_key(ORG, NS, ["k1"], statuses=("active",), limit=20, ch=ch)
+    # The rows at the identities the namespace's open problem reports name.
+    await store.rows_by_identity(ORG, NS, [("a", "-", "-", "k1")], statuses=("active",), ch=ch)
     await store.rows_tagged(ORG, NS, "source-changed", statuses=("active",), limit=20, ch=ch)
     pin = "00000000-0000-0000-0000-000000000001"
     await store.pinned_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
@@ -1688,7 +1704,7 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.usage_labelled(ORG, NS, ch=ch)
     await store.used_since(ORG, NS, [pin], days=30, ch=ch)
     # The scheduled pass's selection and its read of one namespace's mode.
-    await store.opted_in(limit=20, ch=ch)
+    await store.opted_in(limit=20, refused=["x"], ch=ch)
     await store.pass_mode(ORG, NS, ch=ch)
     # The model step's reads: the proposals a model may be sent, then their cut text.
     await store.opinion_rows(ORG, NS, limit=20, ch=ch)
@@ -1781,10 +1797,12 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     without the prefix, tags and keys, under the whole namespace or a narrowed scope, and
     the keys that hold a page's hashes. The handlers case fills
     `count_only` and its stub locates no row, which leaves the filtered locate, the fetch
-    and the comparison undriven. Then the reads of the
+    and the comparison undriven. Then the history that gives each key the floor of its
+    graded counts and the counts read with it, and the reads of the
     sources a page states: the live threads, the kinds of the review candidates and the
     sessions that hold a run."""
     from server.knowledge.store import conversations
+    from server.memory.app import proposals
     from server.memory.store import learnings
     from server.memory.store import proposals as store
     from server.tasks.store import runs
@@ -1810,6 +1828,8 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
     await store.same_text(ch, ORG, NS, ["ab" * 32], scope)
+    await store.text_floors(ch, ORG, NS, [(AGENT, "-", "-", "k1", "ab" * 32)])
+    await proposals.graded_counts(ch, ORG, NS, ["k1", "k2"], scope, floors={"k1": 1})
     await conversations.live_threads(ORG, NS, ["t1", "t2"], ch=ch)
     await learnings.candidate_kinds(ORG, NS, [_UUID], ch=ch)
     await runs.sessions_with_runs(ch, ORG, NS, ["s1", "s2"])

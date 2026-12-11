@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import tier_health as recorder
+from server.code.app.index.tier_lags import max_age_s
 from server.code.domain.index import tier_health
 from server.observability.problems import HealthState, collect_problems
 from server.settings import settings
@@ -68,19 +69,17 @@ def test_a_tier_failing_for_hours_warns_however_few_passes_ran() -> None:
 TIP, HEAD, SCIP = "c" * 40, "b" * 40, "a" * 40
 
 
-def _state(*, tip: str = TIP) -> dict[str, dict[str, Any]]:
-    """An entry's state with a status snapshot published against `TIP`."""
-    snap = {
-        "clone_head": TIP,
-        "git_head": HEAD,
-        "fast_tier_lag": 7,
-        "compiler_tiers": [{"watermark_key": "scip_commit", "commit": SCIP, "lag": 413}],
-    }
+def _state(*, tip: str = TIP, fetched: datetime | None = None) -> dict[str, dict[str, Any]]:
+    """An entry's state with the lags its ingest pass counted against `TIP`."""
+    from server.code.domain.index.tier_lags import TierLags
+
+    lags = TierLags(TIP, {"git_head": (HEAD, 7), "scip_commit": (SCIP, 413)})
+    at = (fetched or datetime.now(UTC)).replace(tzinfo=None)
     return {
-        "clone_head": {"value": tip, "detail": "main"},
+        "clone_head": {"value": tip, "detail": "main", "updated_at": at},
         "git_head": {"value": HEAD},
         "scip_commit": {"value": SCIP},
-        "status_snapshot": {"value": json.dumps(snap)},
+        "tier_lags": {"value": lags.to_json()},
     }
 
 
@@ -88,19 +87,20 @@ def _state(*, tip: str = TIP) -> dict[str, dict[str, Any]]:
     ("tier", "lag"),
     [("ingest", 7), ("clang", 413), ("clang_full", 413), ("python", -1), ("fetch", -1)],
 )
-def test_the_lag_is_the_one_the_published_status_counts(tier: str, lag: int) -> None:
+def test_the_lag_is_the_one_the_ingest_pass_counted(tier: str, lag: int) -> None:
     assert recorder._published_lag(_state(), tier) == lag
 
 
-def test_a_fetch_since_the_snapshot_keeps_its_lag_as_a_lower_bound() -> None:
-    # the tip moved on (it only advances); the watermark did not: still 413 or more behind
-    assert recorder._published_lag(_state(tip="d" * 40), "clang") == 413
+def test_a_lag_counted_against_another_tip_or_a_stale_fetch_is_unknown() -> None:
+    assert recorder._published_lag(_state(tip="d" * 40), "clang") == -1
+    stale = datetime.now(UTC) - timedelta(seconds=max_age_s() + 60)
+    assert recorder._published_lag(_state(fetched=stale), "clang") == -1
 
 
-def test_a_watermark_moved_since_the_snapshot_gives_no_lag() -> None:
+def test_a_watermark_moved_since_the_count_is_advancing() -> None:
     state = _state()
     state["scip_commit"] = {"value": "e" * 40}
-    assert recorder._published_lag(state, "clang") == -1
+    assert recorder._published_lag(state, "clang") == 0
 
 
 class _Cfg:
@@ -113,10 +113,26 @@ class _Store:
         self.rows, self.states = rows, states
         self.fail = False
 
-    async def state_rows_with_prefix(self, prefix: str) -> list[dict[str, Any]]:
+    async def tier_records(self, prefix: str) -> list[dict[str, Any]]:
+        """What the statement returns: each record that holds a value, with a failing
+        one's value."""
         if self.fail:
             raise RuntimeError("clickhouse down")
-        return [r for r in self.rows if str(r["state_key"]).startswith(prefix)]
+        out = []
+        for r in self.rows:
+            key, value = str(r["state_key"]), str(r["state_value"])
+            if not key.startswith(prefix) or not value:
+                continue
+            failing = value if json.loads(value).get("state") == "failing" else ""
+            out.append(
+                {
+                    "org": r["org"],
+                    "namespace": r["namespace"],
+                    "tier": key[len(prefix) :],
+                    "failing": failing,
+                }
+            )
+        return out
 
     async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[tuple[str, str], Any]:
         return {p: self.states.get(p, {}) for p in pairs}

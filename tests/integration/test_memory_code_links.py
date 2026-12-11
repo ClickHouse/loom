@@ -1852,13 +1852,10 @@ async def test_validate_counts_unlinked_code_memories_by_cause(env) -> None:
 
 
 async def test_links_trail_an_indexed_commit_until_the_next_pass(env, monkeypatch) -> None:
-    """With no pass since a commit was indexed, the repository's links are one commit
-    behind its index: the lag series read so from the stored watermarks and the mirror,
-    the health snapshot counts the repository once that has lasted, and one pass clears
-    both."""
-    from server.core.ch import get_client
+    """With no pass since a commit was indexed, the repository's links are behind its
+    index: the health snapshot counts the repository once that has lasted, and one pass
+    clears it."""
     from server.memory.app import code_link_lag
-    from server.observability import otel_probes
     from server.settings import settings
 
     repo = env
@@ -1868,21 +1865,6 @@ async def test_links_trail_an_indexed_commit_until_the_next_pass(env, monkeypatc
     mid = await _remember(MEM, "lag", "`lagging_value` returns one")
     await _pass()
 
-    async def lag() -> dict[str, float]:
-        rows = await get_client().query_all(otel_probes._CODE_STATE_SQL)
-        series = otel_probes._code_lag_series(
-            [(r["org"], r["namespace"], r["k"], r["v"], r["s"]) for r in rows],
-            tip_of=lambda git_dir, branch: "",
-        )
-        return {
-            name: value
-            for name, points in series.items()
-            for value, attrs in points
-            if (attrs["loom.org"], attrs["loom.namespace"]) == (ORG, TRUNK)
-        }
-
-    current = {"memory_link_lag_commits": 0.0, "memory_link_lag_seconds": 0.0}
-    assert await lag() == current
     # a link pass may take this long: past it, a repository still behind is a warning
     monkeypatch.setattr(settings, "memory_code_links_enabled", True)
     monkeypatch.setattr(settings, "memory_code_links_interval_seconds", 0)
@@ -1891,17 +1873,15 @@ async def test_links_trail_an_indexed_commit_until_the_next_pass(env, monkeypatc
     try:
         await code_link_lag.refresh()
         assert code_link_lag.behind() == 0
+        assert code_link_lag.followed() >= 1
 
         c2 = repo.commit({"src/lag.py": src.replace("1", "2")})
         await _index(TRUNK, repo, c2, ["src/lag.py"])  # indexed, and no pass since
-        behind = await lag()
-        assert behind["memory_link_lag_commits"] == 1.0 and behind["memory_link_lag_seconds"] >= 0
         await code_link_lag.refresh()
         await asyncio.sleep(0.05)
         assert code_link_lag.behind() == 1
 
         await _pass()
-        assert await lag() == current
         await code_link_lag.refresh()
         assert code_link_lag.behind() == 0
         assert [link["state"] for link in await _links(mid)] == ["changed"]

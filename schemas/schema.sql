@@ -16,7 +16,7 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 230 tables + 5 views + 23 materialized views.
+-- Counts: 230 tables + 6 views + 23 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
@@ -3599,11 +3599,20 @@ CREATE TABLE IF NOT EXISTS loom.memory_usage_totals
     `used_count` Int64,
     `harm_count` Int64,
     `last_recalled_at` SimpleAggregateFunction(max, DateTime),
-    `bumped_at` SimpleAggregateFunction(max, DateTime)
+    `bumped_at` SimpleAggregateFunction(max, DateTime),
+    PROJECTION by_bumped
+    (
+        SELECT
+            org,
+            namespace,
+            memory_id,
+            bumped_at
+        ORDER BY bumped_at
+    )
 )
 ENGINE = SummingMergeTree
 ORDER BY (org, namespace, memory_id)
-SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000;
+SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.memory_vector_state
 CREATE TABLE IF NOT EXISTS loom.memory_vector_state
@@ -3715,12 +3724,29 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
+    PROJECTION by_key
+    (
+        SELECT
+            org,
+            namespace,
+            memory_key,
+            agent,
+            user_id,
+            session_id
+        ORDER BY
+            org,
+            namespace,
+            memory_key,
+            agent,
+            user_id,
+            session_id
+    )
 )
 ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, agent, user_id, session_id, memory_key, version)
-SETTINGS index_granularity = 128, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1;
+SETTINGS index_granularity = 128, non_replicated_deduplication_window = 1000, materialize_ttl_recalculate_only = 1, enable_block_number_column = 1, enable_block_offset_column = 1, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.memory_webhook_attempts
 CREATE TABLE IF NOT EXISTS loom.memory_webhook_attempts
@@ -4073,7 +4099,7 @@ CREATE TABLE IF NOT EXISTS loom.oauth_signin_state
     `value` String,
     `expires_at` UInt32
 )
-ENGINE = KeeperMap('/loom/oauth_signin_state', 500000)
+ENGINE = KeeperMap('/loom/oauth_signin_state', 2000000)
 PRIMARY KEY claim_key;
 
 -- loom.oauth_state
@@ -4526,7 +4552,10 @@ CREATE TABLE IF NOT EXISTS loom.read_receipts
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
     `consumer` LowCardinality(String) DEFAULT '',
+    `as_of_ns` UInt64 DEFAULT 0,
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX request_id_bloom_idx request_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX ts_minmax_idx ts TYPE minmax GRANULARITY 1,
     CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')
 )
 ENGINE = MergeTree
@@ -5283,7 +5312,7 @@ TTL minute + toIntervalDay(400)
 SETTINGS allow_dimensions_outside_sorting_key = 1, ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- ======================================================================
--- Views (5)
+-- Views (6)
 -- ======================================================================
 
 -- loom.sql_v1_agent_events
@@ -5845,6 +5874,84 @@ FROM
     )) AND (NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$'))
 )
 WHERE status != 'rejected';
+
+-- loom.sql_v1_runs
+CREATE VIEW IF NOT EXISTS loom.sql_v1_runs
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `run_id` String,
+    `agent` LowCardinality(String),
+    `user_id` String,
+    `session_id` String,
+    `status` Enum8('active' = 1, 'completed' = 2, 'failed' = 3, 'cancelled' = 4),
+    `started_at` DateTime64(3),
+    `completed_at` Nullable(DateTime64(3)),
+    `grade` LowCardinality(String),
+    `graded_at` Nullable(DateTime64(3)),
+    `memories_reported` UInt64
+)
+DEFINER = loom SQL SECURITY DEFINER
+AS WITH
+    scope AS
+    (
+        SELECT
+            org,
+            namespace
+        FROM loom.sql_access
+        FINAL
+        WHERE (user_name = currentUser()) AND granted
+    ),
+    restricted AS
+    (
+        SELECT
+            org,
+            namespace
+        FROM loom.namespaces
+        FINAL
+        WHERE classification = 'restricted'
+        UNION ALL
+        SELECT
+            org,
+            namespace
+        FROM loom.code_repos
+        FINAL
+        WHERE classification = 'restricted'
+    )
+SELECT
+    org,
+    namespace,
+    run_id,
+    agent,
+    user_id,
+    session_id,
+    status,
+    started_at,
+    completed_at,
+    grade,
+    graded_at,
+    length(memories_used) AS memories_reported
+FROM loom.agent_runs
+FINAL
+WHERE (((org, namespace) IN (
+    SELECT
+        org,
+        namespace
+    FROM scope
+)) OR (org IN (
+    SELECT org
+    FROM scope
+    WHERE namespace = '*'
+)) OR ((
+    SELECT count()
+    FROM scope
+    WHERE org = '*'
+) > 0)) AND ((org, namespace) NOT IN (
+    SELECT
+        org,
+        namespace
+    FROM restricted
+)) AND (NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$'));
 
 -- loom.sql_v1_usage_daily
 CREATE VIEW IF NOT EXISTS loom.sql_v1_usage_daily

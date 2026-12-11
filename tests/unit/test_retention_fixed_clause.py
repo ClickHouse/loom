@@ -473,13 +473,13 @@ async def test_a_lengthening_a_full_hold_list_cannot_take_answers_retry_after(
     async def states(ch: Any) -> dict[str, Any]:
         return {}
 
-    async def lightweight(ch: Any) -> bool:
-        return True
+    async def lightweight(ch: Any) -> frozenset[str]:
+        return frozenset({table})
 
     monkeypatch.setattr(retention_admission, "held_tables", held_tables)
     monkeypatch.setattr(retention_state, "holds", holds)
     monkeypatch.setattr(retention_state, "table_states", states)
-    monkeypatch.setattr(retention_state, "lightweight_updates", lightweight)
+    monkeypatch.setattr(retention_state, "lightweight_tables", lightweight)
     monkeypatch.setattr(settings, "retention_hold_pairs_per_org", 3)
     with pytest.raises(OverloadedError) as refused:
         await retention_admission.admit(None, "org-new", None)
@@ -582,6 +582,27 @@ async def test_a_clickhouse_only_override_that_would_pass_max_query_size_is_refu
 
 
 @pytest.mark.asyncio
+async def test_values_admitted_together_are_counted_together() -> None:
+    """The import admits its created namespaces at once: two values that each fit alone
+    are refused together."""
+    from server.storage import retention_admission
+
+    many = _overrides(2_000)
+    two = [{"org": "new", "namespace": n, "retention_days": 30, "warm_days": 0} for n in ("a", "b")]
+    sizes = [
+        len(retention_overrides.alter_statement(sql).encode())
+        for _, sql, _ in retention_overrides.compute_alters(
+            retention_admission.settings, namespace_overrides=[*many, *two]
+        )
+    ]
+    directory = _Directory(many, max(sizes) - 1)
+    for one in two:
+        assert await retention_admission.named_overflow(directory, [one]) is None
+    past = await retention_admission.named_overflow(directory, two)
+    assert past == retention_admission.Overflow("loom.memory", 2_002, max(sizes) - 1)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("postgres", [False, True])
 async def test_a_retention_write_is_admitted_under_the_clauses_claim(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
@@ -613,7 +634,7 @@ async def test_a_retention_write_is_admitted_under_the_clauses_claim(
 
     async def write(row: dict[str, Any], existing: Any, lengthens: bool) -> list[str]:
         events.clear()
-        async with namespace._retention_admitted(row, existing, lengthens, None):
+        async with namespace.retention_admitted(row, existing, lengthens, None):
             events.append("written")
         return list(events)
 

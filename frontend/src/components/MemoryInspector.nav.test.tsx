@@ -526,9 +526,19 @@ describe("the drawer footer: one row, two on a narrow drawer", () => {
       "Stop sharing",
       "Rename",
       "Copy",
+      "Runs that read this",
       "This helped",
       "This misled",
+      "Report a problem…",
       "Mark as wrong…",
     ]);
+  });
+
+  it("Runs that read this opens the Runs page on the runs that were served the memory", async () => {
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Runs that read this" }));
+    expect(useStore.getState().view).toBe("runs");
+    expect(new URLSearchParams(location.search).get("served_key")).toBe("api/rate-limit");
   });
 });

@@ -379,6 +379,17 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # a list's page: the versions without their text, then the text of the ones it serves
     await past_time.versions_at(ORG, NS, ids, record_ns, scope=scope, text=False, ch=ch)
     await past_time.version_rows(ORG, NS, [(ids[0], 3), (ids[1], 1)], scope=scope, ch=ch)
+    # the versions held of the keys a run was served, the versions at or below the
+    # ones it names with the text of those alone, today's rows of those that changed,
+    # and the passages of its documents
+    await past_time.ladder(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
+    await past_time.versions_naming(
+        ORG, NS, [(ids[0], 3), (ids[1], 1)], record_ns, scope=scope, ch=ch
+    )
+    await past_time.rows_today(ORG, NS, ids, scope=scope, ch=ch)
+    from server.knowledge.store import past_time as documents_then
+
+    await documents_then.passages_named(ORG, NS, [("doc://a", 3, 0)], [("doc://b", 4)], ch=ch)
     await past_time.bounds_and_heads(ORG, NS, ids, record_ns, scope=scope, ch=ch)
     # with no key asked, the directory leg alone
     await past_time.bounds_and_heads(ORG, NS, [], record_ns, scope=scope, ch=ch)
@@ -402,6 +413,10 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
     # the text of the first ranked shared copies the history serves
     await past_time.shared_rows(ORG, NS, [("k1", 3), ("k2", 1)], 5, ch=ch)
+    # the versions the shared copies hold of the keys a run was served, and the current
+    # copy of each
+    await past_time.shared_ladder(ORG, NS, ["k1", "k2"], ch=ch)
+    await past_time.shared_heads(ORG, NS, keys=["k1", "k2"], ch=ch)
     # the keys that changed in a window: the key that ends a page's span, the page to
     # the end of the scope and up to a key, its detail rows and the counts; narrowed,
     # with a retention window and without what a user erasure's fence drops, which the
@@ -848,6 +863,36 @@ async def _stored_session_digest(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _served_sums(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The served sums of `namespace.summary` and the Flow summary."""
+    from server.memory.store import served
+
+    since = datetime(2026, 1, 1, tzinfo=UTC).date()
+    await served.served_sum(ORG, NS, since, ch=ch)
+    await served.served_sums(ORG, [NS], since, ch=ch)
+
+
+async def _sharing_agents(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The Flow summary's per-agent read with the pack sizes."""
+    from server.identity.app.me_routes import (
+        _CROSS_NAMESPACE_SCOPES,
+        _SHARING_RECALL_OPS,
+        _SHARING_WRITE_OPS,
+        _sharing_agent_statement,
+    )
+
+    await ch.query_all(
+        _sharing_agent_statement("SELECT {ns:String}"),
+        {
+            "org": ORG,
+            "ns": NS,
+            "wops": _SHARING_WRITE_OPS,
+            "rops": _SHARING_RECALL_OPS,
+            "cross": list(_CROSS_NAMESPACE_SCOPES),
+        },
+    )
+
+
 async def _stale_links(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.code_links import stale_of_served
 
@@ -1022,6 +1067,8 @@ def cases() -> list[Case]:
                 }
             ),
         ),
+        Case("served.sums", "server.memory.store.served", _served_sums, {}),
+        Case("me_routes.sharing_agents", "server.identity.app.me_routes", _sharing_agents, {}),
         Case(
             "code_links.stale_of_served",
             "server.memory.store.code_links",

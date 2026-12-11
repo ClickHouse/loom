@@ -7775,6 +7775,11 @@ fn namespace_summary() {
     let value: clickhouse_loom::NamespaceSummaryOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"total_memories\":1,\"type_counts\":[],\"top_entities\":[],\"recent_writes\":1,\"recent_recalls\":1,\"distinct_agents\":1,\"last_activity_at\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["served_7d"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.summary:served_7d"
+    );
 }
 #[test]
 fn namespace_inventory() {
@@ -10074,8 +10079,7 @@ fn run_get() {
 #[test]
 fn run_reliance() {
     let value: clickhouse_loom::RunRelianceInput =
-        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"run_id\":\"sample\"}")
-            .unwrap();
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::RunRelianceOutput =
@@ -10092,6 +10096,11 @@ fn run_reliance() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "run.reliance:truncated"
     );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.reliance:coverage"
+    );
 }
 #[test]
 fn run_list() {
@@ -10106,6 +10115,11 @@ fn run_list() {
         encoded["total"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "run.list:total"
+    );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.list:coverage"
     );
 }
 #[test]
@@ -15330,6 +15344,21 @@ fn skill_get() {
         encoded["forked_from"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "skill.get:forked_from"
+    );
+    assert_eq!(
+        encoded["evidence_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "skill.get:evidence_count"
+    );
+    assert_eq!(
+        encoded["evidence"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.get:evidence"
+    );
+    assert_eq!(
+        encoded["evidence_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.get:evidence_withheld"
     );
     assert_eq!(
         encoded["history"],

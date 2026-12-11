@@ -63,11 +63,15 @@ READS: dict[str, frozenset[str]] = {
     "knowledge.store.documents": frozenset(
         {
             "committed_lists",
+            "copies_owed",
+            "copies_owed_at",
+            "count_off",
             "current_document_counts",
             "current_document_tally",
             "document_heads",
             "get_many_by_uris",
             "get_one",
+            "head_is_counted",
             "known_uris",
             "list_with_chunk_counts",
             "live_versions",
@@ -92,6 +96,8 @@ READS: dict[str, frozenset[str]] = {
             "heads",
             "held_sources",
             "owed_ending",
+            "owed_heads",
+            "owed_heads_at",
             "owed_originals",
             "parked_count",
             "publication_may_land",
@@ -232,7 +238,9 @@ APPLIES = frozenset(
         "knowledge.app.past_time._get_at",
         "knowledge.app.past_time._get_revision",
         "knowledge.app.past_time._kept",
+        "knowledge.app.past_time.passages_as_served",
         "knowledge.app.query._live_versions",
+        "knowledge.app.report_counts._held",
         "knowledge.app.report_refs.revisions_now",
         "knowledge.app.search._where",
         "knowledge.app.source_corpus.load",
@@ -272,6 +280,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move._copy": "writer",
     "knowledge.app.move._head_is": "writer",
     "knowledge.app.move._move": "writer",
+    "knowledge.app.move._remove_copy": "writer",
     "knowledge.app.move._serves": "writer",
     "knowledge.app.move.handle_knowledge_move": "writer",
     "knowledge.app.pg_serving.stale": "retirement and sync",
@@ -281,6 +290,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore._write_back": "writer",
     "knowledge.app.restore_reconcile.held_sources": "offline",
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
+    "knowledge.app.source_retirements._owed": "retirement and sync",
+    "knowledge.app.source_retirements.copies_at": "retirement and sync",
     "knowledge.app.source_retirements._settled": "retirement and sync",
     "knowledge.app.source_sync._may_write": "retirement and sync",
     "knowledge.app.source_sync_connected.turn": "retirement and sync",
@@ -361,6 +372,7 @@ TABLE_MODULES: dict[str, str] = {
     # `retained_from` is a figure over the namespace.
     "server/knowledge/store/past_time.py": "through: knowledge.app.past_time._get_at, "
     "through: knowledge.app.past_time._get_revision, through: knowledge.app.past_time._kept, "
+    "through: knowledge.app.past_time.passages_as_served, "
     "through: knowledge.app.search._where, "
     "through: knowledge.app.inspect._Inspect.listed, through: knowledge.app.inspect._Inspect.one, "
     "count",

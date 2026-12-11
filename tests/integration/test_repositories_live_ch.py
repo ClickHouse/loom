@@ -286,6 +286,7 @@ async def test_documents_and_chunks_roundtrip(
             "ingested_at": now,
         },
         over=0,
+        sources_added=1,
         ch=ch,
     )
 
@@ -398,10 +399,10 @@ async def test_retention_apply_emits_multiif_with_per_namespace_overrides(
                 namespace_overrides=overrides,
                 leader=True,
             )
-            if n >= 8:
+            if n >= 9:
                 break
             await _drain()
-        assert n == 8  # Audit retention is configured independently.
+        assert n == 9  # Audit retention is configured independently.
 
         audit = await ch.query_one(
             "SELECT engine_full FROM system.tables WHERE database='loom' AND name='audit_log'",

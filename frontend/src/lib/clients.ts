@@ -188,7 +188,7 @@ export function configPreviewText(cfg: FormattedMcpConfig): string {
  *  skills), or null for a client without one. */
 export function pluginInstallLines(client: ClientId): string | null {
   if (client === "claude-code") {
-    return "claude plugin marketplace add ClickHouse/loom\nclaude plugin install loom@loom";
+    return "claude plugin marketplace add ClickHouse/loom\nclaude plugin install clickhouse-loom@loom";
   }
   if (client === "codex") {
     return "codex plugin marketplace add ClickHouse/loom\ncodex plugin add loom@loom";

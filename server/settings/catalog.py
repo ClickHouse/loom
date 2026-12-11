@@ -572,6 +572,13 @@ class AuthSettings(BaseModel):
     org_usage_measure_interval_s: int = Field(default=300, ge=60)
     # Seconds between each process's reads of those counts, at least 5.
     org_usage_refresh_s: int = Field(default=30, ge=5)
+    # Seconds between recounts of an org's live memories and sources under the Postgres
+    # authority, which correct its usage counters; at least 3600. An org is first counted
+    # once it changes what it holds, and its limit is checked from then on.
+    org_usage_recount_interval_s: int = Field(default=604_800, ge=3600)
+    # Seconds one org's recount may run, 10 to 300: its snapshot holds back the Postgres
+    # vacuum horizon meanwhile. `loom org-usage recount` counts a larger org with none.
+    org_usage_recount_timeout_s: int = Field(default=120, ge=10, le=300)
 
     # The mail server Loom's emails go through (invitations, notices, and join requests to a
     # namespace's admins): `smtps://user:password@host:465`, or `smtp://` on 587 with STARTTLS.
@@ -864,10 +871,11 @@ class ClickHouseSettings(BaseModel):
     # update_by_id, delete) re-reads once with select_sequential_consistency=1.
     # Costs only on a miss; a no-op on single-node MergeTree.
     ch_read_your_writes: bool = True
-    # Seconds a namespace counts as just written: its reads at the search barrier and
-    # facts.traverse use select_sequential_consistency
-    # (docs/architecture/clickhouse.md#read-your-writes). 0 = off (the empty-pool retry
-    # remains the backstop).
+    # Seconds a namespace counts as just written: searches of it (both storage modes), any
+    # read admitted at the Postgres barrier and facts.traverse read it with
+    # select_sequential_consistency. 0 turns the window off; the empty-pool retry and, under
+    # Postgres, the barrier's wait for an owed delivery and the sequential read after it
+    # stay. See docs/architecture/clickhouse.md#read-your-writes.
     ch_read_your_writes_window_s: float = 20.0
     # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
     # client-side bound that frees the pool slot. 0 = no general read bound.
@@ -2491,9 +2499,10 @@ class ExtractionSettings(BaseModel):
     # (observing one copies a memory outside the key the user can delete) and the
     # harness's meta tools, which say nothing about the task. "" disables the skip.
     observe_skip_tools: Annotated[str, LIVE] = (
-        # The plugin-installed server's tools arrive as
-        # `mcp__plugin_loom_loom__*`, hence the `mcp__plugin_loom*` glob.
-        "mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,"
+        # Claude Code names this plugin's tools `mcp__plugin_clickhouse-loom_loom__*`.
+        # `mcp__plugin_loom*` still skips `mcp__plugin_loom_loom__*` (the Codex
+        # plugin, and a Claude Code install recorded as loom@loom).
+        "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,"
         "loom_procedure_*,loom_context_*,loom_ask,"
         "ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,"
         "ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,"
@@ -3343,6 +3352,20 @@ class MemorySettings(BaseModel):
     # Seconds between usage-fold passes; under the Postgres authority, how far
     # memory.get's and memory.bulk_get's usage counters can lag the totals.
     usage_fold_interval_seconds: int = Field(default=300, ge=1)
+    # Seconds between usage-fold passes while the last one stopped at its time budget
+    # with rows left, instead of `usage_fold_interval_seconds`.
+    usage_fold_behind_interval_seconds: int = Field(default=10, ge=1)
+    # Seconds the usage fold keeps re-reading behind the earliest read of its last pass:
+    # a usage event a replica shows later than this after it was stamped is folded only
+    # by its memory's next event (under the Postgres authority, by the reconcile walk).
+    # 1 re-reads the boundary second alone.
+    usage_fold_visibility_lag_seconds: Annotated[int, LIVE] = Field(default=120, ge=1)
+    # Seconds from the start of one usage reconcile walk to the start of the next, under
+    # the Postgres authority.
+    usage_reconcile_interval_seconds: Annotated[int, LIVE] = Field(default=86400, ge=3600)
+    # Rows of loom.memory_usage_totals' sort key one step of the usage reconcile walk
+    # reads.
+    usage_reconcile_slice_rows: Annotated[int, LIVE] = Field(default=100_000, ge=1)
 
     # Seconds between sweeps of the graph relink worker, which links each fact a memory
     # holds by its key's link alone to the memory's row (at least 60).
@@ -3648,6 +3671,16 @@ class MemorySettings(BaseModel):
     # owner's consent to a schedule is still stored, and the owner still runs the rule
     # by hand.
     copy_rule_runs_enabled: Annotated[bool, LIVE] = True
+    # Most scheduled runs one pass of the copy rule schedule worker makes (1 to 1000);
+    # the rules left are due at its next pass, the longest due first.
+    copy_rule_runs_max_runs_per_pass: Annotated[int, LIVE] = Field(default=50, ge=1, le=1000)
+    # Seconds after which a pass of the copy rule schedule worker starts no further run
+    # (1 to 600). A run in flight ends inside its claim, so the pass ends inside its
+    # deadline.
+    copy_rule_runs_pass_seconds: Annotated[int, LIVE] = Field(default=60, ge=1, le=600)
+    # Seconds the copy rule schedule worker waits, instead of its 900, after a pass that
+    # stopped at a bound with due rules left and moved them (1 to 900).
+    copy_rule_runs_behind_interval_seconds: int = Field(default=60, ge=1, le=900)
     # ---- code-linked memories ----
     # Link memories to the code they name (symbols and files of the repository
     # their `repo:` tag or code namespace names) and keep the links current as the
@@ -4864,18 +4897,11 @@ class ObservabilitySettings(BaseModel):
     # service, "otlp" ships to otel_exporter_otlp_endpoint (headers: comma-separated
     # K=V), "" = auto (otlp when the endpoint is set, else ch).
     otel_exporter: Annotated[Literal["", "ch", "otlp"], CaseFolded] = ""
-    # Seconds between refreshes of the per-namespace code-plane COUNT gauges
-    # (one FINAL scan each of code_files, code_chunks, code_symbols, code_edges
-    # and memory_code_links, on the lease holder). The counts move once an index
-    # run, so an hour is enough; each refresh reads every live code row. 0 = every
-    # export.
-    otel_code_counts_cache_s: int = 3600
-    # Seconds between recounts of the code.grep wrong-abstain gauge (a
-    # `content` scan per namespace with abstains). 0 = gauge off.
-    otel_code_grep_replay_cache_s: int = 3600
-    # Max namespaces `loom.memory.agent_labels_24h` names per probe (top N by
-    # label total); the rest sum under `loom.namespace = "other"`. 0 = no cap.
-    otel_agent_labels_max_namespaces: int = 20
+    # An active agent trust that made this many agents or more in the last
+    # `otel_trust_surge_window_s` seconds counts in loom.auth.trusts_surging.
+    otel_trust_surge_agents: Annotated[int, LIVE] = Field(default=50, ge=1)
+    # Seconds of agent provisioning loom.auth.trusts_surging looks back over.
+    otel_trust_surge_window_s: Annotated[int, LIVE] = Field(default=600, ge=1)
     # Seconds between passes of the state probe's census (embed backlog,
     # integrity invariants), taken on the lease holder only. The invariants
     # read 0 and exist to catch drift, so an hour is enough; each pass is one
@@ -4887,13 +4913,9 @@ class ObservabilitySettings(BaseModel):
     # Registered orgs one census pass reads; an org with no registry row is read
     # in the slice its name sorts into. 0 = every org in each pass.
     otel_invariants_orgs_per_pass: Annotated[int, LIVE] = Field(default=200, ge=0)
-    # Seconds between retention censuses (`loom.retention.*`: per-org counts
-    # over 7- and 45-day windows; one FINAL pass over loom.memory on the lease
-    # holder). 0 = every export.
-    otel_retention_census_s: int = 3600
-    # Who takes the whole-table censuses (invariants, code-plane counts,
-    # retention, agent labels, storage): "leader" = only the supervisor-lease
-    # holder, "process" = every process (costly).
+    # Who takes the whole-table censuses (invariants, code-tier lags, agent
+    # trusts, storage): "leader" = only the supervisor-lease holder, "process" =
+    # every process (costly).
     otel_census_scope: Literal["leader", "process"] = "leader"
     # Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing
     # record): a crash loses at most this much metering; read at each pass.
@@ -6217,8 +6239,9 @@ class StorageSettings(BaseModel):
     # so one org's backlog delays only itself.
     retention_restamp_pairs_per_org: Annotated[int, LIVE] = Field(default=10_000, ge=1)
     # Seconds between the restamp runs of a table restamped by rewriting its parts
-    # (memory_embeddings and chunks, or every table without lightweight updates); one
-    # such run does the daily and the hold work together.
+    # (memory_embeddings and chunks, a table without the block-number columns, or every
+    # table where lightweight updates are off); one such run does the daily and the hold
+    # work together.
     retention_restamp_rewrite_interval_s: Annotated[int, LIVE] = Field(default=604_800, ge=86_400)
     # Seconds between the hold restamps of a table, which restamp the namespaces whose
     # retention was lengthened and empty its hold list. One starts early, never within
@@ -7560,8 +7583,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.get": 300,
     "run.grade": 800,
     "run.list": 200,
-    # One point read and one grouped read by the run_id index of the receipts of the
-    # run's namespace and of the others the call names: up to 101 namespaces.
+    # Without `include_content`: one point read, one keyed read of whether receipts were
+    # kept when the run began, and one grouped read by the run_id index over the run's
+    # namespace and the others the call names (up to 101). A call with `include_content`
+    # also reads the served text: this budget does not price it, and it can emit
+    # `budget.violated`.
     "run.reliance": 300,
     # Reads before the claim, a drain that can wait for an in-flight flush, then under the
     # claim one grouped read (a run's by the run_id index, a window's by the credited_at

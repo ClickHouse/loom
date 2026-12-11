@@ -315,7 +315,7 @@ loom skill save skills/deploy-notes --namespace team
 loom skill save skills/deploy-notes --namespace team --apply
 ```
 
-Without `--apply` the command saves nothing. It checks the folder, then prints the revision a save would write, the revision it would replace, and the command that saves it. With `--apply` it sends the folder to `skill.save`, and says the saved draft waits for an administrator other than its author, signed in as a person. When the answer says the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), the command prints why, and what fixes it, in place of that line.
+Without `--apply` the command saves nothing. It checks the folder, then prints the revision a save would write, the revision it would replace, and the command that saves it. With `--apply` it sends the folder to `skill.save`, prints each finding of the draft it saved, and says the saved draft waits for an administrator other than its author, signed in as a person. When the answer says the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), the command prints why, and what fixes it, in place of that line.
 
 A save names the revision it was made from. `--expected-revision N` is the latest revision you saw; without the flag it is 0, which is right only for a skill the namespace does not hold. The command never fills the number in from a read, so a save cannot replace a revision its author never saw. When the skill has moved past `N`, the save answers a conflict with the revision the namespace holds and stores nothing: read that revision with `loom skill show <namespace>/<name> --revision <n>`, merge, and save again with its number.
 
@@ -351,7 +351,7 @@ loom skill save skills/deploy-notes --namespace team \
   --evidence memory:team-journal:0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11 --apply
 ```
 
-A draft distilled from a run or from stored memories can name them, so the draft is not published after a row behind it was deleted. No read answers the entries: `skill.get` and the dashboard show none. `evidence` on `skill.save` is a list of at most 50 entries:
+A draft distilled from a run or from stored memories can name them, so the draft is not published after a row behind it was deleted. `evidence` on `skill.save` is a list of at most 50 entries:
 
 | Field       | Meaning                                        |
 | ----------- | ---------------------------------------------- |
@@ -378,6 +378,39 @@ The error's detail holds `reason: "evidence_unavailable"`, `positions` and `cont
 Three limits. A memory merged by a consolidation whose ledger row is no longer kept, or holds no ids, reads as gone. A publish in the moment after a merge, before the run's ledger row is stored, is refused and passes when repeated. A run the run ledger no longer keeps reads as gone. For each the remedy is a save without the entry.
 
 A server one release behind stores no evidence and names the field in `ignored_args`. `loom skill save --apply` then prints "This server did not record the evidence: it is one release behind. Save again after the upgrade." and exits 1.
+
+**Read the evidence.** `skill.get` with `include_evidence: true` answers the entries of the revision it answers, and `loom skill show --evidence` prints them after the history:
+
+```bash
+loom skill show team/deploy-notes --revision 3 --evidence
+```
+
+```text
+evidence:
+  1. run team run-2f4d8f0c  available
+  3. memory team-journal 0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11  gone
+  1 more entry is in namespaces this token cannot read; ann@example.com could read them when they saved this revision.
+```
+
+| Field               | Meaning                                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------------------------- |
+| `evidence_count`    | How many entries the answered revision names                                                            |
+| `evidence`          | The entries in namespaces the caller holds `viewer` on, as `{position, kind, namespace, id, available}` |
+| `evidence_withheld` | True when an entry was left out because the caller cannot read its namespace                            |
+
+`position` is the entry's place in the stored list, counted from 1: the number a refused publish names, whichever entries are withheld. `available` is read as a publish reads it, so a memory merged into a summary is available and a deleted, rejected or redacted one is not. A reviewer with no grant on a cited namespace is answered the count and `evidence_withheld: true`, and no id, namespace or position of a withheld entry; the revision's `contributors` are who could read every entry when they saved. The fields follow the revision answered: a writer of the namespace reads the evidence of any revision, any other reader that of a revision that is or was published.
+
+Without the flag the three fields are empty and the read adds no role check and no statement. A revision without evidence prints `evidence: none`. `include_evidence` with `known_as_of` is refused with 422: evidence is read as it is now. A server one release behind names the flag in `ignored_args`, and the command prints "This server answers no evidence: it is one release behind." on standard error.
+
+**What a save drops.** A save keeps no entry of the revision it replaces. When that revision cites entries and this save does not cite the same set, the plan `loom skill save` prints without `--apply` says so, as "Revision 2 cites 4 entries; this save cites none." An entry the token cannot read counts as dropped, since the save could not cite it. The plan's `--json` output holds `evidence_count` under `replaces`.
+
+**On the skill's page.** The [dashboard](dashboard.md#skills) shows a revision's evidence in an **Evidence** section above **Decision**, to every reader the revision is shown to. Each entry in a namespace you can read is listed with its position, its kind, its namespace, its id and **Available** or **Gone**. An entry in a namespace you cannot read is not listed: the section says how many there are and names the revision's contributors, who could read every entry when they saved it. An available memory or run of the namespace the header shows links to the memory's drawer or to the run on the Runs page.
+
+A draft with a gone entry carries a warning above **Publish**, which stays available: the server decides, and its refusal is shown as it is worded above. For a reviewer who can read none of the gone entries, the warning comes from the `draft_evidence_gone` code of `skill.usage`.
+
+**Edit** is the way out of a blocked draft. The editor lists the entries you can read under **Evidence this draft cites**, one checkbox each: an available entry is checked, and a gone one is unchecked and cannot be checked. **Send for review** saves the checked entries with the text, and over a draft the same text with fewer entries is a new revision. The editor removes entries and adds none: a new entry is named with `--evidence` or with `evidence` on `skill.save`.
+
+An edit and an import say what they drop before the save. The editor says how many entries of the revision are in namespaces you cannot read and how many no longer exist: a save from the editor carries neither. **Import a folder** sends no evidence, and over a revision that cites entries its dialog says "Revision 2 cites 4 entries; an imported folder cites none." When a server one release behind stored the draft without its evidence, the editor's confirmation says so.
 
 ## Read a draft
 
@@ -629,12 +662,12 @@ team/deploy-notes  revision 2 is published
 
 Every sentence is the server's (`statement` of the report and of each skill), so the command, the dashboard and an SDK caller read the same words. `--days` takes 1 to 90 and defaults to 30. The command exits 0 when the report was printed and 2 when the server does not serve `skill.usage`.
 
-| What Loom records                                                                       | What the report says of it                                                          |
-| --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| Which revision is published, and when                                                   | `published_revision`, `published_at`                                                |
-| Each answered `skill.get` of a revision that is or was published, in the request ledger | `fetches`: the sessions and principals that fetched each revision, and the last one |
-| The reads the dashboard, the assistant and a command that shows a skill made            | `inspector_fetches`: looks, shown beside the counts and never counted in them       |
-| A draft that waits, the operations a published revision names, and a fork's original    | `stale`                                                                             |
+| What Loom records                                                                                                | What the report says of it                                                          |
+| ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Which revision is published, and when                                                                            | `published_revision`, `published_at`                                                |
+| Each answered `skill.get` of a revision that is or was published, in the request ledger                          | `fetches`: the sessions and principals that fetched each revision, and the last one |
+| The reads the dashboard, the assistant and a command that shows a skill made                                     | `inspector_fetches`: looks, shown beside the counts and never counted in them       |
+| A draft that waits or cites a row that is gone, the operations a published revision names, and a fork's original | `stale`                                                                             |
 
 | What Loom does not record                 | What follows                                                                                                     |
 | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -645,10 +678,11 @@ Every sentence is the server's (`statement` of the report and of each skill), so
 
 - **A fetch.** An answered `skill.get` whose content hash is that of a revision that is or was published, made from the second after that revision was published. A read of a draft, of a rejected revision and of a revision that was never published is no fetch. A session is counted once a revision, whatever the transport; a request that named no session counts its principal only.
 - **The window.** `window_days` is `days`, or the days the namespace keeps its request ledger when that is fewer; the statement says when the window was cut. One report folds at most 10,000 ledger groups, the most recent, and the statement says when the read stopped there. A skill with a revision that is or was published and no fetch among those groups is then said to have none among the rows read, not none in the window. A skill with no such revision, as one that never published, is said to be not fetched: the read looked for no fetch of it.
-- **Stale codes.** `stale` holds codes from a closed set, each proven by rows the skill holds. `draft_waiting`: the skill's draft has waited for review for more than 14 days; answered to a caller who may write to the namespace, as the draft is. `unknown_operation`: the published revision names an operation the answering build does not serve. `fork_original_changed`: the skill this one was [forked](#fork-a-skill-to-another-namespace) from serves a text that is neither the one forked nor this skill's. `fork_original_gone`: the skill this one was forked from serves nothing, because it was archived or deleted or its namespace was erased. A skill nobody fetched has no code for that. A client shows a code it does not know by its name.
+- **Stale codes.** `stale` holds codes from a closed set, each proven by rows the skill holds. `draft_waiting`: the skill's draft has waited for review for more than 14 days; answered to a caller who may write to the namespace, as the draft is. `draft_evidence_gone`: the skill's open draft [names evidence](#name-what-a-draft-was-built-from) that no longer exists, so a publish of it is refused; answered to a caller who may write to the namespace. `unknown_operation`: the published revision names an operation the answering build does not serve. `fork_original_changed`: the skill this one was [forked](#fork-a-skill-to-another-namespace) from serves a text that is neither the one forked nor this skill's. `fork_original_gone`: the skill this one was forked from serves nothing, because it was archived or deleted or its namespace was erased. A skill nobody fetched has no code for that. A client shows a code it does not know by its name.
 - **Fork codes.** The skill's revision that is compared is the one it serves; for a caller who may write to the namespace, a skill that serves nothing is compared at its latest revision. An open draft over a served revision changes nothing until it is published. The two codes are answered only to a caller who holds `viewer` on the original's namespace, and name no original. The report's `statement` counts the forks it did not compare: "Forks whose original is in a namespace this token cannot read are not compared with it: N." and, for a namespace whose forks come from more than 20 namespaces, "A report compares the forks of at most 20 original namespaces, in the order of the forks' names; forks not compared for that: M." Neither sentence names a namespace or a skill. After an erasure of the original's namespace, a caller whose role on it ended with it is counted under the first sentence.
+- **A draft whose evidence is gone.** The code names no namespace and no id. `loom skill show <namespace>/<name> --revision N --evidence` lists which entries are gone, to a caller who can read their namespaces, and the way out is a save on top of the draft without them. The report checks open drafts only, so a published revision whose evidence was deleted later has no code, and it is a hint: the publish reads the rows again and decides. One report checks at most 1,000 entries, whole drafts in the order of the skills' names, and its `statement` counts the rest: "N drafts were not checked for evidence that is gone: a report checks at most 1,000 entries."
 - **Who sees what.** The caller is reported the skills `skill.list` lists to it: a writer every skill of the namespace, any other reader the ones that serve a revision. A name the caller cannot list answers no skill, as a name that does not exist does. `by_subject` adds `subjects`, one entry a principal, revision, transport and consumer with the first and the last read; it needs `admin` on the namespace and is refused with 403 to anyone else.
-- **A failed read.** When the ledger cannot be read the op fails. It never answers a skill as not fetched in place of an error. A read of a fork's lineage or of its original that fails also fails the op: a fork is never answered without its code as if nothing had changed.
+- **A failed read.** When the ledger cannot be read the op fails. It never answers a skill as not fetched in place of an error. A read of a fork's lineage or of its original that fails also fails the op: a fork is never answered without its code as if nothing had changed. So does a read of the rows a draft cites: a draft is never answered without `draft_evidence_gone` as if nothing were gone.
 
 ## Delete a revision or a skill
 
@@ -677,6 +711,20 @@ The audit log gets a row for each delete, written before it. When that row canno
 ## Check a folder
 
 `loom skill check <dir>` sends a skill folder to `skill.check` and prints every package rule it breaks, what a reviewer may want to read, the operations its text names and its content hash. The check stores nothing. A [pulled copy](#pull-a-skill-to-a-folder) whose namespace token was replaced is refused before the request. [Skill packages](../architecture/skills.md#the-command) describes the command and its exit codes.
+
+### An argument the operation does not take
+
+The check reports the finding `unknown_argument` when an example call in the skill's text passes an argument the called operation has no field for:
+
+```text
+finding    unknown_argument         SKILL.md line 12: `memory.update` takes no argument `pinned`
+```
+
+A session that follows the example sends that argument, and the server does not read it. The call is served without it and the answer names it in `ignored_args`; an operation that changes state refuses the call as [`UNKNOWN_ARGUMENT`](../reference/errors.md) when the name is close to one of its fields. In both cases the step the example describes does not happen: here the memory is updated and never pinned.
+
+Correct the example. Use a field the operation takes, which the [operations reference](../reference/operations.md) lists for each operation, or call the operation that has the field: [`memory.pin`](../reference/operations/memory.md#memorypin) pins a memory.
+
+The finding refuses nothing: the folder is still a package Loom accepts, and a save stores it. `loom skill check`, the plan of `loom skill save` and `loom skill save --apply` each print it, and the dashboard lists it under **Worth a look** with a link to this section. An entry with no value, such as `{…}` or `{org, namespace}`, stands for fields the example leaves out and is not checked. [Skill packages](../architecture/skills.md#arguments-of-an-example-call) says which text is read as an example call.
 
 ## Related
 

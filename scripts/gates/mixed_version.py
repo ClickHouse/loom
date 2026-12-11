@@ -14,6 +14,11 @@ Then it writes from each build and reads from the other, and checks:
   build with no such search refuses a time field it has no argument for or names it
   in `ignored_args`, answers `as_of` on `memory.search` and `memory.ask` with a date
   filter on today's rows, and returns no coverage block for any of them;
+- a `context.pack` with documents and a `memory.ask` that N serves under a run leave a
+  receipt for the document passage each shows, which `run.reliance` lists on either
+  build; the same reads served by a base build without passage receipts list the
+  run's memory and no document (what a run lists is skipped where N-1 has no receipt
+  table: N writes no receipt while such a replica serves);
 - a document N deleted and the base build restored reads on N, at a time between the
   two, as deleted then, or, when the base build's record of the restore keeps no
   delete time, as restored since with the gap `not_recorded`;
@@ -75,7 +80,13 @@ runs in a throwaway container on its default config, so custom settings take
 as in `dev/ci_start_clickhouse.sh`. The gate needs docker; without it, or `git`,
 it skips with exit 0, or fails with `--require` (CI).
 
-    python scripts/gates/mixed_version.py [--base REV] [--keep] [--require]
+With `--schema-from-head` this checkout boots first on the empty ClickHouse and the
+base build starts once, on the schema this checkout created: for a published base
+build whose migrations the ClickHouse release under test refuses. That run checks
+that the base build serves beside this checkout, not that it installs or that this
+checkout migrates a schema the base build created.
+
+    python scripts/gates/mixed_version.py [--base REV] [--schema-from-head] [--keep] [--require]
 """
 
 from __future__ import annotations
@@ -379,17 +390,16 @@ class Server:
         after = _LOG_LINE.search(text, end + 1) if end >= 0 else None
         return text[start : after.start() if after else len(text)][-LOGGED_MAX:]
 
-    def call(self, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
-        """The op's answer. A build that answers 5xx or not at all fails the call with
-        what it logged for the request: the reply names only the request id."""
+    def call(
+        self, token: str, op: str, body: dict[str, Any], headers: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        """The op's answer; `headers` are sent beside the token (`X-Loom-Run-Id`). A
+        build that answers 5xx or not at all fails the call with what it logged for the
+        request: the reply names only the request id."""
         request_id = uuid.uuid4().hex
+        sent = {**(headers or {}), "Authorization": f"Bearer {token}", "X-Request-Id": request_id}
         try:
-            r = httpx.post(
-                f"{self.url}/v1/{op}",
-                json=body,
-                headers={"Authorization": f"Bearer {token}", "X-Request-Id": request_id},
-                timeout=CALL_TIMEOUT_S,
-            )
+            r = httpx.post(f"{self.url}/v1/{op}", json=body, headers=sent, timeout=CALL_TIMEOUT_S)
         except httpx.TimeoutException as e:
             raise AssertionError(
                 f"{self.name} {op}: no answer in {CALL_TIMEOUT_S:.0f} s\n{self.logged(request_id)}"
@@ -487,6 +497,7 @@ class Scenario:
         self.past_time_search_across()
         self.past_time_skills_across()
         self.past_time_documents_across()
+        self.passage_receipts_across()
         self.base_restore_read_at_a_time()
         self.memory_changes_across()
         self.memory_amend_across()
@@ -659,6 +670,86 @@ class Scenario:
                 "known_as_of" in (old.get("ignored_args") or []),
                 f"N-1 answers {op} with known_as_of with no {block} and names the field",
             )
+
+    def passage_receipts_across(self) -> None:
+        """One document and one memory that match a question; the same `context.pack`
+        with documents and the same `memory.ask`, served by each build under its own
+        run. N receipts the passage each answer shows, so `run.reliance` lists the
+        document under N's runs, and the base build reads that row as N does. A base
+        build without passage receipts writes its answer's memory row alone: once that
+        row is listed, its run names no document. A base build that writes them lists
+        the document as N does. A base build without the receipt table cannot erase a
+        receipt, so N writes none while it serves (`server/memory/app/read_receipts.py`):
+        both builds serve the two reads, and what a run lists is skipped."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        text = f"the gate keeps {uuid.uuid4().hex[:8]} spare gaskets in the east locker"
+        uri, key = "doc://mixed-version-gaskets", "facts/gaskets"
+        self.call("N", "knowledge.add", {**scope, "content": text, "source_uri": uri})
+        self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": text})
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        recorded = any(migrations.glob("*_read_receipts.sql"))
+        receipts = self.builds["N-1"].tree / "server" / "memory" / "app" / "read_receipts.py"
+        base_writes = recorded and "def ask_items(" in receipts.read_text()
+        if not recorded:
+            print("  skip  run.reliance: N writes no receipt while N-1 has no receipt table")
+        cited = f"knowledge:{scope['namespace']}/{uri}"
+        packed = {"include_knowledge": True, "only_sections": ["memories", "knowledge"]}
+        reads = (
+            ("a pack", "context.pack", packed, lambda out: cited in str(out.get("rendered"))),
+            ("an ask", "memory.ask", {}, lambda out: int(out.get("knowledge_hits") or 0) > 0),
+        )
+
+        def listed(build: str, run_id: str, kind: str, item: str, *, wait: bool = True) -> bool:
+            """Whether `run.reliance` on `build` lists the item under the run, within
+            LINK_WAIT_S when `wait`: a receipt is written after its answer."""
+            deadline = time.monotonic() + (LINK_WAIT_S if wait else 0)
+            while True:
+                items = self.call(build, "run.reliance", {**scope, "run_id": run_id}).get("items")
+                held = any((i.get("kind"), i.get("key")) == (kind, item) for i in items or [])
+                if held or time.monotonic() > deadline:
+                    return held
+                time.sleep(0.5)
+
+        for what, op, named, shows in reads:
+            runs = {}
+            for label, build in self.builds.items():
+                goal = {**self.ident, "goal": f"{op} on {label}"}
+                run = runs[label] = str(self.call(label, "run.begin", goal)["run_id"])
+                body, under = {**self.ident, "query": text, **named}, {"X-Loom-Run-Id": run}
+                deadline = time.monotonic() + LINK_WAIT_S  # the document's chunks land late
+                while not (shown := shows(build.call(self.token, op, body, under))):
+                    if time.monotonic() > deadline:
+                        break
+                    time.sleep(0.5)
+                self.check(shown, f"{label} shows the document's passage in {op}")
+            if not recorded:
+                continue
+            self.check(
+                listed("N", runs["N"], "document", uri),
+                f"{what} N served lists its document under the run",
+            )
+            if op == "context.pack":
+                self.check(
+                    listed("N-1", runs["N"], "document", uri),
+                    "N-1 reads the passage receipt N wrote",
+                )
+            # The memory row of the base build's answer is in the insert a passage row
+            # would share: once it is listed, a passage row would be too.
+            self.check(
+                listed("N", runs["N-1"], "memory", key),
+                f"{what} N-1 served lists its memory under the run",
+            )
+            if base_writes:
+                print(f"  skip  {what} N-1 served leaves no passage receipt: N-1 writes them")
+                self.check(
+                    listed("N", runs["N-1"], "document", uri),
+                    f"{what} N-1 served lists its document under the run",
+                )
+            else:
+                self.check(
+                    not listed("N", runs["N-1"], "document", uri, wait=False),
+                    f"{what} N-1 served leaves no passage receipt",
+                )
 
     def base_restore_read_at_a_time(self) -> None:
         """A document N deleted and N-1 restored, read on N at a time between the two. A
@@ -1746,6 +1837,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--base", default="", help="the N-1 revision (default: merge base with origin/main)"
     )
+    ap.add_argument(
+        "--schema-from-head",
+        action="store_true",
+        help="head creates the schema and the base build starts on it: for a published "
+        "base whose migrations this ClickHouse release refuses",
+    )
     ap.add_argument("--keep", action="store_true", help="keep ClickHouse and the logs")
     ap.add_argument(
         "--port-base", type=int, default=0, help="use PORT..PORT+3 (default: free ports)"
@@ -1790,12 +1887,18 @@ def main(argv: list[str] | None = None) -> int:
                     with (nxt.tree / "frontend" / "src" / "main.tsx").open("a") as f:
                         f.write(NEXT_BUNDLE_LINE)
                     build_frontend(nxt.tree, node_modules=ROOT / "frontend" / "node_modules")
-                print(f"base {base[:12]} boots on an empty ClickHouse")
-                old.start()
-                print("head boots and applies its migrations")
-                new.start()
-                print("base restarts on head's schema")
-                old.restart()
+                if args.schema_from_head:
+                    print("head boots on an empty ClickHouse and applies its migrations")
+                    new.start()
+                    print(f"base {base[:12]} starts on head's schema")
+                    old.start()
+                else:
+                    print(f"base {base[:12]} boots on an empty ClickHouse")
+                    old.start()
+                    print("head boots and applies its migrations")
+                    new.start()
+                    print("base restarts on head's schema")
+                    old.restart()
                 nxt.start()
                 failures = Scenario(old, new, nxt, ch_port).run_all()
             except Exception:

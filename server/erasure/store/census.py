@@ -690,6 +690,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "memory.refusals": (),
     # Captures again what the removed deliveries landed; erases no table.
     "memory.refusals.delivered": (),
+    # Has each worker delete the token an account row names, then deletes the confirmed
+    # rows of `loom.mcp_worker_accounts`, which `pg_knowledge.delete` owns in the census.
+    "worker_credentials.revoke": (),
     "entity_canonical_map.tombstone": ("loom.entity_canonical_map",),
     "agent_events.scrub": (
         "loom.agent_events",

@@ -1060,6 +1060,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
             member_count: 1,
             writes_7d: 0,
             recalls_7d: 0,
+            served_7d: 0,
           })),
           agents: [],
           agent_namespaces: [],

@@ -27,7 +27,8 @@ import {
   type SkillRow,
   type SkillState,
 } from "../api";
-import { NOT_ANSWERED, PastTimeControl, SINCE, usePastTime } from "../components/PastTimeControl";
+import { PastTimeControl, usePastTime } from "../components/PastTimeControl";
+import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { RowSkeleton } from "../components/Skeleton";
 import {
@@ -73,6 +74,7 @@ import { ChangesTab } from "./skills/ChangesTab";
 import { CheckFolder } from "./skills/CheckFolder";
 import { ChecksTab } from "./skills/ChecksTab";
 import { DeleteSkillButton, DeleteSkillDialog, type DeleteTarget } from "./skills/DeleteSkill";
+import { EvidencePanel } from "./skills/EvidencePanel";
 import type { UsageRead } from "./skills/FetchesTab";
 import { forkReason, ForkSkillButton, ForkSkillDialog, forkTargets, type ForkOriginal } from "./skills/ForkSkill";
 import { DownloadFile, GetItTab } from "./skills/GetIt";
@@ -1134,12 +1136,15 @@ function SkillPage({ address }: { address: string }) {
               </Tabs.Content>
             )}
           </Tabs>
+          {/* What the revision was built from: the last thing read before the decision. */}
+          {team && <EvidencePanel detail={detail} />}
           {hasSection && (
             <ReviewBar
               namespace={namespace}
               detail={detail}
               reviewing={reviewing}
               refused={refused}
+              evidenceGone={staleCodes.includes("draft_evidence_gone")}
               onReview={(n) => {
                 setToDecision(true);
                 setReviewing(true);
@@ -1227,7 +1232,8 @@ function SourceRow({ detail }: { detail: SkillDetail }) {
  *  The history is a writer's: the server answers nothing to a read that asks for it from
  *  anyone else. A writer's read answers every file's text with it: what a review checks.
  *  Where that read finds nothing, the read without it answers what a reader of the
- *  namespace is served: the published revision, or by its number one that was. */
+ *  namespace is served: the published revision, or by its number one that was. Each read
+ *  asks for the evidence of the revision it answers. */
 async function readTeamSkill(
   id: { org: string; namespace: string },
   name: string,
@@ -1236,9 +1242,9 @@ async function readTeamSkill(
 ): Promise<SkillDetail> {
   const named = { name, kind: "team" as const };
   const full = revision
-    ? await getSkill(id, named, { revision, history: true, includeFiles: true, signal })
-    : await getLatestSkill(id, name, { includeFiles: true, signal });
-  return full.found ? full : getSkill(id, named, { revision, signal });
+    ? await getSkill(id, named, { revision, history: true, includeFiles: true, includeEvidence: true, signal })
+    : await getLatestSkill(id, name, { includeFiles: true, includeEvidence: true, signal });
+  return full.found ? full : getSkill(id, named, { revision, includeEvidence: true, signal });
 }
 
 /** Why a skill read at a record time takes no edit, delete or decision. */

@@ -372,14 +372,70 @@ async def test_releasing_a_pooled_connection_sends_nothing(
         await pg.close_pool()
 
 
+@pytest.mark.parametrize("statement", ["answers", "times out"])
+async def test_a_session_ended_while_its_connection_is_released_keeps_the_blocks_outcome(
+    pg_conn: Any, monkeypatch: pytest.MonkeyPatch, statement: str
+) -> None:
+    """asyncpg's pool checks that a connection is still checked out, then starts its
+    holder's release a loop turn later. A session the server ends in between is taken
+    back by the driver's cleanup, and the holder refuses the release. The block's outcome
+    stands (the rows of a statement that answered, the 503 of one that timed out), the
+    pool's place is free, and the next checkout gets a session of its own."""
+    from asyncpg.pool import PoolConnectionHolder
+
+    from server.core import pg
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "pg_pool_min_size", 1)
+    monkeypatch.setattr(settings, "pg_pool_max_size", 1)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 500)
+    await pg.close_pool()
+    release = PoolConnectionHolder.release
+    refused: list[str] = []
+
+    async def cut_then_release(holder: Any, timeout: float | None) -> None:  # noqa: ASYNC109
+        # Set once the driver read the session's end, in the cleanup that frees the holder.
+        gone = asyncio.Event()
+        holder._con.add_termination_listener(lambda _: gone.set())
+        assert await pg_conn.fetchval(
+            "SELECT pg_terminate_backend($1)", holder._con.get_server_pid()
+        )
+        async with asyncio.timeout(30):
+            await gone.wait()
+        try:
+            await release(holder, timeout)
+        except Exception as e:
+            refused.append(str(e))
+            raise
+
+    try:
+        pid = await pg.fetchval("SELECT pg_backend_pid()")
+        with monkeypatch.context() as cut:
+            cut.setattr(PoolConnectionHolder, "release", cut_then_release)
+            if statement == "answers":
+                assert await pg.fetchval("SELECT pg_backend_pid()") == pid
+            else:
+                with pytest.raises(pg.PostgresUnavailableError) as raised:
+                    await pg.fetch("SELECT pg_sleep(30)")
+                assert raised.value.status_code == 503
+        assert refused == ["PoolConnectionHolder.release() called on a free connection holder"]
+        assert pg.pool_reading()["in_use"] == 0
+        assert await pg.fetchval("SELECT pg_backend_pid()") != pid
+    finally:
+        await pg.close_pool()
+
+
 @pytest.mark.usefixtures("pg_authority")
 async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_conn: Any) -> None:
     """memory.set reads the head, the policy generations and the namespace's watermark,
-    then commits; an Idempotency-Key adds its claim, and a revision that projects entities
-    adds the head read of each of its two graph fences. Each counted write waits for the
+    then commits. The write that creates the key adds its org's usage count, the commit's
+    last statement: one for the commit, whatever the number of heads it adds. A revision
+    changes no count; one that projects entities adds the head read of each of its two
+    graph fences, and an Idempotency-Key adds its claim. Each counted write waits for the
     last one's publication, so its commit finds no gap to read. A connection's first run
     of a statement can add the driver's type lookups, and the server's processes and
-    pooled connections are not all warm, so the count pinned is the fewest a write took."""
+    pooled connections are not all warm, so the count pinned for the revisions is the
+    fewest a write took."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     # The namespace's first write also checks its registration.
     assert (await call("memory.set", _set(ns, "first", "the first fact"))).status_code == 200
@@ -394,7 +450,10 @@ async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_c
         )
         assert r.status_code == 200, r.text
         counts[keyed].append(_pg_statements(r))
-    assert min(counts[False]) == 19, counts
+    # Write 0 creates the key and every later one revises it.
+    created, *revised = counts[False]
+    assert created == 20, counts
+    assert min(revised) == 21, counts
     assert min(counts[True]) == 27, counts
     got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
     assert got.json()["value"] == "the deploy window is day 9", got.text
@@ -2987,6 +3046,9 @@ async def test_a_review_withdrawn_at_the_head_and_not_yet_projected_is_not_serve
         for key, value in facts.items():
             wrote = await call("memory.set", _set(ns, key, value))
             assert wrote.status_code == 200, wrote.text
+            # The set's flush sends the search document only while the row it wrote is the
+            # head, and the review commits the next version: it waits for the flush.
+            await _published(pg_conn, org)
             attested = await person.post(
                 "/v1/memory.verify",
                 json={"org": org, "memory_id": wrote.json()["memory_id"]},
@@ -3207,6 +3269,30 @@ async def test_a_write_built_before_an_erasure_never_brings_the_memory_back(
         )
         == 0
     )
+
+
+@pytest.mark.parametrize("scope_type", ["namespace", "user_id"])
+async def test_an_erasure_saga_skips_the_pre_copy_step(
+    call: Any, org: str, ch_client: Any, scope_type: str
+) -> None:
+    """Under the Postgres authority the copy is the authority: the saga leaves out the
+    step that reaches a `loom authority migrate` pre-copy and writes no checkpoint for it."""
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    made = await call("memory.set", _set(ns, "k", "a fact to erase", user_id=user))
+    assert made.status_code == 200, made.text
+    scope = user if scope_type == "user_id" else ns
+    r = await call(
+        "erasure.request", {"scope_type": scope_type, "scope_value": scope, "requester": "t"}
+    )
+    assert r.status_code == 200 and r.json()["status"] == "completed", r.text
+    ((status, steps),) = ch_client.query(
+        "SELECT status, steps_completed FROM loom.erasure_requests FINAL "
+        "WHERE org = {o:String} AND id = {id:UUID}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "id": r.json()["erasure_id"]},
+    ).result_rows
+    assert status == "completed"
+    assert "pg_memory.delete" in steps and "authority_copy.forget" not in steps
 
 
 async def test_a_user_erasure_leaves_a_consolidated_row_another_namespace_built(
@@ -6806,6 +6892,9 @@ async def test_a_duplicate_is_hidden_by_its_postgres_head_without_a_clickhouse_s
     old = "the greenhouse waters alpine strawberries facing the south wall"
     ident = {"namespace": ns, "agent": "a", "user_id": "alice"}
     assert (await call("memory.set", _set(ns, "old", old, user_id="alice"))).status_code == 200
+    # The set's flush sends the search document only while the row it wrote is the head,
+    # and the move commits `old` again as a duplicate: it waits for the flush.
+    await _published(pg_conn, org)
     moved = await call(
         "memory.move",
         {**ident, "from_key": "old", "to_key": "new", "value": "kept in the facilities binder"},
@@ -8811,7 +8900,10 @@ async def test_a_member_deleted_in_postgres_ahead_of_clickhouse_skips_the_cluste
         body = _set(ns, key, f"The office plant is watered {day}.", entities=["plant"])
         made = await call("memory.set", {**body, "classify": False})
         assert made.status_code == 200, made.text
-    await _published(pg_conn, org)
+    # The third fact conflicts with the first, so its request commits the row again as
+    # `conflicted`. A flush that read the head before that mark is refused the search
+    # document and leaves it to the delivery worker, which the server under test may not run.
+    await _published_or_delivered(pg_conn, org)
 
     async def previewed() -> dict[str, Any] | None:
         dry = {"dry_run": True, "min_age_seconds": 0, "similarity_threshold": 0.3}

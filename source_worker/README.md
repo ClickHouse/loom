@@ -36,17 +36,18 @@ Run `loom-source-worker`, or build the image from the repository root with
 `docker build -f source_worker/Dockerfile .`. The worker serves a private Unix
 socket. Put a TLS proxy in front of that socket and limit it to the authorized
 Loom service. Disable proxy access, header, body and trace logging and response
-caching. Forward only `POST /v1/live`, `POST /v1/check-access`, with
-enrollment on `POST /v1/enroll`, and for a worker whose profile has an
-[authorization block](#a-persons-own-authorization)
+caching. Forward only `POST /v1/live`, `POST /v1/check-access` and
+`POST /v1/list`, with enrollment on `POST /v1/enroll`, and for a worker whose
+profile has an [authorization block](#a-persons-own-authorization)
 `POST /v1/authorize/start`, `POST /v1/authorize/finish` and
-`POST /v1/authorize/revoke`; the bundled `proxy.conf` forwards all six, and a
-worker that does not serve one answers `404` itself. Neither read route and no
+`POST /v1/authorize/revoke`; the bundled `proxy.conf` forwards all seven, and a
+worker that does not serve one answers `404` itself. No read, listing or
 authorization route accepts a query string or request body; the enrollment route accepts no query string and
 only the body `{}` as `application/json`. The worker verifies an issuer-pinned,
 short-lived Ed25519 grant in the authorization header, scoped to the worker, operation,
-requester, connection, tenant and selected resource. Do not forward this grant
-to an upstream server.
+requester, connection and tenant, and to the selected resource for a read or to
+the query and cursor for a [listing](#listing-and-search). Do not forward this
+grant to an upstream server.
 
 Mount these files and directories in the worker:
 
@@ -185,8 +186,9 @@ its default first:
   and each upstream request. A read never runs longer than
   `read_limits.timeout_seconds` or its grant.
 - `max_pages` (8, 32): `tools/list` discovery pages.
-- `max_results` (100, 1000): tools in discovery, per page and in total, and
-  content parts of a `resources/read` reply.
+- `max_results` (100, 1000): tools in discovery, per page and in total,
+  content parts of a `resources/read` reply, and the rows of one
+  [listing or search](#listing-and-search) page.
 - `max_content_bytes` (1,000,000, 4,000,000): the document text.
 - `max_wire_bytes` (4,000,000, 16,000,000): all upstream response bytes in one
   read. At the default, the 16 MiB budget above allows at most four concurrent
@@ -401,6 +403,145 @@ matching route. For `/v1/check-access`, use operation `check_access`.
 The worker accepts a grant whose issue time is up to 2 seconds ahead of its own
 clock and refuses one at its expiry with no leeway, so keep the issuer and
 worker clocks synchronized.
+
+## Listing and search
+
+`POST /v1/list` answers one page of what an account sees upstream: the id and
+the title of each resource, and nothing else of the upstream's reply. The worker
+keeps no page, cursor or query after it answers. The grant names one of two
+operations:
+
+- `list` sends one `resources/list`. It needs a server that advertises
+  resources and a profile without `read`: a listed id is the id a read takes,
+  and a mapped read takes no resource URI. An id is the URI exactly as the
+  server spelled it; the title is the row's `title`, else its `name`.
+- `search` calls the one tool the profile's `search` mapping names, with the
+  grant's query. A profile without the mapping answers `unsupported`.
+
+Add `search` to a profile's `config` to search through a `search_documents`
+tool:
+
+```json
+{
+  "endpoint": "https://mcp.example/rpc",
+  "bearer_audience": "https://mcp.example/rpc",
+  "limits": { "max_wire_bytes": 2000000 },
+  "search": {
+    "name": "search_documents",
+    "argument_name": "query",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "query": { "type": "string" },
+        "cursor": { "type": "string" }
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "results": { "type": "array", "items": { "type": "object" } },
+        "next_cursor": { "type": ["string", "null"] }
+      },
+      "required": ["results"]
+    },
+    "items_path": ["results"],
+    "cursor_argument": "cursor",
+    "next_cursor_path": ["next_cursor"]
+  }
+}
+```
+
+`search` requires `name`, `argument_name`, `input_schema` and `output_schema`,
+under the rules of `read`, and `items_path`: the path of the result list inside
+the tool's result, of 1 to 8 keys. The input schema must declare `argument_name`
+as a string property, and every property it requires must be that argument or a
+fixed argument. The optional fields are:
+
+- `fixed_arguments`, `result_format` and `require_output_schema`, as for `read`.
+- `id_path` and `title_path`: paths inside one item of the list, defaulting to
+  `["id"]` and `["title"]`. A `null` title path, or a title that is absent, uses
+  the id.
+- `cursor_argument` and `next_cursor_path`, given together or not at all: the
+  string argument that carries a cursor, which the input schema must not
+  require, and the path of the next page's cursor inside the result. A search
+  without them answers one page and is never `complete`.
+
+A profile with an invalid mapping stops the worker with
+`invalid worker configuration`. A profile's digest covers its mapping with every
+default. A profile without `search` has the digest it has under a worker version
+that knows no mapping, so its records, approvals and accounts stay as they are.
+
+**Upgrade order.** Upgrade every worker replica before adding `search` to any
+profile: a worker build that knows no mapping refuses to start on a
+configuration that holds one. Before rolling back to such a build, remove the
+mappings.
+
+The grant binds the account and carries the query and the cursor; it names no
+source, selection or resource:
+
+```json
+{
+  "version": 1,
+  "request_id": "0b9f6a0e-2a3f-4c50-9b0e-6d1f5f0e9a11",
+  "operation": "search",
+  "binding": {
+    "worker_id": "83d061b4-2542-4db7-adc0-4b81b3280c08",
+    "org": "tenant",
+    "namespace": "collection",
+    "requester": "alice",
+    "connection_id": "507d2572-b7e0-4a8c-8b87-195dd473ca29",
+    "connection_generation": 1,
+    "profile_digest": "PROFILE_DIGEST"
+  },
+  "query": "quarterly plan",
+  "cursor": null
+}
+```
+
+Load it with `loom_source_worker.protocol.AccountGrant.model_validate_json` and
+sign it with `issue_account_grant`, which takes the arguments of
+`issue_read_grant`: the same issuer key, audience and lifetime. `query` is empty
+for `list` and not empty for `search`, at most 4,000 UTF-8 bytes; `cursor` is
+`null` or the `next_cursor` of the previous answer for the same query, 1 to
+2,048 bytes; neither holds a control character. A grant whose signed form is
+over 24,576 bytes is refused whole, which worst-case escaping of a query and a
+cursor at their bounds can reach. A read grant is `denied` on this route and a
+listing grant is `denied` on the read routes.
+
+The answer is one upstream page:
+
+```json
+{
+  "status": "ok",
+  "request_id": "0b9f6a0e-2a3f-4c50-9b0e-6d1f5f0e9a11",
+  "items": [{ "id": "doc-17", "title": "Quarterly plan" }],
+  "next_cursor": null,
+  "complete": true
+}
+```
+
+- A page holds at most the profile's `max_results` items; a longer one answers
+  `unsupported`.
+- A row whose id no selection could name is left out, and the others stay: an id
+  that is not a string, is blank, is over 2,048 bytes or holds a control
+  character, a search item that is not an object or has no id, and a listed URI
+  a read would refuse (a spelling `AnyUrl` changes, or userinfo).
+- A title that is not a string, is empty, is over 2,048 bytes or holds a control
+  character is replaced by the id.
+- `complete` is `true` when the upstream named no next cursor and no row of this
+  page was left out. It describes this page only, and is never `true` for a
+  search whose mapping has no cursor.
+- A next cursor over 2,048 bytes, or equal to the cursor that was sent, answers
+  `unsupported`.
+
+The worker resolves the account's record and credential as a read does, takes
+one read slot, and checks the record again before each upstream request and
+after the call. It sends `initialize`, then `resources/list`, or tool discovery
+and the one mapped tool; nothing the upstream returns selects another call. A
+query or cursor that contains the account's token is `denied`, and a page whose
+id, title or next cursor contains it is `unsupported`.
 
 ## Enrollment
 
@@ -657,6 +798,17 @@ token presented twice, that can cost the person one reconnect. A record without
 a refresh token is used until its `expires_at` and answers `reconnect` after
 it.
 
+**Erasure.** Loom sends the same revocation for each account of a person it
+deletes and of a collection it erases, and for a connection whose finish it could
+not link, and completes an erasure only after the worker confirmed each one. It
+can ask only the workers and profiles its routes file names. Before removing a
+worker or a profile from the routes file, delete that worker's or profile's
+token records (`<mount>/metadata/<worker id>/<connection id>/token`) in the
+mount: Loom skips their accounts and logs `worker_credential_unreached` with the
+worker's id. Token records that no account in Loom names, after a restore of
+Loom's Postgres, a rollback or a `worker_account.orphaned` audit row, are deleted
+the same way.
+
 **The mount policy.** Give the token of a worker with a block `create`, `update`
 and `read` on `<mount>/data/<worker id>/*`, and `delete` on
 `<mount>/metadata/<worker id>/+/token`, which removes every version of a token
@@ -666,7 +818,12 @@ worker with no block keeps `read` alone.
 **Upgrade order.** Upgrade every worker replica before adding a block to any
 profile: a worker build that knows no block refuses to start on a configuration
 that holds one, and answers `unavailable` for every read and enrollment of an
-`oauth` record. Before rolling back to such a build, remove the blocks.
+`oauth` record. Before rolling back to such a build, remove the blocks. Add
+`person_authorization` to Loom's routes file only once every Loom server and
+every worker replica serve the revocation. Before rolling a Loom server back to
+a build that does not send it, remove the key and delete the token records under
+the worker's prefix: that build erases its account rows without asking the
+worker. People connect again after it.
 
 ## Responses
 
@@ -700,6 +857,12 @@ Loom never retires a copy on its denial; its source's copies stop being served o
 copy's access goes unconfirmed past Loom's stale window. A copy answering `unsupported`
 follows Loom's lapsing rule with either build.
 
+The [listing](#listing-and-search) handler answers the read handler's statuses
+with the same codes. It never sends the reason: an upstream 403 to its
+`resources/list` or to the mapped search's `tools/call` is a plain `denied`,
+because a listing names no resource. A profile that lacks the operation, a reply
+of another shape and a page past a limit answer `unsupported`.
+
 The enrollment handler answers the same statuses for a refused grant
 or record, `429 overloaded` when its slots are full, and `400 invalid` for a
 query string, a body other than `{}`, another content type, a content or
@@ -720,9 +883,9 @@ limit is reached, the listener returns a plain-text `503` that the TLS proxy
 passes through. Callers must handle that `503` without expecting the worker's
 JSON envelope. The TLS proxy also answers with nginx's HTML error page, without
 that envelope: `404` for any request other than an HTTP/1.1 `POST` to one of the
-six routes, query strings included, `413` for a body over one byte on a read or
-authorization route or over two on the enrollment route, `400` for a one-byte
-body on a read or authorization route or an enrollment request whose declared
+seven routes, query strings included, `413` for a body over one byte on a read,
+listing or authorization route or over two on the enrollment route, `400` for a
+one-byte body on a read, listing or authorization route or an enrollment request whose declared
 length is not two bytes, chunked transfer
 encoding, a duplicate `Authorization` header, an oversized header or a missing,
 untrusted or expired client certificate (some TLS stacks see a handshake alert

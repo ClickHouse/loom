@@ -4,7 +4,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Coverage } from "../api";
-import { NOT_ANSWERED } from "../components/PastTimeControl";
+import { NOT_ANSWERED } from "../lib/pastTimeWords";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";

@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence, Set
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import org_registry, pg, pg_lease
+from server.core import org_quota, org_registry, pg, pg_lease, usage_counts
 from server.core.datetimes import to_naive_utc_second
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
@@ -126,7 +126,7 @@ def restore_text(val: Any) -> Any:
 
 
 _LOCK_HEADS = (
-    "SELECT source_uri, version FROM loom.knowledge_heads "
+    "SELECT source_uri, version, deleted FROM loom.knowledge_heads "
     "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[]) "
     f"{_KEY_ORDER} FOR UPDATE"
 )
@@ -200,10 +200,9 @@ async def commit(
         await conn.execute(
             f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
         )
-        held = {
-            r["source_uri"]: int(r["version"])
-            for r in await conn.fetch(_LOCK_HEADS, org, namespace, uris)
-        }
+        locked = await conn.fetch(_LOCK_HEADS, org, namespace, uris)
+        held = {r["source_uri"]: int(r["version"]) for r in locked}
+        was_live = {r["source_uri"] for r in locked if not r["deleted"]}
         # Read after the heads' locks, which an erasure holds until it commits.
         if await conn.fetchval(
             ERASED,
@@ -252,6 +251,10 @@ async def commit(
                 int(targets[uri]),
                 lease_s,
             )
+        # Last, so the counter row is the last lock taken and held only to the commit.
+        live = {u for u in uris if by_uri[u].get("superseded_at") is None}
+        delta = len(live - was_live) - len(was_live - live)
+        await usage_counts.apply(conn, org, org_quota.DOCUMENTS, delta, key=uris[0])
     return pg_lease.lease_deadline(lease_s, started)
 
 
@@ -459,16 +462,20 @@ async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int)
     """Delete the source's head at `version` when it owes ClickHouse nothing: a head
     whose published row ClickHouse no longer holds was erased by a build that keeps no
     heads, and must neither serve nor hold back the source's next write."""
-    await pg.execute(
-        "DELETE FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = $2 "
-        "AND h.source_uri = $3 AND h.version = $4 AND NOT EXISTS "
-        "(SELECT 1 FROM loom.knowledge_deliveries d WHERE (d.org, d.namespace, d.source_uri) "
-        "= (h.org, h.namespace, h.source_uri) AND NOT d.settled)",
-        org,
-        namespace,
-        source_uri,
-        version,
-    )
+    async with pg.transaction() as conn:
+        live = await conn.fetchval(
+            "DELETE FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = $2 "
+            "AND h.source_uri = $3 AND h.version = $4 AND NOT EXISTS "
+            "(SELECT 1 FROM loom.knowledge_deliveries d "
+            "WHERE (d.org, d.namespace, d.source_uri) = (h.org, h.namespace, h.source_uri) "
+            "AND NOT d.settled) RETURNING NOT h.deleted",
+            org,
+            namespace,
+            source_uri,
+            version,
+        )
+        if live:
+            await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
 
 
 async def committed_revision(
@@ -625,6 +632,69 @@ async def owed_ending(org: str, namespace: str, suffix: str) -> Literal["parked"
     return "parked" if row["parked"] else "owed" if row["owed"] else ""
 
 
+# The newest commits `actor` ($3) wrote whose own delivery is owed or parked. The head
+# decides, so an older delivery under a newer head is not named. Each match reads its
+# head's whole row for the actor, so a caller's bound also bounds the text read.
+_OWED_HEADS = (
+    "SELECT d.source_uri FROM loom.knowledge_deliveries d "
+    "JOIN loom.knowledge_heads h ON h.org = d.org AND h.namespace = d.namespace "
+    "AND h.source_uri = d.source_uri AND h.version = d.version "
+    "WHERE d.org = $1 AND d.namespace = $2 AND NOT d.settled AND h.row->>'actor' = $3 "
+)
+
+
+async def owed_heads(
+    org: str,
+    namespace: str,
+    prefix: str,
+    actor: str,
+    after: str,
+    limit: int,
+    *,
+    tombstones: bool,
+) -> list[str]:
+    """The addresses under `prefix` and past `after`, in order and at most `limit`, whose
+    head `actor` wrote and whose head's own delivery is owed or parked: live heads only,
+    or tombstones too. One range of the deliveries' primary key."""
+    if pg.unstorable([org, namespace, prefix, after]):
+        return []  # no delivery holds what Postgres cannot store
+    # The columns compare bytewise (COLLATE "C"), so the prefix's range ends where its
+    # last character, always ':', is raised by one.
+    end = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+    live = "" if tombstones else "AND NOT h.deleted "
+    rows = await pg.fetch(
+        f"{_OWED_HEADS}AND d.source_uri >= $4 AND d.source_uri < $5 AND d.source_uri > $6 "
+        f"{live}ORDER BY d.source_uri LIMIT $7",
+        org,
+        namespace,
+        actor,
+        prefix,
+        end,
+        after,
+        limit,
+    )
+    return [str(r["source_uri"]) for r in rows]
+
+
+async def owed_heads_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
+    """Which of `uris`, in address order, have a live head `actor` wrote whose own
+    delivery is owed or parked (`owed_heads`). One primary-key lookup per address."""
+    if pg.unstorable([org, namespace]):
+        return []
+    # No delivery holds an address Postgres cannot store.
+    uris = sorted({uri for uri in uris if not pg.unstorable(uri)})
+    if not uris:
+        return []
+    rows = await pg.fetch(
+        f"{_OWED_HEADS}AND d.source_uri = ANY($4::text[]) AND NOT h.deleted ORDER BY d.source_uri",
+        org,
+        namespace,
+        actor,
+        uris,
+    )
+    return [str(r["source_uri"]) for r in rows]
+
+
 async def backlog(cap: int) -> pg_pipeline.Backlog:
     """The knowledge deliveries owed, for the pipeline gauges: not parked (up to `cap`),
     parked, and the age of the oldest owed one by its head's commit."""
@@ -728,9 +798,9 @@ async def drop_version(org: str, namespace: str, source_uri: str, version: int) 
     lease (`pg.LEASE_LEFT_S`), which the writer waits out before it cleans ClickHouse:
     a holder of it may still land the row."""
     async with pg.transaction() as conn:
-        await conn.execute(
+        live = await conn.fetchval(
             "DELETE FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
-            "AND source_uri = $3 AND version = $4",
+            "AND source_uri = $3 AND version = $4 RETURNING NOT deleted",
             org,
             namespace,
             source_uri,
@@ -744,6 +814,8 @@ async def drop_version(org: str, namespace: str, source_uri: str, version: int) 
             source_uri,
             version,
         )
+        if live:
+            await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
     return [float(r["left_s"]) for r in left]
 
 

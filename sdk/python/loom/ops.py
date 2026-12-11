@@ -11364,7 +11364,7 @@ class CuratorStatusOutput(TypedDict, total=False):
     last_pass: NotRequired[Optional["CuratorLastPass"]]
     setup: NotRequired[list["CuratorSetup"]]
     proposals: NotRequired[Optional["CuratorProposals"]]
-    flagged: NotRequired[Optional["CuratorFindings"]]
+    flagged: NotRequired[Optional["CuratorFlagged"]]
     stale: NotRequired[Optional["CuratorFindings"]]
     primer: NotRequired[Optional["CuratorPrimer"]]
     pin: NotRequired[Optional["CuratorFindings"]]
@@ -11422,13 +11422,14 @@ class CuratorProposals(TypedDict, total=False):
     unavailable: NotRequired[str]
 
 
-class CuratorFindings(TypedDict, total=False):
-    "One section's findings, or why it has none to show."
+class CuratorFlagged(TypedDict, total=False):
+    "The `flagged` section: its findings, and the namespace's open problem reports."
 
     items: NotRequired[list["CuratorFinding"]]
     unavailable: NotRequired[str]
     partial: NotRequired[Optional["CuratorCode"]]
     citing_unavailable: NotRequired[str]
+    reports: NotRequired[Optional["CuratorReports"]]
 
 
 class CuratorFinding(TypedDict, total=False):
@@ -11461,6 +11462,35 @@ class CuratorCode(TypedDict, total=False):
 
     code: Required[str]
     title: Required[str]
+
+
+class CuratorReports(TypedDict, total=False):
+    "The namespace's open problem reports in counts, and the documents they are about."
+
+    missing: NotRequired[int]
+    incorrect: NotRequired[int]
+    outdated: NotRequired[int]
+    oldest_at: NotRequired[Optional[str]]
+    documents: NotRequired[list["CuratorReportedDocument"]]
+    not_listed: NotRequired[int]
+    unavailable: NotRequired[str]
+
+
+class CuratorReportedDocument(TypedDict, total=False):
+    "A document of the namespace with an open `incorrect` or `outdated` report."
+
+    source_uri: Required[str]
+    count: Required[int]
+    ref: Required[str]
+
+
+class CuratorFindings(TypedDict, total=False):
+    "One section's findings, or why it has none to show."
+
+    items: NotRequired[list["CuratorFinding"]]
+    unavailable: NotRequired[str]
+    partial: NotRequired[Optional["CuratorCode"]]
+    citing_unavailable: NotRequired[str]
 
 
 class CuratorPrimer(TypedDict, total=False):
@@ -20494,6 +20524,7 @@ class MemoryProposal(TypedDict, total=False):
     graded_passes: NotRequired[int]
     graded_fails: NotRequired[int]
     last_graded_at: NotRequired[str]
+    graded_set_aside: NotRequired[int]
     used_count: NotRequired[int]
     harm_count: NotRequired[int]
     ready: NotRequired[Literal["", "accept", "reject"]]
@@ -23274,6 +23305,7 @@ class NamespaceSummaryOutput(TypedDict, total=False):
     recent_recalls: Required[int]
     distinct_agents: Required[int]
     last_activity_at: Required[Optional[str]]
+    served_7d: NotRequired[Optional[int]]
 
 
 class NamespaceTypeCount(TypedDict, total=False):
@@ -25038,6 +25070,8 @@ class RunListInput(TypedDict, total=False):
     q: NotRequired[str]
     memory_activity: NotRequired[Literal["", "with", "without"]]
     grade: NotRequired[Literal["", "ungraded", "graded", "pass", "fail"]]
+    served_key: NotRequired[str]
+    served_kind: NotRequired[Literal["memory", "document", "skill"]]
     fields: NotRequired[Optional[list[str]]]
 
 
@@ -25062,36 +25096,46 @@ class RunListBody(TypedDict, total=False):
     q: NotRequired[str]
     memory_activity: NotRequired[Literal["", "with", "without"]]
     grade: NotRequired[Literal["", "ungraded", "graded", "pass", "fail"]]
+    served_key: NotRequired[str]
+    served_kind: NotRequired[Literal["memory", "document", "skill"]]
     fields: NotRequired[Optional[list[str]]]
 
 
 class RunListOutput(TypedDict, total=False):
     runs: Required[list["RunRow"]]
     total: NotRequired[Optional[int]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class RunRelianceInput(TypedDict, total=False):
-    "What run `run_id` was served, at which revisions, and what its client reported relying on."
+    "What run `run_id`, or the one request `request_id`, was served, at which revisions, and"
 
     org: Required[str]
     namespace: Required[str]
-    run_id: Required[str]
+    run_id: NotRequired[str]
+    request_id: NotRequired[str]
     namespaces: NotRequired[list[str]]
+    include_content: NotRequired[bool]
+    keys: NotRequired[list[str]]
 
 
 class RunRelianceBody(TypedDict, total=False):
-    "What run `run_id` was served, at which revisions, and what its client reported relying on."
+    "What run `run_id`, or the one request `request_id`, was served, at which revisions, and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     run_id: NotRequired[str]
+    request_id: NotRequired[str]
     namespaces: NotRequired[list[str]]
+    include_content: NotRequired[bool]
+    keys: NotRequired[list[str]]
 
 
 class RunRelianceOutput(TypedDict, total=False):
     found: Required[bool]
     items: NotRequired[list["RunRelianceItem"]]
     truncated: NotRequired[bool]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class RunRelianceItem(TypedDict, total=False):
@@ -25101,10 +25145,50 @@ class RunRelianceItem(TypedDict, total=False):
     state: Required[Literal["returned", "reported", "reported_and_served", "not_recorded"]]
     revisions: NotRequired[list["RunRelianceRevision"]]
     last_served_at: NotRequired[str]
+    now: NotRequired[Optional["RunRelianceNow"]]
 
 
 class RunRelianceRevision(TypedDict, total=False):
     versions: NotRequired[list[str]]
+    past_time: NotRequired[bool]
+    match: NotRequired[Optional[Literal["hash", "version", "nearest_version", "none"]]]
+    served: NotRequired[Optional["RunRelianceServed"]]
+
+
+class RunRelianceServed(TypedDict, total=False):
+    "What the history holds of one revision a run was served."
+
+    value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
+    passages: NotRequired[list["RunReliancePassage"]]
+    whole_document: NotRequired[bool]
+    withheld: NotRequired[Literal["", "refused", "high"]]
+    redacted_at: NotRequired[Optional[str]]
+    redaction_reason: NotRequired[str]
+    version: NotRequired[str]
+    recorded_at: NotRequired[Optional[str]]
+    actor: NotRequired[str]
+    source_class: NotRequired[str]
+    status: NotRequired[str]
+    valid_from: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
+    valid_basis: NotRequired[Optional[str]]
+    since: NotRequired[Optional[Literal["current", "changed", "deleted"]]]
+    superseded_at: NotRequired[Optional[str]]
+
+
+class RunReliancePassage(TypedDict, total=False):
+    chunk_idx: Required[int]
+    text: Required[str]
+
+
+class RunRelianceNow(TypedDict, total=False):
+    "What an item says today, beside what a run was served."
+
+    found: NotRequired[bool]
+    version: NotRequired[str]
+    recorded_at: NotRequired[Optional[str]]
+    value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
+    withheld: NotRequired[Literal["", "high"]]
 
 
 class RunRetractCreditInput(TypedDict, total=False):
@@ -25766,6 +25850,7 @@ class SkillGetInput(TypedDict, total=False):
     revision: NotRequired[int]
     history: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    include_evidence: NotRequired[bool]
 
 
 class SkillGetBody(TypedDict, total=False):
@@ -25780,6 +25865,7 @@ class SkillGetBody(TypedDict, total=False):
     revision: NotRequired[int]
     history: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    include_evidence: NotRequired[bool]
 
 
 class SkillGetOutput(TypedDict, total=False):
@@ -25813,6 +25899,9 @@ class SkillGetOutput(TypedDict, total=False):
     no_publisher: NotRequired[str]
     forked: NotRequired[bool]
     forked_from: NotRequired[Optional["SkillForkedFrom"]]
+    evidence_count: NotRequired[int]
+    evidence: NotRequired[list["SkillEvidenceEntry"]]
+    evidence_withheld: NotRequired[bool]
     history: NotRequired[list["SkillHistoryEntry"]]
     recorded_at: NotRequired[Optional[str]]
     since: NotRequired[Literal["", "current", "changed", "deleted"]]
@@ -25848,6 +25937,14 @@ class SkillOpenDraft(TypedDict, total=False):
     author: NotRequired[str]
     source_class: NotRequired[str]
     saved_at: NotRequired[Optional[str]]
+
+
+class SkillEvidenceEntry(TypedDict, total=False):
+    position: Required[int]
+    kind: Required[str]
+    namespace: Required[str]
+    id: Required[str]
+    available: Required[bool]
 
 
 class SkillHistoryEntry(TypedDict, total=False):

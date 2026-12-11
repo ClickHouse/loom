@@ -703,24 +703,27 @@ is embedded. Queued dependents drain first from the same budget. While paths are
 missing or gone, the heal keeps what it owes, up to `LOOM_CODE_RECONCILE_HEAL_RESERVE_SHARE`
 (half by default) of the budget, and the drain takes the rest, since the heal's own
 dependents refill that queue. By hand: `loom code reconcile --heal`, which re-resolves the dependents of what it
-healed the same way. The `loom.code.stale_files` gauge reports the count.
+healed the same way. The `loom.code.entries_with_stale_files` gauge counts the entries whose
+stale paths outnumber one pass's heal.
 
 ## Watermarks and coverage
 
 `code_index_state` (`ReplacingMergeTree(version)`, keyed `(org, namespace, state_key)`)
 holds `git_head`, the per-producer SCIP watermarks, the extractor stamps, cursors,
-`dependents_pending` and `history_until`, where `git_head` sits in the merged-PR
-ledger's clock ([the bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)).
-A read that names a change stays inside `git_head`: a ledger read compares `merged_at`
-with `history_until` (`_head_bound` in `code/store/index/sql.py`), and a read of the
-mirror asks whether the head contains the commit (`history_bound.contains`). The issue
-and PR mirror leaves out a PR merged after `history_until`, and the head of an unmerged
-change (a PR's `refs/pull/N/head`, or a `head_sha` a caller names) is read only while it
-is not of a change merged after the head (`history_bound.placed`).
-The `as_of` block on every answer and
-`loom.code.tier_lag_seconds{tier}` are computed from these rows and the mirror, not from
-a producer's log. Per-commit coverage (`code/app/index/commit_coverage.py`) is one
-`git merge-base --is-ancestor` per tier on the mirror, never a watermark comparison.
+`dependents_pending` and `history_until`, where `git_head` sits in the merged-PR ledger's
+clock ([the
+bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)). A
+read that names a change stays inside `git_head`: a ledger read compares `merged_at` with
+`history_until` (`_head_bound` in `code/store/index/sql.py`), and a read of the mirror asks
+whether the head contains the commit (`history_bound.contains`). The issue and PR mirror
+leaves out a PR merged after `history_until`, and the head of an unmerged change (a PR's
+`refs/pull/N/head`, or a `head_sha` a caller names) is read only while it is not of a change
+merged after the head (`history_bound.placed`). The `as_of` block on every answer is
+computed from these rows and the mirror, not from a producer's log. Right after each fetch
+the ingest pass counts every watermark's distance to the tip it fetched into the entry's
+`tier_lags` row; the fleet tier gauges (`loom.code.tiers_behind` and the counts beside it)
+read those rows, with no git call. Per-commit coverage (`code/app/index/commit_coverage.py`)
+is one `git merge-base --is-ancestor` per tier on the mirror, never a watermark comparison.
 What callers see is in [freshness](../features/code-index/freshness.md).
 
 ## PR history, backports and tracker links

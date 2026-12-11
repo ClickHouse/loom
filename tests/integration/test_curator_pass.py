@@ -259,6 +259,23 @@ async def test_an_opted_in_namespace_gets_one_pass_per_cadence(org: _Org) -> Non
     ]
 
 
+async def test_the_selection_leaves_out_a_refused_orgs_namespaces(
+    org: _Org, mint_test_token: Any
+) -> None:
+    """A suspended org's namespaces left in the read would take slots under its limit
+    and be dropped after it. The limit is above any the suite reaches, so other tests'
+    namespaces cannot push these two out."""
+    other = _Org(org.client, mint_test_token)
+    kept, waiting = await org.namespace("assist"), await other.namespace("assist")
+
+    async def selected(refused: list[str]) -> set[tuple[str, str]]:
+        rows = await curator_store.opted_in(limit=1_000_000, refused=refused)
+        return {(r["org"], r["namespace"]) for r in rows if r["org"] in (org.org, other.org)}
+
+    assert await selected([other.org]) == {(org.org, kept)}
+    assert await selected([]) == {(org.org, kept), (other.org, waiting)}
+
+
 async def test_a_namespace_set_to_off_gets_none(org: _Org) -> None:
     """The mode is the namespace's consent to be read: a pass on a namespace that
     turned it off, or never set it, reads what nobody allowed."""
@@ -1017,6 +1034,14 @@ async def test_a_namespace_erasure_during_a_request_empties_its_opinions(
     assert served["items"] == []
 
 
+def _untimed(answer: dict[str, Any]) -> dict[str, Any]:
+    """An answer without the time its call was read at, which no two calls share."""
+    coverage = answer.get("coverage")
+    if not coverage:
+        return answer
+    return {**answer, "coverage": {**coverage, "known_as_of": None}}
+
+
 async def test_run_list_and_run_get_leave_a_request_row_out(org: _Org, ch_client: Any) -> None:
     """Fails when a reader of the namespace's runs is served a request's row, which
     holds the ids of proposals its role may not read, or when an op tells the request's
@@ -1034,7 +1059,8 @@ async def test_run_list_and_run_get_leave_a_request_row_out(org: _Org, ch_client
     for op in ("run.get", "run.reliance"):
         answered = await org.call(op, namespace=team, run_id=request_id)
         assert answered["found"] is False, op
-        assert answered == await org.call(op, namespace=team, run_id=missing), op
+        unheld = await org.call(op, namespace=team, run_id=missing)
+        assert _untimed(answered) == _untimed(unheld), op
     assert (await org.call("run.get", namespace=team, run_id=a_pass))["found"] is True
     # The row is there, and `curator.status` is where its state is read.
     ((stored_id, status, _),) = await _requests(org, team)

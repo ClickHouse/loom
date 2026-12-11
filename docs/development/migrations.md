@@ -56,8 +56,13 @@ catches the reused number. Such a fix ships in the next minor release.
   only `DROP VIEW IF EXISTS` of an insert-time materialized view and
   `DROP TABLE IF EXISTS` of a superseded table, each when no file under `server/`,
   `scripts/`, `bench/` or `dev/` names it: neither a serving build nor an operator tool
-  (they run against the production service) reads it. Narrowing a type is a review question, since a regex
-  cannot tell it from a widening.
+  (they run against the production service) reads it. `CREATE OR REPLACE TABLE` and
+  `REPLACE TABLE` are exchanges too: ClickHouse swaps in a new table and drops the old one
+  with its rows. The test allows one only by file name with the reason
+  (`REVIEWED_REPLACES`). Migration 181 is one: it replaces the KeeperMap
+  `loom.oauth_signin_state` on the same Keeper path with the same columns to change its
+  key limit, and the keys live in Keeper, so every key stays. Narrowing a type is a review
+  question, since a regex cannot tell it from a widening.
 - **Retire a column in two releases.** First ship a release whose code no longer reads or
   writes it; drop it only once no serving build names it.
 - **Every writer carries a new column.** Adding a column to `loom.memory` or
@@ -129,14 +134,29 @@ creates every view under the user running the migration
 (`DEFINER = CURRENT_USER`: the dump names its own user, which another server may not have), and waits for every mutation a file issues before
 recording it (`LOOM_MIGRATE_MUTATION_WAIT_S`).
 
+**Block-number columns.** A lightweight `UPDATE` needs `enable_block_number_column` and
+`enable_block_offset_column` on its table, which `032_table_settings.sql` and
+`171_retention_stamps.sql` set with `ALTER TABLE … MODIFY SETTING`. ClickHouse 26.11.16
+takes the two settings only in `CREATE TABLE` and refuses that statement (code 36). The
+runner sends it as written and, on that refusal, looks at the table
+(`server/core/schema/block_columns.py`). A table that carries both settings is left
+alone. An empty one is exchanged for a twin created from its own DDL plus the two
+settings, the way [a sort-key rebuild](#changing-a-sort-key-or-a-partition-key) swaps an
+empty table. One that holds rows keeps its layout and the file records: a retention
+restamp of that table runs as an `ALTER … UPDATE` mutation, and `loom doctor` names the
+table on its `block_number_columns` line.
+
 **Long mutations.** A statement that mutates a loom table (`ALTER TABLE … UPDATE`,
 `DELETE`, `MATERIALIZE …`, a `DELETE FROM`) goes out without waiting; the runner finds
 the mutation it started in `system.mutations` by its command and polls it until it is
-done, before the next statement. A run that times out leaves the mutation running and
-the file unrecorded, and the next run waits on that mutation instead of issuing the
+done, before the next statement. On a table that is not replicated the read right after
+the statement is final. On a replicated or shared table the runner looks for up to
+1.75 s, then reads once more before the file is recorded, at least 2 s after the file's
+last statement that showed no mutation. A run that times out leaves the mutation running
+and the file unrecorded, and the next run waits on that mutation instead of issuing the
 statement again; a statement whose earlier mutation is done, or that was edited since,
-is issued again. Put a mutating command in a statement of its own: a statement that
-also holds a metadata command (`ADD INDEX …, MATERIALIZE INDEX …`) is issued again on a
+is issued again. Put a mutating command in a statement of its own: a statement that also
+holds a metadata command (`ADD INDEX …, MATERIALIZE INDEX …`) is issued again on a
 rerun, since `system.mutations` leaves the metadata command out. A failed mutation stops
 every run until its cause is fixed and it is removed with `KILL MUTATION`; the next run
 then issues the statement again.
@@ -267,8 +287,10 @@ every file is recorded, a build carrying an online file validates its index and
 acknowledges a fresh WAL fence: a primary-visible ledger row after a cancelled
 synchronous COMMIT is insufficient. An interrupted build, drop or ledger write
 is retried from catalogs and the existing ledger, without a separate job table.
-Cancellation terminates the migration session before asyncpg can wait
-indefinitely on rollback.
+A killed migrator's session (a cell's boot or `loom router migrate`) ends through
+its dead-client startup parameters, so the next run takes the online key within
+about a minute. Cancellation terminates the migration session before asyncpg
+can wait indefinitely on rollback.
 
 The router's dedicated migration connection has no statement timeout; its
 serving pool retains its statement limit. The runner preserves a borrowed

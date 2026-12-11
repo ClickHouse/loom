@@ -252,6 +252,12 @@ class EventTailRow(BaseModel):
     error_code: str
     request_id: str
     trace_id: str
+    # The size a `context.pack` row recorded, in tokens: the pack as returned, and each
+    # section's own estimate by name, taken before the pack was cut to its budget. Both
+    # are null on a row of another operation, on a pack row that holds no size, and on a
+    # row marked private.
+    pack_tokens: int | None = None
+    pack_sections: dict[str, int] | None = None
 
 
 class EventsTailOutput(BaseModel):

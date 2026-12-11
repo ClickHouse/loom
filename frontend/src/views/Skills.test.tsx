@@ -386,7 +386,9 @@ describe("Skills", () => {
     await userEvent.click(screen.getByRole("button", { name: "New skill" }));
     const dialog = await screen.findByRole("dialog", { name: "New skill" });
     const listed = await within(dialog).findByRole("list", { name: "Worth a look" });
-    expect(within(listed).getByRole("listitem").textContent).toBe(`${finding.message} literal_namespace`);
+    expect(within(listed).getByRole("listitem").textContent).toBe(
+      `${finding.message} literal_namespace What to do (opens in a new tab)`,
+    );
     // A finding refuses nothing: the list of what blocks a save stays empty.
     expect(within(dialog).getByText("No package rule refuses it.")).toBeInTheDocument();
   });
@@ -1998,5 +2000,114 @@ describe("Skills", () => {
     // The served revision against the new draft.
     expect(await screen.findByTestId("skill-changes-summary")).toHaveTextContent("Revision 2 to revision 4.");
     expect(forkRow()?.textContent).toBe("Forked from platform/deploy-notes, revision 6");
+  });
+  /** The draft with what it was built from, as a reader of `ns` alone is answered it: one
+   *  entry that exists, and one in a namespace the reader may not read. */
+  const CITING: SkillDetail = {
+    ...DRAFT,
+    evidence: [{ position: 1, kind: "run", namespace: "ns", id: "run-2f4d8f0c", available: true }],
+    evidence_count: 2,
+    evidence_withheld: true,
+  };
+
+  // Fails if a read of a namespace's skill (its latest revision, the revision the address
+  // names, or the read a reader below `writer` is answered) does not ask for the evidence,
+  // or if a built-in's read asks: a built-in names none.
+  it("asks for evidence with a namespace's skill and not with a built-in", async () => {
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    expect(vi.mocked(getLatestSkill).mock.calls[0][2]).toMatchObject({ includeFiles: true, includeEvidence: true });
+    cleanup();
+    vi.clearAllMocks();
+
+    // The address names a revision, and the read with the history finds nothing: the
+    // caller is a reader, who is answered the read without it.
+    vi.mocked(getSkill).mockImplementation(async (_id, _skill, opts = {}) =>
+      opts.history ? MISSING : { ...DRAFT, revision: 2, revision_state: "published", history: [] },
+    );
+    at("/skills?skill=ns/deploy-notes&revision=2");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    const reads = vi.mocked(getSkill).mock.calls.filter((call) => !call[2]?.path);
+    expect(reads[0][2]).toMatchObject({ revision: 2, history: true, includeEvidence: true });
+    expect(reads[1][2]).toMatchObject({ revision: 2, includeEvidence: true });
+    expect(reads[1][2]).not.toHaveProperty("history");
+    cleanup();
+    vi.clearAllMocks();
+
+    vi.mocked(getSkill).mockResolvedValue(DETAIL);
+    at("/skills?skill=builtin/loom-code");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "loom-code" });
+    expect(vi.mocked(getSkill).mock.calls[0][2]).not.toHaveProperty("includeEvidence");
+    expect(screen.queryByRole("region", { name: "Evidence" })).toBeNull();
+  });
+
+  // Fails if the Evidence section is not the last thing above the decision, if it is drawn
+  // inside a tab (a reviewer on Changes would not see it), or if a revision that names no
+  // evidence draws one.
+  it("draws the Evidence section above the Decision", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(CITING);
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    const evidence = await screen.findByRole("region", { name: "Evidence" });
+    const decision = await screen.findByRole("region", { name: "Decision" });
+    const tabs = screen.getByRole("tablist", { name: "Skill sections" });
+    expect(tabs.compareDocumentPosition(evidence)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(evidence.compareDocumentPosition(decision)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(evidence.nextElementSibling).toBe(decision);
+    expect(within(evidence).getByText("run-2f4d8f0c")).toBeVisible();
+    expect(
+      within(evidence).getByText(
+        "1 entry is in namespaces you cannot read. bob, carol could read them when they saved this revision.",
+      ),
+    ).toBeVisible();
+    cleanup();
+
+    vi.mocked(getLatestSkill).mockResolvedValue(DRAFT);
+    render(<Skills />);
+    await screen.findByRole("region", { name: "Decision" });
+    expect(screen.queryByRole("region", { name: "Evidence" })).toBeNull();
+  });
+
+  // Fails if the bar is not told what the usage report says of the draft: a reviewer who
+  // can read none of the gone entries would learn of the block only by pressing Publish.
+  it("passes the usage code to the review bar", async () => {
+    const warning = /^This draft cannot be published: evidence it names no longer exists\./;
+    vi.mocked(getLatestSkill).mockResolvedValue(CITING);
+    vi.mocked(skillUsage).mockResolvedValue(stale(["draft_evidence_gone"]));
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    const decision = await screen.findByRole("region", { name: "Decision" });
+    expect(await within(decision).findByText(warning)).toBeVisible();
+    // The header carries the code's label from the same read.
+    expect(screen.getByText("Draft evidence gone")).toBeVisible();
+    expect(vi.mocked(skillUsage)).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    // Another code, or none: the bar says nothing of evidence.
+    vi.mocked(skillUsage).mockResolvedValue(stale(["draft_waiting"]));
+    render(<Skills />);
+    const quiet = await screen.findByRole("region", { name: "Decision" });
+    expect(await screen.findByText("Long wait for review")).toBeVisible();
+    expect(within(quiet).queryByText(warning)).toBeNull();
+  });
+
+  // Fails if a read that fails draws an Evidence section with nothing in it, or anything
+  // but the page's error state with its Retry.
+  it("shows the page's error state and no Evidence section when the read fails", async () => {
+    vi.mocked(getLatestSkill).mockRejectedValueOnce(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE" }));
+    vi.mocked(getLatestSkill).mockResolvedValue(CITING);
+    at("/skills?skill=ns/deploy-notes");
+    const user = userEvent.setup();
+    render(<Skills />);
+    const failed = await screen.findByRole("alert");
+    expect(within(failed).getByText("Couldn't load this skill")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Evidence" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Decision" })).toBeNull();
+
+    await user.click(within(failed).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("region", { name: "Evidence" })).toBeVisible();
   });
 });

@@ -1,7 +1,7 @@
 """org_backfill — registers in the router's org directory the orgs placed on this cell
 before it, and makes the cell's org registry required (docs/architecture/cells.md, "The
-org directory"). With LOOM_CELL unset, or once `backfilled_at` is set, a pass does
-nothing.
+org directory"). Runs only on a cell (LOOM_CELL); once `backfilled_at` is set, a pass
+does nothing.
 
 1. It asks the router to write a row (origin `backfill`) for each org placed on this cell
    that has none, in batches; the router answers the feed's last seq of the cell's orgs.
@@ -74,9 +74,6 @@ async def run_pass() -> str:
     `backfilled` (every org registered, the registry not required), `gate` (a live process
     runs no gate), `syncing` (the sync worker has not applied the backfill's seq),
     `required`, `waiting` (the closing pass's wait) or `closed`."""
-    if not settings.cell:
-        pass_context.mark_idle()
-        return ""
     state = await org_replica.registry_state()
     if state.backfilled_at is not None:
         pass_context.mark_idle()

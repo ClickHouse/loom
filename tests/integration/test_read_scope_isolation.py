@@ -47,7 +47,7 @@ from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration._eventually import wait_until
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit_sync, unique_org
 
 U, V, W = "user-u", "user-v", "user-w"
 _OK = {200, 404}
@@ -162,8 +162,11 @@ def _saved_message_id(nonce: str) -> str:
 
 
 def _post(base: str, token: str, op: str, payload: dict[str, Any]) -> httpx.Response:
+    """The answer to `op`. A call the read scope refuses still draws the namespace's and
+    the credential's rate buckets, so a walk of refusals waits out its own pace."""
+    headers = {"Authorization": f"Bearer {token}"}
     with httpx.Client(base_url=base, timeout=60.0) as c:
-        return c.post(f"/v1/{op}", json=payload, headers={"Authorization": f"Bearer {token}"})
+        return past_rate_limit_sync(lambda: c.post(f"/v1/{op}", json=payload, headers=headers))
 
 
 def _mint(org: str, ns: str, *, subject: str = "", **claims: Any) -> str:
@@ -407,6 +410,12 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
     for name, f in fields.items():
         if name == "memory_keys" and "memory_key" in fields:
             continue  # an op taking either names one key
+        if name == "run_id" and "request_id" in fields:
+            out[name] = "canary"  # an op taking either names a run
+            continue
+        if name == "key" and "report_id" in fields:
+            out[name] = "canary"  # an op taking either names an item by key
+            continue
         if name == "namespace_scope" and _literal_without(f.annotation, hints[name]):
             # context.pack names only a wider scope: unset, it reads the deployment's
             # default scope

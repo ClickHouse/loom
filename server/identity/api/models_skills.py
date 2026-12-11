@@ -50,7 +50,9 @@ class SkillNote(BaseModel):
     path: str = ""
     # The 1-based line in the file; 0 when the rule is about the file or the package.
     line: int = 0
-    # The file, the line and the rule in words. It quotes no value of the package.
+    # The file, the line and the rule in words. It quotes no value of the package, except
+    # a printable frontmatter key and, for `unknown_argument`, the names of the operation
+    # and of the argument, each shaped as an identifier.
     message: str
 
 
@@ -241,6 +243,9 @@ class SkillGetInput(BaseModel):
     # revision, and under `unserved_content` otherwise. Not with a `revision`, and not
     # for a built-in. The answer carries `coverage`.
     known_as_of: datetime | None = None
+    # Answer `evidence`, `evidence_count` and `evidence_withheld` for the answered
+    # revision of a namespace's skill; default false reads none. Not with `known_as_of`.
+    include_evidence: bool = False
 
 
 class SkillFileEntry(BaseModel):
@@ -300,6 +305,22 @@ class SkillForkedFrom(BaseModel):
     revision: int
     # The hash of that revision's files, as `skill.check` computes it.
     content_sha256: str
+
+
+class SkillEvidenceEntry(BaseModel):
+    # The entry's place in the revision's stored list, counted from 1: the number a
+    # refused publish names.
+    position: int
+    # `run` or `memory`; a later build may answer another kind.
+    kind: str
+    # The namespace that holds the row.
+    namespace: str
+    # The run's `run_id` or the memory's `memory_id`.
+    id: str
+    # Whether the row still exists, as a publish reads it: a memory merged by a
+    # consolidation into a summary that exists is available; a deleted, rejected or
+    # redacted one is not.
+    available: bool
 
 
 class SkillGetOutput(BaseModel):
@@ -388,6 +409,16 @@ class SkillGetOutput(BaseModel):
     # content_sha256}`; None unless `forked` is true and the caller may read the
     # original's namespace.
     forked_from: SkillForkedFrom | None = None
+    # With `include_evidence`: how many runs and memories the answered revision names
+    # as what it was built from; 0 without the flag and for a built-in.
+    evidence_count: int = 0
+    # With `include_evidence`: the entries in namespaces the caller may read, in the
+    # stored order, each as `{position, kind, namespace, id, available}`.
+    evidence: list[SkillEvidenceEntry] = Field(default_factory=list)
+    # With `include_evidence`: true when an entry was left out of `evidence` because
+    # the caller may not read its namespace. `contributors` could read every entry when
+    # they saved the revision.
+    evidence_withheld: bool = False
     # With `history`, every act recorded on the skill, oldest first, each decision with
     # its note; empty for a caller who may not write to the namespace. With
     # `known_as_of`, the acts recorded by that time.
@@ -682,6 +713,8 @@ class SkillUsage(BaseModel):
     fetches: list[SkillFetches] = Field(default_factory=list)
     # What needs attention, each proven by rows the skill holds: `draft_waiting` (the
     # open draft has waited more than 14 days; answered to a caller who may write to
+    # the namespace), `draft_evidence_gone` (the open draft names evidence that no
+    # longer exists, so it cannot be published; answered to a caller who may write to
     # the namespace) and `unknown_operation` (the published revision names an operation
     # this build does not serve). For a fork: `fork_original_changed` (the skill it was
     # forked from serves a text that is neither the one forked nor this skill's) and
@@ -706,8 +739,9 @@ class SkillUsageOutput(BaseModel):
     window_days: int
     # What every count means and what the report cannot see: the counts are lower
     # bounds, which sessions were shown a listing is not recorded, how many of the
-    # namespace's skills a listing can carry and in what order, and whether the window
-    # or the ledger read was cut.
+    # namespace's skills a listing can carry and in what order, whether the window or
+    # the ledger read was cut, and how many drafts were not checked for evidence that
+    # is gone.
     statement: str
     # The namespace's skills the caller can list, by name; with `name`, that skill
     # alone, and none when the caller cannot list it.
