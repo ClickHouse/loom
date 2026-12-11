@@ -310,10 +310,7 @@ def _source() -> dict[str, Any]:
         if path.is_symlink():
             content = os.fsencode(os.readlink(path))
         elif name.endswith(b"/"):
-            raise SystemExit(
-                f"{os.fsdecode(name)} is a git checkout inside this one: move it out of "
-                f"{', '.join(STAMPED_PATHS)}"
-            )
+            raise SystemExit(f"{os.fsdecode(name)} is a git checkout inside this one: move it out")
         else:
             content = path.read_bytes()
         diff += b"\0" + name + b"\0" + content
@@ -884,8 +881,6 @@ def _server_source(path: str, records: list[dict[str, Any]], run: dict[str, Any]
         raise SystemExit(
             f"{path} names no server start before the run: start `serve` on this build"
         )
-    if "port" not in sources[-1]:
-        raise SystemExit(f"{path} names no server port: start `serve` on this build")
     return sources[-1]
 
 

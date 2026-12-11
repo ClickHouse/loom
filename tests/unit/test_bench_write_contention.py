@@ -772,13 +772,6 @@ def test_a_stale_probe_file_of_another_port_is_refused_by_its_port(
         _report(tmp_path, capsys, QUIET, {}, server_sources=[[(T0 - 10, SOURCE)]] * 2 + [stale])
 
 
-def test_a_server_start_stamped_without_its_port_is_refused() -> None:
-    # Written by a harness that did not record the server's port.
-    records = [{"t": T0 - 10, "kind": "source", **SOURCE}]
-    with pytest.raises(SystemExit, match="names no server port"):
-        wc._server_source("probe.jsonl", records, {"window": WINDOW})
-
-
 def test_the_source_stamp_reads_fixed_git_commands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -858,7 +851,10 @@ def test_the_source_stamp_hashes_only_the_served_code(
     # An editor's lock link points at no file: it is hashed by its target.
     (tmp_path / "server/.#x.py").symlink_to("user@host.1")
     stamps.add(wc._source()["diff_sha256"])
-    assert len(stamps) == 6
+    (tmp_path / "server/.#x.py").unlink()
+    (tmp_path / "server/.#x.py").symlink_to("user@host.2")
+    stamps.add(wc._source()["diff_sha256"])
+    assert len(stamps) == 7
     # A checkout inside the stamped code is listed as a directory: refused by name.
     (tmp_path / "server/inner").mkdir()
     _git(tmp_path / "server/inner", "init", "-q")
