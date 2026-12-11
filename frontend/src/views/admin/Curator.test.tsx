@@ -482,6 +482,29 @@ describe("CuratorPanel", () => {
     expect(container.textContent).not.toMatch(/\b(admin|writer|viewer)\b/i);
   });
 
+  // Fails when a flagged finding has no way to its served revisions, when that way opens
+  // another holder's fact than the key does, or when a card of another kind offers it.
+  it("links a flagged fact to its served revisions", async () => {
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-refund-window", "refund-window", { user_id: "alice" }));
+    await show(FULL);
+    const row = within(rowOf("Needs a second look", "refund-window"));
+    await userEvent.click(row.getByRole("button", { name: "Served revisions of refund-window" }));
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("refund-window"));
+    const { inspectedAgent, inspectedOwner, inspectedSection } = useStore.getState();
+    expect([inspectedAgent, inspectedOwner]).toEqual(["support", { user_id: "alice", session_id: "-" }]);
+    expect(inspectedSection).toBe("served");
+    expect(vi.mocked(getMemoryById).mock.calls[0]?.slice(0, 2)).toEqual(["acme", "id-refund-window"]);
+
+    // The key opens the same fact with no section asked for.
+    act(() => useStore.getState().inspect(null));
+    await userEvent.click(row.getByRole("button", { name: "refund-window" }));
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("refund-window"));
+    expect(useStore.getState().inspectedSection).toBeUndefined();
+    for (const title of ["Out of date", "Worth pinning", "Pins to remove"]) {
+      expect(within(card(title)).queryByRole("button", { name: /^Served revisions/ })).toBeNull();
+    }
+  });
+
   it("says on the row that a finding's fact did not open, and why a read of it failed", async () => {
     await show(FULL);
     const look = "Needs a second look";

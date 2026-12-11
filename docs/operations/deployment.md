@@ -337,7 +337,9 @@ back.
   (the dry run checks the previous root while the old one is still recorded); recreate
   the containers; run `loom secrets reseal`; and remove `LOOM_JWT_SECRET_PREVIOUS` once
   `loom secrets reseal --check` exits 0, since a value still sealed under the old root
-  stops opening without it. The keyring commands and `loom mint-token` refuse to run
+  stops opening without it. Each `loom secrets reseal` refuses while a model change is
+  pending: let a rebuild finish, and retry or discard a failed one in Admin › Models
+  first. The keyring commands and `loom mint-token` refuse to run
   with any other root secret than the one recorded; `/v1/health` (`keyring_root_mismatch`,
   `signing_keys_unsealable`) and `loom doctor` (`signing_keyring`) flag a process that
   holds another.

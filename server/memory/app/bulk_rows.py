@@ -32,7 +32,7 @@ from server.memory.app.bulk_verdicts import NOT_LANDING, BulkVerdictPlan, verdic
 from server.memory.app.projections import (
     resolved_entity_list,
 )
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import capture_origin, revision_capture_origin, writer_actor
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, set_next
 from server.memory.domain import lock as _lock
@@ -305,8 +305,14 @@ def _full_version_row(
 
     live = state.existing_rows.get(str(memory_row["memory_key"]))
     if live is not None:
-        return memory_repo.build_revision_row(live, memory_row)
-    return memory_repo.build_first_version_row(memory_row, now=now)
+        return memory_repo.build_revision_row(
+            live,
+            memory_row,
+            capture_origin=revision_capture_origin(
+                str(live.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
+            ),
+        )
+    return memory_repo.build_first_version_row(memory_row, now=now, capture_origin=capture_origin())
 
 
 def _bulk_locked(state: _BulkWriteState, memory_key: str, action: _lock.LockAction) -> bool:

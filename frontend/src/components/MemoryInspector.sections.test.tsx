@@ -5,8 +5,10 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { invalidateShared } from "../lib/sharedReads";
 import { MemoryInspector } from "./MemoryInspector";
-// Loaded here, so the drawer's lazy import of the section resolves from the module cache.
+// Loaded with the file, so the drawer's lazy import of each section resolves from the
+// module cache and a test's time bound is not spent on that first load.
 import "./DefinitionsOfName";
+import "../flows/ServedRevisions";
 
 // The drawer reads what is open. Opening a card issues memory.get alone; history,
 // related, provenance and lineage are disclosures that read once when opened; the tag
@@ -51,6 +53,17 @@ vi.mock("../api", async (importOriginal) => {
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
     listMine: vi.fn(async () => []),
     setMemory: vi.fn(async () => ({ version: 2 })),
+    getRevisionRuns: vi.fn(async () => ({
+      found: false,
+      kind: "memory",
+      key: "k1",
+      since: "",
+      until: "",
+      revisions: [],
+      revisions_total: 0,
+      truncated: false,
+      statement: "",
+    })),
   };
 });
 vi.mock("../api/definitions", () => ({
@@ -67,6 +80,7 @@ import { ApiError } from "../lib/errors";
 import {
   getMemory,
   getProvenance,
+  getRevisionRuns,
   getTaxonomy,
   listMemories,
   memoryHistory,
@@ -106,7 +120,13 @@ describe("MemoryInspector reads what is open", () => {
     } catch {
       /* jsdom */
     }
-    useStore.setState({ authed: true, whoami: viewer, myNamespaces: [row("ns", "viewer")], identity });
+    useStore.setState({
+      authed: true,
+      whoami: viewer,
+      myNamespaces: [row("ns", "viewer")],
+      identity,
+      inspectedSection: undefined,
+    });
   });
   afterEach(() => cleanup());
 
@@ -481,6 +501,70 @@ describe("MemoryInspector reads what is open", () => {
     await act(async () => resolveK1(memory("value of k1")));
     expect(screen.queryByText("value of k1")).not.toBeInTheDocument();
     expect(screen.getByText("value of k2")).toBeInTheDocument();
+  });
+
+  // Fails when the read is made before the disclosure opens, or for another key or namespace.
+  it("reads served revisions when the section opens", async () => {
+    open();
+    await screen.findByText("hello");
+    const served = screen.getByRole("button", { name: /Served revisions/ });
+    expect(served).toHaveAttribute("aria-expanded", "false");
+    expect(getRevisionRuns).not.toHaveBeenCalled();
+    fireEvent.click(served);
+    expect(await screen.findByText("No served read recorded in the last 30 days.")).toBeVisible();
+    expect(getRevisionRuns).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(getRevisionRuns).mock.calls[0][0]).toEqual({ org: "dev", namespace: "ns" });
+    expect(vi.mocked(getRevisionRuns).mock.calls[0][1]).toMatchObject({ kind: "memory", key: "k1" });
+    expect(
+      screen.getByText("Harm labels are counted against the key, not a version, and are not in this table."),
+    ).toBeVisible();
+  });
+
+  // Fails when the section the opener asked for stays folded, or stays asked for on the next memory.
+  it("opens on served revisions when asked to", async () => {
+    useStore.setState({ inspectedSection: "served" });
+    const first = open();
+    await screen.findByText("hello");
+    expect(screen.getByRole("button", { name: /Served revisions/ })).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => expect(getRevisionRuns).toHaveBeenCalledTimes(1));
+    expect(useStore.getState().inspectedSection).toBeUndefined();
+    first.unmount();
+    open("k9");
+    await screen.findByText("hello");
+    expect(screen.getByRole("button", { name: /Served revisions/ })).toHaveAttribute("aria-expanded", "false");
+    expect(getRevisionRuns).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when the section asked for on the memory the drawer already shows stays folded, or
+  // waits for the next memory and unfolds there.
+  it("opens on served revisions when asked to on the memory it already shows", async () => {
+    const drawer = open();
+    await screen.findByText("hello");
+    expect(screen.getByRole("button", { name: /Served revisions/ })).toHaveAttribute("aria-expanded", "false");
+    act(() => useStore.setState({ inspectedSection: "served" }));
+    expect(screen.getByRole("button", { name: /Served revisions/ })).toHaveAttribute("aria-expanded", "true");
+    expect(useStore.getState().inspectedSection).toBeUndefined();
+    await waitFor(() => expect(getRevisionRuns).toHaveBeenCalledTimes(1));
+    drawer.unmount();
+    open("k9");
+    await screen.findByText("hello");
+    expect(screen.getByRole("button", { name: /Served revisions/ })).toHaveAttribute("aria-expanded", "false");
+    expect(getRevisionRuns).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a server that does not know the read keeps the heading, or the next memory
+  // opened in the session draws it and asks again.
+  it("draws no served revisions section once the server does not know the read", async () => {
+    vi.mocked(getRevisionRuns).mockRejectedValueOnce(new ApiError({ status: 404, message: "Not Found" }));
+    const first = open();
+    await screen.findByText("hello");
+    fireEvent.click(screen.getByRole("button", { name: /Served revisions/ }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Served revisions/ })).toBeNull());
+    first.unmount();
+    open("k9");
+    await screen.findByText("hello");
+    expect(screen.queryByRole("button", { name: /Served revisions/ })).toBeNull();
+    expect(getRevisionRuns).toHaveBeenCalledTimes(1);
   });
 });
 

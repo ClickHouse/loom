@@ -28,7 +28,7 @@ def wire() -> None:
     from server.erasure.store.consent import ConsentPolicy, use_policy
     from server.identity.app import retention_stamp
     from server.identity.app.directory import IdentityDirectory
-    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL_ALL
+    from server.knowledge.domain.live_chunks import live_chunk_sql
     from server.memory.app import (
         blacklist_guard,
         code_link_lag,
@@ -37,7 +37,7 @@ def wire() -> None:
         suite_holds,
     )
     from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
-    from server.memory.store import blacklist_policy, pg_publish, refusals, suite_gate
+    from server.memory.store import blacklist_policy, key_slices, pg_publish, refusals, suite_gate
     from server.observability.budget_notifications import use_observer
     from server.observability.state_inputs import StateInputs, use_state_inputs
     from server.settings import settings
@@ -70,8 +70,9 @@ def wire() -> None:
     )
     use_state_inputs(
         StateInputs(
-            live_chunk_sql=LIVE_CHUNK_SQL_ALL,
+            live_chunk_sql=lambda names: live_chunk_sql(namespace_set=names),
             unembedded_memory_types=tuple(sorted(NON_SEARCHABLE_TYPES)),
+            memory_key_slices=key_slices,
             # read through the module at every probe: the registry snapshot moves. An
             # entry another Loom instance indexes runs no tier here and is left out
             code_repos=lambda: repos.local_repos(),

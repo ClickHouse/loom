@@ -180,6 +180,10 @@ class MemoryRow(BaseModel):
     # observed | derived | imported | external).
     actor: str = ""
     source_class: str = ""
+    # The integration a captured-credential write came from ('' = none or unknown), read
+    # only while `capture_sha256` (the content hash it was stamped for) matches the row's.
+    capture_origin: str = ""
+    capture_sha256: str = ""
     # Write-time lock. '' = unlocked; a past lock_until means
     # the lock lapsed. Read through
     # server/memory/domain/lock.effective_mode, never the raw column.
@@ -227,6 +231,8 @@ class MemoryRow(BaseModel):
             data.setdefault(name, "-")
         data.setdefault("memory_id", str(uuid.uuid4()))
         data.setdefault("value", "")
+        # A payload's word is no verified capture (`provenance.capture_origin`).
+        data.update(capture_columns("", ""))
         # A snapshot / history payload carries `value` as the stored text:
         # keep it as the bytes the builder writes.
         if isinstance(data.get("value"), str) and not data.get("value_text"):
@@ -335,6 +341,8 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "locked_at",
     "on_expire",
     "expire_reason",
+    "capture_origin",
+    "capture_sha256",
 )
 
 
@@ -360,6 +368,8 @@ _NON_NULLABLE_STRING_COLS = frozenset(
         "locked_by",
         "on_expire",
         "expire_reason",
+        "capture_origin",
+        "capture_sha256",
     }
 )
 
@@ -501,12 +511,15 @@ _ATTESTATION_RESETS: dict[str, Any] = {
 }
 
 
-def build_revision_row(existing: MemoryRow, new: Mapping[str, Any]) -> dict[str, Any]:
+def build_revision_row(
+    existing: MemoryRow, new: Mapping[str, Any], *, capture_origin: str | None = None
+) -> dict[str, Any]:
     """The version row of a revision: `new` (the columns the write sets) over
     the live row `existing`, through `build_memory_version_row`, with
     REVISION_RESETS applied to every column `new` does not set. The
-    attestation is carried (a changed value reads "stale"). See
-    REVISION_RESETS for the rule, column by column."""
+    attestation is carried (a changed value reads "stale"). `capture_origin` is the
+    writer's (`capture_columns`); None keeps the live row's when the value is unchanged.
+    See REVISION_RESETS for the other columns."""
     # Fresh lists per row: a caller appends to conflict_with after the build.
     overrides: dict[str, Any] = {
         c: (list(v) if isinstance(v, list) else v)
@@ -514,7 +527,16 @@ def build_revision_row(existing: MemoryRow, new: Mapping[str, Any]) -> dict[str,
         if c not in new
     }
     overrides.update(new)
+    content_sha256 = str(overrides.get("content_sha256") or existing.content_sha256 or "")
+    if capture_origin is None and content_sha256 == existing.content_sha256:
+        capture_origin = existing.capture_origin
+    overrides.update(capture_columns(capture_origin or "", content_sha256))
     return build_memory_version_row(existing, **overrides)
+
+
+def capture_columns(origin: str, content_sha256: str) -> dict[str, str]:
+    """A version's provenance columns: the origin and the content hash it holds for."""
+    return {"capture_origin": origin, "capture_sha256": content_sha256 if origin else ""}
 
 
 # The DDL default of every column a first write may leave unset: what
@@ -558,7 +580,9 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
 }
 
 
-def build_first_version_row(new: Mapping[str, Any], *, now: datetime) -> dict[str, Any]:
+def build_first_version_row(
+    new: Mapping[str, Any], *, now: datetime, capture_origin: str = ""
+) -> dict[str, Any]:
     """`new` completed to every persisted column with the DDL defaults of the
     ones it does not set (FIRST_VERSION_DEFAULTS; `updated_at` and
     `last_reinforced_at` = `now`)."""
@@ -571,6 +595,8 @@ def build_first_version_row(new: Mapping[str, Any], *, now: datetime) -> dict[st
     row.setdefault("last_reinforced_at", now)
     row.setdefault("created_at", now)
     row.update(new)
+    # Only the verified token claim reaches here (`provenance.capture_origin`).
+    row.update(capture_columns(capture_origin, str(row.get("content_sha256") or "")))
     row["requires_review"] = int(
         bool(row.get("requires_review")) or row.get("status") in {"proposed"}
     )
@@ -860,6 +886,22 @@ def created_month(row: Mapping[str, Any]) -> str:
     return str(row.get("created_at") or "")[:7]
 
 
+# `_bound_capture` in SQL over loom.memory.
+CAPTURE_ORIGIN_SQL = (
+    "if(capture_sha256 != '' AND capture_sha256 = content_sha256, capture_origin, '')"
+)
+
+
+def _bound_capture(row: Mapping[str, Any]) -> dict[str, str]:
+    """The stored origin while it holds for the row's value, else none: a build that does
+    not know the columns carries both over a changed value (rolling-upgrades rule 2)."""
+    bound = str(row.get("capture_sha256") or "")
+    # `content_sha256` is FixedString(64), read back as bytes (`hash_text`).
+    if bound and bound == hash_text(row.get("content_sha256")):
+        return {"capture_origin": str(row.get("capture_origin") or ""), "capture_sha256": bound}
+    return {"capture_origin": "", "capture_sha256": ""}
+
+
 def _hydrate(row: dict[str, Any]) -> MemoryRow:
     """Convert a CH row dict into a typed MemoryRow."""
     value = parse_memory_value(row.get("value"))
@@ -935,6 +977,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         grounding=row.get("grounding", "") or "",
         actor=row.get("actor", "") or "",
         source_class=row.get("source_class", "") or "",
+        **_bound_capture(row),
         evidence=row.get("evidence", "") or "",
         sensitivity=str(row.get("sensitivity", "") or ""),
         lock_mode=row.get("lock_mode", "") or "",

@@ -258,6 +258,8 @@ type ListLevel = 3 | 4;
 /** The section of docs/features/skills.md that says what to do about a finding, by the
  *  finding's code: its anchor on that page. A code without a section has no entry. */
 export const FINDING_DOCS: Record<string, string> = {
+  builtin_name: "add-a-skill-beside-a-built-in-skill",
+  builtin_text: "add-a-skill-beside-a-built-in-skill",
   literal_namespace: "name-the-namespace-in-a-skill",
   unknown_argument: "an-argument-the-operation-does-not-take",
 };

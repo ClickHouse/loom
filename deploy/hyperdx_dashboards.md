@@ -331,8 +331,8 @@ GROUP BY MetricName ORDER BY MetricName
 ```
 
 Four single-stat tiles: `loom.embed.pending` (worker backlog — non-zero means
-accepted-but-unsearchable memories), `loom.vectors.total` (brute-force scan cost grows
-with it), `loom.ch.mutations_pending` (a stuck `ALTER`),
+accepted-but-unsearchable memories), `loom.vectors.stored_rows` (the rows a brute-force scan
+reads; its cost grows with them), `loom.ch.mutations_pending` (a stuck `ALTER`),
 `loom.langfuse.breaker` (0 closed / 1 half-open / 2 open).
 
 ### Spend and token burn
@@ -702,11 +702,15 @@ vs clickstack.delete_user) is the long-tail of the cascade.
 
 | Name               | Query bar                                                                                                   |
 | ------------------ | ----------------------------------------------------------------------------------------------------------- |
-| Loom errors        | `SeverityText:ERROR service.name:loom`                                                                      |
+| Loom errors        | `SeverityText:ERROR service.name:<service>`                                                                 |
 | Call spans only    | `SpanAttributes['loom.call.root']:true`                                                                     |
 | One tenant         | `SpanAttributes['loom.namespace']:eng-tooling`                                                              |
 | One user           | `enduser.id:<your-user-id>`                                                                                 |
 | Slow knowledge.add | `SpanAttributes['loom.call.root']:true SpanAttributes['loom.operation']:knowledge.add Duration:>1000000000` |
+
+`<service>` is the pods' `service.name`: `<fullname>.<namespace>` for a Helm release, or
+its `otelServiceName`, and `loom` outside the chart. With another name the search matches
+nothing whatever is logged.
 
 "Loom errors" is empty until something actually logs at ERROR — the
 handler is attached at INFO, so a healthy service shows only

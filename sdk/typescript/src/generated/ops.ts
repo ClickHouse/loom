@@ -2322,6 +2322,34 @@ export interface ConflictsAllowlistRemoveOutput {
   removed: boolean;
 }
 
+export interface ConflictsResolverAcceptItem {
+  memory_id: string;
+  peer_id: string;
+  memory_sha256: string;
+  peer_sha256: string;
+}
+
+export interface ConflictsBulkAcceptInput {
+  org: string;
+  namespace: string;
+  items: ConflictsResolverAcceptItem[];
+}
+
+export interface ConflictBulkResult {
+  memory_id: string;
+  peer_id: string;
+  status: "resolved" | "stale" | "failed";
+  reason?: string;
+}
+
+export interface ConflictsBulkAcceptOutput {
+  results: ConflictBulkResult[];
+  requested: number;
+  resolved: number;
+  stale: number;
+  failed: number;
+}
+
 export interface ConflictsListInput {
   org: string;
   namespace: string;
@@ -2344,6 +2372,19 @@ export interface ConflictRow {
   conflict_with: string[];
   content_sha256?: string;
   sensitivity?: string;
+  capture_origin?: string;
+}
+
+export interface ConflictBacklog {
+  pending_judgement?: ConflictSourceCounts;
+  resolver_judged?: ConflictSourceCounts;
+  cosine_only?: ConflictSourceCounts;
+}
+
+export interface ConflictSourceCounts {
+  plugin_captured?: number;
+  caller_written?: number;
+  unknown?: number;
 }
 
 export interface ConflictsListOutput {
@@ -2351,6 +2392,7 @@ export interface ConflictsListOutput {
   next_before_version?: number | null;
   total?: number | null;
   proposals?: number | null;
+  backlog?: ConflictBacklog | null;
   keys?: string[] | null;
 }
 
@@ -7892,6 +7934,9 @@ export interface MemoryAutoRetirement {
   judge_confidence?: number | null;
   judge_model?: string;
   judge_prompt_version?: string;
+  applied_policy?: string;
+  winner_capture_origin?: string;
+  retired_capture_origin?: string;
 }
 
 export interface MemoryAutoRetirementsOutput {
@@ -10902,6 +10947,7 @@ export interface MentorBriefOutput {
   sessions: number;
   usage?: Record<string, number>;
   planes?: MentorPlane[];
+  conflict_backlog?: Record<string, Record<string, number>>;
   hints?: MentorHint[];
   adoption?: MentorAdoption[];
   usage_evidence?: UsageRung[];
@@ -11134,6 +11180,8 @@ export interface NamespaceGetOutput {
   rerank_endpoint?: string | null;
   classify_endpoint?: string | null;
   default_conflict_policy?: string | null;
+  captured_conflict_policy?: string | null;
+  captured_conflict_confidence?: number | null;
   proposal_policy?: ProposalPolicy | null;
   code_change_policy?: "retire_removed" | "flag" | "revise" | null;
   curator_mode?: string | null;
@@ -11460,6 +11508,8 @@ export interface NamespaceRegisterInput {
   classify_prompt_template?: string | null;
   tag_registry?: NamespaceTypeConfig[];
   default_conflict_policy?: "auto_reinforce" | "manual_review" | "newest_wins" | "append_only" | null;
+  captured_conflict_policy?: "manual_review" | "resolver_update";
+  captured_conflict_confidence?: number;
   proposal_policy?: ProposalPolicy | null;
   code_change_policy?: "retire_removed" | "flag" | "revise" | null;
   /** `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's */
@@ -14846,6 +14896,7 @@ export type OpName =
   | "collection.move"
   | "conflicts.allowlist_list"
   | "conflicts.allowlist_remove"
+  | "conflicts.bulk_accept"
   | "conflicts.list"
   | "conflicts.propose_revision"
   | "conflicts.resolve"
@@ -15319,6 +15370,7 @@ export interface OpMap {
   "collection.move": { input: CollectionMoveInput; output: CollectionMoveOutput };
   "conflicts.allowlist_list": { input: ConflictsAllowlistListInput; output: ConflictsAllowlistListOutput };
   "conflicts.allowlist_remove": { input: ConflictsAllowlistRemoveInput; output: ConflictsAllowlistRemoveOutput };
+  "conflicts.bulk_accept": { input: ConflictsBulkAcceptInput; output: ConflictsBulkAcceptOutput };
   "conflicts.list": { input: ConflictsListInput; output: ConflictsListOutput };
   "conflicts.propose_revision": { input: ConflictsProposeRevisionInput; output: ConflictsProposeRevisionOutput };
   "conflicts.resolve": { input: ConflictsResolveInput; output: ConflictsResolveOutput };
@@ -15792,6 +15844,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
+  { name: "conflicts.bulk_accept", group: "conflicts", method: "bulkAccept", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "conflicts.list", group: "conflicts", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "conflicts.propose_revision", group: "conflicts", method: "proposeRevision", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "conflicts.resolve", group: "conflicts", method: "resolve", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 500, audit: true, readOnly: false },

@@ -564,6 +564,10 @@
               "body",
               "options"
             ],
+            "bulk_accept": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"

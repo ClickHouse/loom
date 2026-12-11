@@ -242,7 +242,12 @@ describe("Check a folder", () => {
   // Fails if a code in the map is drawn without the link to its docs section, if the link
   // leads to another section, or if a code outside the map gains a link.
   it("links a finding to its docs section", async () => {
-    expect(Object.keys(FINDING_DOCS).sort()).toEqual(["literal_namespace", "unknown_argument"]);
+    expect(Object.keys(FINDING_DOCS).sort()).toEqual([
+      "builtin_name",
+      "builtin_text",
+      "literal_namespace",
+      "unknown_argument",
+    ]);
     vi.mocked(checkSkill).mockResolvedValue({
       ...ACCEPTED,
       findings: [
@@ -274,6 +279,44 @@ describe("Check a folder", () => {
     );
     expect(within(items[2]).queryByRole("link")).toBeNull();
     expect(within(items[3]).queryByRole("link")).toBeNull();
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  // Fails if a finding about a built-in skill is drawn without its link, or if the link
+  // leads anywhere but the section that says what to save instead of a copy.
+  it("links the built-in findings to the add-on section", async () => {
+    vi.mocked(checkSkill).mockResolvedValue({
+      ...ACCEPTED,
+      name: "loom-memory",
+      findings: [
+        {
+          code: "builtin_name",
+          path: "SKILL.md",
+          line: 0,
+          message: "SKILL.md: This name is a built-in skill's, so a session is listed two skills with one name.",
+        },
+        {
+          code: "builtin_text",
+          path: "SKILL.md",
+          line: 0,
+          message: "SKILL.md: 45 of the 46 lines of the built-in skill `loom-memory` are repeated here.",
+        },
+      ],
+    });
+    render(<CheckFolder />);
+    pick([picked("loom-memory/SKILL.md")]);
+    const dialog = await screen.findByRole("dialog", { name: "Check a folder" });
+    // A finding refuses nothing: the folder is still accepted.
+    expect(
+      await within(dialog).findByRole("heading", { name: "This folder is a package Loom accepts" }),
+    ).toBeInTheDocument();
+    const items = within(within(dialog).getByRole("list", { name: "Worth a look" })).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    const section = "https://loom.clickhouse.com/docs/features/skills#add-a-skill-beside-a-built-in-skill";
+    expect(items[0]).toHaveTextContent("two skills with one name. builtin_name");
+    expect(within(items[0]).getByRole("link", { name: /^What to do/ })).toHaveAttribute("href", section);
+    expect(items[1]).toHaveTextContent("`loom-memory` are repeated here. builtin_text");
+    expect(within(items[1]).getByRole("link", { name: /^What to do/ })).toHaveAttribute("href", section);
     expect(await axeViolations(dialog)).toEqual([]);
   });
 

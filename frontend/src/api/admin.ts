@@ -289,6 +289,8 @@ export interface NamespaceInfo {
   reminder_inbox?: string;
   consolidation_enabled: boolean;
   conflict_threshold: number | null;
+  captured_conflict_policy?: "manual_review" | "resolver_update";
+  captured_conflict_confidence?: number;
   visibility?: "private" | "public";
   requires_approval?: boolean;
   /** The stored join word and the resolved one. */
@@ -340,6 +342,8 @@ export interface NamespaceRegisterFields {
   reminder_inbox?: string;
   consolidation_enabled?: boolean;
   conflict_threshold?: number | null;
+  captured_conflict_policy?: "manual_review" | "resolver_update";
+  captured_conflict_confidence?: number;
   requires_approval?: boolean;
   /** Omit to keep the stored value. */
   join_policy?: "inherit" | "open" | "approval" | "closed";
@@ -383,6 +387,12 @@ export async function registerNamespace(
   }
   if (opts.conflict_threshold !== undefined) {
     body["conflict_threshold"] = opts.conflict_threshold;
+  }
+  if (opts.captured_conflict_policy !== undefined) {
+    body["captured_conflict_policy"] = opts.captured_conflict_policy;
+  }
+  if (opts.captured_conflict_confidence !== undefined) {
+    body["captured_conflict_confidence"] = opts.captured_conflict_confidence;
   }
   // Sent only when explicitly set. Omitting it means "unchanged" server-side, so
   // an unrelated settings save cannot silently reset a privacy choice.

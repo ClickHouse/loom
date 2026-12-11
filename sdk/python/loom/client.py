@@ -682,6 +682,15 @@ class ConflictsOps:
             await self._agent.call("conflicts.allowlist_remove", body, **options),
         )
 
+    async def bulk_accept(
+        self, body: _ops.ConflictsBulkAcceptBody | None = None, /, **options: Any
+    ) -> _ops.ConflictsBulkAcceptOutput:
+        """`conflicts.bulk_accept`."""
+        return cast(
+            "_ops.ConflictsBulkAcceptOutput",
+            await self._agent.call("conflicts.bulk_accept", body, **options),
+        )
+
     async def list(
         self, body: _ops.ConflictsListBody | None = None, /, **options: Any
     ) -> _ops.ConflictsListOutput:

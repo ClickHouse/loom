@@ -43,6 +43,9 @@ export const PAGE_OP_MIN_ROLE = {
   "facts.list": "viewer",
   "run.list": "viewer",
   "run.get": "viewer",
+  // The Served revisions section of the memory drawer, a document's preview and a skill's
+  // Fetches tab reads when it is opened.
+  "run.revision_runs": "viewer",
   "grants.list": "viewer",
   "learnings.list": "viewer",
   "policy.decisions": "viewer",

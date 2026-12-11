@@ -305,7 +305,7 @@ def _audit_verify_lag_reading(cache: _TTLCache) -> Callable[[Any], Any]:
 
 
 def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:
-    """Embedding backlog and vector count, from the state probe."""
+    """Embedding backlog and vector table rows, from the state probe."""
     meter.create_observable_gauge(
         name="loom.embed.pending",
         callbacks=[_reading("embed_pending")],
@@ -314,11 +314,12 @@ def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any
         unit="1",
     )
     meter.create_observable_gauge(
-        name="loom.vectors.total",
-        callbacks=[_reading("vectors_total")],
-        description="Embedded vectors present, for capacity planning against "
-        "the brute-force/index threshold",
-        unit="1",
+        name="loom.vectors.stored_rows",
+        callbacks=[_reading("vectors_stored_rows")],
+        description="Rows in the active parts of loom.memory_embeddings, unmerged "
+        "versions and tombstoned rows included, as a brute-force scan reads them; "
+        "from the parts' metadata",
+        unit="{row}",
     )
 
 
@@ -627,16 +628,7 @@ def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[A
         "return a hit that resolves to nothing. Should be 0.",
         unit="1",
     )
-    # Erasure residue: what a saga that stopped before
-    # its census leaves readable. Both read 0 only when every erased
-    # namespace's graph and entity vectors left with its memories.
-    meter.create_observable_gauge(
-        name="loom.integrity.orphan_entity_vectors",
-        callbacks=[_reading("orphan_entity_vectors")],
-        description="Entity vectors whose memory row is gone — the entity "
-        "boost can still rank an erased key from its entity text. Should be 0.",
-        unit="1",
-    )
+    # Erasure residue: what a saga that stopped before its census leaves readable.
     meter.create_observable_gauge(
         name="loom.integrity.orphan_graph_namespaces",
         callbacks=[_reading("orphan_graph_namespaces")],
@@ -701,6 +693,13 @@ def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[A
         description="Graph facts the last relink pass found with no row link at their "
         "memory's current value, and linked. Should be 0 from the pass after.",
         unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.integrity.census_walk_seconds",
+        callbacks=[_reading("census_walk_seconds")],
+        description="How long the integrity census's last finished walk over every "
+        "org took: an invariant that reads 0 was read within the last two walks",
+        unit="s",
     )
 
 
