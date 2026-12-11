@@ -239,7 +239,16 @@ def _layer_of(path: str) -> str | None:
 def source_files() -> list[tuple[str, str]]:
     """(path, layer) for every tracked file that counts as a test."""
     out = subprocess.run(
-        ["git", "ls-files", "-z", "--", "tests", "bench", "sdk/typescript/src"],
+        [
+            "git",
+            "ls-files",
+            "-z",
+            "--",
+            "tests",
+            "bench",
+            "sdk/typescript/src",
+            "sdk/typescript/test",
+        ],
         cwd=ROOT,
         check=True,
         capture_output=True,
