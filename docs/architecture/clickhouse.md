@@ -786,7 +786,13 @@ that is a bare distance call. `ORDER BY 1 - cosineDistance(…) DESC`, a second 
 `LIMIT n BY`, a window function or a `JOIN` fall back to a full scan silently. Vector
 queries order by a bare distance alias and compute similarity in Python. The chunk leg
 reads candidates with no `FINAL` or `JOIN`, then looks them up by primary key under
-`FINAL`. `tests/unit/test_vector_search_query_shape.py` guards the shape. A
+`FINAL`. The entity and date anchor pool ranks by the distance alone in an inner read,
+and its outer read puts the rows that tie on distance in row order. Read exact, the
+inner read takes every row that ties with the pool's last (`WITH TIES`, which the codes
+do not serve) and the pool is cut in row order. Codes first, the pool holds the rows the
+codes kept, as on every codes-first read: of rows that hold one value any number can be
+missing, wherever they rank, and those it holds come in row order.
+`tests/unit/test_vector_search_query_shape.py` guards the shape. A
 `knowledge.search` ordered by date (`order: "recent"`) therefore runs no vector leg: its
 one statement sorts the lexical matches by `dated_at` with `LIMIT 1 BY` the document
 version, over the two lower-case text columns, the chunk keys and `dated_at`.
