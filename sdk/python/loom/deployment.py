@@ -47,7 +47,8 @@ class DeploymentClient:
 
     async def set_setting(self, name: str, value: Any, *, expected: Any = ...) -> dict[str, Any]:
         """Override a live setting for the whole deployment; outlives a restart.
-        `expected`: change nothing (409) unless that is the value in force."""
+        `expected`: change nothing (409) unless that is the value in force. The answer's
+        `warnings` say what the stored value means for sources already there."""
         body: dict[str, Any] = {"name": name, "value": value}
         if expected is not ...:
             body["expected"] = expected
@@ -55,7 +56,8 @@ class DeploymentClient:
 
     async def reset_setting(self, name: str, *, expected: Any = ...) -> dict[str, Any]:
         """Remove the override: back to the environment's value or the default.
-        `expected`: change nothing (409) unless that is the value in force."""
+        `expected`: change nothing (409) unless that is the value in force. The answer's
+        `warnings` say what the value now in force means for sources already there."""
         body: dict[str, Any] = {"name": name, "clear": True}
         if expected is not ...:
             body["expected"] = expected

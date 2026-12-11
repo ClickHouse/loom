@@ -873,7 +873,8 @@ async def test_resetting_a_retired_setting_is_audited_with_no_value_before(
     from server.insights.app import settings_changes
 
     stored[("retired_setting",)] = 3
-    assert await settings_changes.change("retired_setting", clear=True, actor="cli:ops") is None
+    changed = await settings_changes.change("retired_setting", clear=True, actor="cli:ops")
+    assert changed == (None, [])
     ((event, kw),) = audits
     assert event == "setting.changed" and (kw["org"], kw["namespace"]) == ("-", "-")
     assert kw["subject"] == {
