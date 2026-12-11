@@ -449,8 +449,46 @@ client that receives the answer each keep what they keep.
 
 The source worker can say what an account sees upstream, so that a selection can name
 resources by ids the account can read. Its `POST /v1/list` route answers one page of ids
-and titles for a listing grant; no Loom operation issues that grant, so the route is the
-worker's half of the boundary alone.
+and titles for a listing grant, and
+[`knowledge.source.worker_resources`](../reference/operations/knowledge.md#knowledgesourceworker_resources)
+is the Loom operation that issues that grant, for the caller's own account only.
+
+**Who may call.** A writer of the collection, the role that registers a worker source
+there, under their own sign-in, in a session that declared protection, with mirrored
+sources on. Anyone else is answered `denied` before the deployment, the approval or the
+account is read. The operation then requires the collection's active approval of the
+profile with `live` among its modes, within the routes file (`unavailable` otherwise),
+and reads the account row by the caller's own subject: a connection that is missing,
+inactive, on another profile or another person's is `denied`, and the four cases
+differ in no field of the answer. The caller check and both reads run again after the
+worker's reply and must find the same account, generation and approval generation.
+
+**What Loom keeps.** Nothing. The answer is ids and titles of a private source: the call
+is marked before the worker is asked, so the answer carries `mirrored: true`, and it is
+served only to a declared session. The operation retains no payload, so its ledger row
+holds the closed status and no argument or result, MCP refuses it inside a multi-entry
+batch, and no response is cached. It keeps no replay, so the replay store never holds
+an answer either; a caller that lost one asks again. No document, source, selection or
+copy is written, and no Postgres connection is held while the worker answers.
+
+**Capacity.** A listing takes one of four slots a worker and process, apart from live
+reads, selection proofs, sync and enrollment, under the channel's deadline; a fifth call
+in flight is `overloaded`. The source worker admits a listing under its own read
+limits, as it admits a read, so a worker that admits four requests an organization at
+once can refuse a live read while four listings wait on a slow upstream. The operation
+draws on the namespace's knowledge read bucket.
+A query has at most 1,000 characters and a cursor at most 2,048 bytes, neither with a
+control character, and a cursor holds no Unicode line or paragraph separator either, so
+the line the CLI prints it on is the whole cursor; a signed grant over the worker's bound
+of 24,576 bytes is not sent and answers `unsupported`.
+
+**What Loom accepts back.** Exactly `status`, `request_id`, `items` of `id` and `title`,
+`next_cursor` and `complete`, at most 1,000 items, bound to the grant by its request id
+(`denied` otherwise). A reply with any other field, an id a selection cannot name, a
+title over 4,096 characters, a `next_cursor` Loom would not accept as a cursor, or
+`complete` beside a `next_cursor` is `unsupported` as a whole: a page with a row dropped
+would hide that it was dropped. `complete` describes one page; the pages read together
+are no proof of everything the account holds.
 
 **What the grant binds.** A listing grant is signed by the issuer key of a read grant,
 for the same worker audience, and lives at most 30 seconds. It binds the request, the
@@ -911,10 +949,17 @@ their accounts and links in every namespace, and one of the owner removes the re
 ## Command line
 
 `loom knowledge source worker-profiles`, `worker-approve`, `worker-accounts`,
-`worker-enroll`, `worker-link`, `worker-unlink`, `worker-disconnect`, `worker-preview`
-and `worker-register` call these nine operations on a running server with the CLI's
-token, as an SDK caller does ([CLI reference](../reference/cli.md)). Each prints the
-answer as JSON and exits 1 when its `status` is not `ok`. `worker-disconnect --namespace
+`worker-enroll`, `worker-link`, `worker-unlink`, `worker-disconnect`, `worker-resources`,
+`worker-preview` and `worker-register` call these ten operations on a running server
+with the CLI's token, as an SDK caller does ([CLI reference](../reference/cli.md)). Each
+prints the answer as JSON and exits 1 when its `status` is not `ok`. `worker-resources
+--namespace <ns> --worker-id <id> --profile-digest <digest> --connection-id <account>`
+lists one page of the caller's own account, or searches it with `--query <text>`, and
+prints a line a resource instead: the id, a tab and the title, each control character
+and Unicode line or paragraph separator of either as a space. Standard error then says `more: --cursor <cursor>` when
+another page follows, "This list may not be everything." when none follows and the page
+is not complete, and "No resource matches." for an empty page; `--json` prints the
+answer. The ids are what `--resource` takes. `worker-disconnect --namespace
 <ns> --worker-id <id> --profile-digest <digest>` prints one sentence for its `credential`
 word instead, one more when sources that read through the account keep stored copies,
 and also exits 1 for `pending`, so a script runs it again. `loom knowledge source live

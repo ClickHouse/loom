@@ -2301,6 +2301,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::WorkerDisconnectOutput>, crate::CallFailure> {
         self.call("knowledge.source.worker_disconnect", &request, options)
     }
+    /// Call `knowledge.source.worker_resources`.
+    pub fn knowledge_source_worker_resources(
+        &self,
+        request: crate::WorkerResourcesInput,
+    ) -> Result<crate::WorkerResourcesOutput, crate::Error> {
+        self.knowledge_source_worker_resources_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_resources` with per-request options and metadata.
+    pub fn knowledge_source_worker_resources_with_options(
+        &self,
+        request: crate::WorkerResourcesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerResourcesOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_resources", &request, options)
+    }
     /// Call `knowledge.source.worker_preview`.
     pub fn knowledge_source_worker_preview(
         &self,

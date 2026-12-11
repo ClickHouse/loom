@@ -240,6 +240,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `knowledge.source.worker.put`'s `tags` are not stored by an N-1 replica: a copy a
     turn uploads through it carries its source's three tags alone until the document's
     next revision is uploaded, so the server is upgraded before the worker.
+    `knowledge.list`'s `tags_none` does not hold on an N-1 replica, which lists the
+    documents carrying those tags too and names the field in `ignored_args`: a
+    repository's list of attached documents answered there also shows the documents
+    made from the repository's Markdown files. Nothing is stored, so a rollback leaves
+    nothing behind.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do
@@ -3561,7 +3566,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      mixed-version gate does not check this rule
      ([a source's exclusion list](document-sources.md#a-sources-exclusion-list)).
 
-191. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
+191. **A namespace's review rule** (migration `188_namespace_review_policy.sql`, the
+     column `loom.namespaces.review_policy`). N refuses new shared memory from a writer
+     who is not a person in a namespace whose rule is on. N-1 ignores the column and
+     stores such a write, so `namespace.register` turns the rule on only once every live
+     replica runs the migration (`machines.fleet_at`, 503 `OVERLOADED` with
+     `retry_after_s: 30` until then, and when the fleet cannot be read). N-1's
+     `namespace.register` rewrites the row without the column, which then reads as off.
+     Before starting a replica of the previous build, list the namespaces with the rule
+     on and either turn the rule off or keep that replica out of service; after a
+     rollback, set the rule again. The statement that lists them:
+     `SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String} AND review_policy != ''`.
+     The fleet gate protects the roll forward only. `tests/integration/test_review_policy.py` writes a row without the
+     column and reads it as off, and the mixed-version gate does not check this rule.
+
+192. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
      N sets a slice cursor before the first row and clears it after `git_head` moves.
      N-1 may omit that cursor for a one-round commit and clear it before publishing the
      head. The reader repeats the definition reads to detect changes during the call.

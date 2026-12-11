@@ -1224,6 +1224,10 @@
               "body",
               "options"
             ],
+            "source_worker_resources": [
+              "body",
+              "options"
+            ],
             "source_worker_stored": [
               "body",
               "options"

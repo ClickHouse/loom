@@ -23,9 +23,10 @@ from typing import Any, Protocol
 import httpx
 
 from ._startup import read_file, read_token, unique_pairs
-from ._syntax import https_origin
+from ._syntax import https_origin, loopback_http_origin
 from .mapping import canonical
 from .readers.sitemap import SitemapSite
+from .readers.table import TableSource
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader
 
@@ -125,7 +126,7 @@ class ProfileReader(Protocol):
 # raises `ValueError` for a profile it does not admit.
 ReaderClass = Callable[[Profile], ProfileReader]
 # The readers a service runs, by the name a profile and an assignment give them.
-READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite}
+READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite, "table": TableSource}
 
 
 def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = None) -> Profile:
@@ -137,12 +138,16 @@ def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = No
     credential = document.get("credential_file")
     if not isinstance(reader, str) or not _READER.fullmatch(reader):
         raise ValueError("a profile names its reader")
-    if origin is not None and not (isinstance(origin, str) and https_origin(origin)):
-        raise ValueError("a profile's origin is an https origin")
-    if credential is not None and not (
-        isinstance(credential, str) and Path(credential).is_absolute() and origin is not None
+    encrypted = isinstance(origin, str) and https_origin(origin)
+    if origin is not None and not (
+        encrypted or (isinstance(origin, str) and loopback_http_origin(origin))
     ):
-        raise ValueError("a credential file is an absolute path beside an origin")
+        raise ValueError("a profile's origin is https, or http at a loopback address")
+    # A credential file is sent as a bearer token, so never over plain text.
+    if credential is not None and not (
+        isinstance(credential, str) and Path(credential).is_absolute() and encrypted
+    ):
+        raise ValueError("a credential file is an absolute path beside an https origin")
     upstream = None
     if origin is not None:
         upstream = Upstream(

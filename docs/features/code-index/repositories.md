@@ -268,6 +268,31 @@ restricted repository's documents are as restricted as its code. `code.search` s
 returns the same files' sections for someone reading code; no search op reads both
 stores, so no file answers twice.
 
+### On the repository's card
+
+The dashboard's **Repositories** page shows the option on an opened repository, under
+its attached documents, as **Markdown files as documents**:
+
+- A maintainer of the repository sets the switch, the paths (one glob to a line, at most 20) and the link template, whose three placeholders are named under the field, and
+  saves them together with `code.repo.set_documents`. A refusal is shown under the form
+  in the server's words, and the form keeps what was typed.
+- Turning the switch off asks for confirmation first: the next pass retires the
+  documents made from the repository's files, which removes them from search.
+- While the option is on, the section says how many files are documents and at which
+  commit, and how many the bound left out. Before the first pass that brings the files
+  over it says the next pass does.
+- A reader of the repository sees the same state with the switch disabled and the role
+  it needs. A server that does not serve the option shows no section.
+
+The repository's list of attached documents leaves the file documents out. The card's
+list and the `docs` section of `code.context_pack` call `knowledge.list` with
+[`tags_none`](../knowledge.md#leaving-tagged-documents-out-of-a-list) set to
+`["source-kind:repo_file"]`, so they hold what people attached, and the card's
+**Remove** is never offered on a document the next pass would write again. While the
+option is on the card says under the list that the Markdown files are searched as
+documents and are not listed there. `knowledge.list` on the trunk namespace without the
+field lists both kinds, and a search finds both.
+
 ## Repository profiles and compiler preflight
 
 Every entry reports a `profile` and `provider` in `code.index_status`. `generic` drives
