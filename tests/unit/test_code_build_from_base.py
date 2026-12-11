@@ -658,6 +658,100 @@ async def test_a_failed_edge_pass_path_is_queued_for_the_drain_and_the_reconcile
     assert queued == [["src/a.py"]]
 
 
+def _full_queue(repo: Any, paths: list[str]) -> None:
+    """The branch's dependents queue holds `paths`."""
+    from server.code.app.index import dependents
+
+    repo.state["code-feat"][dependents.PENDING_KEY] = {
+        "value": str(len(paths)),
+        "detail": json.dumps({"paths": paths, "dropped_total": 0}),
+    }
+
+
+async def _failing_edge_world(
+    monkeypatch: pytest.MonkeyPatch, seen: list[str], failing: set[str]
+) -> None:
+    """An edge pass whose re-extraction fails on `failing`, with a queue that holds two."""
+    import importlib
+
+    from server.settings import settings
+
+    dependents = importlib.import_module("server.code.app.index.dependents")
+    await _edge_world(monkeypatch, seen)
+
+    async def reextract_paths(repo_: Any, org: str, ns: str, paths: list[str], **_kw: Any) -> Any:
+        seen.extend(paths)
+        return dependents.DependentsResult(failed_paths=[p for p in paths if p in failing])
+
+    monkeypatch.setattr(dependents, "reextract_paths", reextract_paths)
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 2)
+    monkeypatch.setattr(seed, "raised_dependents_cap", lambda: 10)
+
+
+async def test_the_edge_pass_holds_its_cursor_at_a_failed_path_the_full_queue_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed path goes where the drain and the reconcile replay it from. With the queue
+    full it is neither dropped nor passed: the cursor stays before it, the phase returns
+    what it owes, and the path is processed on the call that finds room in the queue."""
+    from server.code.app.index import dependents
+
+    head = "c" * 40
+    rows = {f"src/{c}.py": (200, head) for c in "abc"}
+    repo = _EdgeRepo(rows, mark=150, head=head)
+    queued = ["x/1.py", "x/2.py"]
+    _full_queue(repo, queued)
+    seen: list[str] = []
+    await _failing_edge_world(monkeypatch, seen, {"src/b.py"})
+
+    left = await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, None)
+    assert left == 2
+    assert json.loads(repo.written[-1][3])["through"] == "src/a.py"
+    held = json.loads(repo.state["code-feat"][dependents.PENDING_KEY]["detail"])
+    assert held["paths"] == queued and not held["dropped_total"]
+
+    seen.clear()
+    _full_queue(repo, [])
+    await _failing_edge_world(monkeypatch, seen, set())
+    detail = json.loads(repo.written[-1][3])
+    assert await seed._edges_phase(repo, _cfg(), head, detail, None) == 0
+    assert seen == ["src/b.py", "src/c.py"]
+
+
+async def test_the_edge_pass_queues_a_failed_path_the_queue_has_room_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Room in the queue is all the cursor waits for: the path is queued and the phase
+    finishes past it."""
+    from server.code.app.index import dependents
+
+    head = "c" * 40
+    repo = _EdgeRepo({f"src/{c}.py": (200, head) for c in "abc"}, mark=150, head=head)
+    _full_queue(repo, ["x/1.py"])
+    seen: list[str] = []
+    await _failing_edge_world(monkeypatch, seen, {"src/b.py"})
+    assert await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, None) == 0
+    held = json.loads(repo.state["code-feat"][dependents.PENDING_KEY]["detail"])
+    assert held["paths"] == ["src/b.py", "x/1.py"]
+
+
+async def test_the_queue_a_caller_waits_on_takes_what_fits_and_evicts_nothing() -> None:
+    from server.code.app.index import dependents
+
+    repo = _Repo({"code-feat": {}})
+    _full_queue(repo, ["m.py"])
+    queued, total, refused = await dependents.enqueue_pending_within_room(
+        repo, _ORG, "code-feat", ["a.py", "z.py", "m.py"], head="c" * 40, pending_max=3
+    )
+    assert (queued, total, refused) == (2, 3, [])
+    queued, total, refused = await dependents.enqueue_pending_within_room(
+        repo, _ORG, "code-feat", ["b.py"], head="c" * 40, pending_max=3
+    )
+    assert (queued, total, refused) == (0, 3, ["b.py"])
+    held = json.loads(repo.state["code-feat"][dependents.PENDING_KEY]["detail"])
+    assert held["paths"] == ["a.py", "m.py", "z.py"] and not held["dropped_total"]
+
+
 async def test_a_budget_that_expires_on_a_batch_boundary_runs_no_further_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -799,15 +893,16 @@ class _Seeds:
         return {key: {} for key in keys}
 
 
-async def _pass(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], Any]:
-    """One ingest pass over one entry; the list names the entries whose commits it ran."""
+async def _pass(monkeypatch: pytest.MonkeyPatch, repo: Any = _Seeds) -> tuple[list[str], Any]:
+    """One ingest pass over one entry, its seed rows read from `repo`; the list names the
+    entries whose commits it ran."""
     from server.code.app.index import ingest_pass
     from server.code.app.index import pass_budget as ingest_budget
     from tests.unit.test_code_ingest_pass_budget import _cfg as entry
     from tests.unit.test_code_ingest_pass_budget import _Clock, _wire_run
 
     store = importlib.import_module("server.code.store.index")
-    monkeypatch.setattr(store, "CodeRepo", _Seeds)
+    monkeypatch.setattr(store, "CodeRepo", repo)
     order = _wire_run(monkeypatch, [entry("code-feat")], {}, _Clock())
     result = ingest_budget.CodeIngestResult()
     await ingest_pass._run(result)
@@ -853,6 +948,61 @@ async def test_a_process_that_loaded_the_seeds_keeps_writing_after_a_failed_read
     assert not result.partial
     id_seed.reset()
     _Seeds.down = True
+
+
+def _seeds_whose_writes_fail(cursor: str) -> Any:
+    """A seed read that succeeds over one namespace another build finished (`cursor`), and a
+    store whose writes fail: the settling `refresh` does in the same call dies half way."""
+    from server.code.app.index import id_seed
+
+    class _WritesDown:
+        async def state_values_for_keys(self, keys: Any) -> Any:
+            key = (_ORG, "code-feat")
+            return {
+                id_seed.SEED_KEY: {key: "code-main"},
+                "git_head": {key: "c" * 40},
+                seed.CURSOR_KEY: {key: cursor},
+            }
+
+        async def set_state(self, *args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("ch down")
+
+    return _WritesDown
+
+
+@pytest.mark.parametrize("cursor", [seed.FINISH, "heal"])
+async def test_a_first_refresh_whose_write_fails_leaves_the_seeds_unknown(
+    monkeypatch: pytest.MonkeyPatch, cursor: str
+) -> None:
+    """The map is loaded only once every write of the refresh has finished: a first refresh
+    whose `set_state` or `clear` fails after the read succeeded leaves the process as a
+    failed read does, with the seeds unknown, and the pass writes no entry."""
+    from server.code.app.index import id_seed
+
+    id_seed.reset()
+    order, result = await _pass(monkeypatch, _seeds_whose_writes_fail(cursor))
+    assert id_seed.unknown()
+    assert order == []
+    assert result.partial and (_ORG, "code-feat") in result.unserved
+    id_seed.reset()
+
+
+async def test_a_loaded_process_whose_refresh_write_fails_keeps_its_map() -> None:
+    from server.code.app.index import id_seed
+
+    class _Up:
+        async def state_values_for_keys(self, keys: Any) -> Any:
+            return {
+                key: ({(_ORG, "code-a"): "base"} if key == id_seed.SEED_KEY else {}) for key in keys
+            }
+
+    id_seed.reset()
+    await id_seed.refresh(_Up())
+    await id_seed.refresh(_seeds_whose_writes_fail("heal")())
+    assert id_seed.seed_for(_ORG, "code-a") == "base"
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
+    assert not id_seed.unknown()
+    id_seed.reset()
 
 
 async def test_an_offer_records_only_the_candidates_it_offered() -> None:
