@@ -3925,6 +3925,15 @@ pub enum KnowledgeSearchInputOrder {
     Recent,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchInputMatch {
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "all")]
+    All,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSearchInputLiveSourceRef {
@@ -4023,6 +4032,19 @@ pub struct KnowledgeSearchInput {
     )]
     pub cursor: Option<Option<String>>,
     #[serde(
+        rename = "match",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub r#match: Option<KnowledgeSearchInputMatch>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub contains: Option<Option<String>>,
+    #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
@@ -4112,6 +4134,8 @@ impl KnowledgeSearchInput {
             search_mode: None,
             order: None,
             cursor: None,
+            r#match: None,
+            contains: None,
             lexical_weight: None,
             narrow_spans: None,
             collapse_sections: None,
@@ -4192,6 +4216,18 @@ impl KnowledgeSearchInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn r#match(mut self, r#match: KnowledgeSearchInputMatch) -> Self {
+        self.r#match = Some(r#match);
+        self
+    }
+    pub fn contains(mut self, contains: impl Into<String>) -> Self {
+        self.contains = Some(Some(contains.into()));
+        self
+    }
+    pub fn contains_null(mut self) -> Self {
+        self.contains = Some(None);
         self
     }
     pub fn lexical_weight(mut self, lexical_weight: f64) -> Self {
@@ -46324,6 +46360,8 @@ pub struct MemoryForFileOutput {
     pub printed: Vec<MemoryForFilePrintedRow>,
     #[serde(default = "default_memory_for_file_output_stale_dropped")]
     pub stale_dropped: Integer,
+    #[serde(default = "default_memory_for_file_output_namespaces_skipped")]
+    pub namespaces_skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46372,6 +46410,12 @@ pub struct MemoryForFileInput {
         deserialize_with = "present_value"
     )]
     pub extra_namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_taken_up: Option<bool>,
 }
 impl MemoryForFileInput {
     pub fn new(path: impl Into<String>) -> Self {
@@ -46384,6 +46428,7 @@ impl MemoryForFileInput {
             token_budget: None,
             include_conflicted: None,
             extra_namespaces: None,
+            include_taken_up: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -46415,6 +46460,10 @@ impl MemoryForFileInput {
         extra_namespaces: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.extra_namespaces = Some(extra_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_taken_up(mut self, include_taken_up: bool) -> Self {
+        self.include_taken_up = Some(include_taken_up);
         self
     }
     pub async fn send(
@@ -83971,6 +84020,9 @@ fn default_memory_for_file_output_printed() -> Vec<MemoryForFilePrintedRow> {
 }
 fn default_memory_for_file_output_stale_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_for_file_output_namespaces_skipped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_get_by_id_output_verdict() -> Option<MemoryGetByIdOutputVerdict> {
     serde_json::from_str("null").expect("schema default")

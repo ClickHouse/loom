@@ -50,8 +50,15 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 
 def _cmd_lite(args: argparse.Namespace) -> int:
+    import sys
+
     from server.cli import lite
 
+    if args.restore_cleanup:
+        return lite.restore_cleanup(args)
+    if args.apply:
+        print("loom lite: --apply goes with --restore-cleanup", file=sys.stderr)
+        return 2
     return lite.run(args)
 
 
@@ -125,6 +132,17 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
     )
     p_lite.add_argument(
         "--open", action="store_true", help="Open the dashboard in a browser once it is up"
+    )
+    p_lite.add_argument(
+        "--restore-cleanup",
+        action="store_true",
+        help="With Lite stopped, after restoring its data directory from a backup: apply "
+        "this release's migrations, then run `loom restore-cleanup` on it under Lite's "
+        "settings and key. The cleanup is a dry run unless --apply, and the migrations "
+        "apply either way; serves nothing",
+    )
+    p_lite.add_argument(
+        "--apply", action="store_true", help="With --restore-cleanup: apply the cleanup"
     )
     p_lite.set_defaults(func=_cmd_lite)
 

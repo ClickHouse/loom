@@ -609,6 +609,11 @@ fn memory_for_file() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.for_file:stale_dropped"
     );
+    assert_eq!(
+        encoded["namespaces_skipped"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.for_file:namespaces_skipped"
+    );
 }
 #[test]
 fn memory_search() {

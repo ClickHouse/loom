@@ -894,7 +894,13 @@ alone; a worktree under another folder name gets the repository's rows. A checko
 remote asks by the `project:` tag. On a deployment whose default scope is `all_mine`
 (`LOOM_MEMORY_SEARCH_DEFAULT_NAMESPACE_SCOPE`), the lookup of a checkout with a remote
 also returns the rows you wrote in your other namespaces, the ones prompt recall reads; a
-row from one names its namespace. A file is looked up
+row from one names its namespace. Every lookup also asks for the file rules of the
+memory namespaces you
+[took up](../namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces)
+(`include_taken_up` on `memory.for_file`): each prints on one line that names its
+namespace and author, `- Team rule (namespace "team-pay", by lee, 3 days ago) …`, and the
+guidance after the block says to remove a wrong one in the namespace its line names. A
+server that does not know the flag answers as it does without it. A file is looked up
 once per session and agent context, including an empty answer; a compaction clears that,
 and before an edit a file shown more than `LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is
 looked up again. A record is printed once per session and agent context as well: one the

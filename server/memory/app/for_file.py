@@ -56,6 +56,16 @@ _VALUE_BYTES = 600
 # coding plugins give the whole lookup one second.
 # not a setting: the bound of an additive read, under the plugins' own
 _OWN_ROWS_SECONDS = 0.5
+# The taken-up namespaces one request reads and the rows kept of each: six capped lines
+# at most on top of the block.
+# not a setting: the take-up bound the context pack and the search read by
+_TAKEN_UP_NAMESPACES = 3
+# not a setting: with the namespace bound, what the block can grow by
+_TAKEN_UP_ROWS = 2
+# How long the read of what the caller took up may take here, and then the one read of
+# those namespaces here and on ClickHouse.
+# not a setting: the bound of an additive read, under the plugins' own
+_TAKEN_UP_SECONDS = 0.5
 _LINE_CHARS = 220
 # A fix record's line opens by naming this many of its definitions, in fewer characters
 # than this: the cause after it keeps most of the line.
@@ -127,14 +137,28 @@ _OWN_SELECT = _select(
     "AND ({any_actor:UInt8} = 1 OR actor IN {actors:Array(String)})",
     ", CAST(namespace AS String) AS row_namespace",
 )
-_ORDER = f"""
+_ORDER_BY = f"""
 ORDER BY has(tags, '{CONSTRAINT_TAG}') DESC, pinned DESC, confidence DESC, updated_at DESC
-LIMIT {{lim:UInt32}}
 """
+_ORDER = f"{_ORDER_BY}LIMIT {{lim:UInt32}}\n"
 _FILES_SQL = f"{_SELECT}  AND arrayExists(f -> {_FILE_MATCH}, files){_ORDER}"
 _LINKED_SQL = f"{_SELECT}  AND memory_id IN {{linked:Array(UUID)}}{_ORDER}"
 _OWN_FILES_SQL = f"{_OWN_SELECT}  AND arrayExists(f -> {_FILE_MATCH}, files){_ORDER}"
 _OWN_LINKED_SQL = f"{_OWN_SELECT}  AND memory_id IN {{linked:Array(UUID)}}{_ORDER}"
+# The namespaces the caller took up in one statement, each with the row bound of its own:
+# every writer's rows, as a team's are read. A row tagged for a repository is that
+# repository's alone, so it is read only for a request that carries its tag; a row with
+# no `repo:` tag is read by its path.
+_TAKEN_UP_SELECT = _select(
+    "namespace IN {nss:Array(String)} "
+    "AND (NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
+    "OR hasAny(tags, {repo_tags:Array(String)}))",
+    ", CAST(namespace AS String) AS row_namespace",
+)
+_TAKEN_UP_FILES_SQL = (
+    f"{_TAKEN_UP_SELECT}  AND arrayExists(f -> {_FILE_MATCH}, files)"
+    f"{_ORDER_BY}LIMIT {{lim:UInt32}} BY namespace\n"
+)
 
 
 def _whole_bytes() -> int:
@@ -205,8 +229,9 @@ def _elsewhere(hit: dict[str, Any], home: str) -> bool:
 
 
 def _is_team(hit: dict[str, Any], home: str) -> bool:
-    """Whether the row is a team's: of a namespace the request named beside `home`, not
-    of another of the caller's own (`own`, set by `_own_rows`)."""
+    """Whether the row is a team's: of a namespace the request named beside `home` or of
+    one the caller took up, not of another of the caller's own (`own`, set by
+    `_own_rows`)."""
     return _elsewhere(hit, home) and not hit.get("own")
 
 
@@ -337,25 +362,49 @@ def _team_line(hit: dict[str, Any], now: datetime, *, decision: bool) -> str:
     """`- Team rule (by alice, 3 days ago) [constraint]: … [id: key]`
     — who wrote it and when, so a wrong rule is attributable and removable;
     a newer rule that contradicts an older one says which it supersedes.
-    A decision row is headed `Decision (…)`."""
-    parts = [f"by {_author(hit)}" if _author(hit) else "", _age(hit.get("updated_at"), now)]
+    A row that a row of the block's other section supersedes (`_tied`) names that row
+    and its author, `superseded by rules/new, by bob`.
+    A decision row is headed `Decision (…)`. A row of a namespace the caller took up
+    (`taken_up`) names that namespace first, `(namespace "team-pay", by alice, …)`, and
+    its value is cut at the line length, a decision or constraint included: the
+    request did not name the namespace, and the line's id and namespace read the row."""
+    named = bool(hit.get("taken_up"))
+    ns = _one_line(str(hit.get("namespace") or ""), _NAMED_KEY_CHARS)
+    parts = [
+        f'namespace "{ns}"' if named else "",
+        f"by {_author(hit)}" if _author(hit) else "",
+        _age(hit.get("updated_at"), now),
+    ]
     who = ", ".join(p for p in parts if p)
     if hit.get("supersedes_key"):
         author = hit.get("supersedes") or "another member"
         sup = f"supersedes {hit.get('supersedes_kind')} by {author}"
         who = f"{who}; {sup}" if who else sup
+    if newer := hit.get("superseded_there"):
+        sup = f"superseded by {_key_named(newer)}"
+        sup += f", by {_author(newer)}" if _author(newer) else ""
+        who = f"{who}; {sup}" if who else sup
     label = "Decision" if decision else "Team rule"
     head = f"{label} ({who})" if who else label
     marks = _marker(hit, show_decision=False) + _status_notes(hit, decision=decision)
-    return f"- {head}{marks}: {_body(hit, decision=decision)} [id: {hit['memory_key']}]"
+    body = _body(hit, decision=decision, whole=not named)
+    return f"- {head}{marks}: {body} [id: {hit['memory_key']}]"
 
 
 def _removal_footer(hits: list[dict[str, Any]], home: str) -> str:
-    """One line, only when team rows are present: how to remove a wrong one."""
+    """One line, only when team rows are present: how to remove a wrong one. Its call
+    names the namespace the request named beside `home`; a taken-up row is removed in the
+    namespace its own line names, so the call says that for those."""
     team = [h for h in hits if _is_team(h, home)]
     if not team:
         return ""
-    ns = str(team[0].get("namespace") or "")
+    extra = [str(h.get("namespace") or "") for h in team if not h.get("taken_up")]
+    if len(extra) == len(team):
+        where = f'"{extra[0]}"'
+    elif extra:
+        where = f'<the namespace its line names, else "{extra[0]}">'
+    else:
+        where = "<the namespace its line names>"
     # A newer rule supersedes a rule or a tagged decision; decision.record corrects a typed
     # decision, and only a maintainer may call it here.
     typed = [h.get("memory_type") == SCHEMA_NAME for h in team]
@@ -370,7 +419,7 @@ def _removal_footer(hits: list[dict[str, Any]], home: str) -> str:
     else:
         what = "rule or decision" if any(_is_decision(h) for h in team) else "rule"
     return (
-        f'- A team {what} wrong or outdated? memory.delete(namespace="{ns}", memory_key=<id>) '
+        f"- A team {what} wrong or outdated? memory.delete(namespace={where}, memory_key=<id>) "
         f"removes it if you wrote it or are a maintainer; otherwise {'; or '.join(steps)}."
     )
 
@@ -412,7 +461,15 @@ def _row_line(h: dict[str, Any], now: datetime, home: str, *, whole: bool = True
     if _is_team(h, home):
         return _team_line(h, now, decision=decision)
     marks = _marker(h, show_decision=decision) + _status_notes(h, decision=decision)
+    # A row of the caller's that a taken-up line supersedes (`_tied`) names that row.
+    if newer := h.get("superseded_there"):
+        marks += f" (superseded by {_key_named(newer)})"
     return f"- {_own_name(h, home)}{marks}: {_body(h, decision=decision, whole=whole)}"
+
+
+def _key_named(hit: dict[str, Any]) -> str:
+    """A row's key as a line names it beside its own: on one line, cut like a namespace."""
+    return _one_line(str(hit["memory_key"]), _NAMED_KEY_CHARS)
 
 
 def _own_name(hit: dict[str, Any], home: str) -> str:
@@ -449,6 +506,22 @@ def _older_ids(hit: dict[str, Any]) -> list[tuple[str, str]]:
     return [(ns, str(old)) for old in hit.get("supersedes_ids") or []]
 
 
+def _tied(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`hits`, where a newer row and an older row it supersedes are in the block's two
+    sections (one on a taken-up line, the other among the other rows): the older carries
+    the newer as `superseded_there`, the first such row. The older row's line names the
+    newer, so the older row never reads as current, whatever `token_budget` leaves out.
+    A pair within a section keeps the older row under the newer, and carries nothing."""
+    by_id = {_row_id(h): h for h in hits}
+    newer: dict[tuple[str, str], dict[str, Any]] = {}
+    for new in hits:
+        for old_id in _older_ids(new):
+            old = by_id.get(old_id)
+            if old is not None and bool(old.get("taken_up")) != bool(new.get("taken_up")):
+                newer.setdefault(old_id, new)
+    return [h | {"superseded_there": newer[i]} if (i := _row_id(h)) in newer else h for h in hits]
+
+
 def _ceiling_hides(hits: list[dict[str, Any]], rows: list[str], whole_chars: int) -> bool:
     """Whether a decision or constraint left out at the ceiling supersedes older rows, with
     every other row kept: then the block has a "… more" line for those. Each one is
@@ -472,18 +545,20 @@ def _ceiling_hides(hits: list[dict[str, Any]], rows: list[str], whole_chars: int
 def _block_text(
     path: str,
     lines: list[str],
+    taken: list[str],
     left_out: int,
     whole_left: list[dict[str, Any]],
     said: set[str],
     footer: str,
     home: str,
 ) -> str:
-    """The block of the rows printed (`lines`): its header, what was compared when a row
-    shows a code state (`said`), the rows and the closing lines. The header counts the
-    rows printed and those a closing line counts. A row of the caller's from elsewhere
+    """The block of the rows printed (`lines`, then `taken`: the rows of the taken-up
+    namespaces): its header, what was compared when a row shows a code state (`said`),
+    the rows and the closing lines. The header counts the rows printed and those a
+    closing line counts. A row of the caller's from elsewhere
     that is left out is on no such line, so it is not counted, and a block that would
     count no row is ''."""
-    counted = len(lines) + left_out + len(whole_left)
+    counted = len(lines) + len(taken) + left_out + len(whole_left)
     if not counted:
         return ""
     head = [_header(path, counted)]
@@ -491,7 +566,7 @@ def _block_text(
         head.append(compared)
     more = [_more_line(path, left_out)] if left_out else []
     named = [_whole_left_out_line(whole_left, home)] if whole_left else []
-    return "\n".join([*head, *lines, *more, *named, *([footer] if footer else [])])
+    return "\n".join([*head, *lines, *taken, *more, *named, *([footer] if footer else [])])
 
 
 def render_block(
@@ -522,15 +597,47 @@ def render_block(
     when that is no row (only rows from elsewhere, none of which fits) the text is ''.
     When a printed row shows a code state (`_shown_state`: any but `fresh`), what was
     compared (`code_change.compared`) follows the header; the row that first needs it,
-    or needs more of it, pays for it from its own budget or ceiling."""
+    or needs more of it, pays for it from its own budget or ceiling.
+    The rows of the namespaces the caller took up (`taken_up`) are laid out apart: the
+    other rows keep every line, and every closing line, they have without them. Each
+    prints on one capped line after the others' and before the closing lines, outside
+    `token_budget` and never left out, so it is counted on the header and on no closing
+    line; the removal footer is chosen over the team rows of both kinds. A row that a
+    row of the other kind supersedes names it (`_tied`)."""
     if not hits:
         return "", 0, False
     now, printed = now or naive_utc_now(), [] if shown is None else shown
+    hits = _tied(hits)
+    others = [h for h in hits if not h.get("taken_up")]
+    lines, left_out, whole_left, said = _laid_out(path, others, token_budget, home, now, printed)
+    taken = []
+    for h in hits:
+        if h.get("taken_up"):
+            taken.append(_team_line(h, now, decision=_is_decision(h)))
+            printed.append(h | {"line": taken[-1]})
+    footer = _removal_footer(hits, home)
+    text = _block_text(path, lines, taken, left_out, whole_left, said, footer, home)
+    # Truncated when a row is left out: one from elsewhere is counted on no line of the text.
+    return text, (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN, len(lines) < len(others)
+
+
+def _laid_out(
+    path: str,
+    hits: list[dict[str, Any]],
+    token_budget: int,
+    home: str,
+    now: datetime,
+    printed: list[dict[str, Any]],
+) -> tuple[list[str], int, list[dict[str, Any]], set[str]]:
+    """(lines, left out, whole left, said): the rows of `hits` that `render_block` prints,
+    each added to `printed` with its line; how many its "… more" line counts; the
+    decisions and constraints left out at the ceiling; and the code states the printed
+    rows show. The removal footer whose room is kept is the one these rows alone have."""
     budget_chars = token_budget * CHARS_PER_TOKEN
     whole_chars = settings.memory_for_file_whole_tokens * CHARS_PER_TOKEN
     # `first` rows are before the caller's rows from elsewhere: what is reserved and
     # charged for them is what it is without the rows after them.
-    n, first = len(hits), sum(not h.get("own") for h in hits)
+    first = sum(not h.get("own") for h in hits)
     lines: list[str] = []  # the rows printed
     footer = _removal_footer(hits, home)
     # Each line after the header adds its length and the newline before it.
@@ -586,9 +693,7 @@ def render_block(
             used += cost
         else:
             whole_used += cost
-    text = _block_text(path, lines, left_out, whole_left, said, footer, home)
-    # Truncated when a row is left out: one from elsewhere is counted on no line of the text.
-    return text, (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN, len(lines) < n
+    return lines, left_out, whole_left, said
 
 
 def _stamp(r: dict[str, Any]) -> float:
@@ -936,7 +1041,7 @@ async def _read_own(
     from server.memory.app.provenance import writer_actor
     from server.memory.app.search.trace import reader_actors
 
-    named = {input.namespace, *(str(ns or "").strip() for ns in input.extra_namespaces)}
+    named = {input.namespace, *_extra_names(input)}
     read = (await namespaces_to_search(input.org, input.namespace, "all_mine")).read
     mine = [ns for ns in read if ns not in named]
     # A token's rows are its principal's, with auth on or off. A call with no principal
@@ -996,6 +1101,118 @@ async def _read_own(
         )
     # Postgres owns what is current: among the rows read, a redacted head never reaches guidance.
     return await current_file_rows(input.org, _supersede_order(sorted(rows, key=_order_key)))
+
+
+def _extra_names(input: MemoryForFileInput) -> list[str]:
+    """The request's `extra_namespaces` as their names are read."""
+    return [str(ns or "").strip() for ns in input.extra_namespaces]
+
+
+async def _taken_up_names(input: MemoryForFileInput) -> tuple[list[str], list[str]]:
+    """(read, skipped): the memory namespaces the caller took up that `include_taken_up`
+    reads, the first `_TAKEN_UP_NAMESPACES` in the take-up order, and the ones past them.
+    Take-up is resolved here, for each request, by the definition the context pack and
+    the search read by (`taken_up_memory_namespaces`): the request names none of them.
+    The namespaces the request reads by name are left out. None without the flag, and
+    none for a request narrowed to one user or session, with no take-up read made; none
+    when that read fails or takes longer than `_TAKEN_UP_SECONDS`, which only adds to
+    the request's own."""
+    from server.identity.app.namespace_membership import taken_up_memory_namespaces
+    from server.identity.app.request_scope import request_narrowed
+
+    if not input.include_taken_up or request_narrowed():
+        return [], []
+    try:
+        taken = await asyncio.wait_for(
+            taken_up_memory_namespaces(input.org, input.namespace), _TAKEN_UP_SECONDS
+        )
+    except TimeoutError as e:
+        degradations.partial("memory.for_file", "taken_up_unread", e)
+        log.debug("memory.for_file: the take-up read ran past its bound")
+        return [], []
+    except Exception as e:  # noqa: BLE001 — additive; the request's own namespaces stand
+        degradations.partial("memory.for_file", "taken_up_unread", e)
+        log.warning("memory.for_file: the take-up read failed: %r", e)
+        return [], []
+    named = {input.namespace, *_extra_names(input)}
+    others = [ns for ns in taken if ns not in named]
+    return others[:_TAKEN_UP_NAMESPACES], others[_TAKEN_UP_NAMESPACES:]
+
+
+async def _taken_up_rows(
+    input: MemoryForFileInput, path: str
+) -> tuple[list[dict[str, Any]], int, list[str]]:
+    """(rows, dropped, skipped): the rows for the file of the taken-up namespaces the
+    request reads (`_taken_up_names`), marked `taken_up`, namespace by namespace in the
+    take-up order, how many of them the head filter dropped, and the taken-up namespaces
+    left unread. No rows and no drop when the read fails or takes longer than
+    `_TAKEN_UP_SECONDS`: it only adds to the request's own, and the answer's `degraded`
+    says the taken-up rows are missing."""
+    namespaces, skipped = await _taken_up_names(input)
+    if not namespaces:
+        return [], 0, skipped
+    try:
+        rows, dropped = await asyncio.wait_for(
+            _read_taken_up(input, path, namespaces), _TAKEN_UP_SECONDS
+        )
+        return rows, dropped, skipped
+    except TimeoutError as e:
+        degradations.partial("memory.for_file", "taken_up_dropped", e)
+        log.debug("memory.for_file: the taken-up namespaces ran past their bound")
+    except Exception as e:  # noqa: BLE001 — additive; the request's own namespaces stand
+        degradations.partial("memory.for_file", "taken_up_dropped", e)
+        log.warning("memory.for_file: the taken-up namespaces skipped: %r", e)
+    return [], 0, skipped
+
+
+async def _read_taken_up(
+    input: MemoryForFileInput, path: str, namespaces: list[str]
+) -> tuple[list[dict[str, Any]], int]:
+    """One statement over `namespaces` for the accepted rows whose `files` name the file,
+    `top_k` of each at most: the first `_TAKEN_UP_ROWS` of each namespace after
+    `_supersede_order`, past the head filter, and how many it dropped. A row is read by
+    its `files` alone: its links to code are not, so it carries no code state. The
+    request's `repo:` tags say which repository's rows are read; its other tags filter
+    the caller's namespace only."""
+    params = {
+        "org": input.org,
+        "nss": namespaces,
+        "repo_tags": [t for t in input.tags or [] if t.startswith("repo:")],
+        "p": path,
+        "tags": [],
+        "statuses": ["active", "conflicted"] if input.include_conflicted else ["active"],
+        "lim": int(input.top_k),
+        "whole_bytes": _whole_bytes(),
+        "whole_only": 0,
+        "full_values": 0,
+        "include_source_links": 0,
+    }
+    # The statement ends on ClickHouse at the bound the wait for it has.
+    with statement_timeout(_TAKEN_UP_SECONDS):
+        found = await get_client().query_all(_TAKEN_UP_FILES_SQL, params)
+    # One row a key in a namespace, the best first, as the request's own rows are told
+    # apart: the statement answers them in the block's order.
+    best: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in found:
+        best.setdefault((str(r["row_namespace"]), str(r["memory_key"])), r)
+    of: dict[str, list[dict[str, Any]]] = {ns: [] for ns in namespaces}
+    for (ns, _key), r in best.items():
+        of[ns].append(r | {"namespace": ns, "taken_up": True, "code_state": "", "links": []})
+    kept = [r for ns in namespaces for r in _supersede_order(of[ns])[:_TAKEN_UP_ROWS]]
+    # Postgres owns what is current: a row its head no longer serves is dropped, not refilled.
+    return await current_file_rows(input.org, kept)
+
+
+def _not_answered(team: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The taken-up rows `team` without those `rows` holds: a row the caller wrote in a
+    taken-up namespace is answered once, as their own row. A newer row and the older row
+    it supersedes can then be one of `rows` and one of these, and neither read saw both:
+    the pairs are made again over the rows the answer carries, so a hit names only a row
+    that is in it."""
+    answered = {_row_id(r) for r in rows}
+    left = [r for r in team if _row_id(r) not in answered]
+    _supersede_order([*rows, *left])  # marks the pairs split between the two; the order stays
+    return left
 
 
 def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
@@ -1158,15 +1375,19 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     with derived_once():
         # The rows the caller wrote in their other namespaces are read beside the request's
         # own and take the places `top_k` leaves after them: a wider read never costs a row
-        # the narrower one served.
-        (rows, _skipped, stale_dropped), others = await asyncio.gather(
-            _merged_rows(input, path), _own_rows(input, path)
+        # the narrower one served. The rows of the taken-up namespaces are read beside both
+        # and follow them, on top of `top_k`.
+        merged, others, (team, team_dropped, unread) = await asyncio.gather(
+            _merged_rows(input, path), _own_rows(input, path), _taken_up_rows(input, path)
         )
+    rows, _skipped, stale_dropped = merged
     if others is not None:
         note_budget_shape("own_namespaces")
         own, own_dropped = others
         rows = rows + own[: max(int(input.top_k) - len(rows), 0)]
         stale_dropped += own_dropped
+    # A row the caller wrote in a taken-up namespace is answered once, as their own row.
+    rows, stale_dropped = rows + _not_answered(team, rows), stale_dropped + team_dropped
     await guided_file_rows(input.org, rows)
     # The rows the answer carries, past the head filter (`current_file_rows`): a row it
     # dropped has no receipt. Each row carries its namespace.
@@ -1177,7 +1398,9 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     for r in rows:
         hit = _hit(r, input)
         hits.append(hit)
-        to_render.append(_as_printed(_with_ids(hit, r) | {"own": bool(r.get("own"))}))
+        row = _with_ids(hit, r) | {"own": bool(r.get("own"))}
+        # A taken-up row is read by its `files` alone, so it is never marked `unlinked`.
+        to_render.append(row | {"taken_up": True} if r.get("taken_up") else _as_printed(row))
 
     shown: list[dict[str, Any]] = []
     rendered, tokens, truncated = render_block(
@@ -1200,4 +1423,5 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
             for h in shown
         ],
         stale_dropped=stale_dropped,
+        namespaces_skipped=unread,
     )
