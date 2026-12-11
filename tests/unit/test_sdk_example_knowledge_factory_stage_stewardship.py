@@ -258,6 +258,9 @@ async def test_the_review_sends_the_hash_the_steward_read_and_the_namespace_wide
     # A confirmed review attests the row at a new version with the same text.
     assert row["version"] > int(published["version"])
     assert row["value"] == kf.load_fixture()[0]["curation.json"]["amended"]
+    # The row's history lists the attested version as its newest.
+    newest = server.state["history"][f"{TEAM}|-|{DEFINITION}"][-1]
+    assert (newest["version"], newest["content_sha256"]) == (row["version"], row["content_sha256"])
 
 
 # ---- failures ---------------------------------------------------------------------------

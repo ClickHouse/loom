@@ -437,10 +437,14 @@ class ScriptedLoom:
         held = self.state["rows"].get(key)
         row["memory_id"] = held["memory_id"] if held else self.new_id()
         self.state["rows"][key] = row
+        self.versioned(key, row)
+        return row
+
+    def versioned(self, key: str, row: dict[str, Any]) -> None:
+        """Add the version `row` holds to the history of its key."""
         names = ("memory_id", "version", "content_sha256", "source_trace")
         version = {name: row[name] for name in names} | {"version_text": str(row["version"])}
         self.state["history"].setdefault(key, []).append(version)
-        return row
 
     def stale(self, what: str, held: str) -> tuple[int, Any] | None:
         """The 409 for a call that names a hash the row does not hold; None when this
@@ -1177,6 +1181,7 @@ class ScriptedLoom:
         self.clock += 1001
         if body["result"] == "confirmed":
             row["version"] = self.clock
+            self.versioned("|".join((held["namespace"], held["agent"], held["target_key"])), row)
         review = {"by": actor(who), "at": self.now(), "result": body["result"]}
         review.update(sha256=self.review_binds or body["if_match_sha256"], version=row["version"])
         held["reviews"].append(review)
