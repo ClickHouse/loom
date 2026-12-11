@@ -698,8 +698,9 @@ with the suite's name, the revision, the number of keys, prefixes and cases by k
 number of document addresses and address prefixes the publish stated, and the length and
 a keyed hash of the cases, never a case's id or text and never an address. A suite's name must
 therefore not carry an expectation. Each submit of results is recorded with the suite's
-name, the revision, the memory key, the content hash, the number of cases by outcome and
-the names of the `config` pairs, never a case's id or a `config` value. Each draft is
+name, the revision, the memory key or, for a document, its address, the content hash, the
+number of cases by outcome and the names of the `config` pairs, never a case's id or a
+`config` value. Each draft is
 recorded with its memory key, the id the server issued, its kind, the length and a keyed
 hash of the case and the number of origin entries, and each dismissal with the suite's name
 and the ids of the drafts, never a draft's text. A change to a suite's requirement is

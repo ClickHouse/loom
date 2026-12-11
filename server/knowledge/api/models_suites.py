@@ -280,11 +280,11 @@ class KnowledgeSuitesSubmitResultsInput(BaseModel):
     suite: _SuiteName
     # The revision whose cases were run; it must be the suite's current revision.
     revision: int = Field(ge=1, le=2**32 - 1)
-    # The memory key the candidate content is proposed for; the suite must cover it.
-    # Name this or `source_uri`, exactly one.
+    # The memory key the candidate content is proposed for, which the suite must cover;
+    # name this or `source_uri`, exactly one.
     memory_key: _MemoryKey | None = None
-    # The document the candidate content is a revision of, by its `source_uri` exactly
-    # as it is stored; the suite must cover it. Name this or `memory_key`, exactly one.
+    # The document the candidate content is a revision of, by its `source_uri` exactly as
+    # it is stored, which the suite must cover; name this or `memory_key`, exactly one.
     source_uri: _SourceUri | None = None
     # The `content_sha256` the server served for the candidate content: 64 lower-case
     # hex characters. For a document it is the `content_sha256` `knowledge.get` serves
@@ -317,10 +317,10 @@ class KnowledgeSuitesSubmitResultsOutput(BaseModel):
 class KnowledgeSuitesResultsInput(BaseModel):
     org: str
     namespace: str
-    # The memory key to read results for. Name this or `source_uri`, exactly one.
+    # The memory key to read results for; name this or `source_uri`, exactly one.
     memory_key: _MemoryKey | None = None
-    # The document to read results for, by its `source_uri` exactly as it is stored.
-    # Name this or `memory_key`, exactly one.
+    # The document to read results for, by its `source_uri` exactly as it is stored;
+    # name this or `memory_key`, exactly one.
     source_uri: _SourceUri | None = None
     # The `content_sha256` of the content to read results for. For a document it is
     # the `content_sha256` `knowledge.get` serves for a stored revision.

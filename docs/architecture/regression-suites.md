@@ -682,9 +682,9 @@ read it, and must not record how they did on it:
   the deployment's signing secret because the audit log is read by every reader of the
   namespace and outlives the suite: a plain hash would let a reader confirm a guessed
   case.
-- The audit row of a submit holds the suite's name, the revision, the memory key, the
-  content hash, the number of cases by outcome and the names of the `config` pairs. It
-  holds no case id and no `config` value.
+- The audit row of a submit holds the suite's name, the revision, the memory key or the
+  document's address (`source_uri`), the content hash, the number of cases by outcome and
+  the names of the `config` pairs. It holds no case id and no `config` value.
 - The audit row of a draft holds the memory key, the id the server issued, the case's
   kind, the length and a keyed hash prefix of the stored case and the number of origin
   entries. The audit row of a dismissal holds the suite's name, the ids named and how

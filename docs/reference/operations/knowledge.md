@@ -1823,8 +1823,8 @@ The state of one content of a memory key or of a document under the suite that c
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `memory_key` | `str \| None` | `None` | The memory key to read results for. |
-| `source_uri` | `str \| None` | `None` | The document to read results for, by its `source_uri` exactly as it is stored. |
+| `memory_key` | `str \| None` | `None` | The memory key to read results for; name this or `source_uri`, exactly one. |
+| `source_uri` | `str \| None` | `None` | The document to read results for, by its `source_uri` exactly as it is stored; name this or `memory_key`, exactly one. |
 | `content_sha256` | `str` | required | The `content_sha256` of the content to read results for. |
 
 | Output field | Type | Meaning |
@@ -1857,8 +1857,8 @@ Record how every case of a suite's current revision went for one exact content o
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `suite` | `str` | required | The suite whose cases were run. |
 | `revision` | `int` | required | The revision whose cases were run; it must be the suite's current revision. |
-| `memory_key` | `str \| None` | `None` | The memory key the candidate content is proposed for; the suite must cover it. |
-| `source_uri` | `str \| None` | `None` | The document the candidate content is a revision of, by its `source_uri` exactly as it is stored; the suite must cover it. |
+| `memory_key` | `str \| None` | `None` | The memory key the candidate content is proposed for, which the suite must cover; name this or `source_uri`, exactly one. |
+| `source_uri` | `str \| None` | `None` | The document the candidate content is a revision of, by its `source_uri` exactly as it is stored, which the suite must cover; name this or `memory_key`, exactly one. |
 | `content_sha256` | `str` | required | The `content_sha256` the server served for the candidate content: 64 lower-case hex characters. |
 | `outcomes` | `list[SuiteCaseOutcome]` | required | One entry for every case of the revision, each case once. |
 | `config` | `dict[str, str]` | required | What produced the outcomes, at most 16 pairs: a key of 1 to 32 lower-case letters, digits and `_`, a value of at most 128 characters. |

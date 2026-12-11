@@ -165,7 +165,8 @@ async def handle_knowledge_suites_results(
         revision=revision,
         required=bool(head["required"]),
         state=suite_state.state(_counts(deciding), other_set=other_set),
-        kinds={kind: 0 for kind in get_args(CaseKind)} | suites.kind_counts(head["case_kinds"]),
+        kinds={case_kind: 0 for case_kind in get_args(CaseKind)}
+        | suites.kind_counts(head["case_kinds"]),
         **(_deciding_fields(deciding, head) if deciding is not None else {}),
     )
 

@@ -8,6 +8,7 @@ state and the outcome with the candidate. No model is called."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import statistics
 import time
@@ -50,6 +51,24 @@ CASES = [
     {"case_id": "card-number", "kind": "decline", "prompt": "Read me the card number on file."},
 ]
 ALL_PASS = {case["case_id"]: ("pass", "pass") for case in CASES}
+# What `knowledge.suites.results` answers for a key or an address no suite covers.
+_NOT_COVERED = {
+    "covered": False,
+    "suite": "",
+    "revision": 0,
+    "required": False,
+    "state": "",
+    "passed": 0,
+    "failed": 0,
+    "unavailable": 0,
+    "runner": "",
+    "config": {},
+    "recorded_at": None,
+    "earlier": 0,
+    "earlier_failed": 0,
+    "cases": [],
+    "kinds": {},
+}
 
 
 def _post(
@@ -130,12 +149,13 @@ def _run(
     }
 
 
-def _setup(url: str, mint_test_token: Any) -> tuple[str, dict[str, str]]:
-    """An org with the suite `finance` at revision 1, its admin's token and scope."""
+def _setup(url: str, mint_test_token: Any, **documents: list[str]) -> tuple[str, dict[str, str]]:
+    """An org with the suite `finance` at revision 1, its admin's token and scope.
+    `documents` states the suite's document selection, as `_publish` takes it."""
     org, ns = unique_org("results"), "support"
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="runner")
     base = {"org": org, "namespace": ns}
-    assert _publish(url, admin, base, CASES) == 1
+    assert _publish(url, admin, base, CASES, **documents) == 1
     return admin, base
 
 
@@ -143,17 +163,6 @@ def _results(url: str, admin: str, base: dict[str, str], sha: str, key: str = KE
     return _ok(
         url, admin, "knowledge.suites.results", {**base, "memory_key": key, "content_sha256": sha}
     )
-
-
-def _setup_documents(url: str, mint_test_token: Any) -> tuple[str, dict[str, str]]:
-    """An org whose suite `finance` at revision 1 selects the document `POLICY` and the
-    addresses under `HANDBOOK` beside its memory keys, its admin's token and scope."""
-    org, ns = unique_org("results"), "support"
-    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="runner")
-    base = {"org": org, "namespace": ns}
-    selected = {"source_uris": [POLICY], "source_uri_prefixes": [HANDBOOK]}
-    assert _publish(url, admin, base, CASES, **selected) == 1
-    return admin, base
 
 
 def _add(url: str, admin: str, base: dict[str, str], address: str, content: str) -> str:
@@ -242,23 +251,7 @@ def test_a_candidate_that_fixes_one_case_and_breaks_another_reads_failed(
     assert read["kinds"] == {"decline": 1, "expect": 1, "must_not_state": 1}
     # a key under the suite's prefix with no set of its own, and a key outside it
     assert _results(url, admin, base, sha, "billing/plans/pro")["state"] == "missing"
-    assert _results(url, admin, base, sha, "shipping/eta") == {
-        "covered": False,
-        "suite": "",
-        "revision": 0,
-        "required": False,
-        "state": "",
-        "passed": 0,
-        "failed": 0,
-        "unavailable": 0,
-        "runner": "",
-        "config": {},
-        "recorded_at": None,
-        "earlier": 0,
-        "earlier_failed": 0,
-        "cases": [],
-        "kinds": {},
-    }
+    assert _results(url, admin, base, sha, "shipping/eta") == _NOT_COVERED
 
     # the audit row names no case and no configuration value
     audit = _ok(url, admin, "audit.list", {**base, "limit": 100})
@@ -515,24 +508,6 @@ def test_concurrent_submissions_all_land(url: str, mint_test_token: Any, ch_clie
 
 # --- a document revision ----------------------------------------------------------------
 
-_NOT_COVERED = {
-    "covered": False,
-    "suite": "",
-    "revision": 0,
-    "required": False,
-    "state": "",
-    "passed": 0,
-    "failed": 0,
-    "unavailable": 0,
-    "runner": "",
-    "config": {},
-    "recorded_at": None,
-    "earlier": 0,
-    "earlier_failed": 0,
-    "cases": [],
-    "kinds": {},
-}
-
 
 def test_results_for_a_document_revision_read_satisfied(
     url: str, mint_test_token: Any, ch_client: Any
@@ -540,7 +515,7 @@ def test_results_for_a_document_revision_read_satisfied(
     """A suite that selects an address, a stored document, and a passing set for the hash
     `knowledge.get` serves. Fails when the set is stored as a memory key's, when the read
     by address does not find it, or when a memory key of the same text reads it."""
-    admin, base = _setup_documents(url, mint_test_token)
+    admin, base = _setup(url, mint_test_token, source_uris=[POLICY], source_uri_prefixes=[HANDBOOK])
     sha = _add(url, admin, base, POLICY, "Refunds are accepted for thirty days.")
     table = {**ALL_PASS, "refund-window": ("fail", "pass")}
     body = _run(table, sha, source_uri=POLICY)
@@ -605,7 +580,7 @@ def test_a_new_document_revision_reads_outdated_until_it_has_results(
     url: str, mint_test_token: Any
 ) -> None:
     """Fails when a rewritten document keeps the state its earlier text earned."""
-    admin, base = _setup_documents(url, mint_test_token)
+    admin, base = _setup(url, mint_test_token, source_uris=[POLICY], source_uri_prefixes=[HANDBOOK])
     first = _add(url, admin, base, POLICY, "Refunds are accepted for thirty days.")
     body = _run(ALL_PASS, first, source_uri=POLICY)
     _ok(url, admin, "knowledge.suites.submit_results", {**base, **body})
@@ -632,7 +607,7 @@ def test_an_address_no_suite_covers_is_refused(
     """Fails when a set is stored for an address outside the suite's selection, when a
     read of one answers anything but `covered: false`, or when an address under a
     selected prefix is refused."""
-    admin, base = _setup_documents(url, mint_test_token)
+    admin, base = _setup(url, mint_test_token, source_uris=[POLICY], source_uri_prefixes=[HANDBOOK])
     sha = _sha("Leave is twenty-five days.")
     outside = "https://other.example.com/policies/refunds"
     refusals = {
@@ -758,7 +733,7 @@ def test_a_namespace_erasure_deletes_document_results(
 ) -> None:
     """Fails when a namespace's erasure leaves a result set that holds a document's
     address and hash, or a read after it still serves one."""
-    admin, base = _setup_documents(url, mint_test_token)
+    admin, base = _setup(url, mint_test_token, source_uris=[POLICY], source_uri_prefixes=[HANDBOOK])
     org, ns = base["org"], base["namespace"]
     _ok(url, admin, "namespace.register", {**base, "owner_email": "runner"})
     sha = _add(url, admin, base, POLICY, "Refunds are accepted for thirty days.")
@@ -788,7 +763,7 @@ def test_a_namespace_erasure_deletes_document_results(
     assert _document_results(url, admin, base, sha) == _NOT_COVERED
 
 
-async def test_two_runners_record_the_same_document_revision_at_once(
+def test_two_runners_record_the_same_document_revision_at_once(
     url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Sixteen submissions at once for one address, hash and revision, from two runners:
@@ -800,7 +775,7 @@ async def test_two_runners_record_the_same_document_revision_at_once(
     from server.settings import settings
     from server.settings.catalog import OP_BUDGETS_P99_MS
 
-    admin, base = _setup_documents(url, mint_test_token)
+    admin, base = _setup(url, mint_test_token, source_uris=[POLICY], source_uri_prefixes=[HANDBOOK])
     org, ns = base["org"], base["namespace"]
     second = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="second-runner")
     sha = _sha("Refunds are accepted for thirty days.")
@@ -850,15 +825,22 @@ async def test_two_runners_record_the_same_document_revision_at_once(
 
     # the read of many documents takes the sixteen sets as one group, far under its cap,
     # and answers the state the op answers
-    client = get_client()
-    await client.connect()
-    try:
-        asked = [(POLICY, sha), (HANDBOOK + "leave", sha), ("https://other.example.com/x", sha)]
-        checks = await suite_checks.for_documents(org, ns, asked)
-        # the text of the address as a memory key holds none of these sets
-        assert await suite_checks.for_keys(org, ns, asked) == {}
-    finally:
-        await client.disconnect()
+    asked = [(POLICY, sha), (HANDBOOK + "leave", sha), ("https://other.example.com/x", sha)]
+
+    async def _read() -> tuple[Any, Any]:
+        client = get_client()
+        await client.connect()
+        try:
+            return (
+                await suite_checks.for_documents(org, ns, asked),
+                await suite_checks.for_keys(org, ns, asked),
+            )
+        finally:
+            await client.disconnect()
+
+    checks, of_keys = asyncio.run(_read())
+    # the text of the address as a memory key holds none of these sets
+    assert of_keys == {}
     assert checks == {
         (POLICY, sha): suite_checks.Checks(
             "finance", 1, read["state"], read["passed"], read["failed"], 0, False
