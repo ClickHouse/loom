@@ -154,6 +154,34 @@ async def test_a_failing_record_is_kept_by_owned() -> None:
     assert json.loads(repo.state[("o", "a", "tier_health:clang")])["state"] == "failing"
 
 
+class _BrokenRepo(_Repo):
+    def __init__(self, broken: str) -> None:
+        super().__init__()
+        self.broken = broken  # the call that raises
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        if self.broken == "get_state":
+            raise ConnectionError("no answer")
+        return await super().get_state(org, ns, key)
+
+    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        if self.broken == "set_state":
+            raise ConnectionError("no answer")
+        await super().set_state(org, ns, key, value, detail)
+
+
+@pytest.mark.asyncio
+async def test_forget_returns_dropped_and_failed() -> None:
+    repo = _Repo()
+    await recorder.record(repo, "o", "a", "go", "fatal: unable to access")
+    assert await recorder.forget(repo, "o", "a", ("go",)) == (("go",), ())
+    assert await recorder.forget(repo, "o", "a", ("go",)) == ((), ())  # no record left
+    for broken in ("get_state", "set_state"):
+        repo = _BrokenRepo(broken)
+        repo.state[("o", "a", "tier_health:go")] = _failing("disk", tier="go").to_json()
+        assert await recorder.forget(repo, "o", "a", ("go",)) == ((), ("go",))
+
+
 class _Cfg:
     def __init__(self, org: str, ns: str, indexer: str = "local") -> None:
         self.org, self.namespace, self.indexer = org, ns, indexer

@@ -1,5 +1,6 @@
-"""`loom code scip-*`, `entries` and `entry-lock`: the compiler-tier full and
-delta passes run by hand, and failed-batch retry."""
+"""`loom code scip-*`, `entries`, `entry-lock` and `forget-tier`: the compiler-tier
+full and delta passes run by hand, failed-batch retry, and dropping the failing records
+of a tier nothing runs any more."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import math
 import signal
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -391,6 +393,116 @@ async def _entries(args: argparse.Namespace) -> int:
         lock = entry_lock_path(c.org, c.namespace).resolve()
         print(c.org, c.namespace, c.scip_checkout_dir, lock)
     return 0
+
+
+# `forget-tier` exits with this while the tier's worker may still run: rerun it later.
+FORGET_TIER_WORKER_RUNS_EXIT = 4
+
+
+async def _worker_still_runs(tier: str) -> str:
+    """Why the worker that records `tier` may still run, '' when it is known not to.
+    Under chDB the server is stopped while this runs, so only the configuration counts.
+    On a server, a supervisor pass of that worker on any instance within two of its
+    intervals plus deadlines refuses; a manual pass row (backfill, scip-delta) is no
+    sign of the worker."""
+    from server.code.app.index.tier_health import RECORDED_BY
+    from server.core.datetimes import utc_now
+    from server.workers import registry, status_store
+
+    worker = RECORDED_BY[tier]
+    if registry.runs_nowhere_else():
+        if worker in registry.enabled_worker_names():
+            return f"{worker} is enabled, so the server's next start records {tier} again"
+        return ""
+    rows = await status_store.latest_rows(strict=True)
+    for row in rows:
+        if row["worker"] != worker or row.get("trigger") == "manual" or not row["pass_finished"]:
+            continue
+        finished = datetime.fromisoformat(row["pass_finished"])
+        window = 2 * (float(row["interval_s"] or 0) + float(row["deadline_s"] or 0))
+        if utc_now() < finished + timedelta(seconds=window):
+            rerun = (finished + timedelta(seconds=window)).isoformat(timespec="seconds")
+            return (
+                f"{worker} passed at {finished.isoformat(timespec='seconds')} on "
+                f"{row['instance_label']}; rerun after {rerun}, once no instance runs {tier}"
+            )
+    return ""
+
+
+async def _forget_tier(args: argparse.Namespace) -> int:
+    """`loom code forget-tier`: drop the failing records of a tier nothing runs any more,
+    each under its entry's lock, skipping what a pass would skip. 0 when every one was
+    dropped, 1 when one was skipped or failed, FORGET_TIER_WORKER_RUNS_EXIT while the
+    tier's worker may still run."""
+    from server.code.domain.index.repos import configured_repos
+    from server.code.domain.index.tier_health import STATE_PREFIX
+    from server.code.store.index import CodeRepo
+    from server.core import org_registry
+    from server.core.ch import get_client
+
+    tier = args.tier
+    if args.org:
+        await connect_declared(get_client(), orgs=(args.org,))
+    else:
+        await connect_declared(get_client(), org_free=writes("the cell's configured repositories"))
+    try:
+        why = await _worker_still_runs(tier)
+    except Exception as e:  # noqa: BLE001 — an unread worker state refuses the drop
+        print(f"forget-tier: worker state not read ({type(e).__name__}: {e})", file=sys.stderr)
+        return 1
+    if why:
+        print(f"forget-tier: {why}", file=sys.stderr)
+        return FORGET_TIER_WORKER_RUNS_EXIT
+    configured = {(c.org, c.namespace) for c in configured_repos()}
+    repo = CodeRepo()
+    entries = sorted(
+        (str(r["org"]), str(r["namespace"]))
+        for r in await repo.tier_records(STATE_PREFIX)
+        if r["tier"] == tier
+        and r["failing"]  # an ok record is no problem, and a disabled tier's is not counted
+        and (r["org"], r["namespace"]) in configured
+        and args.org in (None, r["org"])
+        and args.namespace in (None, r["namespace"])
+    )
+    # Every org is asked before any write, so an unread registry writes nothing.
+    refused = {
+        org for org in {o for o, _ in entries} if not (await org_registry.lookup(org)).admits
+    }
+    dropped = failed = skipped = 0
+    for org, ns in entries:
+        outcome = (
+            "org not taking work" if org in refused else await _forget_entry(repo, org, ns, tier)
+        )
+        if outcome == "dropped":
+            dropped += 1
+            print(org, ns)
+            continue
+        if outcome.startswith("failed"):
+            failed += 1
+        else:
+            skipped += 1
+        print(f"{org} {ns}: {outcome}", file=sys.stderr)
+    print(f"forget-tier {tier}: {dropped} dropped, {failed} failed, {skipped} skipped")
+    return 1 if failed or skipped else 0
+
+
+async def _forget_entry(repo: Any, org: str, ns: str, tier: str) -> str:
+    """Drop the entry's `tier` record under its lock, so an erasure recorded meanwhile
+    waits for the write and a compiler-tier run on the entry is not overlapped: 'dropped',
+    the reason it was skipped, or 'failed: ...'."""
+    from server.code.app.index import erasing, tier_health
+    from server.code.app.index.entry_lock import EntryLockHeld, entry_lock
+
+    try:
+        async with entry_lock(org, ns, wait=False):
+            if await erasing.being_erased(org, ns):
+                return "being erased"
+            _dropped, not_dropped = await tier_health.forget(repo, org, ns, (tier,))
+    except EntryLockHeld:
+        return "entry lock held"
+    except Exception as e:  # noqa: BLE001 — one entry's lock must not end the run
+        return f"failed: {type(e).__name__}: {e}"
+    return "failed: the record was not dropped (logged above)" if not_dropped else "dropped"
 
 
 async def _scip_delta(args: argparse.Namespace) -> int:

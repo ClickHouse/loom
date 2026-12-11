@@ -7,8 +7,9 @@ compiler tier owns and found not due gets one too (`owned`), so the records of a
 are the entries it runs. A success over a record that is already ok writes nothing, so
 a healthy entry costs one state read per tier per pass (two for a current Go entry,
 which reads its record first). A tier the entry no longer runs drops its record
-(`forget`), so a failure it left does not read as failing for ever. Recording never
-fails the pass it describes.
+(`forget`), so a failure it left does not read as failing for ever; the failing
+record of a tier no longer run anywhere is dropped by an operator with `loom code
+forget-tier`. Recording never fails the pass it describes.
 
 It also keeps this process's snapshot of the failing tiers and of how many entries and
 orgs run each tier (`refresh_failing`, on the code_repos refresh timer), which the
@@ -139,17 +140,26 @@ async def owned(repo: CodeRepo, org: str, ns: str, tier: str) -> None:
     _HELD.add((org, ns, tier))
 
 
-async def forget(repo: CodeRepo, org: str, ns: str, tiers: tuple[str, ...]) -> None:
+async def forget(
+    repo: CodeRepo, org: str, ns: str, tiers: tuple[str, ...]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Drop the records of `tiers` on an entry that no longer runs them. One state read
-    per tier; a write only where a record is left."""
+    per tier; a write only where a record is left. Returns the tiers whose record it
+    dropped and those whose read or write failed (logged, never raised); a tier with no
+    record is in neither."""
+    dropped: list[str] = []
+    failed: list[str] = []
     for tier in tiers:
         _HELD.discard((org, ns, tier))
         key = tier_health.state_key(tier)
         try:
             if await repo.get_state(org, ns, key):
                 await repo.set_state(org, ns, key, "", detail="not run")
+                dropped.append(tier)
         except Exception as e:  # noqa: BLE001 — a health record never fails the pass it describes
             logger.warning("tier health %s/%s %s not dropped: %s", org, ns, tier, e)
+            failed.append(tier)
+    return tuple(dropped), tuple(failed)
 
 
 @dataclass(frozen=True)

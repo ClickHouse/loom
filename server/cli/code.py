@@ -40,9 +40,17 @@ from server.cli.code_prs import (
     _backfill_reviews,
 )
 from server.cli.code_run import _identity, _run
-from server.cli.code_scip import _entries, _entry_locked, _scip_delta, _scip_full, _scip_retry
+from server.cli.code_scip import (
+    FORGET_TIER_WORKER_RUNS_EXIT,
+    _entries,
+    _entry_locked,
+    _forget_tier,
+    _scip_delta,
+    _scip_full,
+    _scip_retry,
+)
 from server.cli.ops import _positive_int
-from server.code.domain.index.tier_health import COMPILER_TIERS
+from server.code.domain.index.tier_health import COMPILER_TIERS, TIERS
 
 
 def _add_common(p: argparse.ArgumentParser) -> None:
@@ -157,6 +165,27 @@ def _add_scip_full_parser(csub: Any) -> None:
     )
     p_run.add_argument("command", nargs=argparse.REMAINDER, help="-- <command> [args…]")
     p_run.set_defaults(func=_cmd_entry_lock)
+
+
+def _add_forget_tier_parser(csub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """`loom code forget-tier`: drop a tier's failing records once nothing runs it."""
+    p = csub.add_parser(
+        "forget-tier",
+        help="Drop the failing health records of a tier nothing runs any more (its worker "
+        "off on every instance), on every configured entry or those --org and --namespace "
+        "name. Stop the tier's cron jobs first (scip-delta, scip-full, entry-lock --tier); "
+        "a code.refresh call records fetch and ingest again, as a live result. Skips an "
+        "org this cell does not admit, a namespace being erased and an entry whose lock "
+        "another pass holds (exit 1: rerun later). Exit "
+        f"{FORGET_TIER_WORKER_RUNS_EXIT} while the tier's worker passed within two of its "
+        "intervals plus pass deadlines on any instance; only finished supervisor passes "
+        "count, so roll the switch-off out to every instance first. Under Loom Lite, run "
+        "it with the server stopped: it refuses at once while the worker is enabled.",
+    )
+    p.add_argument("--tier", required=True, choices=TIERS)
+    p.add_argument("--org", default=None, help="only this org's entries")
+    p.add_argument("--namespace", default=None, help="only entries of this namespace")
+    p.set_defaults(func=_cmd_forget_tier)
 
 
 def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -505,6 +534,7 @@ def register_code_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
     _add_answers_purge_parser(csub)
 
     _add_scip_full_parser(csub)
+    _add_forget_tier_parser(csub)
 
     p_delta = csub.add_parser(
         "scip-delta",
@@ -697,6 +727,10 @@ def _cmd_entry_lock(args: argparse.Namespace) -> int:
 
 def _cmd_scip_full(args: argparse.Namespace) -> int:
     return _run("scip-full", _scip_full(args))
+
+
+def _cmd_forget_tier(args: argparse.Namespace) -> int:
+    return _run("forget-tier", _forget_tier(args))
 
 
 def _cmd_entries(args: argparse.Namespace) -> int:
