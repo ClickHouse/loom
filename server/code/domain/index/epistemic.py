@@ -28,7 +28,9 @@ in fact exact. Both are knowable from what the handler already holds:
                                          run skipped: its line and caller come
                                          from content that tier never saw; or a
                                          seed in such a file, whose own calls
-                                         and callers may be missing; for an
+                                         and callers may be missing, or a
+                                         symbol a callees walk expanded past
+                                         its seeds, whose calls may be; for an
                                          incoming answer, any file the
                                          namespace holds marked skipped, which
                                          may hold a caller no edge shows

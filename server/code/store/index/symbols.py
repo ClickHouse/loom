@@ -1042,14 +1042,22 @@ class SymbolsMixin(CodeRepoBase):
         return _prefer_scip(rows)
 
     async def symbol_spans_by_ids(
-        self, org: str, ns: str, symbol_ids: list[str], *, source_only: bool = False
+        self,
+        org: str,
+        ns: str,
+        symbol_ids: list[str],
+        *,
+        source_only: bool = False,
+        collapse: bool = True,
     ) -> list[dict[str, Any]]:
         """`symbols_by_ids` for a caller that needs only where each symbol
         is (code.grep's unit spans): the columns
         `_prefer_scip` reads and nothing else, and the side-table key
         discovery folded into the main read as an IN subquery on the sort
         key — one round trip where `symbols_by_ids` makes two. Same rows,
-        same collapse. Source-only readers get parser extents with their revisions."""
+        same collapse. Source-only readers get parser extents with their revisions.
+        `collapse=False` keeps every row: each file either tier defines a symbol in, where
+        the collapse keeps one row per symbol whatever files its rows are in."""
         if not symbol_ids:
             return []
         cols = "tier, qualified_name, symbol_id, name, path, start_line, end_line"
@@ -1073,7 +1081,7 @@ class SymbolsMixin(CodeRepoBase):
             """,
             params,
         )
-        return rows if source_only else _prefer_scip(rows)
+        return rows if source_only or not collapse else _prefer_scip(rows)
 
     async def symbol_paths_for_ids(
         self, org: str, ns: str, symbol_ids: list[str]
