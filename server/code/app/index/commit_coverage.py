@@ -130,10 +130,11 @@ async def commit_coverage(
     """The coverage block `code.index_status` returns for `commit`.
 
     `tiers` are the status's compiler tiers (producer, label, watermark_key,
-    commit). Every tier whose watermark is set is required: `ready` is true
-    only when the fast tier and all of them reach the commit. `waiting_on`
-    names the tiers that do not yet, in the status's order. An empty `git_dir`
-    is a host without the mirror; `gap` says why (`mirrors.history_dir`)."""
+    commit). Every tier is required, one whose first run has not set its
+    watermark yet included: `ready` is true only when the fast tier and all of
+    them reach the commit. `waiting_on` names the tiers that do not yet, in the
+    status's order. An empty `git_dir` is a host without the mirror; `gap` says
+    why (`mirrors.history_dir`)."""
     commit = (commit or "").strip()
     paths_asked = [p for p in (paths or []) if isinstance(p, str) and p][:2000]
     out: dict[str, Any] = {
@@ -190,7 +191,7 @@ async def commit_coverage(
                 "commits_since": await _commits_since(git_dir, commit, wm) if cov else -1,
             }
         )
-        if wm and not cov:
+        if not cov:
             waiting.append(str(t.get("label") or t.get("producer") or t.get("watermark_key")))
     out["in_mirror"] = known
     if not known:

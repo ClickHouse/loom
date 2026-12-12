@@ -191,26 +191,43 @@ async def test_scip_full_holds_the_lock_for_the_whole_entry() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("producer", "extra"),
-    [("go", ()), ("typescript", ()), ("python", ("typescript",))],
+    ("producer", "extra", "excluded"),
+    [
+        ("go", (), ()),
+        ("typescript", (), ()),
+        ("python", ("typescript",), ()),
+        # no worker runs a clang tier the entry excludes
+        ("python", (), ("clang",)),
+    ],
 )
-async def test_scip_full_skips_an_entry_another_tier_owns(producer, extra, capsys) -> None:
+async def test_scip_full_skips_an_entry_that_does_not_run_the_clang_tier(
+    producer, extra, excluded, capsys
+) -> None:
 
     from server.cli import code_scip
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
 
     cfg = repo_config(
-        org="acme", namespace="code-web", scip_producer=producer, scip_extra_producers=extra
+        org="acme",
+        namespace="code-web",
+        scip_producer=producer,
+        scip_extra_producers=extra,
+        scip_excluded_producers=excluded,
     )
     locked = AsyncMock(return_value=0)
     args = argparse.Namespace(org="acme", namespace="code-web")
+    head = "a" * 40
+    repo = AsyncMock()
+    repo.get_states.return_value = {"git_head": head, TREE_KEY: f"{head}:{tree_scope(cfg)}:"}
     with (
         patch("server.core.ch.get_client", return_value=AsyncMock()),
+        patch("server.code.store.index.CodeRepo", return_value=repo),
         patch.object(code_scip, "_repo_cfg", return_value=cfg),
         patch.object(code_scip, "_scip_full_locked", locked),
     ):
         assert await code_scip._scip_full(args) == 0
-    assert not locked.await_count, "scip-clang ran on an entry another compiler tier owns"
-    assert f"its compiler tier is {producer}" in capsys.readouterr().out
+    assert not locked.await_count, "scip-clang ran on an entry that does not run the clang tier"
+    assert "code-web: the entry does not run the clang tier" in capsys.readouterr().out
 
 
 @pytest.mark.asyncio

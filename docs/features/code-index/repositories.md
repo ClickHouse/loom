@@ -301,9 +301,12 @@ profile identifies the ClickHouse-only SQL registration, error-code and stateles
 conventions; those assumptions are not inferred merely because a project contains C++
 or SQL.
 
-`compiler_candidates` is inferred from build manifests. A selected candidate without a
-watermark appears in `quality_warnings` with the workers to enable; one the entry's named
-producer leaves out is noted with how to select it
+`compiler_candidates` is inferred from build manifests, and `compiler_tier_rules` names
+the rule that runs each tier: `scip_producer`, `scip_extra_producers`, `tree`, or
+`scip_excluded_producers` for a tier the entry drops or `scip_producer_none` for one a
+`scip_producer` that names no tier turns off. A candidate without a watermark
+that the entry runs appears in `quality_warnings` with the workers to enable; one the
+entry excludes is noted with how to select it
 ([compiler tier](../../operations/code-index-operations.md#compiler-tier)):
 
 | Candidate             | Preflight in the worker environment                                                                                                                              | Worker                                       |

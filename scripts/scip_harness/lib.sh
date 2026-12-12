@@ -38,6 +38,17 @@ absolute_dir() {
   (cd "$1" && pwd)
 }
 
+# checkout_root <dir>: true when <dir> is a standalone git checkout, as the compiler worker
+# requires: a real .git directory at its top, not a .git file, a symlink or a linked worktree.
+checkout_root() {
+  local dir git_dir top
+  dir=$(cd "$1" && pwd -P) || return 1
+  [[ -d "$dir/.git" && ! -L "$dir/.git" && ! -e "$dir/.git/commondir" ]] || return 1
+  git_dir=$(git -C "$dir" rev-parse --absolute-git-dir 2>/dev/null) || return 1
+  top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || return 1
+  [[ "$(cd "$git_dir" && pwd -P)" == "$dir/.git" && "$(cd "$top" && pwd -P)" == "$dir" ]]
+}
+
 # The exit status of a harness whose window base is not a commit of the
 # checkout (rewritten history, a pruned mirror): no delta is written, and the
 # caller should rerun as a full index.

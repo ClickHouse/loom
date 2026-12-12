@@ -467,25 +467,26 @@ async def test_repos_and_status_name_the_indexer(monkeypatch: pytest.MonkeyPatch
     from server.code.api.models_repos import CodeReposInput
     from server.code.app import index_status
     from server.code.app import repos as listing
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
 
     indexed = {"head": ""}
 
     class Repo:
         async def all_state(self, org: str, ns: str) -> dict[str, Any]:
-            head = {"value": indexed["head"], "detail": "", "updated_at": None}
-            return {"git_head": head} if indexed["head"] else {}
+            if not indexed["head"]:
+                return {}
+            # the tree calls for the Python tier, which has not run
+            tree = f"{indexed['head']}:{tree_scope(cfg)}:python"
+            return {
+                "git_head": {"value": indexed["head"], "detail": "", "updated_at": None},
+                TREE_KEY: {"value": tree, "detail": "", "updated_at": None},
+            }
 
         async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
             return {pair: await self.all_state(*pair) for pair in pairs}
 
         async def table_counts(self, org: str, ns: str, **kw: Any) -> dict[str, int]:
             return {}
-
-        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
-            return {"pyproject.toml"}  # the tree calls for the Python tier, which has not run
-
-        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
-            return []
 
     async def nothing(*args: Any, **kw: Any) -> Any:
         return {}
@@ -516,7 +517,7 @@ async def test_repos_and_status_name_the_indexer(monkeypatch: pytest.MonkeyPatch
         assert status.quality_warnings == [
             "No index of this entry has been received from its indexer yet."
         ]
-        assert (status.indexer, status.compiler_candidates) == ("external", ["python"])
+        assert (status.indexer, status.compiler_candidates) == ("external", [])
         [row] = (await listing.handle_code_repos(CodeReposInput(org=ORG))).repos
         assert (row.readable, row.indexer) == (True, "external")
         readable["gate"] = False
@@ -524,9 +525,94 @@ async def test_repos_and_status_name_the_indexer(monkeypatch: pytest.MonkeyPatch
         assert (row.readable, row.indexer) == (False, "external")
 
         indexed["head"] = HEAD  # an index of the entry has arrived
-        assert (await index_status._repo_status(cfg)).quality_warnings == []
+        status = await index_status._repo_status(cfg)
+        assert (status.quality_warnings, status.compiler_candidates) == ([], ["python"])
     finally:
         index_status.reset_repo_status_cache()
+
+
+async def test_coverage_waits_only_on_the_tiers_its_index_carries() -> None:
+    """This deployment publishes no tree for the entry and runs none of its tiers. A commit
+    its index reached in the fast tier and in each tier it carries a watermark for is ready,
+    and no tier without a watermark is waited on."""
+    from server.code.app import watches
+
+    cfg = _entry()
+    state: dict[str, Any] = {
+        "git_head": {"value": HEAD},
+        "scip_commit_py": {"value": HEAD},
+        "scip_commit_go": {"value": HEAD},
+    }
+    runs = await watches.running_tiers(cfg, state)
+    assert sorted(runs) == ["go", "python"]
+    coverage = await watches.coverage_for(cfg, HEAD, state, runs)
+    assert (coverage["ready"], coverage["waiting_on"]) == (True, [])
+
+
+async def test_coverage_skips_the_named_tier_its_index_lacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The entry names the Python tier but its index carries a Go watermark alone. No run of
+    the Python tier can happen here, so a commit the fast tier and Go reached is ready, and
+    the status leads with Go."""
+    from server.code.app import index_status, watches
+
+    cfg = _entry()
+    state: dict[str, Any] = {
+        "git_head": {"value": HEAD, "detail": "", "updated_at": None},
+        "scip_commit_go": {"value": HEAD, "detail": "", "updated_at": None},
+    }
+    runs = await watches.running_tiers(cfg, state)
+    assert runs == ("go",)
+    coverage = await watches.coverage_for(cfg, HEAD, state, runs)
+    assert (coverage["ready"], coverage["waiting_on"]) == (True, [])
+    assert [t["producer"] for t in coverage["tiers"]] == ["go"]
+
+    class Repo:
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            return state
+
+        async def table_counts(self, org: str, ns: str, **kw: Any) -> dict[str, int]:
+            return {}
+
+    async def nothing(*args: Any, **kw: Any) -> Any:
+        return {}
+
+    async def calibrated(org: str, ns: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(index_status, "CodeRepo", Repo)
+    monkeypatch.setattr(index_status, "_worker_passes_from_ledger", nothing)
+    monkeypatch.setattr(index_status, "_calibration_warnings", calibrated)
+    index_status.reset_repo_status_cache()
+    try:
+        status = await index_status._repo_status(cfg)
+        assert [t.producer for t in status.compiler_tiers] == ["go"]
+        assert (status.scip_producer, status.scip_commit) == ("go", HEAD)
+    finally:
+        index_status.reset_repo_status_cache()
+
+
+def test_no_tier_rule_or_unrun_warning_for_an_entry_indexed_elsewhere() -> None:
+    """No tier of this deployment runs for the entry, so neither the status nor a commit's
+    refresh of it names a rule for one or warns about one that has not run, even when a
+    published tree calls for the tier the entry names."""
+    from server.code.api.models_status import CodeIndexStatusOutput
+    from server.code.app import index_status
+
+    cfg = _entry()
+    state: dict[str, Any] = {"git_head": {"value": HEAD, "detail": "", "updated_at": None}}
+    quality = index_status._index_quality(
+        cfg, state, ["python"], git_head=HEAD, fetch_overdue=False
+    )
+    assert quality == (["python"], {}, [])
+    st = CodeIndexStatusOutput(repo=cfg.repo, branch=cfg.git_branch, namespace=NS)
+    index_status._fresh_selection(st, cfg, state, ["python"])
+    assert (st.compiler_candidates, st.compiler_tier_rules, st.quality_warnings) == (
+        ["python"],
+        {},
+        [],
+    )
 
 
 async def test_a_mirror_command_refuses_an_externally_indexed_entry(

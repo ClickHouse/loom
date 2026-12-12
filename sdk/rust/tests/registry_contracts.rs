@@ -13705,6 +13705,11 @@ fn code_index_status() {
         "code.index_status:compiler_candidates"
     );
     assert_eq!(
+        encoded["compiler_tier_rules"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.index_status:compiler_tier_rules"
+    );
+    assert_eq!(
         encoded["quality_warnings"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.index_status:quality_warnings"

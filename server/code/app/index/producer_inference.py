@@ -1,11 +1,8 @@
-"""Which compiler tier a repository's tree calls for.
+"""Which compiler tiers a repository entry runs.
 
-An entry that names no producer (the default, from the page or from
-LOOM_CODE_REPOS_JSON) leaves it to its tree: the workers that keep the compiler tiers
-current (`code_scip_delta` for scip-clang, the TypeScript, Go and Python workers) ask
-the tree. The rule is the languages' own build manifests, read from the namespace's
-live paths — one membership read of a handful of basenames — never a guess from file
-counts:
+An entry runs the tiers it names and the tiers its tree calls for. The tree's rule is
+the languages' own build manifests, read from the namespace's live paths (one
+membership read of a handful of basenames), never a guess from file counts:
 
   go.mod                                    → go
   tsconfig.json / jsconfig.json / package.json → typescript (scip-typescript
@@ -13,18 +10,38 @@ counts:
   CMakeLists.txt at the root                → clang
   pyproject.toml / setup.py / requirements.txt → python
 
-A tree with several manifests calls for several tiers, and each worker
-answers only for its own; an explicit `scip_producer` on the entry wins
-over every inference, and `scip_extra_producers` adds tiers beside it.
+A tree with several manifests calls for several tiers, and each worker answers only for
+its own. `scip_producer` names the primary tier and its checkout, `scip_extra_producers`
+adds a tier the tree does not call for, and `scip_excluded_producers` drops a tier the
+tree calls for. A tier the entry names runs even when it also excludes it.
+
+The ingest pass publishes the tiers each indexed head's own tree calls for with that head
+and the entry's scope (`publish_tree`); status and coverage answers and the workers'
+ownership test read that row (`published_tree`).
 """
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
+import json
+import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
+from server.code.domain.index.compiler_tiers import TIERS, normalize_producer, state_value
+from server.code.domain.index.repos import externally_indexed
+from server.observability import degradations
+
 if TYPE_CHECKING:
     from server.code.domain.index.repos import RepoConfig
+    from server.code.domain.index.state import IndexState
+
+logger = logging.getLogger(__name__)
+
+# `<sha>:<scope>:<producer>,...`: the tiers the tree of commit `sha` calls for under the
+# entry's `tree_scope`, published by its ingest pass once `sha` is its indexed head
+TREE_KEY = "tree_producers"
 
 MARKERS: dict[str, tuple[str, ...]] = {
     "go": ("go.mod",),
@@ -33,6 +50,10 @@ MARKERS: dict[str, tuple[str, ...]] = {
     "python": ("pyproject.toml", "setup.py", "requirements.txt"),
 }
 PRODUCERS: tuple[str, ...] = tuple(MARKERS)
+# `tier_rules`' value for a tier the tree calls for and the entry drops
+EXCLUDED = "scip_excluded_producers"
+# ... and for one the tree calls for while `scip_producer` names no tier
+OPTED_OUT = "scip_producer_none"
 ALL_MARKERS: tuple[str, ...] = tuple(m for ms in MARKERS.values() for m in ms)
 
 
@@ -49,12 +70,44 @@ def infer_producers(paths: Iterable[str], *, root_only_clang: bool = True) -> li
     return [prod for prod, marks in MARKERS.items() if any(m in names for m in marks)]
 
 
-def applies(entry_producer: str, worker_producer: str, tree_producers: Iterable[str]) -> bool:
-    """Does a compiler-tier worker own this entry? An explicit producer
-    decides alone; an empty one defers to the tree."""
-    if entry_producer:
-        return entry_producer == worker_producer
-    return worker_producer in set(tree_producers)
+def infers_tiers(cfg: RepoConfig) -> bool:
+    """False for an entry whose `scip_producer` names no tier, such as `none`: that opts it
+    out of the tiers its tree calls for, as it did before they ran beside a named one."""
+    return not cfg.scip_producer or normalize_producer(cfg.scip_producer) in MARKERS
+
+
+def selected_by(cfg: RepoConfig, producer: str, tree: Iterable[str]) -> str:
+    """The rule that runs `producer` on the entry: `scip_producer`, `scip_extra_producers`
+    or `tree` (the tree calls for it, the entry does not exclude it and `infers_tiers`).
+    '' when no rule does."""
+    if producer == cfg.scip_producer:
+        return "scip_producer"
+    if producer in cfg.scip_extra_producers:
+        return "scip_extra_producers"
+    if producer in cfg.scip_excluded_producers or not infers_tiers(cfg):
+        return ""
+    return "tree" if producer in set(tree) else ""
+
+
+def tier_rules(cfg: RepoConfig, tree: Iterable[str]) -> dict[str, str]:
+    """The rule behind each tier the entry names or its tree calls for, as
+    `code.index_status` reports it: `selected_by` for a tier that runs, `EXCLUDED` for one
+    the tree calls for and the entry drops, or `OPTED_OUT` for one a `scip_producer` that
+    names no tier turns off. Neither of the last two runs."""
+    called_for = list(tree)
+    named = (cfg.scip_producer, *cfg.scip_extra_producers)
+    producers = dict.fromkeys(p for p in (*named, *called_for) if p)
+    off = EXCLUDED if infers_tiers(cfg) else OPTED_OUT
+    return {p: selected_by(cfg, p, called_for) or off for p in producers}
+
+
+def runnable_producers(cfg: RepoConfig, tree: Iterable[str] | None = None) -> tuple[str, ...]:
+    """The tiers the entry runs when its tree calls for the producers in `tree`: the ones
+    it names, then each other one `selected_by` picks. With the tree unknown (None), every
+    tier it may run, since its tree can come to call for any of them."""
+    named = tuple(p for p in (cfg.scip_producer, *cfg.scip_extra_producers) if p)
+    called_for = PRODUCERS if tree is None else tuple(tree)
+    return (*named, *(p for p in PRODUCERS if p not in named and selected_by(cfg, p, called_for)))
 
 
 async def tree_producers(repo: object, org: str, ns: str) -> list[str]:
@@ -69,27 +122,156 @@ async def tree_producers(repo: object, org: str, ns: str) -> list[str]:
     return infer_producers(paths)
 
 
+def tree_scope(cfg: RepoConfig) -> str:
+    """A digest of the entry settings that decide which paths `commit_producers` reads: its
+    prefixes, its ignore file's name and its denylist before a commit's own files add to it."""
+    from server.code.app.index.denylist import denylist_for
+
+    scope = [list(cfg.path_prefixes), cfg.ignore_file, dataclasses.astuple(denylist_for(cfg))]
+    return hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:16]
+
+
+def _tree_row(value: str) -> tuple[str, str, str]:
+    """A `TREE_KEY` value's commit, scope and tiers; blanks for a value in another shape."""
+    parts = value.split(":", 2)
+    return (parts[0], parts[1], parts[2]) if len(parts) == 3 else ("", "", "")
+
+
+def published_tree(state: IndexState, cfg: RepoConfig) -> list[str] | None:
+    """The tiers the tree of the indexed head (`git_head`) calls for, as the ingest pass
+    published them with that commit, read from one state snapshot and never from the live
+    file rows, which a writer of the next commit may already have changed. None when the
+    published row names another commit or another scope: none was published yet, a writer
+    that does not publish it (a previous build, a bootstrap, a reset) moved the head, or
+    the entry's prefixes or exclusions changed since. A status or coverage answer then
+    waits on every tier the entry may run, so it never makes a commit ready early."""
+    sha, scope, tiers = _tree_row(state_value(state, TREE_KEY))
+    if not sha or sha != state_value(state, "git_head") or scope != tree_scope(cfg):
+        return None
+    return [p for p in tiers.split(",") if p in MARKERS]
+
+
+def judged_producers(cfg: RepoConfig, state: IndexState) -> tuple[str, ...]:
+    """The tiers a status or coverage answer judges the entry on: the ones it runs over the
+    tree published with its head. This deployment runs no tier for an entry another Loom
+    instance indexes and publishes no tree for it, so that entry is judged on the tiers its
+    index carries a watermark for."""
+    if externally_indexed(cfg):
+        return tuple(t.producer for t in TIERS if state_value(state, t.watermark_key))
+    return runnable_producers(cfg, published_tree(state, cfg))
+
+
+def judged_primary(cfg: RepoConfig, state: IndexState) -> str:
+    """The tier a status or coverage answer leads with: the entry's `scip_producer`, or ''
+    for an entry another Loom instance indexes when its index carries no watermark for that
+    tier, so the first tier it does carry leads and no answer waits on a run of this one."""
+    if externally_indexed(cfg) and normalize_producer(cfg.scip_producer) not in judged_producers(
+        cfg, state
+    ):
+        return ""
+    return cfg.scip_producer
+
+
+# A diff past this many paths lists the commit's tree instead of carrying the tiers over
+# not a setting: any limit gives the same tiers, since past it the tree is read
+_DIFF_LIMIT = 2000
+
+
+async def commit_producers(cfg: RepoConfig, sha: str) -> list[str]:
+    """`tree_producers` of commit `sha` itself, read from the entry's mirror: the same build
+    files among the paths the entry indexes (under its prefixes, less what its denylist
+    refuses at `sha`), so a build file the index has not reached yet counts too. A failed
+    read of the ignore file raises rather than reading as no patterns, and so does a blob
+    the tree lists that the mirror cannot read (`gitrepo.file_at`)."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.denylist import load_denylist
+
+    paths = await gitrepo.ls_tree(cfg.git_dir, sha, cfg.path_prefixes)
+    rules = await load_denylist(cfg, sha, gitrepo.file_at, strict=True)
+    root = [p for p in paths if p in ALL_MARKERS and not rules.reason(p)]
+    below = next((p for p in paths if p.endswith("/go.mod") and not rules.reason(p)), None)
+    return infer_producers([*root, *([below] if below else [])])
+
+
+async def _tree_inputs_changed(cfg: RepoConfig, base: str, sha: str) -> bool:
+    """Whether `base..sha` touches a build file, the ignore file or `.gitattributes`."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.denylist import GITATTRIBUTES
+
+    paths = await gitrepo.diff_name_only(cfg.git_dir, base, sha, limit=_DIFF_LIMIT)
+    inputs = {cfg.ignore_file, GITATTRIBUTES}
+    names = set(ALL_MARKERS)
+    return len(paths) >= _DIFF_LIMIT or any(
+        p in inputs or p.rsplit("/", 1)[-1] in names for p in paths
+    )
+
+
+async def publish_tree(
+    repo: object, cfg: RepoConfig, sha: str, *, base: str = "", only_if_missing: bool = False
+) -> None:
+    """Publish the tiers commit `sha`'s tree calls for (`commit_producers`) under the entry's
+    scope once `sha` is its indexed head. The ingest pass calls it. With `base`, the commit
+    before `sha`, whose row is published under the same scope, a diff that touches no build
+    or ignore file carries its tiers over. With `only_if_missing` a row that names `sha`
+    and the scope is kept. Soft: when the read or the write fails the row keeps naming an
+    older commit or scope, which reads as unknown."""
+    org, ns = cfg.org, cfg.namespace
+    try:
+        scope = tree_scope(cfg)
+        published = str(await repo.get_state(org, ns, TREE_KEY) or "")  # type: ignore[attr-defined]
+        prev, prev_scope, tiers = _tree_row(published)
+        if only_if_missing and (prev, prev_scope) == (sha, scope):
+            return
+        if not (base and (prev, prev_scope) == (base, scope)) or await _tree_inputs_changed(
+            cfg, base, sha
+        ):
+            tiers = ",".join(await commit_producers(cfg, sha))
+        await repo.set_state(org, ns, TREE_KEY, f"{sha}:{scope}:{tiers}")  # type: ignore[attr-defined]
+    except Exception as e:  # noqa: BLE001 — the commit landed; readers wait on every tier
+        degradations.partial("code_index", "compiler_inference_unpublished", e)
+        logger.warning("compiler inference not published for %s@%s: %s", ns, sha[:12], e)
+
+
 async def worker_owns(
     repo: object,
     cfg: RepoConfig,
     worker_producer: str,
 ) -> bool:
-    """The compiler-tier worker's ownership test — the entry's explicit producer, else
-    (an entry naming none, `''`) the tree's manifests."""
-    if worker_producer in cfg.scip_extra_producers:
-        return True  # a further tier the entry names beside its primary one
-    if cfg.scip_producer:
-        return cfg.scip_producer == worker_producer
-    tree = await tree_producers(repo, cfg.org, cfg.namespace)
-    return applies("", worker_producer, tree)
+    """The compiler-tier worker's ownership test: the tiers `judged_producers` waits on, so
+    a coverage watch never waits on a tier no worker runs. The entry names the tier, or the
+    tree published with its head calls for it (any tier it may run while that is unknown),
+    the entry does not exclude it and names a tier or none. An entry another Loom instance
+    indexes publishes no tree and is tested on its live file rows."""
+    if selected_by(cfg, worker_producer, ()):
+        return True  # named: no tree read
+    if worker_producer in cfg.scip_excluded_producers or not infers_tiers(cfg):
+        return False
+    if externally_indexed(cfg):
+        tree: list[str] | None = await tree_producers(repo, cfg.org, cfg.namespace)
+    else:
+        rows = await repo.get_states(cfg.org, cfg.namespace, ["git_head", TREE_KEY])  # type: ignore[attr-defined]
+        tree = published_tree({k: {"value": v} for k, v in rows.items()}, cfg)
+    return worker_producer in runnable_producers(cfg, tree)
 
 
 __all__ = [
     "ALL_MARKERS",
+    "EXCLUDED",
     "MARKERS",
+    "OPTED_OUT",
     "PRODUCERS",
-    "applies",
+    "TREE_KEY",
+    "commit_producers",
     "infer_producers",
+    "infers_tiers",
+    "judged_primary",
+    "judged_producers",
+    "publish_tree",
+    "published_tree",
+    "runnable_producers",
+    "selected_by",
+    "tier_rules",
     "tree_producers",
+    "tree_scope",
     "worker_owns",
 ]

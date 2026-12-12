@@ -75,14 +75,14 @@ empty.
 A reviewer of a merged PR needs every tier to hold that merge. `code.index_status` with
 `commit=<sha>` answers in `commit_coverage`:
 
-| Field                   | Meaning                                                                                  |
-| ----------------------- | ---------------------------------------------------------------------------------------- |
-| `ready`                 | true once the fast tier and every compiler tier with a watermark have reached the commit |
-| `waiting_on`            | the compiler tiers that have not, once the fast tier has                                 |
-| `in_mirror`             | whether the mirror holds the commit inside the indexed head                              |
-| `fast`, `tiers[]`       | per tier: `covered` (null until the fast tier reaches the commit) and `commits_since`    |
-| `commits_since`         | how far the fast tier has moved past the commit                                          |
-| `paths_changed_overlap` | with `paths=[…]`: which of those paths a later merge changed                             |
+| Field                   | Meaning                                                                                |
+| ----------------------- | -------------------------------------------------------------------------------------- |
+| `ready`                 | true once the fast tier and every compiler tier the entry runs have reached the commit |
+| `waiting_on`            | the compiler tiers that have not, once the fast tier has                               |
+| `in_mirror`             | whether the mirror holds the commit inside the indexed head                            |
+| `fast`, `tiers[]`       | per tier: `covered` (null until the fast tier reaches the commit) and `commits_since`  |
+| `commits_since`         | how far the fast tier has moved past the commit                                        |
+| `paths_changed_overlap` | with `paths=[…]`: which of those paths a later merge changed                           |
 
 Paths in `paths_changed_overlap` differ in the index from the commit; read them from
 your checkout.

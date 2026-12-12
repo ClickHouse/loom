@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.llm import customer
+from tests.unit.test_code_ingest_pass_budget import _StateRepo
 
 HELD = [
     customer.ModelCallsDisabled("model calls are switched off for org 'acme'"),
@@ -390,10 +391,12 @@ def test_a_held_commit_ends_the_entrys_pass_with_no_error(monkeypatch, error) ->
     monkeypatch.setattr("server.workers.cost_event.emit_worker_cost_event_for", lambda **k: None)
     result = ps.CodeIngestResult()
     cfg = SimpleNamespace(org="acme", namespace="code-a", git_dir="/x", label="a")
-    stream = ps.CommitStream(cfg, object(), "h", "w", ["c1", "c2"], result)
+    repo = _StateRepo()
+    stream = ps.CommitStream(cfg, repo, "h", "w", ["c1", "c2"], result)
     stream._ctx = {}
     assert asyncio.run(stream.step(clock=None)) is False
-    assert not result.errors and stream.remaining == 0  # the watermark stays at "w"
+    assert not result.errors and stream.remaining == 0
+    assert repo.state == {"commit_slice": "w..c1:0"}, "the watermark stays at w"
 
 
 @held

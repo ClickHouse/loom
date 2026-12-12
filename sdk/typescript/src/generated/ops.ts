@@ -1324,6 +1324,7 @@ export interface CodeIndexStatusOutput {
   profile?: string;
   indexer?: string;
   compiler_candidates?: string[];
+  compiler_tier_rules?: Record<string, string>;
   quality_warnings?: string[];
   git_head?: string;
   scip_commit?: string;

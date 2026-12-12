@@ -13520,6 +13520,8 @@ pub struct CodeIndexStatusOutput {
     pub indexer: String,
     #[serde(default = "default_code_index_status_output_compiler_candidates")]
     pub compiler_candidates: Vec<String>,
+    #[serde(default = "default_code_index_status_output_compiler_tier_rules")]
+    pub compiler_tier_rules: std::collections::HashMap<String, String>,
     #[serde(default = "default_code_index_status_output_quality_warnings")]
     pub quality_warnings: Vec<String>,
     #[serde(default = "default_code_index_status_output_git_head")]
@@ -82421,6 +82423,10 @@ fn default_code_index_status_output_indexer() -> String {
 }
 fn default_code_index_status_output_compiler_candidates() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_index_status_output_compiler_tier_rules(
+) -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_code_index_status_output_quality_warnings() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

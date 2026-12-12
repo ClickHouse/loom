@@ -54,8 +54,9 @@ def test_typescript_entry_headlines_its_own_tier_and_lists_the_stale_cpp_key() -
         scip_commit_ts=(TS_HEAD, "2026-09-18 20:54:08"),
     )
     lags = {"scip_commit": 5, "scip_commit_ts": 0}
-    assert primary_producer("typescript", state) == "typescript"
-    tiers = compiler_tiers("typescript", state, lags)
+    runs = ("typescript", "clang")  # a root CMakeLists.txt beside the TypeScript project
+    assert primary_producer("typescript", state, runs) == "typescript"
+    tiers = compiler_tiers("typescript", state, lags, runs)
     assert [t["producer"] for t in tiers] == ["clang", "typescript"]
     ts = next(t for t in tiers if t["primary"])
     assert ts["producer"] == "typescript" and ts["tool"] == "scip-typescript"
@@ -68,17 +69,35 @@ def test_typescript_entry_headlines_its_own_tier_and_lists_the_stale_cpp_key() -
 
 def test_configured_tier_is_listed_unset_before_its_first_run() -> None:
     state = _state(git_head=(TS_HEAD, "x"))
-    tiers = compiler_tiers("go", state, {})
+    tiers = compiler_tiers("go", state, {}, ("go",))
     assert len(tiers) == 1
     assert tiers[0]["producer"] == "go" and tiers[0]["commit"] == "" and tiers[0]["lag"] == -1
     assert tiers[0]["updated_at"] == "" and tiers[0]["primary"] is True
 
 
+def test_a_tier_the_tree_selects_is_a_card_before_its_first_run() -> None:
+    """A C++ entry whose tree gains its first go.mod: Go has no watermark yet."""
+    state = _state(scip_commit=("a" * 40, "x"))
+    tiers = compiler_tiers("clang", state, {}, ("clang", "go"))
+    assert [(t["producer"], t["commit"], t["primary"]) for t in tiers] == [
+        ("clang", "a" * 40, True),
+        ("go", "", False),
+    ]
+
+
 def test_registry_row_without_a_producer_takes_the_tier_whose_watermark_is_set() -> None:
     state = _state(scip_commit_py=("a" * 40, "x"))
-    assert primary_producer("", state) == "python"
-    assert primary_producer("", {}) == ""
-    assert compiler_tiers("", {}, {}) == []
+    assert primary_producer("", state, ("python",)) == "python"
+    assert primary_producer("", {}, ("python",)) == ""
+    assert compiler_tiers("", {}, {}, ()) == []
+
+
+def test_a_tier_the_entry_no_longer_runs_is_neither_a_card_nor_the_primary() -> None:
+    """Go ran before the entry excluded it or its last go.mod went: its watermark stays
+    and is skipped."""
+    state = _state(scip_commit_go=("a" * 40, "x"), scip_commit_py=("b" * 40, "x"))
+    assert primary_producer("", state, ("python",)) == "python"
+    assert [t["producer"] for t in compiler_tiers("", state, {}, ("python",))] == ["python"]
 
 
 # --- the status handler ------------------------------------------------------
@@ -95,7 +114,12 @@ _TS_STATE["clone_head"]["detail"] = "main"
 
 class _FakeRepo:
     async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
-        return {k: dict(v) for k, v in _TS_STATE.items()}
+        from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+
+        state = {k: dict(v) for k, v in _TS_STATE.items()}
+        # both tiers run: the head's tree has a package.json and a CMakeLists.txt
+        tree = f"{TS_HEAD}:{tree_scope(_cfg(''))}:typescript,clang"
+        return {**state, **_state(**{TREE_KEY: (tree, "2026-09-18 17:50:15")})}
 
     async def table_counts(self, org: str, ns: str, **_: Any) -> dict[str, int]:
         return {"code_files": 3}
