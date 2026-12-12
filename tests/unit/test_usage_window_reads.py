@@ -106,6 +106,6 @@ def test_the_census_finds_the_readers_through_their_constants() -> None:
         ("server/memory/store/usage_credit.py", "run_has_labels"),
         ("server/memory/workers/usage_fold.py", "<module>"),
         ("server/memory/app/search/payload.py", "<module>"),
-        ("server/memory/app/ops.py", "handle_memory_outcome"),
+        ("server/memory/store/usage.py", "rejection_count"),
     } <= sites
     assert set(UNWINDOWED) <= sites

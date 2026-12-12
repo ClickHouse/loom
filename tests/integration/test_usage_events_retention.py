@@ -221,6 +221,7 @@ async def test_the_first_window_recalculates_every_partition(
     assert done == 1
 
 
+@pytest.mark.destructive
 async def test_a_window_of_zero_takes_the_ttl_off(
     ch: Any, reconcile: Callable[[int], Awaitable[None]]
 ) -> None:

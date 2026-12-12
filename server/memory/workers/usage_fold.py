@@ -252,6 +252,9 @@ class _Target:
     evidence_total: int
     recall_total: int
     last_recalled: datetime
+    # The write-time base of a memory whose credits all left the usage window: it replaces
+    # only a row folded for this memory (`_keep_own_resets`).
+    resets: bool = False
 
 
 # A row's _fold_key in SQL.
@@ -348,6 +351,7 @@ def _targets(
                 credited = max(credited, _utc(ident.get("written_at")))
             base_rc = int(ident.get("reinforcement_count") or 1)
             reinforcement: int | None = None
+            resets = windowed and not reinforcing
             if reinforcing:
                 reinforcement = _u32(
                     max(
@@ -360,7 +364,7 @@ def _targets(
                         - harm_w * harm_total,
                     )
                 )
-            elif windowed:
+            elif resets:
                 # Credits that left the usage window boost the memory no longer: its
                 # write-time base and own write, as a memory never credited reads.
                 reinforcement = base_rc
@@ -385,9 +389,45 @@ def _targets(
                     evidence_total=_u32(evidence_total),
                     recall_total=_u32(recall_total),
                     last_recalled=last_recalled,
+                    resets=resets,
                 )
             )
     return out
+
+
+# The memory each fold identity's newest reinforcement row was folded for, a read by the
+# table's sort key.
+FOLDED_FOR_STATEMENT = """
+SELECT org, namespace, agent, user_id, memory_key,
+       toString(argMax(memory_id, version)) AS mid
+FROM loom.memory_reinforcement
+WHERE (org, namespace, agent, user_id, memory_key)
+      IN {idents:Array(Tuple(String, String, String, String, String))}
+GROUP BY org, namespace, agent, user_id, memory_key
+"""
+
+
+def _identity(t: _Target) -> tuple[str, str, str, str, str]:
+    return t.org, t.namespace, t.agent, t.user_id, t.memory_key
+
+
+async def _keep_own_resets(ch: _CHClient, targets: list[_Target]) -> None:
+    """Drop each reset whose identity's row was folded for another memory, or for none.
+    A key written in two sessions is two memories under one identity: the one with
+    nothing left in the window must not take the other's boost away."""
+    idents = sorted({_identity(t) for t in targets if t.resets})
+    if not idents:
+        return
+    folded: dict[tuple[str, str, str, str, str], str] = {}
+    for part in ch_params.chunks(idents):
+        for r in await ch.query_all(FOLDED_FOR_STATEMENT, params={"idents": part}):
+            org, ns, agent, user, key = (
+                str(r[c]) for c in ("org", "namespace", "agent", "user_id", "memory_key")
+            )
+            folded[(org, ns, agent, user, key)] = str(r["mid"])
+    for t in targets:
+        if t.resets and folded.get(_identity(t)) != t.memory_id:
+            t.reinforcement = None
 
 
 async def _fold_postgres_counters(rows: list[dict[str, Any]], chunk: int) -> None:
@@ -593,6 +633,7 @@ async def _fold_batch(
         for r in await ch.query_all(IDENTITY_STATEMENT, params=_scope_params(keys)):
             by_id.setdefault(_fold_key(r["org"], r["namespace"], r["mid"]), []).append(r)
     targets = _targets(rows, by_id)
+    await _keep_own_resets(ch, targets)
     skipped = sum(_fold_key(r["org"], r["namespace"], r["mid"]) not in by_id for r in rows)
     result.skipped_no_memory += skipped
 
@@ -979,6 +1020,7 @@ async def run_pass(
 __all__ = [
     "ACTED_STATEMENT",
     "CUT_STATEMENT",
+    "FOLDED_FOR_STATEMENT",
     "IDENTITY_STATEMENT",
     "NO_CUT",
     "TOTALS_STATEMENT",

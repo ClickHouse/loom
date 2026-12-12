@@ -698,7 +698,7 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
     for target in retention_overrides.TARGETS:
         leaf = target.table.removeprefix("loom.")
         source = shared.get(leaf, leaf)
-        warm = {} if source == "memory_usage_events" else {f"tiering_{source}_warm_days": 7}
+        warm = {f"tiering_{source}_warm_days": 7} if target.per_namespace else {}
         fake = _FakeSettings(**{f"retention_{source}_days": 30, **warm})
         plan = retention_overrides.compute_alters(fake)
         expected = {
@@ -709,7 +709,9 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
         assert [t.table for t, _, _ in plan] == expected
         assert all(p["retention_global"] == 30 for _, _, p in plan)
         assert [p["tiering_global"] for _, _, p in plan] == [
-            0 if t.table in ("loom.memory_versions", "loom.memory_vectors") or warm == {} else 7
+            0
+            if t.table in ("loom.memory_versions", "loom.memory_vectors") or not t.per_namespace
+            else 7
             for t, _, _ in plan
         ]
 
@@ -835,8 +837,8 @@ _NAMESPACE_DAYS = [
 def test_the_usage_events_take_one_global_clause(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
-    """No namespace's retention or warm days reach the table, under either authority:
-    its readers sum credits across namespaces under one window."""
+    """No namespace's retention or warm days reach the table, under either authority,
+    nor its log line: its readers sum credits across namespaces under one window."""
     from server.core import pg
 
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
@@ -846,9 +848,10 @@ def test_the_usage_events_take_one_global_clause(
             namespace_overrides=overrides,
             org_defaults={"o": 30},
         )
-        planned = {target.table: sql for target, sql, _ in alters}
+        planned = {target.table: (sql, params) for target, sql, params in alters}
         assert planned["loom.memory_usage_events"] == (
-            "ALTER TABLE loom.memory_usage_events MODIFY TTL ts + INTERVAL 365 DAY DELETE"
+            "ALTER TABLE loom.memory_usage_events MODIFY TTL ts + INTERVAL 365 DAY DELETE",
+            {"retention_global": 365, "tiering_global": 0, "overrides": 0},
         )
     alters = retention_overrides.compute_alters(
         _FakeSettings(), namespace_overrides=_NAMESPACE_DAYS

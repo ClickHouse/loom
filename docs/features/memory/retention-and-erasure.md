@@ -185,14 +185,14 @@ refused, in the server's words. It is not offered when more than 1,000 rows matc
 
 All off by default (0 = keep forever).
 
-| Where                        | Set by                                                                                                     | Effect                                                                                                                                                             |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| A memory type in a namespace | `retention_days` on a `tag_registry` entry of `namespace.register`                                         | A row `memory.set` writes with no live expiry, `ttl_seconds` or `clear_expiry` gets `expires_at = now + N days`; a restated `read_only` row gets none.             |
-| Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows get an expiry; a shorter caller expiry wins.                                                                                |
-| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept.           |
-| A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                        |
-| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks`, `documents`. |
-| The usage ledger             | `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` (0, or at least 31)                                              | One table TTL on `memory_usage_events` for every namespace, which drops whole monthly parts: a row stays up to about N + 32 days ([below](#the-usage-ledger)).     |
+| Where                        | Set by                                                                                                     | Effect                                                                                                                                                                           |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A memory type in a namespace | `retention_days` on a `tag_registry` entry of `namespace.register`                                         | A row `memory.set` writes with no live expiry, `ttl_seconds` or `clear_expiry` gets `expires_at = now + N days`; a restated `read_only` row gets none.                           |
+| Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows get an expiry; a shorter caller expiry wins.                                                                                              |
+| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept.                         |
+| A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                                      |
+| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks`, `documents`.               |
+| The usage ledger             | `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` (0, or at least 31)                                              | One table TTL on `memory_usage_events` for every namespace, which drops whole parts of its monthly partitions: a row stays up to about N + 32 days ([below](#the-usage-ledger)). |
 
 Under the Postgres authority neither of the last two rows puts a retention TTL on
 `memory`, `memory_versions`, `memory_embeddings` or `documents`: it would delete
@@ -275,9 +275,9 @@ automatic TTL merges would not pick those rows until the part merged for another
 - **A table TTL deletes physically** at the part's next TTL merge. ClickHouse runs one
   per partition at most every `merge_with_ttl_timeout`: a day on `agent_events`,
   `agent_events_private` and `memory_usage_events`, 4 hours by default on the other
-  tables. A row may stay up to
-  that long past its expiry; erasure, not retention, is the deletion guarantee. There is
-  no restore window, and tombstones age out with the rows they hide.
+  tables. A row may stay up to that long past its expiry; erasure, not retention, is the
+  deletion guarantee. There is no restore window, and tombstones age out with the rows
+  they hide.
 - **An Undo holds while its record does.** The conflict resolver honours a person's Undo
   of a retirement by its `memory.unsupersede` row in `audit_log`. With an `audit_log` TTL
   shorter than a pair's life, an aged-out Undo stops holding, and the resolver may judge
@@ -331,19 +331,22 @@ curator's 30-day read of `used` labels stays inside what the table keeps.
 - **A credit counts only while its label is kept.** A credit whose label is gone counts
   nothing, even when its compensations remain, and each credit counts at least zero.
 - **A memory is refolded as of its last event.** Its stored boost counts the credits of
-  the N - 1 days before it, and the search-time decay keeps ageing it. A refold that
-  finds nothing reinforcing left writes the memory's write-time base.
+  the N - 1 days before it, and the search-time decay keeps ageing it. A refold that finds
+  nothing reinforcing left writes the memory's write-time base, when the key's stored
+  boost was folded for that memory: a key written in two sessions keeps the boost the
+  other session's memory earned.
 - **A retraction finds what the window holds.** A window that starts earlier cancels the
-  part inside it; a run whose labels all left the window answers 404 without a ledger
-  row, and nothing retracted with one.
-- **Whole monthly parts drop** (`ttl_only_drop_parts`), so a row stays between N and
-  about N + 32 days, and erasure's scans of the table read those rows too. Once N is set
-  or lowered, the `retention_recalc` worker recalculates every partition's recorded
-  expiry, so months written before the change leave too.
+  part inside it; a run whose labels all left the window answers 404 without a ledger row,
+  and nothing retracted with one.
+- **Whole parts drop** (`ttl_only_drop_parts`): a part of a monthly partition drops once
+  all its rows are past `ts + N`, so a row stays between N and about N + 32 days, and
+  erasure's scans of the table read those rows too. Once N is set or lowered, the
+  `retention_recalc` worker recalculates every partition's recorded expiry, so months
+  written before the change leave too.
 - **A change of N is not exact for a while.** Until the larger N has passed since the
   change, a credit whose time lies between the two windows' starts may be missing, or a
-  retracted one may count again because its compensation left first. No count reads
-  below zero.
+  retracted one may count again because its compensation left first. No count reads below
+  zero.
 - **A rollback below the build that added the setting** goes through the setting:
   [rolling upgrades](../../architecture/rolling-upgrades.md#the-rules), rule 216.
 - **Before setting N**, replay the namespace with the most credits under it with

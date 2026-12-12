@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from server.core import leases
 from server.memory.app import run_feedback
 from server.memory.app.search import payload
+from server.memory.domain.curator import UNPIN_UNUSED_DAYS
 from server.memory.store import usage, usage_credit
 from server.memory.workers import usage_fold
 from server.settings import settings
@@ -25,6 +26,7 @@ from tests.unit.claims_fake import FakeLockTable
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration, view
 
 M1 = "6b47c9b7-0000-0000-0000-0000000000b1"
+M2 = "6b47c9b7-0000-0000-0000-0000000000b2"
 ALICE = "user:alice"
 NOW = datetime(2026, 6, 1, 12, 0, 0, 250_000)
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -75,13 +77,15 @@ async def test_each_reader_sends_one_statement_whatever_the_retention(retention:
     assert all(usage.USAGE_WINDOW in sql for sql in sent[0])
 
 
-@pytest.mark.parametrize("days", [1, 30, -1])
+@pytest.mark.parametrize("days", [1, UNPIN_UNUSED_DAYS, -1])
 def test_a_retention_inside_the_curators_used_read_refuses_to_boot(days: int) -> None:
-    with pytest.raises(ValidationError, match="curator reads 30 days of used labels"):
+    """The floor follows the curator's read of `used` labels (`UNPIN_UNUSED_DAYS`)."""
+    used_read = f"curator reads {UNPIN_UNUSED_DAYS} days of used labels"
+    with pytest.raises(ValidationError, match=used_read):
         StorageSettings(retention_memory_usage_events_days=days)
 
 
-@pytest.mark.parametrize("days", [0, 31])
+@pytest.mark.parametrize("days", [0, UNPIN_UNUSED_DAYS + 1])
 def test_no_retention_or_one_past_the_used_read_loads(days: int) -> None:
     assert StorageSettings(retention_memory_usage_events_days=days)
 
@@ -114,23 +118,23 @@ def test_a_compensation_is_stamped_now_and_a_put_back_after_its_credit() -> None
 # ---- the fold's base row ----
 
 
-def _target(retracted: int = 0, used_cited: int = 0) -> list[Any]:
+def _target(retracted: int = 0, used_cited: int = 0, mid: str = M1, key: str = "k") -> list[Any]:
     written = datetime(2026, 1, 2)
-    rows = [{"org": "o", "namespace": "n", "mid": M1, "last_recalled": None}]
+    rows = [{"org": "o", "namespace": "n", "mid": mid, "last_recalled": None}]
     ident = {
         "org": "o",
         "namespace": "n",
-        "mid": M1,
+        "mid": mid,
         "agent": "bot",
         "user_id": "-",
-        "memory_key": "k",
+        "memory_key": key,
         "reinforcement_count": 3,
         "used_cited_total": used_cited,
         "retractions": retracted,
         "last_credited": None,
         "written_at": written,
     }
-    return usage_fold._targets(rows, {("o", "n", M1): [ident]})
+    return usage_fold._targets(rows, {("o", "n", mid): [ident]})
 
 
 def test_a_refold_with_nothing_left_in_the_window_writes_the_write_time_base(
@@ -143,6 +147,31 @@ def test_a_refold_with_nothing_left_in_the_window_writes_the_write_time_base(
     retention(0)
     (target,) = _target()
     assert target.reinforcement is None
+
+
+@needs_clickhouse
+async def test_a_reset_replaces_only_the_row_folded_for_its_own_memory(
+    tmp_path: Path, retention: Any
+) -> None:
+    """A key written in two sessions is two memories under one fold identity: the one
+    with nothing left in the window leaves the other's boost, and an identity with no row
+    needs no reset."""
+    db = KeptCH(tmp_path, ddl("memory_reinforcement"))
+    await db.execute(
+        "INSERT INTO loom.memory_reinforcement (org, namespace, agent, user_id, memory_key, "
+        f"reinforcement_count, memory_id, version) VALUES ('o', 'n', 'bot', '-', 'k', 9, "
+        f"'{M1}', 1)"
+    )
+    targets = [*_target(), *_target(mid=M2), *_target(mid=M2, key="k2")]
+    await usage_fold._keep_own_resets(db, targets)
+    assert [t.reinforcement for t in targets] == [3, None, None]
+
+
+async def test_with_no_retention_no_reset_reads_the_folded_rows(retention: Any) -> None:
+    retention(0)
+    ch = RecordingCH(strict=False)
+    await usage_fold._keep_own_resets(ch, _target())
+    assert not ch.calls
 
 
 # ---- the readers on clickhouse-local ----
@@ -295,6 +324,19 @@ async def test_a_run_whose_labels_left_the_window_has_none(kept: KeptCH) -> None
         "o", "n", run_id="r1", ts_from=EPOCH, dry_run=False, limit=10, ch=kept
     )
     assert (done.used, done.events_written) == (0, 0)
+
+
+@needs_clickhouse
+async def test_the_quarantine_counts_the_rejections_inside_the_window(
+    kept: KeptCH, retention: Any
+) -> None:
+    """memory.outcome's quarantine gate: rejections 400 days back leave the count at
+    N = 365, those of ten days back stay, and with no retention both count."""
+    old, new = _ago(400), _ago(10)
+    await _rows(kept, ("rejection", 2, old, old, ""), ("rejection", 3, new, new, ""))
+    assert await usage.rejection_count("o", "n", M1, ch=kept) == 3
+    retention(0)
+    assert await usage.rejection_count("o", "n", M1, ch=kept) == 5
 
 
 # ---- the recalculation after N is set ----
