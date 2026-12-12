@@ -4340,6 +4340,7 @@ full stop covers it.
      among them: a delete ends none on either build.
      `tests/integration/test_graph_retirement_sequence.py` and
      `tests/integration/test_graph_retirement_chaos.py` check N's side; the
+     mixed-version gate does not check this rule.
 
 222. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
