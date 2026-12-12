@@ -23582,6 +23582,8 @@ pub struct CuratorDraft {
     #[serde(default = "default_curator_draft_question")]
     pub question: Option<String>,
     pub question_state: String,
+    #[serde(default = "default_curator_draft_report_id")]
+    pub report_id: String,
     #[serde(default = "default_curator_draft_source_uri")]
     pub source_uri: String,
     #[serde(default = "default_curator_draft_revision")]
@@ -83813,6 +83815,9 @@ fn default_curator_drafts_cap() -> Integer {
 }
 fn default_curator_draft_question() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_draft_report_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_curator_draft_source_uri() -> String {
     serde_json::from_str("\"\"").expect("schema default")

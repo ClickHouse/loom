@@ -4407,6 +4407,7 @@ type CuratorDraft struct {
 	ContentSHA256    string               `json:"content_sha256"`
 	Question         Optional[string]     `json:"question,omitempty"`
 	QuestionState    string               `json:"question_state"`
+	ReportID         *string              `json:"report_id,omitempty"`
 	SourceURI        *string              `json:"source_uri,omitempty"`
 	Revision         *int64               `json:"revision,omitempty"`
 	SourceActor      *string              `json:"source_actor,omitempty"`

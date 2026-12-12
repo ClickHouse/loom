@@ -7,6 +7,7 @@ with FINAL. Every read filters on the (org, namespace) prefix.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
@@ -323,6 +324,28 @@ async def open_counts(org: str, namespace: str, *, ch: _CHClient | None = None) 
         params={"org": org, "ns": namespace, "states": list(OPEN_STATES)},
     )
     return dict(row)
+
+
+async def open_missing(
+    org: str, namespace: str, day: date, limit: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the namespace's `missing` reports with no target that are `open`
+    or `taken`, each with its id, its words and when it was filed, oldest filed first.
+    Which of them are read is decided by a hash of the report's id with `day`, so the
+    window moves each day and a report behind others no document answers is read on
+    another one. `day` is bound, never read inside the statement: two reads of one day
+    name the same reports. Read with sequential consistency."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT report_id, problem, created_at FROM ("
+        f"SELECT report_id, problem, created_at FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND kind = 'missing' AND target_kind = '' AND state IN ('open', 'taken')"
+        " ORDER BY sipHash64(report_id, {day:Date}), report_id"
+        " LIMIT {n:UInt32}"
+        ") ORDER BY created_at, report_id" + _SEQUENTIAL,
+        params={"org": org, "ns": namespace, "day": day, "n": int(limit)},
+    )
+    return [dict(r) for r in rows]
 
 
 async def open_on_targets(

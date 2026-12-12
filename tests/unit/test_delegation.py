@@ -648,7 +648,7 @@ async def test_the_account_cache_is_bounded(monkeypatch: pytest.MonkeyPatch) -> 
     ch = _AccountCH({})
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", _no_aliases)
-    monkeypatch.setattr(delegation._account_active, "maxsize", 3)
+    monkeypatch.setattr(delegation._account_active, "_maxsize", 3)
     for i in range(10):
         await delegation.creator_account_active(ORG, f"c{i}")
     assert len(delegation._account_active) <= 3
@@ -661,7 +661,7 @@ async def test_past_its_cap_the_least_recent_account_reads_again(
     ch = _AccountCH({})
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", _no_aliases)
-    monkeypatch.setattr(delegation._account_active, "maxsize", 2)
+    monkeypatch.setattr(delegation._account_active, "_maxsize", 2)
     for creator in ("a", "b", "a", "c"):
         await delegation.creator_account_active(ORG, creator)
     assert ch.reads == 3  # the second check of a is a hit
