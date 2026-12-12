@@ -87,10 +87,10 @@ The configured rates are deployment-wide. Web workers of one host share one buck
 ([deployment](deployment.md)), so each replica holds one copy of every bucket. With
 `LOOM_RATELIMIT_SHARED=off`, or a table that cannot be opened (`/v1/health` names the
 backend and its reason), each web process holds its own copy instead. A copy refills at
-the configured rate divided by the hosts with a live `loom.instances` row, times
-`LOOM_WEB_WORKERS` with per-process buckets, so adding or removing a replica resizes
-every bucket within a heartbeat. `LOOM_REPLICA_COUNT` is the floor of that host count,
-and the count while the rows cannot be read.
+the configured rate divided by the hosts with a live `loom.instances` row, or by those
+hosts times `LOOM_WEB_WORKERS` with per-process buckets, so adding or removing a replica
+resizes every bucket within a heartbeat. `LOOM_REPLICA_COUNT` is the floor of that host
+count, and the count while the rows cannot be read.
 
 Each copy keeps the configured capacity. A load balancer deals requests to replicas at
 random, so one caller's requests reach a replica in uneven gaps, and a capacity divided

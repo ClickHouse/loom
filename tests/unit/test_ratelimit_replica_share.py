@@ -65,12 +65,17 @@ def test_a_stored_override_below_one_token_keeps_throttling_at_one(
     settings_override, replicas: int
 ) -> None:
     """A call costs one token: a stored row below it holds one, so it admits a call and
-    still throttles the namespace, here after a tighter row replaced a looser one."""
+    still throttles the namespace, here when it replaces a looser row with a live bucket."""
     settings_override(replica_count=replicas, web_workers=1, ratelimit_shared="off")
     lim = Limiter(clock=ManualClock())
-    for capacity in (2, 0.5):
+
+    def adopt(capacity: float) -> None:
         row = {"capacity": capacity, "rate": 0.01}
         lim.adopt({ro.RATELIMIT_NAMESPACE: {("ns", "memory"): row}})
+
+    adopt(2)
+    assert lim.check("ns", "memory.set", org="o").limit == 2
+    adopt(0.5)
     first = lim.check("ns", "memory.set", org="o")
     assert first.allowed
     assert first.limit == 1

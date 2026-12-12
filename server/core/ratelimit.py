@@ -607,7 +607,8 @@ class Limiter:
                     continue
                 if lim.capacity < 1:
                     # A call costs one token, so a smaller bucket would refuse every call.
-                    # A row stored before the API refused one keeps throttling at one.
+                    # An N-1 replica, or an earlier release, can store one; it applies at
+                    # one token so the row still throttles.
                     warn_once(kind, k, v, "capacity below the one token a call costs; raised to 1")
                     lim = Limit(1.0, lim.rate)
                 out[(k[0], k[1])] = lim
