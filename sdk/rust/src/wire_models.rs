@@ -24789,6 +24789,10 @@ pub struct FactRow {
     pub object: String,
     pub co_occur: Integer,
     pub last_seen: String,
+    #[serde(default = "default_fact_row_subject_type")]
+    pub subject_type: String,
+    #[serde(default = "default_fact_row_object_type")]
+    pub object_type: String,
     #[serde(default = "default_fact_row_provenance")]
     pub provenance: String,
     #[serde(default = "default_fact_row_source_keys")]
@@ -25186,6 +25190,8 @@ pub struct RelatedEntity {
 #[non_exhaustive]
 pub struct FactsRelatedOutput {
     pub entity: String,
+    #[serde(default = "default_facts_related_output_entity_type")]
+    pub entity_type: String,
     pub related: Vec<RelatedEntity>,
     #[serde(default = "default_facts_related_output_coverage")]
     pub coverage: Option<Coverage>,
@@ -82865,6 +82871,12 @@ fn default_namespace_policy_updated_at() -> Option<String> {
 fn default_extraction_policy_output_namespace_policies() -> Vec<NamespacePolicy> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_fact_row_subject_type() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_fact_row_object_type() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_fact_row_provenance() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -82897,6 +82909,9 @@ fn default_path_edge_valid_to() -> Option<String> {
 }
 fn default_facts_path_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_facts_related_output_entity_type() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_facts_related_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")

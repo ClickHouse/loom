@@ -79,6 +79,7 @@ from server.memory.app.projections import (
     value_sha256,
     write_entity_edges,
     write_entity_triples,
+    write_entity_types,
     write_entity_vectors,
 )
 from server.memory.app.provenance import writer_actor
@@ -1227,7 +1228,7 @@ async def _bulk_run_projections(
     entity_embeddings: dict[str, list[float]],
 ) -> None:
     """Phase 13: the post-insert legs — settle verdicts, the audit row and the
-    four graph projections — gathered."""
+    graph projections — gathered."""
     # An entry whose key landed superseded writes no current graph facts; the input and
     # its results are filtered together (the writers zip them), and so is the replay.
     p_input, p_results = _projected(input, state)
@@ -1256,7 +1257,7 @@ async def _bulk_run_projections(
         return _run
 
     # The settlement of verdicts (peer conflict marks, reinforcement events) then the audit
-    # row, and the four graph projections, all read this batch's result and write different
+    # row, and the graph projections, all read this batch's result and write different
     # tables; none reads another's output, so they are awaited together, each
     # with its own fail-open handler. Still awaited before the response: rrf search routes
     # across the entity/graph/temporal planes and may query immediately after ingest, so
@@ -1290,6 +1291,8 @@ async def _bulk_run_projections(
             lambda: write_derived_facts(p_input, p_results, ch=ch, entity_map=entity_resolution),
         ),
     ]
+    if state.entity_types:
+        _legs.append(lambda: _write_types(ch, p_input, p_results, state, entity_resolution))
     await asyncio.gather(*(leg() for leg in _legs))
     # A revised value drops the walks remembered before it, as memory.set does.
     for row in state.memory_rows:
@@ -1313,6 +1316,26 @@ async def _bulk_run_projections(
             e_input, e_results, set(revised), high=high, entity_map=entity_resolution, ch=ch
         )
         await reconcile_row_facts(p_input, revised, reopen=False, op="memory.bulk_set", ch=ch)
+
+
+async def _write_types(
+    ch: Any,
+    input: MemoryBulkSetInput,
+    results: list[Any],
+    state: _BulkWriteState,
+    entity_resolution: dict[str, str],
+) -> None:
+    """The entity types leg, on the triples leg's input: a type is read from a row's
+    text, so a 'high' row gets none; a row made 'high' later keeps its type rows, which
+    the read skips as it skips the row's triples. No replay record: a failure loses that
+    write's votes only, and an entity keeps its type while another live row gives it."""
+    try:
+        await write_entity_types(
+            input, results, state.entity_types, ch=ch, entity_map=entity_resolution
+        )
+    except Exception as e:  # noqa: BLE001 — a type only labels an entity; the write stands
+        degradations.partial("memory.bulk_set", "entity_types_dropped", e)
+        log.warning("entity_types write failed (non-fatal): %s", e)
 
 
 async def _close_overtaken_edges(
@@ -1469,15 +1492,18 @@ async def handle_memory_bulk_set(
     conflict_check_cap: int | None = None,
     reinforce: bool = True,
     strict_append: bool = False,
+    entity_types: dict[str, dict[str, str]] | None = None,
 ) -> MemoryBulkSetOutput:
     """`_write_batch`, then the namespace's scan-ceiling flag when the batch stored a row,
-    as memory.set flags its write."""
+    as memory.set flags its write. `entity_types`: memory key -> {entity: an accepted
+    type}, the types an extraction gave the entries (`entity_type_rows`)."""
     out = await _write_batch(
         input,
         dry_run=dry_run,
         conflict_check_cap=conflict_check_cap,
         reinforce=reinforce,
         strict_append=strict_append,
+        entity_types=entity_types or {},
     )
     if not dry_run and any(r.memory_id for r in out.written):
         scan_ceiling.flag_write(input.org, input.namespace)
@@ -1491,6 +1517,7 @@ async def _write_batch(
     conflict_check_cap: int | None,
     reinforce: bool,
     strict_append: bool,
+    entity_types: dict[str, dict[str, str]],
 ) -> MemoryBulkSetOutput:
     """One CH insert for all rows; one more for embeddings. Versions are
     each unique (nanosecond) to preserve LWW semantics.
@@ -1511,6 +1538,7 @@ async def _write_batch(
         conflict_check_cap=conflict_check_cap,
         reinforce=reinforce,
         strict_append=strict_append,
+        entity_types=entity_types,
     )
     if not strict_append and not pg.enabled():
         return await once(input, get_embedder(), BatchRetry())
@@ -1545,6 +1573,7 @@ async def _bulk_set_once(
     conflict_check_cap: int | None,
     reinforce: bool,
     strict_append: bool = False,
+    entity_types: dict[str, dict[str, str]],
 ) -> MemoryBulkSetOutput:
     ch = get_client()
     # The write names its phases on the response.
@@ -1557,6 +1586,7 @@ async def _bulk_set_once(
         conflict_check_cap=conflict_check_cap,
         reinforce=reinforce,
         strict_append=strict_append,
+        entity_types=entity_types,
     )
     if pg.enabled():
         # The verdicts below must see every commit through these generations (`catch_up`, below).
