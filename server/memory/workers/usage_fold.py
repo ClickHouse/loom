@@ -254,7 +254,7 @@ class _Target:
     last_recalled: datetime
     # The write-time base of a memory whose credits all left the usage window: it replaces
     # only a row folded for this memory (`_keep_own_resets`).
-    resets: bool = False
+    resets: bool
 
 
 # A row's _fold_key in SQL.
@@ -412,10 +412,16 @@ def _identity(t: _Target) -> tuple[str, str, str, str, str]:
 
 
 async def _keep_own_resets(ch: _CHClient, targets: list[_Target]) -> None:
-    """Drop each reset whose identity's row was folded for another memory, or for none.
-    A key written in two sessions is two memories under one identity: the one with
-    nothing left in the window must not take the other's boost away."""
-    idents = sorted({_identity(t) for t in targets if t.resets})
+    """Drop each reset whose identity another target of the batch folds with reinforcing
+    activity, or whose row was folded for another memory, or for none. A key written in
+    two sessions is two memories under one identity: the one with nothing left in the
+    window must not take the other's boost away."""
+    # The table does not hold the boosts this batch is about to write.
+    folding = {_identity(t) for t in targets if t.reinforcement is not None and not t.resets}
+    for t in targets:
+        if t.resets and _identity(t) in folding:
+            t.reinforcement = None
+    idents = sorted({_identity(t) for t in targets if t.resets and t.reinforcement is not None})
     if not idents:
         return
     folded: dict[tuple[str, str, str, str, str], str] = {}

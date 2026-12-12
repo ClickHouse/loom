@@ -234,8 +234,10 @@ def fold(
     """Each identity's folded (reinforcement, clock) under a retention of `days`, keyed by
     (agent, user_id, memory_key), and the memory that folded it last; an identity with no
     reinforcing activity is absent. A memory's write-time base replaces only a row it
-    folded itself (`usage_fold._keep_own_resets`): `holders` gives the rows before the
-    replay, the N = 0 fold's."""
+    folded itself (`usage_fold._keep_own_resets`): `holders`, the N = 0 replay's end state,
+    stands in for the rows before the replay. The dump holds only each memory's last
+    refold, so for an identity with several memories this is an approximation: a reset
+    whose memory took the row at an earlier refold the dump lacks reads as dropped."""
     by_time: dict[datetime, list[tuple[str, str, str]]] = defaultdict(list)
     for t in dump.totals:
         key = (str(t["org"]), str(t["namespace"]), str(t["mid"]))
