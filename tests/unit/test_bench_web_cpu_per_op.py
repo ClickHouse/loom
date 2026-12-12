@@ -261,14 +261,26 @@ def _leaderless_group(script: str) -> tuple[cpu.Server, int]:
     return server, server.proc.pid
 
 
-def test_stop_terms_the_group_after_its_leader_has_exited() -> None:
+def test_stop_terms_the_group_after_its_leader_has_exited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # The process left honours SIGTERM, so the stop ends well before the SIGKILL that
     # STOP_TIMEOUT_S would bring, but only if it signals the group without its leader.
+    sent: list[int] = []
+    signal_group = cpu._signal_group
+
+    def recording(pgid: int, sig: int) -> bool:
+        sent.append(sig)
+        return signal_group(pgid, sig)
+
+    monkeypatch.setattr(cpu, "_signal_group", recording)
     server, pgid = _leaderless_group("sleep 60 & exit 0")
     started = time.monotonic()
     server.stop()
     assert time.monotonic() - started < 5
     assert not _group_alive(pgid)
+    # A SIGKILL first would skip the server's shutdown.
+    assert sent[0] == signal.SIGTERM and signal.SIGKILL not in sent
 
 
 def test_stop_kills_what_sigterm_leaves_of_the_group(monkeypatch: pytest.MonkeyPatch) -> None:
