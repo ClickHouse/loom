@@ -3776,8 +3776,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      (`PRECONDITION_FAILED`).
      After a rollback N-1 addresses the empty string again, and a row N stored for such a
      request is read by a request that leaves the field out.
-     `tests/unit/test_update_identity_sentinels.py` and
-     `tests/unit/test_correction_plan.py` check N's side,
+     `tests/unit/test_update_identity_sentinels.py`, `tests/unit/test_correction_plan.py`
+     and `tests/unit/test_procedure_found_identity.py` check N's side,
      `tests/integration/test_identity_sentinels.py` checks the rows stored under the empty
      string, and the mixed-version gate does not check this rule.
 
