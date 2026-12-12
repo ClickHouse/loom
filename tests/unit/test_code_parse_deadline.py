@@ -149,7 +149,7 @@ def test_a_host_file_whose_shell_parse_stops_keeps_its_chunks(
 
 
 def _is_parser(node: ast.expr) -> bool:
-    """`parser`, or a call of a function named `...parser` (`_parser(grammar)`)."""
+    """`parser`, or a call of a function named `...parser` or `parser_for(grammar)`."""
     if isinstance(node, ast.Name):
         return node.id == "parser"
     if isinstance(node, ast.Attribute):
@@ -157,7 +157,7 @@ def _is_parser(node: ast.expr) -> bool:
     if isinstance(node, ast.Call):
         f = node.func
         name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
-        return name.endswith("parser") or name == "Parser"
+        return name.endswith("parser") or name in ("Parser", "parser_for")
     return False
 
 
@@ -176,7 +176,7 @@ def test_every_tree_sitter_parse_goes_through_the_deadline() -> None:
     """Outside `bounded_parse` and its child, no `.parse(` is called on a parser; and in
     the code plane's domain, or in any module that names tree-sitter, no `.parse(` at all
     except on a receiver in `_NOT_A_PARSER`. A parser is known by its name (`parser`,
-    `_parser(...)`), so one held under another name outside those modules is not caught."""
+    `parser_for(...)`), so one held under another name outside those modules is not caught."""
     unbounded = []
     for f in _SERVER.rglob("*.py"):
         if f in {_EXTRACT / "bounded_parse.py", _EXTRACT / "parse_child.py"}:
@@ -520,10 +520,10 @@ def test_every_grammar_the_server_imports_is_one_the_child_loads() -> None:
     for f in _SERVER.rglob("*.py"):
         imported |= set(re.findall(r"(?:from|import) (tree_sitter_\w+)", f.read_text()))
     assert imported and imported <= listed
-    from server.code.domain.declaration import _parser
+    from server.code.domain.declaration import parser_for
     from server.code.domain.extract.lang_detect import _bash_parser
 
-    for parser in [_parser(g) for g in (*set(_GRAMMARS.values()), "tsx")] + [_bash_parser()]:
+    for parser in [parser_for(g) for g in (*set(_GRAMMARS.values()), "tsx")] + [_bash_parser()]:
         bounded_parse._grammar(parser.language)  # each Language the server builds matches
 
 
