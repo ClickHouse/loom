@@ -112,6 +112,17 @@ async def reopen_held_facts(
             await close_dropped_facts(input, changed, ch=ch)
 
 
+async def _still_unheld(input: Any, unheld: frozenset[Any], *, ch: Any) -> frozenset[Any]:
+    """The values of `unheld` no live row holds now, read after the markers are written.
+    A row retired when the caller read them may hold its value again since (a restore
+    that ran meanwhile, and looked before the markers landed): its value then takes
+    part in the repair, and ends what is restated here."""
+    if not unheld:
+        return unheld
+    found = await graph_holders.live_holders(input.org, input.namespace, sorted(unheld), ch=ch)
+    return unheld - frozenset(found.holders)
+
+
 async def restate_facts(
     input: Any,
     held: frozenset[Any],
@@ -232,7 +243,7 @@ async def restate_facts(
     try:
         # The closes this restates against may still be pending mutations.
         # An Undo names no value to leave out; a fallback names the open ones no row holds.
-        kept = {"unheld": unheld} if unheld else {}
+        kept = {"unheld": left} if (left := await _still_unheld(input, unheld, ch=ch)) else {}
         await repair_intervals(input, restated, ch=ch, at=restored_at, on_fly=True, **kept)
     except TriplesRepairFailed as e:
         # Recorded by the caller with this id, for `finish_restated_repair` to finish.

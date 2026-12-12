@@ -339,3 +339,44 @@ async def test_concurrent_deletes_of_the_rows_holding_the_current_value_leave_on
     await _settled()
     assert await _homes(org) == {"london"}
     assert {r["object"] for r in await _restated(ch, org)} == {"london"}
+
+
+async def test_a_row_restored_while_its_retirement_is_settled_leaves_one_value(
+    org, ch, monkeypatch
+) -> None:
+    # Fails when a restore that lands after a retirement's settle read the relation and
+    # before it wrote leaves the restored row's value and the value stated again both
+    # current: the settle found Paris held by no row, and it is held when London lands.
+    from server.core import ch as ch_module
+    from server.memory.api.models_crud import MemoryDeleteInput, MemoryRestoreInput
+    from server.memory.app import graph_undo, triple_projections
+    from server.memory.app.projection_errors import ProjectionScope
+    from server.memory.app.restore import handle_memory_restore
+
+    await _states(org, "home-a", LONDON)
+    paris = await _states(org, "home-b", PARIS)
+    # The retirement schedules no settle: the test runs it, with the restore between
+    # its reads and its write.
+    with monkeypatch.context() as unscheduled:
+        unscheduled.setattr(ch_module, "_INSERT_OBSERVERS", [])
+        await retire_reversibly(
+            MemoryDeleteInput(org=org, namespace=NS, agent="bot", memory_key="home-b")
+        )
+    reopen, first = graph_undo.reopen_held_facts, iter([True])
+
+    async def restored_first(*args: Any, **kw: Any) -> None:
+        if next(first, False):  # the settle's call; the restore's own goes straight on
+            out = await handle_memory_restore(
+                MemoryRestoreInput(org=org, namespace=NS, agent="bot", memory_key="home-b")
+            )
+            assert out.restored
+            await _settled()
+        await reopen(*args, **kw)
+
+    monkeypatch.setattr(graph_undo, "reopen_held_facts", restored_first)
+    scope = ProjectionScope(org=org, namespace=NS, agent="", user_id="")
+    await triple_projections.settle_single_valued(scope, [paris.memory_id], repair=False, ch=ch)
+
+    assert await _until(lambda: _homes(org), lambda got: got == {"paris"}) == {"paris"}
+    (marker,) = await _restated(ch, org)
+    assert marker["object"] == "london" and marker["valid_to"] is not None

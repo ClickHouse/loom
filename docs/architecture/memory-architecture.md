@@ -1164,7 +1164,11 @@ page, an accepted proposal, an expiry pass, a touch or a write that keeps the va
 row that was expired, ended or `high`) runs the interval repair for the open values of
 the single-valued relations the row links that a live row holds: the value stated again
 while the row held none is the older, and ends when the row's value starts. One value
-stays current.
+stays current. Such a write can land while a retirement's settle runs, so each looks
+after it wrote: the settle reads again, once its markers are in, which of the values it
+left out a live row holds by then, and one that is held takes part in the repair and
+ends the markers; the write's repair, run after its row is published, reads the markers
+that landed before it.
 
 ### Undo
 
