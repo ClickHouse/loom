@@ -581,10 +581,13 @@ in.
   `## Loom: needs attention` section (`lib/attention.mjs`), and the session
   start shows the person at most one notice. The section holds at most 3 item
   lines of at most 40 tokens each (a trailing link apart) and 150 tokens in
-  all, header included; items that do not fit are counted in one
-  `Also waiting: …` line. It counts inside `LOOM_CONTEXT_TOKEN_BUDGET`: a
-  primer over the budget loses whole trailing lines of the pack text, inside
-  the recalled-data block, and nothing else. A primer already over it without
+  all, header included; items that do not fit, and an item whose line is
+  empty, are counted in one `Also waiting: …` line. When that line does not
+  fit either, it takes the last item line's place, never one of the first
+  slot's, and then leaves out its groups from the last slot back. It counts
+  inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer over the budget loses whole
+  trailing lines of the pack text, inside the recalled-data block, and
+  nothing else. A primer already over it without
   the section (the pack serves some sections on top of the budget) loses only
   the section's size. Its items, in this order: the
   conflicted memory rows of the namespace (one `conflicts.list` with

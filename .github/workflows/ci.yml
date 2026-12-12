@@ -1171,6 +1171,7 @@ jobs:
         run: >-
           pytest -q
           tests/integration/test_cross_principal_leakage.py
+          tests/integration/test_conversation_reach.py
           tests/integration/test_assistant_history.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_read_scope_isolation.py
@@ -1196,10 +1197,12 @@ jobs:
           tests/integration/test_proposal_checks_requirement.py
           tests/integration/test_proposal_triage_set.py
           tests/integration/test_required_suite_shared_rows.py
+          tests/integration/test_document_suite_requirement.py
           tests/integration/test_copy_rules_stored.py
           tests/integration/test_copy_rule_erasure.py
           tests/integration/test_copy_rule_unattended.py
           tests/integration/test_copy_rule_runs_worker.py
+          tests/integration/test_instructions.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot).
       - name: Boot control plane with the history policy enforced

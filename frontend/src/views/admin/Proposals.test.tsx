@@ -3105,6 +3105,47 @@ describe("a request for opinions on the Proposals tab", () => {
       expect(stateLine()).toHaveTextContent("2 of 2 proposals got an opinion.");
       expect(lineAt("key_1")).not.toBeNull();
     });
+
+    it("a Load more read that answers after a read asked later leaves that read's opinion on the row", async () => {
+      // Fails when the answer of the read Load more started replaces what a read asked
+      // after it brought: the row loses the opinion of a request that ended, and with the
+      // poll stopped nothing reads the row again.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      type Answer = Awaited<ReturnType<typeof curatorStatus>>;
+      let state: CuratorRequest["state"] = "running";
+      const said = (items: CuratorOpinion[]): Answer => ({
+        opinions: { items, request: request({ state, answered: state === "done" ? 1 : 0 }) },
+      });
+      // The reads of row 101 that are out, in the order they were asked.
+      const out: ((answer: Answer) => void)[] = [];
+      vi.mocked(curatorStatus).mockImplementation((_scope, asked) =>
+        asked.memoryIds?.[0] === "m101"
+          ? new Promise<Answer>((resolve) => void out.push(resolve))
+          : Promise.resolve(said([])),
+      );
+      const first = Array.from({ length: 100 }, (_, n) => row(n + 1));
+      await twoPages(first, [row(101)]);
+      await waitFor(() => expect(out).toHaveLength(1));
+      // What the server read for Load more's call, while the request ran.
+      const early = said([]);
+
+      // The request ends: the tick's read of the first 100 rows is followed by one of row
+      // 101, which answers with its opinion while the read Load more started is still out.
+      state = "done";
+      await pass(POLL_MS);
+      expect(out).toHaveLength(2);
+      await act(async () => out[1](said([{ ...opinion, memory_id: "m101" }])));
+      expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server says");
+
+      // The read asked first answers last.
+      await act(async () => out[0](early));
+      expect(lineAt("key_101")).toHaveTextContent("Model opinion: Fits, the server says");
+      // The request ended, so no tick reads the row again.
+      const made = vi.mocked(curatorStatus).mock.calls.length;
+      await pass(POLL_MS * 4);
+      expect(curatorStatus).toHaveBeenCalledTimes(made);
+      // 101 rows are drawn: more than the default time on a loaded machine.
+    }, 60_000);
   });
 
   it("a read that fails keeps the line, and Retry reads again", async () => {

@@ -44,7 +44,8 @@ export const durableStateDir = (env = process.env) => path.join(env.HOME || os.h
  *  slot: the order of the section; a slot may supply several items. key: a
  *    stable id for markers.
  *  line: the agent's line, one action, at most MAX_LINE_TOKENS before an
- *    optional trailing link.
+ *    optional trailing link. "" for an item that is only counted in "Also
+ *    waiting": it takes no line and is never in `printed`.
  *  noun: the "Also waiting" phrase, or [singular, plural]. Never contains
  *    "waiting": the line reads "Also waiting: 3 memories to review."
  *  count: how many this item stands for in "Also waiting" (default 1).
@@ -274,9 +275,8 @@ function withLineCapped(item) {
 const fits = (lines) => tokensOf([HEADER, ...lines].join("\n")) <= MAX_TOKENS;
 
 /** Item lines in order while there is a line and token budget for them, each
- *  with its slot's trailer after the slot's last printed item; the rest in
- *  one "Also waiting" line, which takes the last item line's place when it
- *  would not fit. */
+ *  with its slot's trailer after the slot's last printed item; the rest,
+ *  items with no line among them, counted in one "Also waiting" line. */
 function layout(items, noticeLine) {
   const first = noticeLine ? [noticeLine] : [];
   const trailers = new Map();
@@ -285,13 +285,27 @@ function layout(items, noticeLine) {
   }
   const printed = [];
   for (const item of items) {
+    if (!item.line) continue; // only counted in "Also waiting"; takes no line
     if (first.length + printed.length >= MAX_LINES) break;
     if (!fits(render(first, [...printed, item], [], trailers))) break;
     printed.push(item);
   }
-  const rest = items.slice(printed.length);
-  while (rest.length && printed.length && !fits(render(first, printed, rest, trailers))) {
-    rest.unshift(printed.pop());
+  // Every item not printed, still in slot order.
+  const unprinted = () => items.filter((item) => !printed.includes(item));
+  let rest = unprinted();
+  const overflows = () => rest.length > 0 && !fits(render(first, printed, rest, trailers));
+  // An "Also waiting" line that does not fit takes the last item line's place,
+  // but never a slot-1 line: slot 1's items are left out of the rest of the
+  // primer, so a folded one would be shown nowhere.
+  while (overflows() && printed.length && printed.at(-1).slot !== 1) {
+    printed.pop();
+    rest = unprinted();
+  }
+  // Then it leaves out the noun group of its last item, the highest slot's,
+  // until it fits or has no group left.
+  while (overflows()) {
+    const [lastNoun] = nounsOf(rest.at(-1));
+    rest = rest.filter((item) => nounsOf(item)[0] !== lastNoun);
   }
   return { lines: render(first, printed, rest, trailers), printed };
 }
@@ -307,12 +321,15 @@ function render(first, printed, rest, trailers) {
   return lines;
 }
 
+/** An item's [singular, plural] noun; a plain string is both. */
+const nounsOf = (item) => (Array.isArray(item.noun) ? item.noun : [item.noun, item.noun]);
+
 /** "Also waiting: 3 memories to review; 1 conflicting memory." Items of one
  *  noun are counted together. */
 function alsoWaiting(items) {
   const totals = new Map(); // singular noun -> {plural, count}
   for (const item of items) {
-    const [singular, plural] = Array.isArray(item.noun) ? item.noun : [item.noun, item.noun];
+    const [singular, plural] = nounsOf(item);
     const total = totals.get(singular) || { plural, count: 0 };
     total.count += countOf(item);
     totals.set(singular, total);

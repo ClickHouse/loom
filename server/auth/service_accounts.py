@@ -138,6 +138,53 @@ async def _creator_row(
     return row
 
 
+# (org, person) -> the `sa:` subjects of the unrevoked tokens the person made that read
+# through the person's grants. Kept as `_creators` is, for the revocation refresh interval.
+_inheriting_tokens: TtlCache[tuple[str, str], frozenset[str]] = TtlCache(
+    lambda: settings.jwt_revocation_cache_ttl_seconds,
+    name="auth.inheriting_tokens",
+    maxsize=10_000,
+)
+# not a setting: a person's own tokens; past it the newest are listed, never more
+_INHERITING_TOKENS_MAX = 1000
+
+
+async def inheriting_tokens_of(org: str, person: str, *, ch: Any | None = None) -> frozenset[str]:
+    """The `sa:` subjects of the unrevoked tokens `person` made in `org` that read through
+    the person's live grants (`inherit_creator_grants`): the person's own general tokens.
+    Raises `RegistryUnreadable` where the read fails, which is not cached; an answer is."""
+    key = (org, person)
+    hit = _inheriting_tokens.get(key)
+    if hit is not None:
+        return hit
+    if ch is None:
+        from server.core.ch import get_client
+
+        ch = get_client()
+    try:
+        rows = await ch.query_all(
+            """
+            SELECT sa_subject FROM loom.service_accounts FINAL
+            WHERE org = {org:String} AND lowerUTF8(created_by) = lowerUTF8({person:String})
+              AND inherit_creator_grants AND revoked_at IS NULL
+            ORDER BY created_at DESC
+            LIMIT {n:UInt32}
+            """,
+            params={"org": org, "person": person, "n": _INHERITING_TOKENS_MAX},
+        )
+    except Exception as e:  # every read failure reaches the caller as RegistryUnreadable
+        log.warning(
+            "service_accounts tokens of %s/%s unread: %s",
+            log_value(org),
+            log_value(person),
+            log_value(e),
+        )
+        raise RegistryUnreadable("the service-account registry could not be read") from e
+    found = frozenset(str(r["sa_subject"]) for r in rows)
+    _inheriting_tokens.put(key, found)
+    return found
+
+
 async def inheriting_creator(org: str, sa_subject: str, *, ch: Any | None = None) -> str | None:
     """The creator whose live grants `sa_subject` reads through, or None: the
     account does not inherit, has no creator, or is its own creator, or the read

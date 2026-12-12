@@ -82,9 +82,15 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _recall(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
     from server.memory.domain.recall import RecallFilter, build_count_sql, build_recall_sql
 
     f = RecallFilter(
+        reach=Reach(
+            me="human:a@x.io",
+            mine=("human:a@x.io",),
+            by_ns={NS: NamespaceReach(NS, False, False, False, 0, "")},
+        ),
         tokens=["deploy", "window"],
         match="all" if c["filters"] else "any",
         since=datetime(2026, 1, 1, tzinfo=UTC) if c["filters"] else None,

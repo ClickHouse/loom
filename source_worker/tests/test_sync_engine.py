@@ -1511,3 +1511,18 @@ async def test_a_crash_between_put_and_commit_loses_nothing() -> None:
         assert set(Counter(upstream.fetched[first_fetch:]).values()) == {1}
         marks = [int(commit["checkpoint"] or 0) for commit in server.commits[first_commit:]]
         assert marks == sorted(marks) and marks[-1] == 200
+
+
+async def test_a_put_a_suite_holds_is_counted_and_the_turn_goes_on() -> None:
+    """A required regression suite holds one document's text: the put answers
+    `CHECKS_REQUIRED` once, the document is counted failed and not sent again in the
+    turn, the others are uploaded and the turn commits with no error."""
+    upstream, server = _four(), _Server()
+    server.scripted["put"] = [_refused("CHECKS_REQUIRED")]
+
+    report = await _turn(server, upstream)
+
+    assert report.counts == {**_NO_COUNTS, "listed": 4, "uploaded": 3, "failed": 1}
+    assert (report.outcome, report.error, report.listing) == ("done", "", "complete")
+    assert len(server.sent("put")) == 4 and len(server.copies) == 3
+    assert server.commits[-1]["error"] == ""
