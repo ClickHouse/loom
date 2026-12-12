@@ -454,6 +454,9 @@ from it: `code.tests_for` and the closest-test scoring read that table, as a bui
 release behind does, and none of them sees a contract kind
 ([rolling upgrades](rolling-upgrades.md), rule 214).
 
+No ingest stage extracts contract facts, so the table holds no live row; the key-diff
+and the delete step below are its write paths.
+
 The per-file key-diff of the test facets, `_reconcile_facets` in
 `code/app/index/ingest_reconcile.py`, takes the table it writes. Given a file's contract
 facets it keeps a `(kind, name, ordinal)` key on the same line, rewrites a moved one,

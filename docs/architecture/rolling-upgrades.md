@@ -4210,10 +4210,8 @@ full stop covers it.
      (rule 6) and only N's ingest changes the rows. N tombstones a file's contract rows
      when it deletes the file, the old path of a rename included, before the file row.
      After a rollback, N-1's file delete leaves those rows live at a path that no longer
-     exists. A namespace erasure or repository retire that N-1 runs does not know the
-     table (rule 14) and leaves its rows, index-derived names and paths with no memory
-     content; run the erasure again once N serves
-     ([rollback note](../operations/upgrades.md#rollback)).
+     exists. A namespace erasure or repository retire that N-1 runs purges the table
+     too: `code_index.purge` reads the code tables from `system.columns` at run time.
 
 ## What checks them
 

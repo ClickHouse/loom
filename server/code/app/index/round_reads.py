@@ -383,11 +383,12 @@ class RoundReads:
     async def _prefetch_chunk_rows(
         self, paths: list[str], model: str, *, edges_only: bool, reuse_from: str
     ) -> None:
-        """The chunk index each file's content-addressed reconcile compares on, the file
-        rows of the paths the round did not parse (`parse_for_round` gave none), and
-        the vectors `reuse_from` holds for the paths with no live chunk yet (every
-        chunk of those is new, so each would ask). An edges-only round reads no chunk
-        index but an unparsed path's, which `ingest_file` reads for one it tombstones."""
+        """The chunk index each file's content-addressed reconcile compares on, the
+        contract and file rows of the paths the round did not parse (`parse_for_round`
+        gave none), and the vectors `reuse_from` holds for the paths with no live chunk
+        yet (every chunk of those is new, so each would ask). An edges-only round reads
+        no chunk index but an unparsed path's, which `ingest_file` reads for one it
+        tombstones."""
         unparsed = [p for p in paths if p not in self.parsed]
         indexed = unparsed if edges_only else paths
         if indexed:
@@ -395,6 +396,7 @@ class RoundReads:
             for path, rows in index.items():
                 self._chunk_index.setdefault((path, model), rows)
         if unparsed:
+            self._contracts = await self._round_read("live_contracts_for_paths", unparsed)
             self._files = await self._round_read("live_files_for_paths", unparsed)
         fresh = [p for p in self.parsed if self._chunk_index.get((p, model), None) == []]
         if edges_only or not fresh or not reuse_from or reuse_from == self._ns:
