@@ -28,6 +28,8 @@ The run does not exercise the following, and its result lists each under `covera
   exercises with the criterion `review_policy`
 - a report from two collections, which `run --case two-source` exercises with the
   extension `audience`
+- a grant revoked between two runs, which `run --case two-source --stage revoked-access`
+  exercises with the criterion `revoked_access`
 - two definitions of one name that disagree, which `run --case dispute` exercises with
   the extension `disputes`
 
@@ -196,11 +198,13 @@ So does a JSON-RPC error frame, after which the server may have acted: a write i
 sent again. Preflight asks the deployment for the stage's operations and fields beside
 the loop's, so a build without one ends the run `unavailable` before any write.
 
-Every case accepts the flag. A case without an MCP stage, such as `two-source`, records
-`transport: "mcp"` and sends nothing to `/mcp`. With the flag the case `dispute` reads
-its dispute and searches its name over MCP in three of its stages, and its `reach`
-lists the reporter's calls of those stages
-([A dispute](knowledge-factory-cases.md#a-dispute)).
+Every case accepts the flag. A run that has no stage over MCP, such as `two-source`
+without its opt-in stage, records `transport: "mcp"` and sends nothing to `/mcp`. With
+the flag the case `dispute` reads its dispute and searches its name over MCP in three
+of its stages ([A dispute](knowledge-factory-cases.md#a-dispute)), and the stage
+`revoked-access` of the case `two-source` repeats its two replies over MCP
+([A revoked grant over MCP](knowledge-factory-cases.md#a-revoked-grant-over-mcp)). The
+`reach` of each lists the reporter's calls of those stages.
 
 On each surface:
 
@@ -481,29 +485,32 @@ means that it holds no count, not zero
 
 ## Coverage
 
-| Entry                                                                                                | Exercised by             | Needs                                                                                                                                                                 |
-| ---------------------------------------------------------------------------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run_1`, `report`, `investigation`, `review`, `publication`, `run_2`, `evidence`, `control_question` | `--case correction`      |                                                                                                                                                                       |
-| `revision_receipts`, `repeated_report`, `curation_pass`, `interrupted_pass_retry`                    | `--case correction`      |                                                                                                                                                                       |
-| `stale_source_refusal`, `duplicate_publication_guard`                                                | `--case correction`      |                                                                                                                                                                       |
-| `real_agent_run`                                                                                     | nothing yet              | `agent_runner`: an agent runner; does not gate                                                                                                                        |
-| `mcp_path`                                                                                           | `--transport mcp`        | does not gate                                                                                                                                                         |
-| `review_policy`                                                                                      | `--stage review-policy`  | does not gate                                                                                                                                                         |
-| `skills`                                                                                             | `--stage skill`          | does not gate                                                                                                                                                         |
-| `stewardship`                                                                                        | `--stage stewardship`    | does not gate                                                                                                                                                         |
-| `source_schema_check`                                                                                | nothing yet              | `registered_database_source`: a check of data-access guidance against a registered database source ([schema checks](../architecture/schema-checks.md)); does not gate |
-| `required_suite`                                                                                     | `--stage required-suite` | does not gate                                                                                                                                                         |
-| `two_source_report`, `audience`                                                                      | `--case two-source`      | does not gate                                                                                                                                                         |
-| `disputes`                                                                                           | `--case dispute`         | does not gate                                                                                                                                                         |
-| `use_guidance`                                                                                       | `--stage use-guidance`   | does not gate                                                                                                                                                         |
+| Entry                                                                                                | Exercised by                               | Needs                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_1`, `report`, `investigation`, `review`, `publication`, `run_2`, `evidence`, `control_question` | `--case correction`                        |                                                                                                                                                                       |
+| `revision_receipts`, `repeated_report`, `curation_pass`, `interrupted_pass_retry`                    | `--case correction`                        |                                                                                                                                                                       |
+| `stale_source_refusal`, `duplicate_publication_guard`                                                | `--case correction`                        |                                                                                                                                                                       |
+| `real_agent_run`                                                                                     | nothing yet                                | `agent_runner`: an agent runner; does not gate                                                                                                                        |
+| `mcp_path`                                                                                           | `--transport mcp`                          | does not gate                                                                                                                                                         |
+| `review_policy`                                                                                      | `--stage review-policy`                    | does not gate                                                                                                                                                         |
+| `revoked_access`                                                                                     | `--case two-source --stage revoked-access` | does not gate                                                                                                                                                         |
+| `skills`                                                                                             | `--stage skill`                            | does not gate                                                                                                                                                         |
+| `stewardship`                                                                                        | `--stage stewardship`                      | does not gate                                                                                                                                                         |
+| `source_schema_check`                                                                                | nothing yet                                | `registered_database_source`: a check of data-access guidance against a registered database source ([schema checks](../architecture/schema-checks.md)); does not gate |
+| `required_suite`                                                                                     | `--stage required-suite`                   | does not gate                                                                                                                                                         |
+| `two_source_report`, `audience`                                                                      | `--case two-source`                        | does not gate                                                                                                                                                         |
+| `disputes`                                                                                           | `--case dispute`                           | does not gate                                                                                                                                                         |
+| `use_guidance`                                                                                       | `--stage use-guidance`                     | does not gate                                                                                                                                                         |
 
 An entry reads exercised in a run that ran its checks. In any other run its `needs`
 names the flag that runs it, such as `--case correction` in a run of another case and
 `--transport mcp`, `--stage use-guidance`, `--stage stewardship`, `--stage skill`,
 `--stage required-suite` or `--stage review-policy` in a default run without it, or the
-word for what is not built, the first word of the table's `Needs` cell. The example
-does not register a database source, so `source_schema_check` names one. Only the
-entries of the case `correction` gate `qualified`.
+word for what is not built, the first word of the table's `Needs` cell. An opt-in stage
+of another case is named with its case, as `--case two-source --stage revoked-access`,
+and its entry lists under `transports` the transports its checks were made on. The
+example does not register a database source, so `source_schema_check` names one. Only
+the entries of the case `correction` gate `qualified`.
 
 `curation_pass` is the investigation as a recorded correction, and
 `interrupted_pass_retry` the open of the same inputs by a new client after the
@@ -516,6 +523,13 @@ third collection that adds nothing. `audience` is a reply whose audience changes
 ([audience-scoped retrieval](audience-scoped-retrieval.md)): the same reader gets
 another reply when the audience holds the third collection. The
 [two-source case](knowledge-factory-cases.md#two-sources) runs both.
+
+`revoked_access` is a reader whose grant on one collection is revoked between two runs:
+its next answer equals the answer of a reader who never held the grant, and its new run
+holds no receipt under that collection. The opt-in stage
+[`revoked-access`](knowledge-factory-cases.md#a-revoked-grant) of the two-source case
+runs it, and with `--transport mcp` shows the same over MCP: its `transports` then
+names `mcp` beside `http`.
 
 `stewardship` is a steward and a dated review of the corrected definition
 ([stewardship](../features/memory/history-and-provenance.md#stewardship)). The opt-in
@@ -724,7 +738,7 @@ On each surface:
   A reviewer signed in through an identity provider, and a token pinned to one user,
   are not covered by the example's tests.
 - **Preview ops.** The example calls these ops that the [status page](../reference/status.md) lists as preview:
-  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.history`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.list`, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`, `knowledge.corrections.close`, `knowledge.corrections.get`, `knowledge.corrections.list`, `knowledge.corrections.cancel`, `knowledge.corrections.apply`, `run.reliance`, `run.grade`, `search.query`, `audit.list`, `erasure.status`, `erasure.list`, in the case `two-source` `collection.create`, `collection.list`, `collection.delete`, in the case `dispute` `memory.definitions.disputes`, with `--stage stewardship` `stewardship.assign`, `stewardship.list`, `stewardship.review`, `stewardship.get`, with `--stage skill` `skill.save`, `skill.get`, `skill.decide`, `skill.usage`, and with `--stage required-suite` `knowledge.suites.publish`, `knowledge.suites.submit_results`, `knowledge.suites.results`
+  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.history`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.list`, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`, `knowledge.corrections.close`, `knowledge.corrections.get`, `knowledge.corrections.list`, `knowledge.corrections.cancel`, `knowledge.corrections.apply`, `run.reliance`, `run.grade`, `search.query`, `audit.list`, `erasure.status`, `erasure.list`, in the case `two-source` `collection.create`, `collection.list`, `collection.delete` and, for its stage `revoked-access`, `grants.revoke`, in the case `dispute` `memory.definitions.disputes`, with `--stage stewardship` `stewardship.assign`, `stewardship.list`, `stewardship.review`, `stewardship.get`, with `--stage skill` `skill.save`, `skill.get`, `skill.decide`, `skill.usage`, and with `--stage required-suite` `knowledge.suites.publish`, `knowledge.suites.submit_results`, `knowledge.suites.results`
 
 ## Related
 
