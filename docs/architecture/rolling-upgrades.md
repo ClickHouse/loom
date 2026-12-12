@@ -4207,7 +4207,7 @@ full stop covers it.
      serves that replaces a value flags the live rows of other keys that restate it,
      one-sided, against the row that replaced it, and `memory.health` answers
      `conflicted`. N-1 runs no probe, and its `memory.health` omits `conflicted`, which
-     N's dashboard reads as unknown. N's flags are conflicted rows that N-1 lists and
+     the SDKs read as null (unknown). N's flags are conflicted rows that N-1 lists and
      resolves. A resolve of a restater that N-1 serves still writes the row that replaced
      the value when that row awaits a decision of its own (`revise` tombstones it,
      `contract` and `allow` make it active), and an N-1 `allow` of a restater that still

@@ -6,7 +6,8 @@ O states the deploy day; R restates O under another key; U is unrelated. R was f
 against O when it was written and an allow settled the pair. O is then replaced by S,
 which R does not restate: R is flagged `conflicted` against the row that replaced O, the
 revised row is written by nobody but its writer, U is never read as a restater, and a
-resolve of R decides R alone.
+resolve of R decides R alone. Under the Postgres authority, a restater an erasure removed
+there is never flagged.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ sys.path.insert(0, str(ROOT))
 
 from tests.integration._eventually import eventually  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
+from tests.integration.test_pg_authority import pg_authority as pg_authority  # noqa: E402
+from tests.integration.test_pg_authority import pg_conn as pg_conn  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
@@ -68,19 +71,25 @@ async def _post(agent: Any, op: str, **body: Any) -> dict[str, Any]:
 
 
 async def _stored(namespace: str, *ids: str) -> dict[str, dict[str, Any]]:
-    """The served head of each id as loom.memory holds it, with the columns no op serves."""
+    """The head of each id as loom.memory holds it: every persisted column, ids and hashes
+    as strings, and whether it is tombstoned."""
     from server.core.ch import get_client
 
     rows = await get_client().query_all(
-        "SELECT toString(memory_id) AS memory_id, memory_key, value, status, version,"
-        " toString(content_sha256) AS content_sha256, arrayMap(x -> toString(x), conflict_with) AS conflict_with,"
-        " superseded_by, tombstoned_at IS NOT NULL AS tombstoned"
+        "SELECT * EXCEPT (memory_id, content_sha256, conflict_with),"
+        " toString(memory_id) AS memory_id, toString(content_sha256) AS content_sha256,"
+        " arrayMap(x -> toString(x), conflict_with) AS conflict_with,"
+        " tombstoned_at IS NOT NULL AS tombstoned"
         " FROM loom.memory FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND toString(memory_id) IN {ids:Array(String)}",
         params={"org": ORG, "ns": namespace, "ids": list(ids)},
     )
     return {str(r["memory_id"]): dict(r) for r in rows}
+
+
+def _without(row: dict[str, Any], *columns: str) -> dict[str, Any]:
+    return {c: v for c, v in row.items() if c not in columns}
 
 
 async def _indexed(agent: Any, key: str, text: str, **identity: Any) -> None:
@@ -170,8 +179,9 @@ async def test_a_replaced_value_flags_its_restater_and_not_an_unrelated_row(
         restater = after[r_id]
         assert restater["status"] == "conflicted" and s_id in restater["conflict_with"]
         assert restater["version"] > before[r_id]["version"]
-        for col in ("memory_key", "value", "content_sha256", "superseded_by", "tombstoned"):
-            assert restater[col] == before[r_id][col], col
+        # The flag's own columns aside, the restater is its pre-revision read.
+        flag = ("status", "conflict_with", "version")
+        assert _without(restater, *flag) == _without(before[r_id], *flag)
         assert after[u_id] == before[u_id], "a row that never stated O is not written"
         # The row that holds S is written by its writer alone: no peer named.
         assert (after[s_id]["status"], after[s_id]["conflict_with"]) == ("active", [])
@@ -224,6 +234,31 @@ async def test_contract_on_a_restater_removes_only_it(
         assert rows[r_id]["tombstoned"]
         assert [rows[i]["status"] for i in (o_id, u_id)] == ["active", "active"]
         assert not rows[o_id]["tombstoned"] and not rows[u_id]["tombstoned"]
+
+
+async def test_a_restater_the_postgres_authority_erased_is_not_flagged(
+    control_plane_url: str, mint_test_token: Any, pg_conn: Any
+) -> None:
+    """ClickHouse still holds an erased row until the erasure's ClickHouse steps run; the
+    evidence row inserted here is that window. The probe leaves the row out before its
+    mark, which the authority would refuse (`restates_unflagged`): the row is not written,
+    nothing is recorded and the write answers no degradation."""
+    ns = f"restates-{uuid.uuid4().hex[:6]}"
+    async with _agent(control_plane_url, mint_test_token, ns) as a:
+        await a.namespaces.register(owner_email="itest@loom", conflict_threshold=THRESHOLD)
+        o_id, r_id, _ = await _settled_restater(a, ns, session=None)
+        before = await _stored(ns, r_id)
+        await pg_conn.execute(
+            "INSERT INTO loom.erased_memories (org, namespace, memory_id) VALUES ($1, $2, $3)",
+            ORG,
+            ns,
+            uuid.UUID(r_id),
+        )
+        out = await _post(a, "memory.update_by_id", memory_id=o_id, value=S_VALUE)
+        assert out["updated"] is True and not out.get("degraded")
+        assert await _stored(ns, r_id) == before
+        assert await _restate_rows(a) == []
+        assert await _conflicts(a) == {}
 
 
 async def test_conflicts_count_and_health_include_the_restater(

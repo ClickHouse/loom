@@ -150,9 +150,10 @@ async def conflict_backlog(
 
 
 async def conflicted_count(org: str, namespace: str) -> int | None:
-    """The live conflicted rows in the caller's read scope, from the cached count the
-    Review queue badge and the session primer read; None when it cannot be read, noted as
-    `conflicted_unread`."""
+    """The live conflicted rows in the caller's read scope: the count the session primer's
+    conflicts line and the Review queue badge read, cached per read scope for
+    `memory_conflicts_count_ttl_s` in an entry of its own (theirs holds the backlog
+    split too). None when it cannot be read, noted as `conflicted_unread`."""
     from server.memory.store import conflicts as conflicts_repo
 
     try:

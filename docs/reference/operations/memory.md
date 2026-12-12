@@ -1260,7 +1260,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `silent_after_days` | `int` | `30` | A live row with no recall credit and no agent read in this many days is silent; `silent_older` also needs the row to be older than this. |
 | `top_k` | `int` | `10` | How many entries `top_recalled` lists. |
-| `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*` is filled, and every other count is 0. |
+| `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*` and `conflicted` are filled, and every other count is 0. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1276,7 +1276,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `top_recalled` | `list[MemoryHealthTopRow]` | The live rows with the most recall credits (then use count), at most `top_k`. |
 | `staleness` | `MemoryHealthStaleness` | Age buckets, validity-end, expiry and pin counts, and days since reinforced. |
 | `footprint` | `MemoryHealthFootprint` | Summed value length of the live rows and its chars/4 token estimate. |
-| `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the number the session primer's conflicts line shows, from the same cached count. |
+| `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line and the Review queue badge read, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. |
 
 ## `memory.history`
 

@@ -106,9 +106,9 @@ class ConflictsResolveInput(BaseModel):
     # `namespace`.
     memory_id: str
     # `revise` keeps it and tombstones the peers flagged against it; `contract` tombstones
-    # it and reactivates those peers; `allow` reactivates it and them and allowlists each
-    # key pair for the two texts it read, leaving out a peer that was superseded or is a
-    # duplicate; `confirm` records that two definitions disagree. A later edit of either
+    # it and reactivates them; `allow` reactivates all and allowlists each key pair for the
+    # two texts it read; `confirm` records that two definitions disagree. An `allow` records
+    # no pair for a peer that was superseded or is a duplicate. A later edit of either
     # memory of an allowed pair is checked again, and a `confirm` settles no conflict: it
     # takes the two definitions `memory_id` and `peer_id` name as they read now.
     decision: ResolveDecision

@@ -31,8 +31,9 @@ from server.memory.app.bulk_rows import _BulkWriteState
 from server.memory.domain.conflicts import ConflictResult, WriteConfig
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.store import conflicts as conflicts_repo
-from server.memory.store import lifecycle
+from server.memory.store import lifecycle, pg_memory
 from server.observability import audit, degradations
+from server.settings import settings
 from tests.unit.memory_store import heads_from
 
 S = "aaaaaaaa-0000-0000-0000-000000000001"  # the revised row, which holds the new value
@@ -416,6 +417,25 @@ async def test_flag_restaters_skips_a_successor_that_moved(
     assert table.written == [] and table.audit == []
 
 
+async def test_flag_restaters_leaves_a_restater_the_postgres_authority_erased(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ClickHouse still holds an erased row until the erasure's ClickHouse steps run: the
+    probe leaves it, as a write's own verdict does, and writes and records nothing."""
+    asked: list[list[str]] = []
+
+    async def erased(org: str, namespace: str, ids: list[str]) -> set[str]:
+        asked.append(ids)
+        return {R} & set(ids)
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg_memory, "erased_ids", erased)
+    degradations.begin()
+    assert await restates.flag_restaters(_probe(table)) == []
+    assert asked == [[R]] and degradations.current() == []
+    assert table.written == [] and table.audit == []
+
+
 async def test_flag_restaters_never_raises_and_notes_restates_unflagged(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -524,6 +544,7 @@ def test_bulk_retired_texts_is_empty_for_strict_append_and_review(kind: str) -> 
 S2 = "aaaaaaaa-0000-0000-0000-000000000004"  # a second revised row of the batch
 LOSER = "aaaaaaaa-0000-0000-0000-000000000005"  # another session's row the batch retired
 WINNER = "aaaaaaaa-0000-0000-0000-000000000006"  # the batch's new row of the loser's key
+R2 = "aaaaaaaa-0000-0000-0000-000000000007"  # a row that restates S2's replaced value
 
 
 class _Embedder:
@@ -554,8 +575,8 @@ class _Probes:
 def probes(monkeypatch: pytest.MonkeyPatch) -> _Probes:
     seen = _Probes()
 
-    async def flag(probe: Any, *, verdict_peer_ids: Any = (), mark_lock: Any = None) -> list[str]:
-        seen.calls.append((probe, set(verdict_peer_ids), mark_lock))
+    async def flag(probe: Any, *, verdict_peer_ids: Any = (), mark_locks: Any = None) -> list[str]:
+        seen.calls.append((probe, set(verdict_peer_ids), mark_locks))
         return []
 
     monkeypatch.setattr(restates, "flag_restaters", flag)
@@ -609,11 +630,11 @@ async def test_flag_bulk_probes_revised_rows_only(table: _Table, probes: _Probes
     state.existing_rows["release_branch_rule"] = table.rows[X]
     state.memory_rows.append(_revision(table, table.rows[X], X))
     _, work = await _flag_bulk(state, marks=[(S, [X])], embedder=embedder)
-    ((probe, verdict_peers, lock),) = probes.calls
+    ((probe, verdict_peers, locks),) = probes.calls
     assert (probe.successor_id, probe.retired_sha, probe.op) == (S, "sha-old-1", "memory.bulk_set")
     assert probe.retired_embedding == [0.0, 0.5, 0.5] and probe.new_value == _stored(NEW)
     assert (probe.cfg.threshold, probe.cfg.policy) == (0.8, "auto_reinforce")
-    assert verdict_peers == {X} and isinstance(lock, asyncio.Lock)
+    assert verdict_peers == {X} and isinstance(locks[R], asyncio.Lock)
     assert embedder.requests == []  # the replaced text rode the batch's request
     assert "restates" in work["stage_ms"]
 
@@ -681,6 +702,39 @@ async def test_flag_bulk_never_raises_and_notes_restates_unflagged(
     assert (await _flag_bulk(state, pairs=[(LOSER, WINNER)]))[0] == 0
     assert "memory.bulk_set: restates_unflagged (ConnectionError)" in degradations.current()
     assert probes.calls == []
+
+
+async def test_two_revisions_with_restaters_of_their_own_mark_them_at_once(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each value the batch replaced has a restater of its own: neither mark waits for
+    the other. A lock held over every mark of the batch times the first one out."""
+    table.rows[S2] = _row(S2, "release_freeze", "Freezes start on Mondays")
+    table.rows[R2] = _row(R2, "freeze_note", "On Fridays the release freeze starts")
+    by_key = {
+        "staging_deploy_day": [_peer(table.rows[R])],
+        "release_freeze": [_peer(table.rows[R2])],
+    }
+
+    async def peer_rows(**kw: Any) -> list[dict[str, Any]]:
+        return [dict(p) for p in by_key[kw["memory_key"]]]
+
+    real_mark = cf.mark_restaters
+    both_in = asyncio.Event()
+    entered: list[str] = []
+
+    async def mark(**kw: Any) -> cf.MarkedRestaters:
+        entered.append(kw["successor_id"])
+        if len(entered) == 2:
+            both_in.set()
+        await asyncio.wait_for(both_in.wait(), timeout=1)
+        return await real_mark(**kw)
+
+    monkeypatch.setattr(cf, "peer_rows", peer_rows)
+    monkeypatch.setattr(cf, "mark_restaters", mark)
+    state = _bulk_state(table, (S, OLD), (S2, "Freezes start on Fridays"))
+    assert (await _flag_bulk(state))[0] == 2
+    assert (table.rows[R].conflict_with, table.rows[R2].conflict_with) == ([S], [S2])
 
 
 async def test_two_revisions_that_share_a_restater_mark_it_in_turn(

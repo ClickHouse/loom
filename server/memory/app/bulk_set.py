@@ -1818,6 +1818,8 @@ async def _bulk_follow_ups(
         intra_pairs + same_key_pairs,
         clock,
     )
+    # After the settlement of the batch's verdicts (`_bulk_run_projections`): its peer marks
+    # can write the rows a probe flags.
     await restates.flag_bulk(input, state, plan, embedder, clock, same_key_pairs)
 
 

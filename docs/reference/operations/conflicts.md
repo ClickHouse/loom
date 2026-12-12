@@ -120,7 +120,7 @@ Settle a conflict for one `memory_id`: `revise` keeps it and tombstones its peer
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_id` | `str` | required | The conflicted memory the decision is about (an org-wide id); it must live in `namespace`. |
-| `decision` | `Literal['revise', 'contract', 'allow', 'confirm']` | required | `revise` keeps it and tombstones the peers flagged against it; `contract` tombstones it and reactivates those peers; `allow` reactivates it and them and allowlists each key pair for the two texts it read, leaving out a peer that was… |
+| `decision` | `Literal['revise', 'contract', 'allow', 'confirm']` | required | `revise` keeps it and tombstones the peers flagged against it; `contract` tombstones it and reactivates them; `allow` reactivates all and allowlists each key pair for the two texts it read; `confirm` records that two definitions disagree. |
 | `peer_id` | `str \| None` | `None` | Optional: scope the resolve to one specific peer (revise against just that one), which must be flagged against it too: conflicted and naming it in its own conflict_with. |
 | `reason` | `str` | `''` | Why; appended to tombstoned rows' `source_trace` and stored on allowlist rows (first 512 characters). |
 | `resolved_by` | `str` | `''` | Who resolved it, recorded beside `reason` on a tombstoned row (first 128 characters); not checked against the token. |
