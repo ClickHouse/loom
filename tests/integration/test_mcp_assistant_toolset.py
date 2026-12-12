@@ -288,6 +288,7 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
             ("report", "role"),
             ("curator_draft", "role"),
             ("skill_draft", "role"),
+            ("correction", "role"),
         ]
 
         # Two kinds in one call are refused before the handler.
