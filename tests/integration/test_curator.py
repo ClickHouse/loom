@@ -1094,8 +1094,8 @@ _MISSES = (
     "WHERE org = {org:String} AND namespace = {ns:String} ORDER BY asker"
 )
 NOTE = (
-    "Questions asked through the MCP search tool, knowledge.search or the assistant read "
-    "the mirrored source and are not counted. Drafts come from memory.search calls over "
+    "Questions asked through the MCP search tool, a document search or the assistant read "
+    "the mirrored source and are not counted. Drafts come from memory searches made over "
     "HTTP, an SDK or the CLI."
 )
 

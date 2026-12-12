@@ -405,11 +405,12 @@ PASSAGES_A_QUESTION = 4
 # (`curator_questions.draft_key`).
 DRAFT_KEY_PREFIX = "curator/gap/"
 # What `curator.status` says of a namespace with a mirrored source: which searches the
-# walk counts there. Served in the answer, so every surface prints the same words.
+# walk counts there. Served in the answer, so every surface prints the same words. The
+# dashboard prints them as a sentence, so they name no operation.
 MIRRORED_SOURCE_NOTE = (
-    "Questions asked through the MCP search tool, knowledge.search or the assistant "
-    "read the mirrored source and are not counted. Drafts come from memory.search "
-    "calls over HTTP, an SDK or the CLI."
+    "Questions asked through the MCP search tool, a document search or the assistant "
+    "read the mirrored source and are not counted. Drafts come from memory searches "
+    "made over HTTP, an SDK or the CLI."
 )
 
 

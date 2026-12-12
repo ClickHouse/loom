@@ -1128,17 +1128,19 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
 
 
 async def test_status_says_a_mirrored_source_and_sends_the_note(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """An admin of a namespace with a mirrored source who is not told which searches
     count waits for drafts from questions that are never recorded; a note each surface
-    worded for itself would say two things."""
+    worded for itself would say two things. The Curator tab prints the note as a
+    sentence, where no operation is named."""
     note = (
-        "Questions asked through the MCP search tool, knowledge.search or the assistant "
-        "read the mirrored source and are not counted. Drafts come from memory.search "
-        "calls over HTTP, an SDK or the CLI."
+        "Questions asked through the MCP search tool, a document search or the assistant "
+        "read the mirrored source and are not counted. Drafts come from memory searches "
+        "made over HTTP, an SDK or the CLI."
     )
     assert codes.MIRRORED_SOURCE_NOTE == note
+    assert not re.search(r"[a-z_]+\.[a-z_]+", note)
     _store(monkeypatch, mode="assist", guide=GUIDE)
     out = await _status(sections=["proposals"])
     assert (out.mirrored_source, out.mirrored_source_note) == (False, "")
@@ -1154,10 +1156,16 @@ async def test_status_says_a_mirrored_source_and_sends_the_note(
     # the answer says the read failed.
     _gates(monkeypatch, guide=GUIDE, mirrored=ConnectionError("no answer"))
     degradations.begin()
-    out = await _status(sections=["proposals"])
+    with caplog.at_level("WARNING", logger=curator_status.__name__):
+        out = await _status(sections=["proposals"])
     assert (out.mirrored_source, out.mirrored_source_note) == (True, note)
     assert degradations.current() == ["curator.status: prerequisite_unread (mirrored_source)"]
     assert all(s.met for s in out.setup)
+    # The log names the failure by its type, as an unread prerequisite's does: the
+    # answer says a read failed, and only the log says with what.
+    assert [r.getMessage() for r in caplog.records if r.name == curator_status.__name__] == [
+        "curator: mirrored_source could not be read: ConnectionError"
+    ]
 
 
 async def test_a_pass_row_with_the_removed_code_reads_without_it(

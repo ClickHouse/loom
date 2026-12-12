@@ -39,6 +39,7 @@ admin with a whole-namespace read scope before any read here
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections import Counter
 from collections.abc import Collection, Mapping
@@ -99,6 +100,8 @@ from server.tasks.app import reminders as reminder_tasks
 from server.tasks.app import run
 from server.tasks.app.budget_notifications import inbox_owned_by
 from server.tasks.domain.session_runs import pass_started_s, request_filed_s
+
+log = logging.getLogger(__name__)
 
 # A flagged fact is an accepted one: served, and not in a conflict, which the conflicts
 # list already holds.
@@ -340,7 +343,8 @@ async def _mirrored(org: str, ns: str) -> bool:
     answer's `degraded` says so, as for an unread prerequisite."""
     try:
         return bool(await gates.mirrored_source(org, ns))
-    except Exception:  # noqa: BLE001 — an unread registration counts as mirrored
+    except Exception as e:  # noqa: BLE001 — an unread registration counts as mirrored
+        log.warning("curator: mirrored_source could not be read: %s", type(e).__name__)
         degradations.partial("curator.status", "prerequisite_unread", "mirrored_source")
         return True
 
