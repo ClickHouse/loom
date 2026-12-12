@@ -1275,7 +1275,7 @@ async def test_a_passage_only_in_a_mirrored_document_gives_no_draft(
     assert await _built(org, team, monkeypatch) == 1
 
     assert await _decided(org, team) == ["no_evidence"]
-    assert _cited(ch_client, org, team) == [] and model.prompts == []
+    assert _cited(ch_client, org, team) == [] and _draft_calls(model) == []
 
 
 async def test_an_older_builds_miss_counts_as_unmarked(
@@ -1303,8 +1303,8 @@ async def test_an_older_builds_miss_counts_as_unmarked(
     (drafted,) = await org.passes(plain)
     assert drafted["metadata"]["questions"]["counts"] == {"draftable": 0, "drafted": 1}
     assert _cited(ch_client, org, plain) == [(plain, DOC)]
-    # One call: the question that waits was shown to no model.
-    assert len(model.prompts) == 1
+    # One draft call: the question that waits was shown to no model.
+    assert len(_draft_calls(model)) == 1
     served = await org.call("curator.status", namespace=team, sections=["drafts"])
     assert served["last_pass"]["questions"][1] == {
         "code": "older_misses",
