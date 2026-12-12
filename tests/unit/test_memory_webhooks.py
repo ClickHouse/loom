@@ -696,21 +696,53 @@ async def test_a_head_tombstone_is_announced_unless_it_carries_one_receivers_hea
     async def write(existing: Any, **kwargs: Any) -> None:
         written.append(kwargs)
 
-    async def retire(existing: Any, *, version: int, op: str) -> tuple[int, int]:
-        retired.append(version)
+    async def retire(existing: Any, *, version: int, op: str, strict: bool) -> tuple[int, int]:
+        retired.append((version, strict))
         return 0, 0
 
     monkeypatch.setattr(handlers, "_write_tombstone_row", write)
     monkeypatch.setattr(handlers, "_retire_derived", retire)
     row = _memory_row("k")
     out = await handlers.tombstone_head(row, refuse_value=False, trace="t", announce=announce)
-    ((kwargs,),) = [written]
-    assert kwargs["trace"] == "t" and kwargs["version"] == out.version == retired[0]
+    (kwargs,) = written
+    assert kwargs["trace"] == "t" and kwargs["version"] == out.version
     assert _events(announced) == ({("memory.tombstoned", "k")} if announce else set())
-    # Finishing a tombstone retires at its own version and announces nothing.
+    # Finishing a tombstone retires at its own version, strictly, and announces nothing.
     announced.clear()
     await handlers.retire_tombstoned(_memory_row("k", version=out.version))
-    assert retired == [out.version, out.version] and announced == []
+    assert retired == [(out.version, False), (out.version, True)] and announced == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strict", [False, True])
+async def test_a_failed_retire_write_is_logged_or_raised_when_strict(
+    monkeypatch: pytest.MonkeyPatch, strict: bool
+) -> None:
+    """A delete's tombstone is its record, and a failed retire write is logged; `loom
+    restore-carry` retires strictly, so its entry fails and its next run finishes it."""
+    from server.memory.app import handlers
+
+    async def fails(*a: Any, **k: Any) -> int:
+        raise RuntimeError("the vector write failed")
+
+    async def retired(*a: Any, **k: Any) -> tuple[int, int]:
+        return 0, 0
+
+    monkeypatch.setattr(memory_repo, "tombstone_embeddings_for_key", fails)
+    monkeypatch.setattr(memory_repo, "downgrade_consolidated_dependents", retired)
+    monkeypatch.setattr(handlers, "get_client", lambda: None)
+    row = _memory_row("k", memory_type="semantic")
+    if strict:
+        with pytest.raises(RuntimeError, match="the vector write failed"):
+            await handlers.retire_tombstoned(row)
+    else:
+        from server.memory.app import set_chunks
+
+        async def no_chunks(*a: Any, **k: Any) -> int:
+            return 0
+
+        monkeypatch.setattr(set_chunks, "tombstone_row_chunks_fail_open", no_chunks)
+        assert await handlers._retire_derived(row, version=11, op="memory.delete") == (0, 0)
 
 
 @pytest.mark.asyncio

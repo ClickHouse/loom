@@ -860,12 +860,14 @@ async def tombstone_head(
     expire_reason: str = "",
     trace: str = "",
     announce: bool = True,
+    strict: bool = False,
 ) -> MemoryDeleteOutput:
     """Tombstone `existing`, a key's live head, above its version, then retire what was
     derived from it and announce the tombstone. `refuse_value` also records the refusal of
     its value (`memory.delete`). `loom restore-carry` writes the refusal it carries, a
     blacklist sweep's marker as `expire_reason` on a swept row's tombstone and its own
-    `trace`, and announces nothing: receivers heard of the delete it carries."""
+    `trace`, announces nothing (receivers heard of the delete it carries), and retires
+    `strict`ly (`_retire_derived`)."""
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
@@ -878,7 +880,7 @@ async def tombstone_head(
     )
     try:
         tombstoned, downgraded = await _retire_derived(
-            existing, version=version, op="memory.delete"
+            existing, version=version, op="memory.delete", strict=strict
         )
     finally:
         # The tombstone is in: a retry finds no live row and returns found=False, so the
@@ -896,9 +898,9 @@ async def tombstone_head(
 
 async def retire_tombstoned(tombstone: Any) -> None:
     """Retire what was derived from the row `tombstone` removed, the tombstone holding its
-    columns: `loom restore-carry` finishes a tombstone an earlier apply wrote and stopped
-    after."""
-    await _retire_derived(tombstone, version=tombstone.version, op="memory.delete")
+    columns, `strict`ly: `loom restore-carry` finishes a tombstone an earlier apply wrote
+    and stopped after."""
+    await _retire_derived(tombstone, version=tombstone.version, op="memory.delete", strict=True)
 
 
 async def handle_memory_delete_version(
@@ -1498,11 +1500,13 @@ async def _write_tombstone_row(
 
 
 async def _retire_derived(
-    existing: Any, *, version: int, op: str, only_its_chunks: bool = False
+    existing: Any, *, version: int, op: str, only_its_chunks: bool = False, strict: bool = False
 ) -> tuple[int, int]:
     """Retire what was derived from the row a tombstone at `version` removed: its vectors,
     its chunks, a procedure's run ledger, a decision's record, and the summaries built from
-    it. Returns how many consolidated summaries it tombstoned and downgraded."""
+    it. Returns how many consolidated summaries it tombstoned and downgraded. Each write is
+    best effort, logged and passed, unless `strict` (`loom restore-carry`, which fails the
+    entry and finishes the delete on its next run): the first failure raises."""
     import server.memory.store as memory_repo
 
     ch = get_client()
@@ -1526,7 +1530,9 @@ async def _retire_derived(
             version=version,
             ch=ch,
         )
-    except Exception as e:  # noqa: BLE001 — the memory row tombstone already landed; mirror is best-effort
+    except Exception as e:  # the memory row tombstone already landed; mirror is best-effort
+        if strict:
+            raise
         log.warning("memory_embeddings tombstone write failed (non-fatal): %s", error_summary(e))
 
     # The verbatim chunks a long value wrote under this key go with it, or search keeps
@@ -1536,7 +1542,7 @@ async def _retire_derived(
 
         # memory.delete_version removes one version: a newer value's chunks stay.
         await _set_chunks.tombstone_row_chunks_fail_open(
-            existing, ch=ch, only_its_own=only_its_chunks
+            existing, ch=ch, only_its_own=only_its_chunks, strict=strict
         )
         if only_its_chunks:
             await _restore_newer_chunks(existing, tombstone=version)
@@ -1549,7 +1555,9 @@ async def _retire_derived(
             await memory_repo.delete_procedure_runs_by_key(
                 existing.org, existing.namespace, existing.memory_key
             )
-        except Exception as e:  # noqa: BLE001 — the tombstone stands
+        except Exception as e:  # the tombstone stands
+            if strict:
+                raise
             log.warning(
                 "%s: procedure_runs cascade failed for %s: %s",
                 op,
@@ -1564,7 +1572,9 @@ async def _retire_derived(
             await memory_repo.tombstone_decision_records(
                 existing.org, existing.namespace, [existing.memory_key], version=version, ch=ch
             )
-        except Exception as e:  # noqa: BLE001 — the tombstone stands
+        except Exception as e:  # the tombstone stands
+            if strict:
+                raise
             log.warning(
                 "%s: decision record not retired for %s: %s",
                 op,
@@ -1583,7 +1593,9 @@ async def _retire_derived(
             existing.memory_key,
             ch=ch,
         )
-    except Exception as e:  # noqa: BLE001 — the tombstone stands
+    except Exception as e:  # the tombstone stands
+        if strict:
+            raise
         log.warning(
             "%s: dependent summaries not downgraded for %s: %s",
             op,

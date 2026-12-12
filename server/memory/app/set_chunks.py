@@ -250,21 +250,25 @@ async def tombstone_set_chunks_fail_open(
 
 
 async def tombstone_row_chunks_fail_open(
-    row: Any, *, ch: Any = None, only_its_own: bool = False
+    row: Any, *, ch: Any = None, only_its_own: bool = False, strict: bool = False
 ) -> int:
     """`tombstone_set_chunks_fail_open` for the memory row a delete or move
     retires: its key, under its own user. `only_its_own` retires only the chunk rows this
     row's value's passages can hold (`passage_identities`), so another value's chunks of
-    the key stay."""
+    the key stay. `strict` raises a chunk failure: `loom restore-carry` fails the entry,
+    and its next run finishes the delete."""
     only = passage_identities(row.value, row.memory_type) if only_its_own else None
-    return await tombstone_set_chunks_fail_open(
-        org=row.org,
-        namespace=row.namespace,
-        memory_key=row.memory_key,
-        user_id=str(row.user_id or "-"),
-        ch=ch,
-        only=only,
-    )
+    key = {
+        "org": row.org,
+        "namespace": row.namespace,
+        "memory_key": row.memory_key,
+        "user_id": str(row.user_id or "-"),
+        "ch": ch,
+        "only": only,
+    }
+    if strict:
+        return await tombstone_set_chunks(**key, strong=True)
+    return await tombstone_set_chunks_fail_open(**key)
 
 
 def set_chunk_identities(

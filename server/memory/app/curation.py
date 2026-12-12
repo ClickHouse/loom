@@ -762,8 +762,9 @@ async def redact_version(
     running a recorded redaction again) no lock refuses it: the redaction was allowed
     when it was made. The live head is refused, unless `scrub_head`: `loom restore-carry`
     in a restored copy whose head is the redacted version again, the write that replaced
-    it lost with the restore, scrubs it in place with its derived rows, and announces
-    nothing (`announce`): receivers heard of the redaction it carries."""
+    it lost with the restore, scrubs it in place with its derived rows. With `announce`
+    False (`loom restore-carry` for every redaction it carries) receivers hear of nothing:
+    they heard of the redaction when it was made."""
     import server.memory.store as memory_repo
 
     # All versions of a memory share one memory_id, so "is this the live head"

@@ -424,6 +424,41 @@ async def test_redact_announces_the_memory_and_each_profile_key_it_scrubbed(monk
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
+async def test_a_redaction_carried_across_a_restore_announces_nothing(monkeypatch) -> None:
+    """`loom restore-carry` scrubs a version again in a restored copy without an event:
+    receivers heard of the redaction when it was made."""
+    import server.memory.store as memory_repo
+    from server.memory.app import curation, webhooks
+    from server.memory.store import webhooks as webhook_store
+    from tests.unit.ch_fake import RecordingCH
+
+    _redact_setup(monkeypatch)
+    outbox = RecordingCH()
+    monkeypatch.setattr(webhook_store, "_default_client", lambda: outbox)
+    hooks = {("o", "n"): (("wh1", frozenset({"memory.redacted"})),)}
+    webhooks._registry._reset_for_tests(hooks, read_age_s=0.0, due_in_s=float("inf"))
+    try:
+        target = await memory_repo.find_history_target("o", _SECRET, 1)
+        assert target is not None
+        out = await curation.redact_version(
+            "o",
+            target,
+            1,
+            memory_id=_SECRET,
+            reason="pii",
+            redacted_by="human:erin",
+            gated=False,
+            announce=False,
+        )
+    finally:
+        webhooks._registry._reset_for_tests(None, read_age_s=None, due_in_s=0.0)
+
+    assert out.redacted
+    assert outbox.inserted("memory_webhook_outbox") == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
 @pytest.mark.authority_copy
 async def test_a_redaction_reaches_a_pre_copy_after_its_announcement(monkeypatch) -> None:
     """While a `loom authority migrate` pre-copy exists, the redaction removes the
