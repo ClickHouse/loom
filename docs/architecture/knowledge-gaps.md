@@ -131,23 +131,29 @@ counted it and a user erasure always finds the namespaces it must clear.
 The `knowledge_gaps` worker (`server/knowledge/workers/knowledge_gaps.py`) runs once a day
 for up to `knowledge_gaps_max_namespaces` namespaces with misses in the window or a live
 build that still holds a gap; a namespace left with neither gets one empty build and then
-drops out. A namespace qualifies when it has something to build: at least
+drops out. A restart runs a pass at once only when no build is newer than
+`knowledge_gaps_interval_seconds`.
+
+**Order.** A namespace qualifies when it has something to build: at least
 `knowledge_gaps_min_askers` distinct askers in the window, or a live build that holds a gap.
 The others can only build empty, so they take the slots the qualifying namespaces leave.
-Within each of the two, the pass takes the namespaces that never had a turn first, the most
-asked of them first, then the ones whose latest turn is oldest, so a namespace built today
-waits behind every one built before it and, when more than the cap qualify, each still gets
-a turn; the namespaces of an org with model calls off come after the other orgs', in the
-same order. A turn is a finished build or a model-call hold: when model calls are off for
-the org, or the inference gateway refuses the embed for the call's identity, the namespace
-keeps its last build and records a `held` row, which no reader serves. A namespace that
-keeps its last build for another reason (over its cost cap, its consent unreadable, its
-build failed, or an erasure raced it) writes no new marker, so it takes a slot at the front
-again on the next pass. An org with model calls off comes after the others because each of
-its namespaces with groups to embed keeps its last build, so until its first hold it would
-take a front slot. Under the cap the pass still reaches its namespaces for the consent step
-and the empty builds, which call no model. A restart runs a pass at once only when no build
-is newer than `knowledge_gaps_interval_seconds`.
+Within each of the two, the namespaces of an org with model calls off come after the other
+orgs': until its first hold, each with groups to embed would take a front slot. Within each
+of those, the pass takes the namespaces that never had a turn first, the most asked of them
+first, then the ones whose latest turn is oldest, so a namespace built today waits behind
+every one built before it and, when more than the cap qualify, each still gets a turn.
+Under the cap the pass still reaches an org with model calls off, for the consent step and
+the empty builds, which call no model.
+
+**Turns.** A turn is a finished build or a model-call hold that outlasts a wait: model calls
+off for the org, or the inference gateway refusing the embed for the call's identity (an
+agent over its budget, an agent not allowed). A hold keeps the namespace's last build and
+records a `held` row, which no reader serves.
+
+**The front slot.** A namespace that keeps its last build for another reason writes no
+marker and no `held` row, so it takes a slot at the front again on the next pass: over its
+cost cap, its consent or the call's identity unreadable, the gateway asking the call to
+wait, its build failed, or an erasure raced it.
 
 **Consent first.** It re-reads the namespace's capture level uncached
 (`capture_consent.level_uncached`). A level that cannot be read skips the namespace, with
@@ -182,7 +188,7 @@ its groups'. It writes the result as a new build in `loom.knowledge_gaps`:
 | `org`, `namespace`  | The namespace the misses were recorded under (no user: a gap is counts).    |
 | `build`, `built_at` | The pass that wrote it; a row with an empty `gap_id` is the build's marker. |
 | `gap_id`            | A hash of the org, the namespace and the gap's most asked query.            |
-| `gap_id` `held`     | A turn a model-call hold kept from building: no query, asker or count.      |
+| `gap_id` = `held`   | A turn a model-call hold kept from building: no query, asker or count.      |
 | `head`, `samples`   | The most asked normalised query, and others merged into it.                 |
 | `askers`, `asks`    | How many distinct askers, and how many times.                               |
 | `last_at`           | The day it was last asked.                                                  |

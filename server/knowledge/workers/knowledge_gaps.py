@@ -24,6 +24,7 @@ from typing import Any
 
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.errors import ModelCallDeferred, ModelCallRefused
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.domain.gaps import Group, gap_id, merge_groups, ranked
 from server.knowledge.store import gaps as gaps_store
@@ -73,8 +74,8 @@ async def run_pass() -> KnowledgeGapsResult:
         refused = await org_registry.work_refused()
         pairs: list[tuple[str, str]] = []
         if refused is not None:  # None: a shut cell gate, nothing may be taken
-            # An org with model calls off keeps its last build wherever there are groups to
-            # embed, so it would hold a front slot on every pass: it comes last. The pass
+            # An org with model calls off comes last: until its first hold records a turn,
+            # each of its namespaces with groups to embed would take a front slot. The pass
             # still reaches it under the cap, for the steps that call no model.
             pairs, total = await gaps_store.namespaces_to_build(
                 gaps_store.MISS_DAYS,
@@ -156,8 +157,14 @@ async def build_namespace(org: str, namespace: str) -> int | None:
             return None
         try:
             vectors = await _embed(org, namespace, [g.head for g in groups])
-        except customer.GROUP_HOLDS:
-            # The hold counts as the namespace's turn: it keeps its last build, and the
+        except ModelCallDeferred:
+            # A wait the gateway asked for passes in seconds, as an unread identity does:
+            # neither is a turn, so the namespace keeps its front slot, as with an unread
+            # consent.
+            raise
+        except (customer.ModelCallsDisabled, ModelCallRefused):
+            # Model calls off, or the gateway refusing the call's identity, holds past a
+            # wait, so it counts as the namespace's turn: it keeps its last build, and the
             # next pass takes it behind the namespaces built before now.
             await gaps_store.insert_hold(org, namespace, time.time_ns())
             raise

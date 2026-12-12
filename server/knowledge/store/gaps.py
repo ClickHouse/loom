@@ -58,16 +58,16 @@ async def namespaces_to_build(
     ch: _CHClient | None = None,
 ) -> tuple[list[tuple[str, str]], int]:
     """The (org, namespace) pairs with a miss in the last `days` days or whose latest
-    finished build still holds a gap, at most `limit`, and how many of them have something
+    finished build still holds a gap, at most `limit`, and how many in all have something
     to build: at least `min_askers` distinct askers in the window, or a live gap.
 
     The ones with something to build come first; the others can only build empty. Within
-    each of the two, the `last` orgs' namespaces come after the other orgs', and in each
-    org group the ones that never had a turn come first, the most asked of them first,
-    then the ones whose latest turn (a build, or a model-call hold) is oldest, so when more
-    than `limit` qualify, each still gets a turn. A namespace whose misses left the window
-    gets passes until an empty build replaces its gaps, and then drops out. The `refused`
-    orgs' namespaces wait and take no slot."""
+    each of the two, the namespaces of orgs not in `last` come before those of the `last`
+    orgs, and within each of those the ones that never had a turn come first, the most
+    asked of them first, then the ones whose latest turn (a build, or a model-call hold)
+    is oldest, so when more than `limit` have something to build, each still gets a turn.
+    A namespace whose misses left the window gets passes until an empty build replaces its
+    gaps, and then drops out. The `refused` orgs' namespaces wait and take no slot."""
     params: dict[str, Any] = {"days": days, "lim": limit, "k": min_askers, "held": HELD}
     left_out = org_registry.ch_refused_sql("org", refused, params)
     # ifNull: with join_use_nulls a namespace that never had a turn reads NULL, which sorts
@@ -80,7 +80,8 @@ async def namespaces_to_build(
         not_last = org_registry.ch_refused_sql("candidates.org", last, params, "last")
         order = f"({not_last.removeprefix(' AND ')}) DESC, {order}"
     # A live gap counts as work: its build replaces a gap whose misses left the window or
-    # fell under the threshold.
+    # fell under the threshold. The misses arm holds at most k askers per namespace: that
+    # answers ">= k" exactly, and the scan's memory does not grow with askers.
     rows = await (ch or _default_client()).query_all(
         f"""
         WITH latest AS (
@@ -94,7 +95,8 @@ async def namespaces_to_build(
         FROM (
             SELECT org, namespace, sum(n) AS misses, max(work) AS work
             FROM (
-                SELECT org, namespace, count() AS n, uniqExact(asker) >= {{k:UInt32}} AS work
+                SELECT org, namespace, count() AS n,
+                       length(groupUniqArray({{k:UInt32}})(asker)) >= {{k:UInt32}} AS work
                 FROM {MISSES}
                 WHERE ts > now() - toIntervalDay({{days:UInt32}}){left_out}
                 GROUP BY org, namespace
