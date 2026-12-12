@@ -63,7 +63,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.logging_config import log_value
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -77,9 +77,7 @@ _held: set[str] = set()
 # Orgs the router answered are placed in another cell, and where: a placement never
 # changes, so a client calling the wrong cell costs no router call after the first.
 # Past the cap the least recently used is forgotten and asked for again.
-_elsewhere: TtlCache[str, str] = TtlCache(
-    math.inf, name="auth.tenancy_elsewhere", maxsize=10_000, fresh_s=RECENT_USE_S
-)
+_elsewhere: TtlCache[str, str] = TtlCache(math.inf, name="auth.tenancy_elsewhere", maxsize=10_000)
 # Orgs `is_held` read as not held, and when (monotonic): read again after
 # LOOM_TENANCY_MODE_CACHE_S, so a caller acting in another org reads it once a window.
 _not_held: TtlCache[str, float] = TtlCache(

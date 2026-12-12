@@ -194,6 +194,8 @@ def regraded(number: int, grade: str) -> str:
 
 
 MCP_PATH = "/mcp"
+# The least time between two rows of the scripted audit log: the log's precision.
+AUDIT_TICK = timedelta(milliseconds=1)
 # The integers a client that holds numbers as doubles reads whole.
 JS_SAFE = 2**53 - 1
 # The guidance of a definition hit whose dispute was not derived in time.
@@ -280,6 +282,8 @@ class ScriptedLoom:
         # one `collection.list` page holds.
         self.stage = ""
         self.page = 500
+        # The rows one `audit.list` page holds at most.
+        self.audit_page = 500
         self.wrong: set[str] = set()
         self.replays = False
         self.lacks_ops: set[str] = set()
@@ -559,6 +563,10 @@ class ScriptedLoom:
         row["memory_id"] = held["memory_id"] if held else self.new_id()
         self.state["rows"][key] = row
         self.versioned(key, row)
+        # A memory write leaves its own audit row, which names the writer as kind and
+        # subject and no request, and holds the key, the row's id and the hash.
+        wrote = {name: row[name] for name in ("memory_key", "memory_id", "content_sha256")}
+        self.audit_row("memory.set", body["namespace"], actor(who), request_id="", **wrote)
         return row
 
     def versioned(self, key: str, row: dict[str, Any]) -> None:
@@ -1185,26 +1193,23 @@ class ScriptedLoom:
         return 200, {"found": True, "report": shown}
 
     def on_knowledge_reports_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
-        """The namespace's reports about one target: all of them for an administrator,
-        the caller's own for anyone else, and of those the ones `reporter` filed when
-        the call names one."""
+        """The namespace's reports, about one target when the body names one and filed
+        by `reporter` when it names one: all of them for an administrator, the caller's
+        own for anyone else, and at most `limit`."""
         every = self.role(who, body["namespace"]) >= RANK["admin"]
-        about = (body["namespace"], body["target_key"])
-        kind, reporter = body.get("target_kind"), body.get("reporter")
+        filters = ("target_kind", "target_key", "reporter")
+        about = {name: body[name] for name in filters if body.get(name)}
         listed = []
         for held in self.state["reports"].values():
-            if (held["namespace"], held["target_key"]) != about:
+            if held["namespace"] != body["namespace"]:
                 continue
-            if kind not in (None, "", held["target_kind"]) or reporter not in (
-                None,
-                "",
-                held["reporter"],
-            ):
+            if any(held[name] != value for name, value in about.items()):
                 continue
             if every or held["reporter"] == who["sub"]:
                 names = ("report_id", "state", "kind", "target_key", "reporter", "version")
                 listed.append({name: held[name] for name in names})
-        return 200, {"reports": listed, "truncated": False}
+        limit = int(body.get("limit") or 50)
+        return 200, {"reports": listed[:limit], "truncated": len(listed) > limit}
 
     def on_knowledge_reports_update(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         held = self.state["reports"].get(body["report_id"])
@@ -1796,14 +1801,54 @@ class ScriptedLoom:
         run.update(grade=body["grade"], grade_source=body["source"])
         return 200, {"graded": 1, "skipped_active": 0}
 
+    def audit_row(
+        self,
+        event_type: str,
+        namespace: str,
+        by: str,
+        request_id: str | None = None,
+        **subject: Any,
+    ) -> dict[str, Any]:
+        """Add one audit row, for the request that is being answered unless one is
+        named. Its time is the wall clock's, which the example's `since` is taken from,
+        and never that of an earlier row."""
+        rows = self.state["audit"]
+        at = datetime.now(UTC).replace(microsecond=0)
+        at = max(at, datetime.fromisoformat(rows[-1]["ts"]) + AUDIT_TICK) if rows else at
+        request = self.calls[-1]["request_id"] if request_id is None else request_id
+        row = {"ts": at.isoformat(), "event_type": event_type, "namespace": namespace}
+        row.update(actor=by, subject=json.dumps(subject), request_id=request)
+        rows.append(row)
+        return row
+
     def audited(self, event_type: str, who: Any, call: Any) -> None:
-        row = {"namespace": call["body"]["namespace"], "event_type": event_type}
-        self.state["audit"].append({**row, "request_id": call["request_id"], "actor": who["sub"]})
+        """The row of an audited op, which names the caller by its bare subject."""
+        self.audit_row(event_type, call["body"]["namespace"], who["sub"])
 
     def on_audit_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
-        scope = (body["namespace"], body["event_type"])
-        rows = [r for r in self.state["audit"] if (r["namespace"], r["event_type"]) == scope]
-        return 200, {"rows": rows}
+        """One page of the namespace's audit rows, newest first: those of the event
+        type, of the actors and from the instant the body names, after the place its
+        cursor holds. A server that does not know `actor` serves the page unfiltered
+        and names the field in `ignored_args`."""
+        knows = "audit.list does not know actor" not in self.wrong
+        since = datetime.fromisoformat(body["since"]) if body.get("since") else None
+        rows = []
+        for row in reversed(self.state["audit"]):
+            if row["namespace"] != body["namespace"]:
+                continue
+            if body.get("event_type") and row["event_type"] != body["event_type"]:
+                continue
+            if knows and body.get("actor") is not None and row["actor"] not in body["actor"]:
+                continue
+            if since is None or datetime.fromisoformat(row["ts"]) >= since:
+                rows.append(row)
+        start = int(body.get("cursor") or 0)
+        end = start + min(int(body.get("limit") or 50), self.audit_page)
+        page: dict[str, Any] = {"rows": rows[start:end]}
+        page["next_cursor"] = str(end) if end < len(rows) else None
+        if "actor" in body and not knows:
+            page["ignored_args"] = ["actor"]
+        return 200, page
 
     def on_erasure_request(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         namespace = body["scope_value"]

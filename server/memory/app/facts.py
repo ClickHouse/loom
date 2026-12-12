@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from server.core.ch import get_client
 from server.core.datetimes import utc_now
 from server.core.past_time import kind_coverage, todays_coverage
+from server.core.ttl_cache import TtlCache
 from server.memory.api.models_facts import (
     FactRow,
     FactsExpireByAdapterInput,
@@ -419,57 +420,49 @@ async def _after_own_projections(org: str, ns: str) -> tuple[datetime | None, da
     )
 
 
-class _WalkMemo:
-    """Walks remembered per seed and arguments, checked against the graph-write marks.
-    Entries are (expires at, read started at, walk), on the ClickHouse server's clock:
-    the marks are shared across processes and stamped by that clock too, and the
-    start is read before the walk is."""
+# Walks remembered per seed and arguments, checked against the graph-write marks: (expires
+# at, read started at, walk), on the ClickHouse server's clock, since the marks are shared
+# across processes and stamped by that clock too, and the start is read before the walk is.
+_walks: TtlCache[tuple[Any, ...], tuple[datetime, datetime, FactsTraverseOutput]] = TtlCache(
+    lambda: settings.memory_facts_traverse_ttl_s, name="memory.facts_walks", maxsize=512
+)
 
-    def __init__(self) -> None:
-        self.cache: dict[tuple[Any, ...], tuple[datetime, datetime, FactsTraverseOutput]] = {}
 
-    async def walk(self, input: FactsTraverseInput) -> FactsTraverseOutput:
+async def _remembered_walk(input: FactsTraverseInput) -> FactsTraverseOutput:
+    from server.core.ch import sequential_reads, sequential_reads_active
+    from server.memory.store import read_your_writes_enabled
 
-        from server.core.ch import sequential_reads, sequential_reads_active
-        from server.memory.store import read_your_writes_enabled
-        from server.settings import settings
-
-        org, ns = input.org, input.namespace
-        try:
-            # A write in the walk's own millisecond retires it (`>` below).
-            wrote, started = await _after_own_projections(org, ns)
-        except Exception as e:  # noqa: BLE001 — a walk never fails on its memo's marks
-            degradations.partial("facts.traverse", "graph_marks_unread", e)
-            log.warning("facts.traverse: graph marks unread (%s); walking without the memo", e)
-            return await _handle_facts_traverse_uncached(input)
-        key = _traverse_key(input)
-        hit = self.cache.get(key)
-        if hit is not None and hit[0] > started and (wrote is None or hit[1] > wrote):
-            return hit[2].model_copy(deep=True)
-        window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
-        settling = wrote is not None and started - wrote < window
-        with degradations.unit():
-            if settling and read_your_writes_enabled() and not sequential_reads_active():
-                with sequential_reads():
-                    out = await _handle_facts_traverse_uncached(input)
-            else:
+    org, ns = input.org, input.namespace
+    try:
+        # A write in the walk's own millisecond retires it (`>` below).
+        wrote, started = await _after_own_projections(org, ns)
+    except Exception as e:  # noqa: BLE001 — a walk never fails on its memo's marks
+        degradations.partial("facts.traverse", "graph_marks_unread", e)
+        log.warning("facts.traverse: graph marks unread (%s); walking without the memo", e)
+        return await _handle_facts_traverse_uncached(input)
+    key = _traverse_key(input)
+    hit = _walks.get(key)
+    if hit is not None and hit[0] > started and (wrote is None or hit[1] > wrote):
+        return hit[2].model_copy(deep=True)
+    window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
+    settling = wrote is not None and started - wrote < window
+    with degradations.unit():
+        if settling and read_your_writes_enabled() and not sequential_reads_active():
+            with sequential_reads():
                 out = await _handle_facts_traverse_uncached(input)
-            whole = degradations.keepable()  # a walk a read left smaller is not kept
-        if settling or not whole:
-            return out
-        if len(self.cache) > 512:
-            self.cache.clear()
-        expires = started + timedelta(seconds=settings.memory_facts_traverse_ttl_s)
-        self.cache[key] = (expires, started, out.model_copy(deep=True))
+        else:
+            out = await _handle_facts_traverse_uncached(input)
+        whole = degradations.keepable()  # a walk a read left smaller is not kept
+    if settling or not whole:
         return out
-
-
-_memo = _WalkMemo()
+    expires = started + timedelta(seconds=settings.memory_facts_traverse_ttl_s)
+    _walks.put(key, (expires, started, out.model_copy(deep=True)))
+    return out
 
 
 def reset_traverse_cache() -> None:
     """Tests: forget remembered walks."""
-    _memo.cache.clear()
+    _walks.clear()
 
 
 def _traverse_key(input: FactsTraverseInput) -> tuple[Any, ...]:
@@ -504,7 +497,7 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
     write. A remembered walk read before the namespace's last graph write is not served, a
     walk inside the replication window after that write reads with sequential consistency,
     and such a walk is not remembered — its edges may still be landing."""
-    return _dated(await _memo.walk(input), input)
+    return _dated(await _remembered_walk(input), input)
 
 
 async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTraverseOutput:

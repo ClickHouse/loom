@@ -3,13 +3,14 @@ for review, each beside the question it answers and the passage it quotes.
 
 A draft's text is a model's sentence until a person accepts its hash. The section
 gives the reviewer what to check it against: the question, while `knowledge.gaps.list`
-still shows it; the document revision the draft cites; and the quote check's verdict on
-the draft's stored tokens, made on this call under the caller's token
-(`citation_passage.passages`), with the text around the quotes when every one of them
-stands. Nothing of the evidence is stored: it reflects the document as it is now and
-what the caller may read, so a document the caller cannot read gives a verdict and no
-text. One check is made per draft, each inside the quote check's own limits, one after
-the other (docs/architecture/curator.md).
+still shows it, or the id of the missing-knowledge report the draft answers, whose
+words the section does not read; the document revision the draft cites; and the quote
+check's verdict on the draft's stored tokens, made on this call under the caller's
+token (`citation_passage.passages`), with the text around the quotes when every one of
+them stands. Nothing of the evidence is stored: it reflects the document as it is now
+and what the caller may read, so a document the caller cannot read gives a verdict and
+no text. One check is made per draft, each inside the quote check's own limits, one
+after the other (docs/architecture/curator.md).
 """
 
 from __future__ import annotations
@@ -71,8 +72,10 @@ async def _drafts(org: str, namespace: str, candidate_ids: Sequence[str]) -> Cur
         if named is None
         else await learnings.open_curator_drafts(org, namespace, limit=cap)
     )
+    # A report's draft names no gap: its question is the report, which is not read here.
+    asked = [str(row["source_resource_id"]) for row in rows]
     questions = await gap_drafts.kept_questions(
-        org, namespace, [str(row["source_resource_id"]) for row in rows]
+        org, namespace, [source for source in asked if not codes.report_of(source)]
     )
     # One check at a time: a call holds one connection for the section, whatever the
     # number of drafts.
@@ -84,13 +87,15 @@ async def _draft(
     org: str, namespace: str, row: dict[str, Any], questions: Mapping[str, str]
 ) -> CuratorDraft:
     """One draft as the section lists it. The question is served only while it is
-    kept; the document's writer only when the check compared the text of the revision
-    the draft cites. The pointer's hash names the text, so the check also compares a
-    later revision that holds the same text: that revision's writer is not the cited
-    one's, and is not served."""
+    kept, and a report's draft names its report in its place; the document's writer
+    only when the check compared the text of the revision the draft cites. The
+    pointer's hash names the text, so the check also compares a later revision that
+    holds the same text: that revision's writer is not the cited one's, and is not
+    served."""
     pointer = curator_draft_review.pointer(row) or {}
     checks = await _checked(org, namespace, pointer)
     question = questions.get(str(row["source_resource_id"]))
+    report_id = codes.report_of(str(row["source_resource_id"]))
     version = pointer.get("version")
     compared = next(
         (
@@ -107,8 +112,11 @@ async def _draft(
         content_sha256=curator_draft_review.content_sha256(row),
         question=question,
         question_state=(
-            codes.DRAFT_QUESTION_EXPIRED if question is None else codes.DRAFT_QUESTION_CURRENT
+            codes.DRAFT_QUESTION_EXPIRED
+            if question is None and not report_id
+            else codes.DRAFT_QUESTION_CURRENT
         ),
+        report_id=report_id,
         source_uri=str(pointer.get("key") or ""),
         revision=version if type(version) is int else 0,
         source_actor=compared._doc_actor if compared is not None else "",

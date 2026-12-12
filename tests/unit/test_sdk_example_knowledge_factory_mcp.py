@@ -265,7 +265,9 @@ async def test_reach_lists_the_fresh_runs_operations_per_transport_and_nothing_o
     listed = {found["op"] for name in ("http", "mcp") for found in reached(result, name)}
     assert REPORT_LIST not in listed and "run.grade" not in listed
     assert RUN_GET not in {found["op"] for found in reached(result, "http")}
-    assert server.ops(REPORT_LIST, REVIEWER) and not server.ops(REPORT_LIST, REPORTER)
+    # The reader lists reports in the report stage only, which no reach entry covers.
+    assert server.ops(REPORT_LIST, REVIEWER)
+    assert {call["stage"] for call in server.ops(REPORT_LIST, REPORTER)} == {"report"}
 
 
 async def test_each_mcp_run_opens_its_own_session(
@@ -634,7 +636,8 @@ async def test_the_repeated_submit_answers_the_first_report_and_the_reader_reads
     assert stage(result, STAGE)["report_id"] == report_id
     assert list(server.state["reports"]) == [report_id]
     assert over_mcp(server, REPORT_GET)[0]["body"]["report_id"] == report_id
-    (listed,) = server.ops(REPORT_LIST)
+    # The report stage lists reports too, with no filter: this is the MCP stage's read.
+    (listed,) = [call for call in server.ops(REPORT_LIST) if call["stage"] == STAGE]
     assert listed["subject"] == REVIEWER and not listed.get("tool")
     assert (listed["body"]["target_kind"], listed["body"]["target_key"]) == (
         "memory",
@@ -1024,7 +1027,7 @@ async def test_the_default_run_passes_when_only_an_op_of_mcp_is_missing(
     kf: ModuleType, mcp: ModuleType, server: ScriptedLoom, tmp_path: Path
 ) -> None:
     only = set(mcp.NEEDS) - set(kf.NEEDS)
-    assert only == {SEARCH, REPORT_LIST}
+    assert only == {SEARCH}
     server.lacks_ops |= only
     server.lacks_mcp = True
     code, result = await run(kf, tmp_path / "result.json")

@@ -21,7 +21,11 @@ flowchart LR
 ## Filing a report
 
 A report has a kind (`missing`, `incorrect` or `outdated`), the problem in the reporter's
-words, an optional suggested correction and, except for missing knowledge, a target:
+words, an optional suggested correction and, except for missing knowledge, a target. A
+missing-knowledge report is filed in the namespace that should hold the knowledge: in a
+namespace whose curator mode is `assist`, a pass may draft an answer to it from that
+namespace's shared documents ([a report as a question](curator.md#a-report-as-a-question)).
+The target is one of:
 
 | Target     | `target_key`   | `target_version`   | `target_sha256`                             |
 | ---------- | -------------- | ------------------ | ------------------------------------------- |
@@ -557,6 +561,16 @@ the accepted fact at each reported memory row as a `problem_reported` finding, t
 reported documents the namespace holds, and the counts by kind. It shows an address only
 where `held` is true.
 
+The curator's pass is the one reader of a report's words outside the report's own
+operations. In a namespace whose mode is `assist`, `open_missing` reads the id, the
+`problem` and the filing time of at most 10 reports a pass: `missing` reports with no
+target, in the state `open` or `taken`, chosen by a hash of the report's id and the
+pass's UTC date and returned oldest filed first, in one statement with `FINAL` and
+sequential consistency. The pass may draft an answer to such a report from a shared
+document of the namespace, as a candidate its administrators review
+([a report as a question](curator.md#a-report-as-a-question)). The draft names the
+report by id and holds none of its words, and no pass reads a report in another mode.
+
 The namespace worklist is one such reader
 ([reports in the worklist](../features/namespaces-and-sharing.md#reports-in-the-worklist)):
 its `report` kind, listed to an admin, takes its total from `open_report_counts` and its
@@ -614,6 +628,12 @@ item and keeps the address. What a reference's author wrote beside it is the `re
 which is cleared. The reporter's words stay
 (`delete_knowledge_reports_by_user` in `server/erasure/store/steps_ledgers.py`). A
 namespace erasure deletes the namespace's reports. The residue census counts both scopes.
+A drafted answer to a report leaves with it: the review queue's step, which runs after
+the reports are deleted, deletes a draft that waits and blanks the text of a decided one
+whose report no longer exists, and the census counts one that stayed
+([redaction and erasure](curator.md#redaction-and-erasure)). Both read the reports for it
+with `select_sequential_consistency`: a replica behind an acknowledged report would take
+the draft that answers it for one whose report is gone.
 The steps and the census count reports with `select_sequential_consistency`: on a replica
 that has not fetched an acknowledged report, a count of zero would skip the step's
 mutation and record no residue.

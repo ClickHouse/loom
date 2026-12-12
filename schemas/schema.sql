@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 232 tables + 6 views + 23 materialized views.
+-- Counts: 229 tables + 6 views + 23 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (232)
+-- Tables (229)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2255,16 +2255,6 @@ ORDER BY path
 TTL published_at + toIntervalDay(30)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
--- loom.grant_claims
-CREATE TABLE IF NOT EXISTS loom.grant_claims
-(
-    `claim_key` String,
-    `holder` String,
-    `claimed_at` DateTime64(3)
-)
-ENGINE = KeeperMap('/loom/grant_claims')
-PRIMARY KEY claim_key;
-
 -- loom.graph_projections
 CREATE TABLE IF NOT EXISTS loom.graph_projections
 (
@@ -4170,16 +4160,6 @@ PARTITION BY org
 ORDER BY (org, namespace)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
--- loom.oauth_claims
-CREATE TABLE IF NOT EXISTS loom.oauth_claims
-(
-    `claim_key` String,
-    `holder` String,
-    `claimed_at` DateTime64(3)
-)
-ENGINE = KeeperMap('/loom/oauth_claims')
-PRIMARY KEY claim_key;
-
 -- loom.oauth_signin_state
 CREATE TABLE IF NOT EXISTS loom.oauth_signin_state
 (
@@ -5159,19 +5139,6 @@ CREATE TABLE IF NOT EXISTS loom.subject_last_seen
 ENGINE = AggregatingMergeTree
 ORDER BY (org, subject)
 SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000;
-
--- loom.task_claims
-CREATE TABLE IF NOT EXISTS loom.task_claims
-(
-    `task_id` String,
-    `fence` UInt32,
-    `claimant` String,
-    `claim_ts` DateTime64(6) DEFAULT now64(6),
-    `claim_id` UUID DEFAULT generateUUIDv4()
-)
-ENGINE = MergeTree
-ORDER BY (task_id, fence, claim_ts, claim_id)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.task_events
 CREATE TABLE IF NOT EXISTS loom.task_events

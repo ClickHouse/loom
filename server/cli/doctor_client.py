@@ -18,16 +18,18 @@ plugin's own launcher, the Node each client's hooks get.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import time
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -198,7 +200,7 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
     """A second token that differs from the one the doctor
     resolved. `LOOM_API_KEY` in the environment wins over `~/.loom/config.json`
     for the hooks and for the plugin's MCP headers helper alike, so a stale
-    export (a shell profile, or `env` in ~/.claude/settings.json, which Claude
+    export (a shell profile, or `env` in Claude Code's settings.json, which Claude
     Code applies to its hooks and MCP servers) keeps a dead token in play
     after the config file was refreshed — and the doctor, run from a shell
     without that export, would report the fresh one and pass."""
@@ -211,13 +213,10 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
     env_tok = env.get("LOOM_API_KEY", "").strip()
     if env_tok and source != "LOOM_API_KEY":
         others.append(("LOOM_API_KEY", env_tok))
-    try:
-        settings_env = json.loads(_read(home / ".claude" / "settings.json") or "{}").get("env")
-        claude_tok = str((settings_env or {}).get("LOOM_API_KEY") or "").strip()
-    except (ValueError, AttributeError):
-        claude_tok = ""
+    settings, settings_label = _claude_config_file(home, env, "settings.json")
+    claude_tok = str(_settings_object(settings, "env").get("LOOM_API_KEY") or "").strip()
     if claude_tok:
-        others.append(("~/.claude/settings.json env.LOOM_API_KEY", claude_tok))
+        others.append((f"{settings_label} env.LOOM_API_KEY", claude_tok))
     differing = [where for where, t in others if t != token]
     if not differing:
         return []
@@ -230,7 +229,8 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
             "MCP headers, and Claude Code applies settings.json `env` to both — so a "
             "process started with the stale one is rejected while this run passes. Fix: "
             "remove the stale copy (`grep -l LOOM_API_KEY ~/.zshenv ~/.zshrc ~/.bashrc "
-            "~/.claude/settings.json`), or paste the current token there too.",
+            f"{shlex.quote(settings_label) if env.get('CLAUDE_CONFIG_DIR') else settings_label}`), "
+            "or paste the current token there too.",
         )
     ]
 
@@ -407,13 +407,15 @@ def claude_code_checks(
     post_json: PostJson | None = None,
     now: float | None = None,
     project: Path | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> list[Check]:
-    if not (home / ".claude").is_dir():
+    if not claude_dir(home, env).is_dir():
         return []
     out: list[Check] = []
     servers: dict[str, Any] = {}
+    claude_json, claude_json_label = _claude_config_file(home, env, ".claude.json")
     try:
-        servers = json.loads((home / ".claude.json").read_text()).get("mcpServers") or {}
+        servers = json.loads(claude_json.read_text()).get("mcpServers") or {}
     except (OSError, ValueError, AttributeError):
         servers = {}
     hit = [
@@ -421,8 +423,8 @@ def claude_code_checks(
         for n, s in servers.items()
         if isinstance(s, dict) and _same_server(str(s.get("url") or ""), base_url)
     ]
-    plugin = claude_plugin_installed(home, project)
-    recorded = _claude_plugin_ids(home)
+    plugin = claude_plugin_installed(home, project, env)
+    recorded = _claude_plugin_ids(home, env)
     if hit:
         out.append(
             (
@@ -439,7 +441,7 @@ def claude_code_checks(
             registration_token_check(
                 "client:claude-code:mcp-token",
                 _bearer_from_headers(entry.get("headers")),
-                f"~/.claude.json mcpServers.{hit[0]}",
+                f"{claude_json_label} mcpServers.{hit[0]}",
                 base_url,
                 post_json,
                 now,
@@ -465,7 +467,7 @@ def claude_code_checks(
                 "client:claude-code:mcp",
                 PASS,
                 "mounted by the loom plugin (its .mcp.json; the token is the one "
-                "`client:token` resolved). No user-scope entry in ~/.claude.json — "
+                f"`client:token` resolved). No user-scope entry in {claude_json_label} — "
                 "do not add one with `loom install --client claude-code`, it would "
                 "register the server twice.",
             )
@@ -476,7 +478,7 @@ def claude_code_checks(
             (
                 "client:claude-code:mcp",
                 WARN,
-                f"no user-scope MCP server in ~/.claude.json points at {base_url} "
+                f"no user-scope MCP server in {claude_json_label} points at {base_url} "
                 "and the loom plugin, which would mount it, is disabled "
                 "(see `client:claude-code:plugin`).",
             )
@@ -486,14 +488,14 @@ def claude_code_checks(
             (
                 "client:claude-code:mcp",
                 WARN,
-                f"no user-scope MCP server in ~/.claude.json points at {base_url} "
+                f"no user-scope MCP server in {claude_json_label} points at {base_url} "
                 "and the plugin is not installed. Fix: "
                 f"{_claude_install(plugin_endpoint(base_url))},"
                 " or `loom install --client claude-code`.",
             )
         )
     name = "client:claude-code:plugin"
-    enabled = _claude_enabled(home, project)
+    enabled = _claude_enabled(home, project, env)
     if "loom@loom" in recorded and enabled.get("loom@loom") is not False:
         reinstall = _claude_reinstall("loom@loom", plugin_endpoint(base_url))
         out.append(
@@ -537,26 +539,26 @@ def claude_code_checks(
 _CLAUDE_PLUGIN_IDS = ("clickhouse-loom@loom", "loom@loom")
 
 
-def claude_plugin_installed(home: Path, project: Path | None = None) -> bool:
+def claude_plugin_installed(
+    home: Path, project: Path | None = None, env: Mapping[str, str] | None = None
+) -> bool:
     """Whether Claude Code has the loom plugin loaded (hooks, skills and its
     own MCP mount from `.mcp.json`). An id whose `enabledPlugins` value is
     false does not load, so that record is not this signal."""
-    enabled = _claude_enabled(home, project)
-    recorded = _claude_plugin_ids(home)
+    enabled = _claude_enabled(home, project, env)
+    recorded = _claude_plugin_ids(home, env)
     if any(enabled.get(plugin_id) is not False for plugin_id in recorded):
         return True
     # Every recorded id is disabled. The marketplace entry and the
     # "loom@loom" text of that setting do not mean the plugin loads.
     if recorded:
         return False
-    data = home / ".claude" / "plugins" / "data"
+    claude = claude_dir(home, env)
     return (
-        (data / "loom").is_dir()
-        or _mentions(
-            home / ".claude" / "plugins" / "known_marketplaces.json", "ClickHouse/loom", "loom"
-        )
+        (claude / "plugins" / "data" / "loom").is_dir()
+        or _mentions(claude / "plugins" / "known_marketplaces.json", "ClickHouse/loom", "loom")
         # A substring match: "loom@loom" is also in "clickhouse-loom@loom".
-        or _mentions(home / ".claude" / "settings.json", "loom@loom")
+        or _mentions(claude / "settings.json", "loom@loom")
     )
 
 
@@ -836,10 +838,13 @@ def registration_token_check(
     return (name, PASS, f"the bearer in {source} is accepted ({claims.get('sub', '?')})")
 
 
-def _user_scope_bearers(home: Path, base_url: str) -> list[tuple[str, str]]:
+def _user_scope_bearers(
+    home: Path, base_url: str, env: Mapping[str, str] | None = None
+) -> list[tuple[str, str]]:
     """The static bearers of ~/.claude.json entries pointing at this server."""
     try:
-        servers = json.loads((home / ".claude.json").read_text()).get("mcpServers") or {}
+        claude_json, _ = _claude_config_file(home, env, ".claude.json")
+        servers = json.loads(claude_json.read_text()).get("mcpServers") or {}
     except (OSError, ValueError, AttributeError):
         return []
     return [
@@ -874,11 +879,11 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
     """One WARN per hook override found in the environment or in a settings
     file's `env` (which Claude Code applies to its hooks), saying what each
     one does."""
-    sources: list[tuple[dict[str, Any], str]] = [(env, "the environment")]
-    files = _claude_settings_files(home, project)
-    for path, label in files:
-        sources.append((_settings_object(path, "env"), f"{label} env"))
-    managed = {f"{label} env" for path, label in files if _claude_is_managed(path)}
+    sources: list[tuple[Mapping[str, Any], str]] = [(env, "the environment")]
+    docs = _claude_settings_docs(home, project, env)
+    for label, doc, _ in docs:
+        sources.append((_object(doc, "env"), f"{label} env"))
+    managed = {f"{label} env" for label, _, is_managed in docs if is_managed}
     found: list[tuple[str, str, str]] = []
     for name in _HOOK_OVERRIDES:
         for where, source in sources:
@@ -914,7 +919,7 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
                 "will be dropped — remove it and let the measured round trip set the bound."
             )
         if source in managed:
-            why += " It is in the managed settings: ask whoever manages this machine."
+            why += " It is in the managed settings: ask whoever sets them."
         out.append(("client:hook-override", WARN, why))
     return out
 
@@ -935,22 +940,44 @@ def _settings_document(path: Path) -> dict[str, Any]:
 def _settings_object(path: Path, key: str) -> dict[str, Any]:
     """One object of a Claude Code settings file; {} when the file or the key
     is missing or not an object."""
-    value = _settings_document(path).get(key)
+    return _object(_settings_document(path), key)
+
+
+def _object(doc: Mapping[str, Any], key: str) -> dict[str, Any]:
+    value = doc.get(key)
     return value if isinstance(value, dict) else {}
 
 
-# Where Claude Code reads the managed settings that override every other file.
+# Where Claude Code reads the managed settings files.
 _CLAUDE_MANAGED_DIRS = {
     "darwin": Path("/Library/Application Support/ClaudeCode"),
     "linux": Path("/etc/claude-code"),
     "win32": Path("C:/Program Files/ClaudeCode"),
 }
-# The MDM profile, which outranks the managed files: Claude Code uses the
-# highest managed source that sets any key, without merging the others.
-_CLAUDE_MDM_FILES = {
-    "darwin": Path("/Library/Managed Preferences/com.anthropic.claudecode.plist"),
-}
+# Where macOS keeps configuration profiles: the machine's, and one per user.
+_CLAUDE_MDM_DIRS = {"darwin": Path("/Library/Managed Preferences")}
+_CLAUDE_MDM_PROFILE = "com.anthropic.claudecode.plist"
 _CLAUDE_CONTROL_KEYS = {"managedSourcesBehavior", "wslInheritsWindowsSettings"}
+
+AdminSource = list[tuple[str, dict[str, Any]]]
+
+
+def claude_dir(home: Path, env: Mapping[str, str] | None = None) -> Path:
+    """Claude Code's config directory: CLAUDE_CONFIG_DIR, else ~/.claude."""
+    configured = (env or {}).get("CLAUDE_CONFIG_DIR")
+    return Path(configured) if configured else home / ".claude"
+
+
+def _claude_config_file(home: Path, env: Mapping[str, str] | None, name: str) -> tuple[Path, str]:
+    """A file of Claude Code's config directory, or `.claude.json`, which sits
+    beside ~/.claude and inside CLAUDE_CONFIG_DIR; with its label."""
+    configured = (env or {}).get("CLAUDE_CONFIG_DIR")
+    if configured:
+        path = Path(configured) / name
+        return path, str(path)
+    if name == ".claude.json":
+        return home / name, "~/.claude.json"
+    return home / ".claude" / name, f"~/.claude/{name}"
 
 
 def _claude_project_folder(path: Path) -> str:
@@ -962,74 +989,149 @@ def _claude_project_folder(path: Path) -> str:
     return re.sub(r"[^A-Za-z0-9]", lambda m: "--" if ord(m[0]) > 0xFFFF else "-", name)
 
 
-def _claude_start_dir(home: Path, env: dict[str, str]) -> Path:
-    """The directory Claude Code started in. Its Bash tool keeps a `cd`
-    between calls, so from there it is the nearest directory up from PWD that
-    holds this session's transcript (CLAUDE_CODE_SESSION_ID), in the folder
-    `_claude_project_folder` names. Otherwise PWD."""
+def _claude_start_dir(home: Path, env: Mapping[str, str]) -> Path:
+    """The directory Claude Code started in, whose project settings it applies:
+    the one this session's transcript folder (CLAUDE_CODE_SESSION_ID) is named
+    for by `_claude_project_folder`. Its Bash tool keeps a `cd` between calls,
+    so that is PWD or one above it, or else a working directory the transcript
+    records. Otherwise PWD."""
     here = Path(env.get("PWD") or os.getcwd()).resolve()
     session = env.get("CLAUDE_CODE_SESSION_ID", "")
-    projects = Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects"
     if re.fullmatch(r"[\w-]+", session):
-        for d in (here, *here.parents):
-            if (projects / _claude_project_folder(d) / f"{session}.jsonl").is_file():
-                return d
+        transcript = next((claude_dir(home, env) / "projects").glob(f"*/{session}.jsonl"), None)
+        if transcript is not None:
+            candidates = itertools.chain((here, *here.parents), _transcript_cwds(transcript))
+            folder = transcript.parent.name
+            return next((d for d in candidates if _claude_project_folder(d) == folder), here)
     return here
 
 
-def _claude_settings_files(home: Path, project: Path | None) -> list[tuple[Path, str]]:
-    """The settings files Claude Code applies in `project`, each with its label,
-    a later file winning for a key: the user's, then the project's
-    `.claude/settings.json`, then its `.claude/settings.local.json`, then the
-    managed settings (`_claude_managed_files`). The project
-    is the directory Claude Code starts in, not its git root."""
-    user = home / ".claude" / "settings.json"
-    files = [(user, "~/.claude/settings.json")]
+def _transcript_cwds(transcript: Path) -> Iterator[Path]:
+    """The working directories a transcript's first megabyte records."""
+    try:
+        with transcript.open("rb") as f:
+            head = f.read(1 << 20)
+    except OSError:
+        return
+    for line in head.splitlines():
+        try:
+            cwd = json.loads(line).get("cwd")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(cwd, str) and cwd:
+            yield Path(cwd)
+
+
+def _claude_settings_docs(
+    home: Path, project: Path | None, env: Mapping[str, str] | None = None
+) -> list[tuple[str, dict[str, Any], bool]]:
+    """The settings Claude Code applies in `project`, each with its label and
+    whether it is managed, a later one winning for a key: the user's
+    settings.json, then the project's `.claude/settings.json` and
+    `.claude/settings.local.json`, then the managed settings
+    (`_claude_managed_docs`). The project is the directory Claude Code starts
+    in, not its git root."""
+    user, user_label = _claude_config_file(home, env, "settings.json")
+    docs = [(user_label, _settings_document(user), False)]
     if project is not None:
         for name in ("settings.json", "settings.local.json"):
             path = project / ".claude" / name
             # Run from the home directory, the project's settings.json is the
             # user's own; its settings.local.json still applies.
             if path.resolve() != user.resolve():
-                files.append((path, str(path)))
-    return files + _claude_managed_files()
+                docs.append((str(path), _settings_document(path), False))
+    managed = _claude_managed_docs(claude_dir(home, env))
+    return docs + [(label, doc, True) for label, doc in managed]
 
 
-def _claude_is_managed(path: Path) -> bool:
-    mdm, managed = _CLAUDE_MDM_FILES.get(sys.platform), _CLAUDE_MANAGED_DIRS.get(sys.platform)
-    return path == mdm or (managed is not None and managed in path.parents)
+def _claude_admin_sources(claude: Path) -> list[AdminSource]:
+    """Claude Code's admin sources, highest first, each its documents in the
+    order they apply: the server-managed settings it caches in
+    remote-settings.json; the machine's then the user's configuration profile
+    (macOS), or the HKLM policy (Windows); then managed-settings.json and the
+    managed-settings.d/*.json after it, hidden files skipped. The order of the
+    two profiles is not documented; the user's wins here, as in macOS
+    managed preferences."""
+    remote = claude / "remote-settings.json"
+    profiles: list[Path] = []
+    mdm = _CLAUDE_MDM_DIRS.get(sys.platform)
+    if mdm is not None:
+        import pwd  # only where configuration profiles exist: macOS
 
-
-def _claude_managed_files() -> list[tuple[Path, str]]:
-    """The managed settings, which override every other file and only whoever
-    manages the machine can change: the MDM profile when it sets a key, else
-    `managed-settings.json` and the `managed-settings.d/*.json` after it."""
-    mdm = _CLAUDE_MDM_FILES.get(sys.platform)
-    if mdm is not None and set(_settings_document(mdm)) - _CLAUDE_CONTROL_KEYS:
-        return [(mdm, str(mdm))]
+        user = pwd.getpwuid(os.getuid()).pw_name
+        profiles = [mdm / _CLAUDE_MDM_PROFILE, mdm / user / _CLAUDE_MDM_PROFILE]
+    hklm = _windows_policy("HKLM")
+    files: list[Path] = []
     managed = _CLAUDE_MANAGED_DIRS.get(sys.platform)
-    if managed is None:
-        return []
-    found = (managed / "managed-settings.d").glob("*.json")
-    drop_ins = sorted(p for p in found if not p.name.startswith("."))
-    return [(path, str(path)) for path in [managed / "managed-settings.json", *drop_ins]]
+    if managed is not None:
+        found = (managed / "managed-settings.d").glob("*.json")
+        drop_ins = sorted(p for p in found if not p.name.startswith("."))
+        files = [managed / "managed-settings.json", *drop_ins]
+    return [
+        [(str(remote), _settings_document(remote))],
+        [(str(p), _settings_document(p)) for p in profiles] + ([hklm] if hklm else []),
+        [(str(p), _settings_document(p)) for p in files],
+    ]
 
 
-def _claude_merged(home: Path, project: Path | None, key: str) -> dict[str, Any]:
+def _claude_managed_docs(claude: Path) -> AdminSource:
+    """The managed settings Claude Code applies, lowest first, which override
+    every other file and only an administrator can change. The
+    highest admin source that sets any key decides how they combine: by
+    default only the highest one that sets a policy key applies; with
+    `managedSourcesBehavior: "merge"` every admin source does, a higher one
+    winning per key. The HKCU policy applies only when no admin source sets
+    a policy key."""
+    sources = [docs for docs in _claude_admin_sources(claude) if any(d for _, d in docs)]
+    with_policy = [docs for docs in sources if any(set(d) - _CLAUDE_CONTROL_KEYS for _, d in docs)]
+    if not with_policy:
+        hkcu = _windows_policy("HKCU")
+        return [hkcu] if hkcu else []
+    behavior = [b for _, d in sources[0] if (b := d.get("managedSourcesBehavior")) is not None]
+    if behavior and behavior[-1] == "merge":
+        return [doc for docs in reversed(with_policy) for doc in docs]
+    return with_policy[0]
+
+
+def _windows_policy(hive: str) -> tuple[str, dict[str, Any]] | None:
+    """The `Settings` JSON of Claude Code's policy key in `hive` (HKLM or
+    HKCU) on Windows; None elsewhere or when it is missing or not an object."""
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    root = winreg.HKEY_LOCAL_MACHINE if hive == "HKLM" else winreg.HKEY_CURRENT_USER
+    try:
+        with winreg.OpenKey(root, r"SOFTWARE\Policies\ClaudeCode") as key:
+            value, _ = winreg.QueryValueEx(key, "Settings")
+        doc = json.loads(value)
+    except (OSError, ValueError, TypeError):
+        return None
+    return (rf"{hive}\SOFTWARE\Policies\ClaudeCode", doc) if isinstance(doc, dict) else None
+
+
+def _claude_merged(
+    home: Path, project: Path | None, key: str, env: Mapping[str, str] | None = None
+) -> dict[str, Any]:
     merged: dict[str, Any] = {}
-    for path, _ in _claude_settings_files(home, project):
-        merged.update(_settings_object(path, key))
+    for _, doc, _ in _claude_settings_docs(home, project, env):
+        merged.update(_object(doc, key))
     return merged
 
 
-def _claude_enabled(home: Path, project: Path | None) -> dict[str, Any]:
+def _claude_enabled(
+    home: Path, project: Path | None, env: Mapping[str, str] | None = None
+) -> dict[str, Any]:
     """`enabledPlugins` as Claude Code applies it in `project`."""
-    return _claude_merged(home, project, "enabledPlugins")
+    return _claude_merged(home, project, "enabledPlugins", env)
 
 
-def _claude_settings_env(home: Path, project: Path | None) -> dict[str, str]:
+def _claude_settings_env(
+    home: Path, project: Path | None, env: Mapping[str, str] | None = None
+) -> dict[str, str]:
     """The settings `env` Claude Code applies to its hooks in `project`."""
-    return {k: v for k, v in _claude_merged(home, project, "env").items() if isinstance(v, str)}
+    merged = _claude_merged(home, project, "env", env)
+    return {k: v for k, v in merged.items() if isinstance(v, str)}
 
 
 # The PATH an app started from the Dock or a desktop launcher gets: no shell
@@ -1049,28 +1151,31 @@ def _plugin_version(name: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", name))
 
 
-def _claude_installs(home: Path) -> dict[str, Any]:
+def _claude_installs(home: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
     """installed_plugins.json's `plugins` map; empty when it is unreadable."""
     try:
-        installed = json.loads(_read(home / ".claude" / "plugins" / "installed_plugins.json"))
+        record = claude_dir(home, env) / "plugins" / "installed_plugins.json"
+        installed = json.loads(_read(record))
         plugins = installed["plugins"]
     except (ValueError, KeyError, TypeError, AttributeError):
         return {}
     return plugins if isinstance(plugins, dict) else {}
 
 
-def _claude_plugin_ids(home: Path) -> set[str]:
+def _claude_plugin_ids(home: Path, env: Mapping[str, str] | None = None) -> set[str]:
     """The loom plugin ids Claude Code records, in any scope."""
-    return set(_CLAUDE_PLUGIN_IDS) & set(_claude_installs(home))
+    return set(_CLAUDE_PLUGIN_IDS) & set(_claude_installs(home, env))
 
 
-def _claude_plugin_record(home: Path, project: Path | None = None) -> tuple[str, Path] | None:
+def _claude_plugin_record(
+    home: Path, project: Path | None = None, env: Mapping[str, str] | None = None
+) -> tuple[str, Path] | None:
     """The enabled user-scope install and its id (`clickhouse-loom@loom` or
     `loom@loom`). None when it is not installed there or the settings that
     apply in `project` disable it. A project-scope install is not checked.
     `clickhouse-loom@loom` wins when both names are installed."""
-    enabled = _claude_enabled(home, project)
-    plugins = _claude_installs(home)
+    enabled = _claude_enabled(home, project, env)
+    plugins = _claude_installs(home, env)
     for plugin_id in _CLAUDE_PLUGIN_IDS:
         if enabled.get(plugin_id) is False:
             continue
@@ -1134,7 +1239,7 @@ def node_checks(home: Path, env: dict[str, str], project: Path | None = None) ->
     under in that client's environment: for Claude Code the `node` on its
     PATH, for Codex what the plugin's own launcher finds."""
     out: list[Check] = []
-    found = _claude_plugin_record(home, project)
+    found = _claude_plugin_record(home, project, env)
     if found is not None:
         out.append(_claude_node_check(home, env, found[1], found[0], project))
     # Like the header helper, take the newest copy with a launcher; with none,
@@ -1214,7 +1319,7 @@ def _claude_node_check(
             f"the installed plugin at {install} starts its hooks through an older wiring "
             f"this check does not judge. Fix: {fix}.",
         )
-    settings = _claude_settings_env(home, project)
+    settings = _claude_settings_env(home, project, env)
     code, line = _path_node({**env, **settings})
     if code == 2:
         return (name, WARN, line)
@@ -1224,6 +1329,8 @@ def _claude_node_check(
     # gets the user's PATH, a Linux desktop session its profile's.
     if not DARWIN:
         return (name, PASS, line)
+    # A PATH in the settings reaches both runs, so this branch nearly always
+    # means none set it: the user's settings.json is the place.
     gui_code, _ = _path_node({"HOME": str(home), "PATH": GUI_PATH, **settings})
     if gui_code != 0:
         return (
@@ -1231,8 +1338,9 @@ def _claude_node_check(
             WARN,
             f"{line}, but only with this shell's environment: Claude Code started from "
             "the Dock or a desktop launcher finds no Node.js 18+ as `node`. Fix: set PATH "
-            "in the `env` block of ~/.claude/settings.json to the whole search path with "
-            'that directory first, such as "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin".',
+            f"in the `env` block of {_claude_config_file(home, env, 'settings.json')[1]} to "
+            "the whole search path with that directory first, such as "
+            '"/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin".',
         )
     return (name, PASS, line)
 
@@ -1362,14 +1470,16 @@ def client_checks(
         checks.append(recording_check(base_url, token, claims, target, post_json, auth[1] == PASS))
         checks.append(reads_check(base_url, token, claims, rows, post_json, auth[1] == PASS))
     probe = post_json if server[1] != FAIL else None
-    checks.extend(claude_code_checks(home, base_url, post_json=probe, now=now, project=project))
-    if (home / ".claude").is_dir():  # A Claude Code machine
+    checks.extend(
+        claude_code_checks(home, base_url, post_json=probe, now=now, project=project, env=env)
+    )
+    if claude_dir(home, env).is_dir():  # A Claude Code machine
         checks.extend(
             code_access_check(
                 # The code shunt resolves the checkout from each tool call's cwd.
                 _checkout_slug(Path(env.get("PWD") or os.getcwd())),
                 base_url,
-                [("plugin/hooks", token), *_user_scope_bearers(home, base_url)],
+                [("plugin/hooks", token), *_user_scope_bearers(home, base_url, env)],
                 probe,
             )
         )

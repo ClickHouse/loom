@@ -478,12 +478,17 @@ _CENSUS: tuple[Substrate, ...] = (
         final=False,
     ),
     Substrate("loom.entity_degree", "1", None, "entity_graph.delete", None),
+    # In the user scope: a bot rule left with no supporter, and a curator's draft whose
+    # missing-knowledge report is gone, each while it still holds its text.
     Substrate(
         "loom.learnings_queue",
         "1",
         ORPHAN_LEARNINGS,
         "learnings_queue.delete",
         "learnings_queue.delete",
+        # The predicate reads the reports: a replica behind an acknowledged one would
+        # count the draft that answers it as residue.
+        sequential=True,
     ),
     Substrate(
         "loom.learnings_supporters",
@@ -836,10 +841,6 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "label, fence, lease_until) — identifiers only, deleted on the terminal transition "
         "and by the lease sweep's reconcile for a task that is gone or ended."
     ),
-    "loom.task_claims": (
-        "A task claim arbitration log that no code path writes (task id, fence, "
-        "claimant label, timestamp) — identifiers only, no task text."
-    ),
     "loom.memory_webhook_attempts": (
         "The webhook worker's record per event (event id, status, attempt count, next "
         "attempt, last HTTP status and error): it holds no key or identity, so an event's "
@@ -944,8 +945,6 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "auth plane: OAuth client registrations, refresh grants with optional verified "
         "sign-in email metadata, and owed revocations; no memory content."
     ),
-    "loom.oauth_claims": "auth plane: no code path writes it; never holds memory content.",
-    "loom.grant_claims": "auth plane: no code path writes it; never holds memory content.",
     "loom.service_accounts": "auth plane: service-account definitions.",
     "loom.user_state": "per-subject UI state (default namespace).",
     # -- ledgers of the erasure itself, kept by design ----------
