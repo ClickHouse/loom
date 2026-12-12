@@ -34,18 +34,18 @@ flowchart LR
    (`memory.recall`).
 2. The default pipeline runs these steps in order:
 
-   | Step                              | What it does                                                                                                                                                                    |
-   | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `loom.fetch_namespace_categories` | Loads the namespace's categories, so extracted tags use that taxonomy.                                                                                                          |
-   | `loom.fetch_existing_memories`    | Shows the extractor the nearest existing memories, so it does not repeat them.                                                                                                  |
-   | `loom.llm_extract`                | The extraction call; long transcripts are split into segments, one call each.                                                                                                   |
-   | `loom.drop_recall_echoes`         | Drops a fact whose value names another memory key of the namespace.                                                                                                             |
-   | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote, asked or got (`session_values`).                                                                              |
-   | `loom.drop_activity_narration`    | Drops narration of tool activity with no outcome ("User read lines 1-1000 of X").                                                                                               |
-   | `loom.drop_non_durable`           | Coding captures only: drops status snapshots, housekeeping, first-person plans, in-batch repeats.                                                                               |
-   | `loom.verify_durable`             | Coding captures only: a model pass drops a fact that is non-durable, that another fact of the capture restates or replaces, or that a stored memory already states. Fails open. |
-   | `loom.hash_dedup`                 | Drops facts whose canonical content hash is already stored.                                                                                                                     |
-   | `loom.bulk_write`                 | Writes through `memory.bulk_set`, with verdicts and one hash-only audit row per write.                                                                                          |
+   | Step                              | What it does                                                                                                                                                                                                              |
+   | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `loom.fetch_namespace_categories` | Loads the namespace's categories, so extracted tags use that taxonomy.                                                                                                                                                    |
+   | `loom.fetch_existing_memories`    | Shows the extractor the nearest existing memories, so it does not repeat them.                                                                                                                                            |
+   | `loom.llm_extract`                | The extraction call; long transcripts are split into segments, one call each. Outside a session capture it reads the namespace's accepted entity types and verbs first ([entity types](../entity-graph.md#entity-types)). |
+   | `loom.drop_recall_echoes`         | Drops a fact whose value names another memory key of the namespace.                                                                                                                                                       |
+   | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote, asked or got (`session_values`).                                                                                                                        |
+   | `loom.drop_activity_narration`    | Drops narration of tool activity with no outcome ("User read lines 1-1000 of X").                                                                                                                                         |
+   | `loom.drop_non_durable`           | Coding captures only: drops status snapshots, housekeeping, first-person plans, in-batch repeats.                                                                                                                         |
+   | `loom.verify_durable`             | Coding captures only: a model pass drops a fact that is non-durable, that another fact of the capture restates or replaces, or that a stored memory already states. Fails open.                                           |
+   | `loom.hash_dedup`                 | Drops facts whose canonical content hash is already stored.                                                                                                                                                               |
+   | `loom.bulk_write`                 | Writes through `memory.bulk_set`, with verdicts and one hash-only audit row per write.                                                                                                                                    |
 
 3. The handler then links each memory to its evidence, drafts a session digest and
    projects entities.
@@ -805,11 +805,12 @@ lifetime, a Claude model on `bedrock` included, and inline extraction and every 
 caller keep five minutes.
 
 The provider reads a cached system prompt only when all of it matches: the instructions,
-the namespace's categories, the request's `extraction_instructions` and the operator
-policy. With five minutes, a replay that starts more than five minutes after the last one
-with the same system prompt writes it again. A one-hour write costs 2x the input rate
-against 1.25x, and a call that finds the prompt reads it at 0.1x or less: `1h` costs less
-once about four in ten of the calls that would write again find it inside the hour.
+the namespace's categories and accepted entity types and verbs, the request's
+`extraction_instructions` and the operator policy. With five minutes, a replay that starts
+more than five minutes after the last one with the same system prompt writes it again. A
+one-hour write costs 2x the input rate against 1.25x, and a call that finds the prompt
+reads it at 0.1x or less: `1h` costs less once about four in ten of the calls that would
+write again find it inside the hour.
 
 Set `5m` when calls with the same system prompt start less than five minutes apart, or
 more than an hour apart: a namespace with its own categories or policy that is replayed

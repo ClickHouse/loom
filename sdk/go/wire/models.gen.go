@@ -5328,15 +5328,17 @@ type ExtractionTotals struct {
 
 // FactRow is a model used by Loom operations.
 type FactRow struct {
-	Subject    string       `json:"subject"`
-	Relation   string       `json:"relation"`
-	Object     string       `json:"object"`
-	CoOccur    int64        `json:"co_occur"`
-	LastSeen   string       `json:"last_seen"`
-	Provenance *string      `json:"provenance,omitempty"`
-	SourceKeys *[]string    `json:"source_keys,omitempty"`
-	Sources    *[]SourceRef `json:"sources,omitempty"`
-	Stale      *bool        `json:"stale,omitempty"`
+	Subject     string       `json:"subject"`
+	Relation    string       `json:"relation"`
+	Object      string       `json:"object"`
+	CoOccur     int64        `json:"co_occur"`
+	LastSeen    string       `json:"last_seen"`
+	SubjectType *string      `json:"subject_type,omitempty"`
+	ObjectType  *string      `json:"object_type,omitempty"`
+	Provenance  *string      `json:"provenance,omitempty"`
+	SourceKeys  *[]string    `json:"source_keys,omitempty"`
+	Sources     *[]SourceRef `json:"sources,omitempty"`
+	Stale       *bool        `json:"stale,omitempty"`
 }
 
 // FactsExpireByAdapterInput is the request to facts.expire_by_adapter.
@@ -5431,6 +5433,7 @@ type FactsRelatedOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Entity      string             `json:"entity"`
+	EntityType  *string            `json:"entity_type,omitempty"`
 	Related     []RelatedEntity    `json:"related"`
 	Coverage    Optional[Coverage] `json:"coverage,omitempty"`
 }
@@ -12731,6 +12734,8 @@ type NamespaceTuneInput struct {
 	SampleLimit          *int64 `json:"sample_limit,omitempty"`
 	MinRows              *int64 `json:"min_rows,omitempty"`
 	MaxCategoryProposals *int64 `json:"max_category_proposals,omitempty"`
+	MaxOntologyProposals *int64 `json:"max_ontology_proposals,omitempty"`
+	DraftEntityTypes     *bool  `json:"draft_entity_types,omitempty"`
 }
 
 // NamespaceTuneOutput is the response from namespace.tune.
@@ -17201,6 +17206,7 @@ type TuneProposal struct {
 	Historical          string                    `json:"historical"`
 	Apply               TuneApply                 `json:"apply"`
 	ApplyAlso           *[]TuneApply              `json:"apply_also,omitempty"`
+	Reject              Optional[TuneApply]       `json:"reject,omitempty"`
 	Preview             Optional[ChunkingPreview] `json:"preview,omitempty"`
 	Limits              *string                   `json:"limits,omitempty"`
 	Refs                *[]string                 `json:"refs,omitempty"`

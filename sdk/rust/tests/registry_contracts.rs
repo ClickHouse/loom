@@ -9178,6 +9178,11 @@ fn facts_related() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["entity_type"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "facts.related:entity_type"
+    );
+    assert_eq!(
         encoded["coverage"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "facts.related:coverage"
