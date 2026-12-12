@@ -84,6 +84,7 @@ import {
   readNamespaceState,
   readRecording,
   recordingPrimerLine,
+  recordingStopLine,
   writeRecording,
 } from "../lib/recording.mjs";
 import { compose, conflictsAttention, resetShown, serverGaps } from "../lib/attention.mjs";
@@ -268,12 +269,14 @@ async function main() {
     rendered: result && typeof result.rendered === "string" ? result.rendered : "",
     codeBlock: codeIndex?.text || "",
     lines: [taskLine, briefsLine, collectionsText],
-    // Without a namespace.get answer, the flusher's last append verdict.
+    // Without a namespace.get answer, the flusher's last append verdict. A
+    // toolset without the conversation tools still hears how to stop
+    // recording in an own namespace: no toolset lists the call.
     recordingLine: conversationTools
       ? recordingPrimerLine(nsState?.on ?? readRecording(serverUrl, scope.org, scope.namespace), scope.namespace, {
           own: nsState?.own === true,
         })
-      : "",
+      : recordingStopLine(nsState, scope.namespace),
     ownEntry: Boolean(endpoint),
     attention: attention.section,
     tokenBudget,

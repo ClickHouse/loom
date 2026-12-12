@@ -649,9 +649,10 @@ caller's own. It is own when the person behind the credential is its `owner_emai
 namespace is a personal one (`personal-`, `u-`, `col-me-`) or is named after its owner (self
 sign-up and single sign-on accounts, a claimed agent sign-up). An agent sign-up's own service
 account owns its namespace. With sign-in off every namespace is own. A registry that cannot be
-read is not own. `namespace.get` answers `own`, and `own_with_personal_token` when the
-namespace is not own but the person who made this token, or whom a default `loom mint-token`
-token names, owns it: a "My coding agent" token would be own there. It grants nothing.
+read is not own, and neither is a soft-deleted namespace. `namespace.get` answers `own`, and
+`own_with_personal_token` when the namespace is not own but the person who made this token, or
+whom a default `loom mint-token` token names, owns it: a "My coding agent" token would be own
+there. It grants nothing.
 `server.identity.app.namespace.namespace_is_own` reads the directory row for a caller that
 holds only the name.
 

@@ -1853,6 +1853,31 @@ test("a shared namespace's recording line does not offer the stop call", async (
   assert.match(out.systemMessage, /^Loom: code-x records everyone's coding sessions/);
 });
 
+test("on the default coding toolset an own namespace that records still tells the agent how to stop", async (t) => {
+  const namespace = (own) => ({
+    found: true,
+    conversation_logging_enabled: true,
+    conversation_logging_set_at: 1_800_000_000_000,
+    own,
+    own_with_personal_token: false,
+  });
+  const own = await fakeLoom({ answers: { "namespace.get": () => namespace(true) } });
+  t.after(own.close);
+  const mine = checkout(t);
+  const env = (url) => ({ ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(url) });
+  const out = await startSession(own.url, mine.dir, mine.home, { env: env(own.url) });
+  assert.ok(out.includes(`# Loom: recording is on for code-x. ${STOP}`), out);
+  // The toolset lists no conversation tool, so the recording line itself stays out.
+  assert.doesNotMatch(out, /conversation logging is automatic/);
+
+  const shared = await fakeLoom({ answers: { "namespace.get": () => namespace(false) } });
+  t.after(shared.close);
+  const theirs = checkout(t);
+  const other = await startSession(shared.url, theirs.dir, theirs.home, { env: env(shared.url) });
+  assert.ok(!other.includes("conversation.set_logging"), other);
+  assert.ok(!other.includes("recording is on for"), other);
+});
+
 test("conflicts: the slot-5 line weekly unless the count rose, and the review notice at most daily", async (t) => {
   let total = 3;
   const loom = await fakeLoom({ answers: { "conflicts.list": () => ({ total }) } });

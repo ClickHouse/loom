@@ -628,8 +628,9 @@ in.
   asks again and a turn-off made on the dashboard or by the agent stands. A
   refusal or no answer changes nothing; the next session asks again. A cached
   "never set" is read again from the server before it is acted on. With
-  recording on in an own namespace, the primer's recording line tells the
-  agent how to stop it when the user asks.
+  recording on in an own namespace, the primer tells the agent how to stop
+  it when the user asks: on the recording line, or, where the toolset lists
+  no conversation tool (the default `coding` one), on a line of its own.
 - **loom-file-context.** After a local read of a file in the checkout and
   before Edit/Write, asks memory.for_file what Loom knows about the file (its
   files[] facet, the person's namespace and the repository's team-rules

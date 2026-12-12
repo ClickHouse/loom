@@ -1866,10 +1866,34 @@ def test_codex_capture_writes_the_record_sessions_flag_without_asking(
     tmp_path, monkeypatch: pytest.MonkeyPatch, flag: bool
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("the flag answers"))
-    answer = cli._codex_record_sessions(flag, dry_run=False)
-    assert cli._install_codex_capture("https://h", "T", dry_run=False, record_sessions=answer)
+    assert cli._install_codex_capture("https://h", "T", dry_run=False, record_sessions=flag)
     assert _codex_config(tmp_path) == {"url": "https://h", "token": "T", "record_sessions": flag}
+    # A flag replaces a stored answer.
+    assert cli._install_codex_capture("https://h", "T", dry_run=False, record_sessions=not flag)
+    assert _codex_config(tmp_path)["record_sessions"] is (not flag)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_codex_keeps_a_stored_answer_without_asking(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    """A re-run to refresh the token, on a terminal and with no flag, keeps the answer the
+    file holds: an Enter at a [y/N] question would have turned a stored true off."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".loom").mkdir()
+    (tmp_path / ".loom" / "config.json").write_text(json.dumps({"record_sessions": stored}))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "")
+    assert cli._install_codex_capture("https://new", "T2", dry_run=False, record_sessions=None)
+    assert _codex_config(tmp_path) == {
+        "url": "https://new",
+        "token": "T2",
+        "record_sessions": stored,
+    }
+    assert asked == []
 
 
 @pytest.mark.parametrize(
@@ -1895,10 +1919,10 @@ def test_codex_without_a_terminal_or_in_a_dry_run_writes_no_answer(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("nobody to ask"))
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-    assert cli._codex_record_sessions(None, dry_run=False) is None
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     assert cli._codex_record_sessions(None, dry_run=True) is None
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    assert cli._codex_record_sessions(None, dry_run=False) is None
     assert cli._install_codex_capture("https://h", "T", dry_run=False, record_sessions=None)
     assert "record_sessions" not in _codex_config(tmp_path)
 

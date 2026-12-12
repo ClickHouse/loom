@@ -332,13 +332,16 @@ def _install_codex_mcp(*, server_url: str, name: str, dry_run: bool, toolset: st
     return ok
 
 
-def _codex_record_sessions(flag: bool | None, *, dry_run: bool) -> bool | None:
+def _codex_record_sessions(
+    flag: bool | None, *, dry_run: bool, stored: object = None
+) -> bool | None:
     """Codex's `record_sessions` answer: the flag, else the person's answer on a terminal;
-    None (nothing written, so the plugin's default, off, stays) with neither. Codex has no
-    plugin options, so this is where the question is asked."""
+    None (nothing written) with neither, or when ~/.loom/config.json already holds an
+    answer (`stored`), which a re-run to refresh the token keeps without asking. Codex has
+    no plugin options, so this is where the question is asked, once."""
     if flag is not None:
         return flag
-    if dry_run or not sys.stdin.isatty():
+    if isinstance(stored, bool) or dry_run or not sys.stdin.isatty():
         return None
     print(
         f"\nKeep full session transcripts (record_sessions, off by default)\n{RECORD_SESSIONS_COPY}"
@@ -356,9 +359,9 @@ def _install_codex_capture(
     """The Codex capture plugin (hooks + skills) reads its server URL and token
     from ~/.loom/config.json — the one file the hooks of both coding-agent
     plugins fall back to when LOOM_BASE_URL / LOOM_API_KEY are not exported. Write
-    url + token there (0600, merging what exists), and `record_sessions` when it was
-    answered, and print the two plugin commands; this CLI cannot run `codex plugin add`
-    itself."""
+    url + token there (0600, merging what exists), and `record_sessions` when the flag
+    or the person answered it (`_codex_record_sessions`), and print the two plugin
+    commands; this CLI cannot run `codex plugin add` itself."""
     import json as _json
 
     path = Path(os.path.expanduser("~/.loom/config.json"))
@@ -384,8 +387,11 @@ def _install_codex_capture(
     existing["url"] = server_url.rstrip("/")
     existing["token"] = token
     changes: dict[str, Any] = {"url": existing["url"], "token": "<token>"}
-    if record_sessions is not None:
-        existing["record_sessions"] = changes["record_sessions"] = record_sessions
+    answer = _codex_record_sessions(
+        record_sessions, dry_run=dry_run, stored=existing.get("record_sessions")
+    )
+    if answer is not None:
+        existing["record_sessions"] = changes["record_sessions"] = answer
     rendered = _json.dumps(existing, indent=2) + "\n"
     if dry_run:
         _print_dry_run(path, changes)
@@ -792,10 +798,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
     # Codex's capture plugin reads ~/.loom/config.json.
     if "codex" in clients:
         _install_codex_capture(
-            args.server_url,
-            token,
-            dry_run=args.dry_run,
-            record_sessions=_codex_record_sessions(record_sessions, dry_run=args.dry_run),
+            args.server_url, token, dry_run=args.dry_run, record_sessions=record_sessions
         )
     if not args.dry_run and len(failed) < len(clients):
         print(f"\nRestart the affected client(s) to load Loom (server: {args.server_url}/mcp).")

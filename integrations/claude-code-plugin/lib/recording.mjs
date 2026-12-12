@@ -154,9 +154,7 @@ export function namespaceNotices(state, { namespace, recordSessions = false }) {
       version: state.setAt,
       text:
         `Loom: ${namespace}${since} records everyone's coding sessions (prompts and text ` +
-        "replies, secrets removed), and its members can search them. Delete one of yours: " +
-        "Conversations → the session → Delete my session. Older sessions may need an admin " +
-        `of ${namespace} to delete them.`,
+        "replies, secrets removed), and its members can search them.",
     });
   }
   if (state.ownWithPersonalToken && state.on === false) {
@@ -185,10 +183,21 @@ export function namespaceNotices(state, { namespace, recordSessions = false }) {
   return notices;
 }
 
+// How the agent stops recording in an own namespace when the user asks:
+// `conversation.set_logging` is in no toolset. In a shared namespace the call
+// would be refused, so nothing says it there.
+const STOP_CALL =
+  'If the user asks to stop, call loom_op {"op": "conversation.set_logging", "arguments": {"enabled": false}}.';
+
+/** The stop line for a session whose primer prints no recording line (a
+ *  toolset that lists no conversation tool): an own namespace that records
+ *  still tells the agent how to stop. "" otherwise. */
+export function recordingStopLine(state, namespace) {
+  return state?.own === true && state?.on === true ? `# Loom: recording is on for ${namespace}. ${STOP_CALL}` : "";
+}
+
 /** The primer's conversation line for a known or unknown switch. In an own
- *  namespace with recording on, the agent is told how to stop it when asked:
- *  `conversation.set_logging` is in no toolset. In a shared one the call
- *  would be refused, so the line says nothing of it. */
+ *  namespace with recording on, it ends with how to stop it when asked. */
 export function recordingPrimerLine(on, namespace, { own = false } = {}) {
   const dont = "Do NOT call loom_conversation_create / loom_conversation_append yourself";
   if (on === false) {
@@ -199,9 +208,7 @@ export function recordingPrimerLine(on, namespace, { own = false } = {}) {
     );
   }
   if (on === true) {
-    const stop = own
-      ? ' If the user asks to stop, call loom_op {"op": "conversation.set_logging", "arguments": {"enabled": false}}.'
-      : "";
+    const stop = own ? ` ${STOP_CALL}` : "";
     return (
       "# Loom: conversation logging is automatic (handled by the Stop hook). " +
       `${dont} — doing so would duplicate every turn.${stop}`

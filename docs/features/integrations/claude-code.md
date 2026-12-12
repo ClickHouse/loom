@@ -1259,10 +1259,8 @@ The notice is the first of these that is due:
 - **A shared namespace that records everyone.** Where `namespace.get` says recording is on
   and the namespace is not yours, once on this machine and again after each new turn-on:
   "Loom: _namespace_ now records everyone's coding sessions (prompts and text replies,
-  secrets removed), and its members can search them. Delete one of yours: Conversations →
-  the session → Delete my session. Older sessions may need an admin of _namespace_ to
-  delete them." Where recording was on before its change time was stored, it reads
-  "records" for "now records".
+  secrets removed), and its members can search them." Where recording was on before its
+  change time was stored, it reads "records" for "now records".
 - **A token that writes as itself.** A Standard dashboard token, or a token from
   `loom mint-token` without `--user-token`, in the namespace its creator owns finds only
   the sessions it wrote there while recording is off. Once on this machine you see:
@@ -1285,8 +1283,9 @@ a session start in a namespace that is yours, whose recording switch nobody ever
 (`namespace.get` answers `logging_never_set: true`), calls `conversation.set_logging` with
 `enabled: true` once. The server then holds a change time, so a turn-off on the
 dashboard or by the agent stands. A refusal or no answer changes nothing until the next
-session. With recording on in your own namespace, the primer's recording line tells the
-agent how to stop it when you ask.
+session. With recording on in your own namespace, the primer tells the agent how to stop it
+when you ask: on its recording line, or on a line of its own where the toolset lists no
+conversation tool, as the default `coding` one does.
 
 Claude Code shows the notice above the session. Under Codex or a hand-wired client it is
 the section's first line, `Tell the user once: …`, for the agent to pass on. The once and

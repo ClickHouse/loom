@@ -101,8 +101,9 @@ header helper ("returned a reserved header") also needs
 such an override with `bearer_token_env_var` and `?toolset=coding`, and writes `url` and
 `token` to `~/.loom/config.json` for the hooks ([mcp-clients.md](mcp-clients.md#codex-without-the-plugin)).
 On a terminal it also asks "Keep full session transcripts? [y/N]" and writes the answer as
-`record_sessions`; `--record-sessions` or `--no-record-sessions` answers it in a script, and
-with neither and no terminal nothing is written, so it stays off. With `record_sessions`
+`record_sessions`, unless the file already holds one, which a later run keeps without
+asking; `--record-sessions` or `--no-record-sessions` answers it in a script, and with
+neither and no terminal nothing is written, so it stays off. With `record_sessions`
 on, the hooks turn recording on once in a namespace that is yours alone
 ([`record_sessions`](claude-code.md#needs-attention-at-session-start)); `LOOM_RECORD_SESSIONS`
 outranks the file.

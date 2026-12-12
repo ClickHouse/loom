@@ -481,8 +481,8 @@ def _flags(node: dict) -> str:
         opts = a.get("option_strings") or []
         if a.get("action") in ("_HelpAction", "_SubParsersAction", "_VersionAction"):
             continue
-        # The last spelling, the long one; a `--x / --no-x` switch by its `--x`.
-        flag = (opts[0] if opts[-1].startswith("--no-") else opts[-1]) if opts else ""
+        # The last spelling, the long one; a BooleanOptionalAction switch by its `--x`.
+        flag = (opts[0] if a.get("action") == "BooleanOptionalAction" else opts[-1]) if opts else ""
         names.append(f"`{flag}`" if flag else f"`<{a.get('metavar') or a['dest']}>`")
     return ", ".join(names)
 

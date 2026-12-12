@@ -448,8 +448,7 @@ const SHARED_RECORDING = {
 };
 const X8 =
   "Loom: team now records everyone's coding sessions (prompts and text replies, secrets removed), " +
-  "and its members can search them. Delete one of yours: Conversations → the session → " +
-  "Delete my session. Older sessions may need an admin of team to delete them.";
+  "and its members can search them.";
 
 test("x8 notice: a shared namespace recording everyone tells each member once per turn-on", (t) => {
   const notices = (body) => namespaceNotices(namespaceStateFrom(body), { namespace: "team" });
