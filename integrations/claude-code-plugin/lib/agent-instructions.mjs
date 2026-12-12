@@ -44,12 +44,16 @@ const BLOCK_RE = /<!-- loom:start[^>\n]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- l
 /** A marker's opening, whole or cut short: outside a block it is unpaired. */
 const MARKER_RE = /<!-- loom:(?:start|end)/;
 /** The first line of a block `loom instructions sync` writes, and its last.
- *  A line starts only after `\n`, as for the sync command's `re.M` (the `m`
- *  flag also starts one after `\r`, U+2028 and U+2029). A header line inside a
- *  code fence counts, as it does for the sync command, so both take the same
- *  block for the generated one; a header with no end after it is none, as the
- *  sync command calls that file malformed. */
-const SYNC_LINE_RE = /(?<![^\n])<!-- loom-sync: generated from /;
+ *  The header line is the sync command's whole: a source path, a 12-digit
+ *  digest and the closing `-->`, alone on its line. A line starts and ends
+ *  only at `\n`, as for the sync command's `re.M` (the `m` flag also breaks
+ *  one at `\r`, U+2028 and U+2029). A header line inside a code fence counts,
+ *  as it does for the sync command, so both take the same block for the
+ *  generated one. A header with no end after it is none, nor is one with
+ *  placeholders, such as a fenced example of the format: the sync command
+ *  calls either file malformed. */
+const SYNC_LINE_RE =
+  /(?<![^\n])<!-- loom-sync: generated from [^\s()]+ \(sha256:[0-9a-f]{12}\);[^\n]*-->[ \t]*\r?(?![^\n])/;
 const SYNC_END = "<!-- loom-sync: end -->";
 const BOM = "\uFEFF";
 
