@@ -53,6 +53,18 @@ ROWS: dict[str, tuple[str, str]] = {
         '{"days": ["2024-1-1", null], "rows": [{"day": "2024-2-2", "none": null}, {}]}',
     ),
     "twice the same key, a date": ('{"day": "x", "day": "2024-1-1"}', '{"day": "2024-1-1"}'),
+    # A column that holds another object than the text, as a restore stores a payload's
+    # `value` beside its `value_json`: a read serves the text's object.
+    "another object in the column": ('{"a": "x", "n": 2}', '{"b": "y", "n": 1}'),
+    "another number in the column": ('{"n": 2}', '{"n": 1}'),
+    # What the column renders otherwise beside a date: an integer past 64 bits and a
+    # boolean beside a string as strings, and a boolean beside a number as a number.
+    "renderings": (
+        '{"big": 12345678901234567890123, "flags": [true, "x"], "bits": [true, 2], '
+        '"day": "2024-1-1"}',
+        '{"big": 12345678901234567890123, "flags": [true, "x"], "bits": [true, 2], '
+        '"day": "2024-1-1"}',
+    ),
 }
 
 

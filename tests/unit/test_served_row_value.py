@@ -5,7 +5,11 @@ a row stored with date inference on renders a string that reads as a date in ano
 spelling, and a read serves the string as the text holds it. Every other difference
 between the text and the column (a null member, an empty object, a whole float, the
 writer's spacing) is served as the column renders it, so the hash of a version written
-without a new value is the hash its head serves.
+without a new value is the hash its head serves. A column that is not the object of its
+text, as a restore can store one, reads as the text's object.
+
+A refusal record and a refusal check read both the served value and the column's object:
+a build that reads the column alone records and checks by the column.
 """
 
 from __future__ import annotations
@@ -22,11 +26,22 @@ from server.memory.domain.proposal_review import served_sha256
 from server.memory.store import refusals, shared, sql
 from server.memory.store.rows import _hydrate, build_memory_version_row
 from server.memory.store.sql import SERVED_VALUE
+from tests.unit.test_memory_refusals import _Policy
 from tests.unit.test_served_value_strings import ROWS, _run, needs_clickhouse
 
 WRITTEN = {"day": "2024-1-1"}
 # The row a read of `loom.memory` returns for `WRITTEN` stored with date inference on.
 STORED = {"value": '{"day": "2024-1-1"}', "value_json": '{"day":"2024-01-01"}'}
+# The column's object: what a build that reads the JSON column alone takes for the row.
+RENDERED = {"day": "2024-01-01"}
+_SCOPE = {
+    "org": "o",
+    "namespace": "n",
+    "agent": "a",
+    "user_id": "u",
+    "session_id": "-",
+    "memory_key": "k",
+}
 
 # (the stored text, the value a read serves, the JSON column's rendering)
 SHAPES: dict[str, tuple[str, str, str]] = {
@@ -109,18 +124,137 @@ def test_a_version_written_without_a_new_value_serves_the_hash_its_head_serves(s
         ),
         # A text the JSON type does not parse to an object serves the column as it is.
         ('{"day": "x", "day": "2024-1-1"}', '{"day":"2024-01-01"}', {"day": "2024-01-01"}),
+        (
+            '{"a": {"b": "2024-1-1"}, "a.b": "2024-1-1"}',
+            '{"a":{"b":"2024-01-01"}}',
+            {"a": {"b": "2024-01-01"}},
+        ),
         ('"2024-1-1"', '{"text":"2024-01-01"}', {"text": "2024-01-01"}),
         ("{not json", '{"day":"2024-01-01"}', {"day": "2024-01-01"}),
     ],
-    ids=["a dotted key", "arrays", "a repeated key", "a string", "unparsed text"],
+    ids=[
+        "a dotted key",
+        "arrays",
+        "a repeated key",
+        "a repeated path",
+        "a string",
+        "unparsed text",
+    ],
 )
 def test_a_string_is_found_by_its_path_and_a_text_that_is_no_object_changes_nothing(
     text: str, column: str, served: Any
 ) -> None:
     """Fails when a string under a key that holds a dot or inside an array keeps the
     column's spelling, or when a text `SERVED_VALUE` serves the column for (a repeated
-    key, a string, unparsed text) changes what the column holds."""
+    key, a path named twice, a string, unparsed text) changes what the column holds."""
     assert _canonical(served_row_value({"value": text, "value_json": column})) == _canonical(served)
+
+
+@pytest.mark.parametrize(
+    ("text", "column"),
+    [
+        ('{"a": "x", "n": 2}', '{"b":"y","n":1}'),
+        ('{"n": 2}', '{"n":1}'),
+        ('{"policy": "p", "limit": 9000, "note": "x"}', '{"limit":30,"policy":"p"}'),
+    ],
+    ids=["another member", "another number", "a member the column lacks"],
+)
+def test_a_column_that_holds_another_object_reads_as_the_text(text: str, column: str) -> None:
+    """Fails when a row whose column is not the object of its text reads as the column. A
+    restore stores a payload's `value` beside its `value_json`, and a read serves the
+    text's object: the suite gate would take the row for a restatement of a head that
+    serves the column's object, and the refusal check would miss a member only the text
+    holds."""
+    got = served_row_value({"value": text, "value_json": column})
+    assert _canonical(got) == _canonical(json.loads(text))
+
+
+@pytest.mark.parametrize(
+    ("text", "column", "served"),
+    [
+        (
+            '{"big": 12345678901234567890123, "day": "2024-1-1"}',
+            '{"big":"12345678901234567890123","day":"2024-01-01"}',
+            {"big": "12345678901234567890123", "day": "2024-1-1"},
+        ),
+        (
+            '{"flags": [true, "2024-1-1"], "bits": [true, 2]}',
+            '{"bits":[1,2],"flags":["true","2024-01-01"]}',
+            {"bits": [1, 2], "flags": ["true", "2024-1-1"]},
+        ),
+        # The column renders the key twice and a parse keeps the last, as the parse of
+        # what a read serves does.
+        ('{"a": 1, "a.b": "2024-1-1"}', '{"a":1,"a":{"b":"2024-01-01"}}', {"a": {"b": "2024-1-1"}}),
+    ],
+    ids=["an integer past 64 bits", "a boolean in an array", "a key that starts a dotted key"],
+)
+def test_what_the_column_renders_otherwise_is_still_the_object_of_its_text(
+    text: str, column: str, served: Any
+) -> None:
+    """Fails when a column ClickHouse parsed from the text is taken for another object
+    because it renders a member that is no date-like string otherwise: the row would read
+    as its text, and a version written without a new value would hash differently from
+    its head."""
+    assert _canonical(served_row_value({"value": text, "value_json": column})) == _canonical(served)
+
+
+def test_a_text_nested_past_what_the_parser_reads_serves_the_column() -> None:
+    """Fails when a text the parser refuses for its depth raises through the helper: a
+    restore's row carries any text beside its column, and the refusal check reads it."""
+    deep = "[" * 100_000 + "]" * 100_000
+    assert served_row_value({"value": deep, "value_json": '{"a":1}'}) == {"a": 1}
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["clickhouse", "postgres"])
+@pytest.mark.parametrize("recorded", [RENDERED, WRITTEN], ids=["the column", "as written"])
+async def test_a_record_of_either_reading_refuses_the_row(native: bool, recorded: Any) -> None:
+    """Fails when the refusal check inspects one reading of a row whose column spells a
+    string otherwise. A build that reads the column alone recorded a deleted row under
+    the digest of the column's object, so a restored or carried version of that row
+    would be stored and served."""
+    row = {**_SCOPE, **STORED}
+    check = refusals.check_postgres if native else refusals.check_clickhouse
+    with pytest.raises(ValidationError, match="refused"):
+        await check(_Policy(recorded), [row])
+    await check(_Policy({"day": "2024-02-02"}), [row])
+
+
+async def test_every_refusal_read_inspects_both_readings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the rows a caller leaves out, a promotion's source or a retired
+    embedding row is checked by one reading: a record of the column's object would not
+    match it. A refused row is named once."""
+    store = _Policy(RENDERED)
+    row = {**_SCOPE, **STORED}
+    other = {**_SCOPE, "value": '{"day": "2024-3-3"}', "value_json": '{"day":"2024-03-03"}'}
+    assert await refusals.refused_rows(store, [other, row]) == [1]
+    assert await refusals._shared_values_refused(store, None, [row])
+    assert not await refusals._shared_values_refused(store, None, [other])
+
+    async def deleted(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(refusals, "_delete_old_vector", deleted)
+    retired: list[dict[str, Any]] = []
+    tombstone = {**_SCOPE, "version": 8, "tombstoned_at": datetime(2030, 1, 1)}
+    kept = await refusals._embedding_retirements(store, [tombstone], [row], lambda _: None, retired)
+    assert (kept, retired) == ([], [tombstone])
+
+
+def test_a_refusal_record_holds_the_digest_of_both_readings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the record of a deleted row holds one reading: a replica that reads the
+    column alone checks a row by the column's object, and this build checks a row stored
+    again with its value as written by the written object. A row whose column is its
+    text records one digest."""
+    monkeypatch.setattr(refusals, "_writer", lambda: "process:test")
+
+    def digests(row: dict[str, Any]) -> list[str]:
+        return sorted(r["digest"] for r in refusals._policy([{**_SCOPE, **row}]))
+
+    assert digests(STORED) == sorted([sha256_value(WRITTEN), sha256_value(RENDERED)])
+    text = json.dumps(WRITTEN)
+    assert digests({"value": text, "value_json": text}) == [sha256_value(WRITTEN)]
 
 
 def test_a_row_built_for_a_new_value_reads_as_the_value_its_writer_sent() -> None:

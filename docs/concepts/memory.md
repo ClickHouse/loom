@@ -161,9 +161,10 @@ import that keeps an object beside a string value). The column of a row stored w
 ClickHouse's date inference on holds such a string as a date or a time, and a version
 written without a new value (a lock, a verification, a delete) copies the column's
 rendering, so those reads render it in ClickHouse's spelling (`2024-01-01`, `2025-03-02`)
-until `memory.set` stores the key's value again; until then a row whose string that
-spelling changes holds no embedding row, and `memory.search` and `context.pack` do not
-return it. A build that stores rows with the inference on serves an object from the
+until `memory.set` stores the key's value again. A row whose string that spelling changes
+holds no embedding row from the build that stored it, and `memory.search` and
+`context.pack` return it once its embedding row is written, as a `memory.set` of its key
+does. A build that stores rows with the inference on serves an object from the
 column, and a version it writes without a new value copies that rendering into the row's
 text: such a row holds ClickHouse's spelling in its text as well, and every read serves it
 in that spelling until `memory.set` stores its value again. Loom parses a value it stores

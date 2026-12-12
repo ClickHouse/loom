@@ -3888,7 +3888,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      a version written without a new value as it serves the row, the column's object
      with each string as the row's text holds it, in the embeddings insert, the commit
      checks and the refusal check: `memory.search` and `context.pack` return the row
-     once N writes its embedding row, as a `memory.set` of its key on N does. A rollback
+     once N writes its embedding row, as a `memory.set` of its key on N does. A refusal
+     record of a deleted object is the digest of the object. N-1 takes it of the column's
+     object and checks a row by its column. N records the digest of each reading, the
+     column's object and the object with each string as the row's text holds it, and its
+     check inspects both, so a record of either build refuses a restored or carried
+     version of the row on a replica of either build. A rollback
      changes no data: N-1 serves as written the rows
      whose value N stored and renders its own as before.
      `tests/integration/test_structured_value_strings.py` checks N's reading,
