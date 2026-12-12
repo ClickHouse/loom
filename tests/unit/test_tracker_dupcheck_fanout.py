@@ -91,7 +91,9 @@ async def test_the_sweep_passes_over_a_soft_deleted_record(monkeypatch) -> None:
     monkeypatch.setattr("server.identity.app.namespace_kinds.deleted", _deleted)
     # a sign-in that administers it names it, yet only a check that names it reads it
     assert await fo.readable_tracker_namespaces(ORG, "", [], 4) == [PUB]
+    assert await fo.readable_tracker_namespaces(ORG, "", [], 4, linked=[PRIV]) == [PUB]
     assert await fo.readable_tracker_namespaces(ORG, "", [PRIV], 4) == [PRIV]
+    assert await fo.readable_tracker_namespaces(ORG, PRIV, [], 4) == [PRIV, PUB]
 
 
 @pytest.mark.asyncio

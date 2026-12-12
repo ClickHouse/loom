@@ -225,7 +225,7 @@ async def _release(
     rewritten.append(True)
     with identity_write(org):
         await ch.insert("loom.namespaces", [row])
-    namespace_kinds.forget(org)  # its fan-outs here stop reading it at once
+    namespace_kinds.forget(org, namespace)  # its fan-outs here stop reading it at once
 
     # A bot's exchange reads its live namespaces sequentially, so no token
     # issued from here on carries this one: the bots' cutoff is taken now.

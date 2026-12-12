@@ -19,12 +19,12 @@ vi.mock("../api", async (importOriginal) => ({
 
 const whoami: WhoAmI = { authenticated: true, subject: "v@x", org: "dev", roles: ["ORG_ADMIN"], namespaces: ["vault"] };
 
-function openPicker(): void {
+function openPicker(stored: [] | null): void {
   invalidateShared();
   useStore.setState({
     authed: true,
     whoami,
-    myNamespaces: [],
+    myNamespaces: stored,
     identity: { org: "dev", namespace: "vault", agent: "loom-ui" },
   });
   render(<NamespacePicker />);
@@ -38,14 +38,21 @@ describe("NamespacePickerList and the token's claims", () => {
 
   it("offers no claim list_mine left out", async () => {
     vi.mocked(listMine).mockResolvedValue([]);
-    openPicker();
+    openPicker([]);
+    expect(await screen.findByText("No namespaces available.")).toBeInTheDocument();
+    expect(vaultRow()).toBeNull();
+  });
+
+  it("keeps an earlier empty answer when the panel's own read fails", async () => {
+    vi.mocked(listMine).mockRejectedValue(new Error("down"));
+    openPicker([]);
     expect(await screen.findByText("No namespaces available.")).toBeInTheDocument();
     expect(vaultRow()).toBeNull();
   });
 
   it("offers the claims when no list could be read", async () => {
     vi.mocked(listMine).mockRejectedValue(new Error("down"));
-    openPicker();
+    openPicker(null);
     await waitFor(() => expect(vaultRow()).not.toBeNull());
   });
 });

@@ -766,7 +766,7 @@ sign-in's own role stays below admin there, as on a live restricted namespace, a
 delegated token never holds a grant above `writer` on one
 (`token_grants.restricted_grant_role`). The name follows the grant alone, never the role:
 an OAuth refresh or a dashboard sign-in re-reads the role after the claim was resolved, and
-names what a fresh sign-in would. The name serves calls that address it: no `all_mine`
+a role change alone never changes the names. The name serves calls that address it: no `all_mine`
 fan-out or `tracker.duplicate_check` sweep reads a soft-deleted namespace, no call that
 names none lands in one (the default namespace, `memory.instructions_sync` without
 namespaces), and `namespace.list_mine` does not list one, so once that list answers the

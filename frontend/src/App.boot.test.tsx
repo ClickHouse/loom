@@ -646,7 +646,7 @@ describe("a link's namespace", () => {
   let calls: { path: string; body: Record<string, unknown> | null }[];
   // `got`: what namespace.get answers per namespace (a body, a status, or a function
   // returning either), for a platform admin's link or saved pick.
-  function serve(rows: unknown[] | "failing", roles = ["ADMIN"], got: Record<string, unknown> = {}) {
+  function serve(rows: unknown[] | "failing", roles = ["ADMIN"], got: Record<string, unknown> = {}, claims = [NS]) {
     calls = [];
     vi.stubGlobal(
       "fetch",
@@ -658,7 +658,7 @@ describe("a link's namespace", () => {
           .replace("/v1/", "");
         calls.push({ path, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
         if (path === "whoami")
-          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles });
+          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: claims, roles });
         if (path === "namespace.list_mine")
           return rows === "failing" ? new Response("{}", { status: 500 }) : json({ ...GENERIC, rows });
         const asked = calls[calls.length - 1].body?.namespace;
@@ -1067,6 +1067,21 @@ describe("a link's namespace", () => {
       vi.doUnmock("./lib/platformReach");
     }
   });
+
+  it.each([
+    ["lands there when namespace.get finds it live", { found: true, active: true, kind: "memory" }, "vault"],
+    ["passes it over when namespace.get finds it soft-deleted", { found: true, active: false, kind: "memory" }, NS],
+  ])(
+    "asks namespace.get for a platform admin's saved pick a claim names but list_mine leaves out, and %s",
+    async (_, answer, lands) => {
+      localStorage.setItem("loom_namespace_v1", "vault");
+      serve(MINE, ["PLATFORM_ADMIN"], { vault: answer }, [NS, "vault"]);
+      render(<App />);
+      await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === lands));
+      expect(useStore.getState().identity?.namespace).toBe(lands);
+      expect(calls.some((c) => c.path === "namespace.get" && c.body?.namespace === "vault")).toBe(true);
+    },
+  );
 
   it("passes over an ordinary account's saved pick no claim or grant reaches, loading no reach module", async () => {
     const reachAtBoot = vi.fn(async () => false);

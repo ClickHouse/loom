@@ -48,14 +48,15 @@ def reset_cache() -> None:
     _cache.clear()
 
 
-def forget(org: str) -> None:
-    """Expire `org`'s snapshot in this process, after a write that soft-deleted a row: the
-    next read sees the row on any replica (`own_write_reads`), and a read already under way
-    caches nothing (`_read`). Other processes see it within `_TTL_S`, as every process sees
-    a row brought back, which only hides it longer. A failed read still serves the expired
-    snapshot."""
+def forget(org: str, namespace: str = "") -> None:
+    """Expire `org`'s snapshot in this process, after a write that soft-deleted `namespace`:
+    the next read sees the row on any replica (`own_write_reads`), and a read already under
+    way caches nothing (`_read`). A failed read still serves the expired snapshot, which
+    counts `namespace` deleted. Other processes see it within `_TTL_S`, as every process
+    sees a row brought back, which only hides it longer."""
     hit = _cache.get(org)
-    _cache[org] = (0.0, hit[1] if hit else Directory(configured_kinds(org)))
+    kept = hit[1] if hit else Directory(configured_kinds(org))
+    _cache[org] = (0.0, kept._replace(deleted=kept.deleted | {namespace}) if namespace else kept)
 
 
 def configured_kinds(org: str) -> dict[str, str]:
@@ -127,8 +128,8 @@ async def _read(org: str, *, fail_closed: bool = False) -> Directory:
     kinds = configured_kinds(org)
     kinds.update((str(r.get("namespace") or ""), str(r.get("kind") or "")) for r in rows or [])
     kinds.pop("", None)
-    deleted = frozenset(str(r["namespace"]) for r in rows or [] if not r.get("active", True))
-    out = Directory(kinds, deleted)
+    gone = frozenset(str(r["namespace"]) for r in rows or [] if not r.get("active", True))
+    out = Directory(kinds, gone)
     if _cache.get(org) is hit:  # else a write forgot the snapshot while this read ran
         _cache[org] = (now + _TTL_S, out)
     return out

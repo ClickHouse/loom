@@ -134,6 +134,20 @@ def test_a_failed_read_with_no_snapshot_narrows_nothing(monkeypatch: pytest.Monk
     assert asyncio.run(nk.kind_map(ORG)) == {}
 
 
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
+def test_a_delete_counts_here_even_when_the_next_read_fails(
+    monkeypatch: pytest.MonkeyPatch, warm: bool
+) -> None:
+    import server.core.ch as ch
+
+    directory = _Directory()
+    directory.fail = True
+    monkeypatch.setattr(ch, "get_client", lambda: directory)
+    monkeypatch.setattr(nk, "_cache", {ORG: (float("inf"), nk.Directory(KINDS))} if warm else {})
+    nk.forget(ORG, "alice")
+    assert asyncio.run(nk.deleted(ORG)) == {"alice"}
+
+
 @pytest.mark.parametrize("warm", [False, True], ids=["cold", "after-the-ttl"])
 def test_a_read_under_way_when_a_namespace_is_deleted_caches_nothing(
     monkeypatch: pytest.MonkeyPatch, warm: bool

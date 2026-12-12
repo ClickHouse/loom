@@ -1105,7 +1105,7 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
             row["updated_at"] = max(now, existing["updated_at"])
             with identity_write(org):
                 await ch.insert("loom.namespaces", [row])
-            namespace_kinds.forget(org)  # its fan-outs here stop reading it at once
+            namespace_kinds.forget(org, namespace)  # its fan-outs here stop reading it at once
         if existing.get("kind") == "collection":
             # The tree last, and on every delete: only it decides access, so a
             # delete cut short before it is retried (the gate still admits it)

@@ -188,7 +188,7 @@ export function NamespacePickerList({
       joined_at: null,
       is_new: false,
     }));
-  const allRows = unread && known?.length === 0 ? fromClaims : known;
+  const allRows = unread && stored === null ? fromClaims : known;
 
   // A system / bench namespace: the server's `kind` when it sends one
   // (qa, bench — kept on the namespaces row); the name-shape heuristic only for rows
