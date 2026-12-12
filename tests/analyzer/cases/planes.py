@@ -1227,6 +1227,32 @@ async def _list_score(ch: RecordingCH, c: dict[str, Any]) -> None:
         inp,
         TagFilter(("ops", "infra"), "folded_all") if w else None,
         {"include_duplicates": w, "include_superseded": w, "include_proposed": w},
+        {"ref_states": None, "id_prefix": ""},
+    )
+
+
+async def _list_instruction_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.list's instruction-file filters: the refs probe `instruction_state` makes, and
+    the id predicates it (`state`, a refs subquery) and `marker` add to the page, the counts
+    and the score order."""
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app.query import MemoryIdFilter, _list_by_score
+    from server.memory.store import instructions as refs_store
+    from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
+
+    await refs_store.any_memory_in_state(ORG, NS, ["present", "kept"], ch=ch)
+    ids: MemoryIdFilter = {
+        "ref_states": ["present", "kept"] if c["state"] else None,
+        "id_prefix": "00000000-0000" if c["marker"] else "",
+    }
+    every = Identity(org=ORG, namespace=NS, agent="*", user_id="*", session_id="*")
+    await list_by_namespace(every, scope=WHOLE_NAMESPACE, preview=True, limit=101, ch=ch, **ids)
+    await count_by_namespace(every, scope=WHOLE_NAMESPACE, ch=ch, **ids)
+    await _list_by_score(
+        MemoryListInput(org=ORG, namespace=NS, agent="*", sort_by="score"),
+        None,
+        {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
+        ids,
     )
 
 
@@ -2567,6 +2593,14 @@ def cases() -> list[Case]:
             "server.memory.app.query",
             _list_score,
             {"wildcard": (False, True)},
+        )
+    )
+    out.append(
+        Case(
+            "memory_list_instruction_filters",
+            "server.memory.app.query",
+            _list_instruction_filters,
+            {"state": (False, True), "marker": (False, True)},
         )
     )
     out += [

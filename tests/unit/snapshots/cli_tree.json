@@ -21938,7 +21938,8 @@
         "name",
         "toolset",
         "dry_run",
-        "force"
+        "force",
+        "record_sessions"
        ]
       }
      ],
@@ -22076,6 +22077,22 @@
        "type": null,
        "required": false,
        "help": "claude-code: add the user-scope MCP entry even when the loom plugin is installed (it mounts the server itself; both = every tool listed twice).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--record-sessions",
+        "--no-record-sessions"
+       ],
+       "dest": "record_sessions",
+       "action": "BooleanOptionalAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Keep full session transcripts in a namespace that is yours alone (record_sessions). claude-code: set in the plugin's option and its settings env; codex: set in ~/.loom/config.json. Unset, Codex asks on a terminal and Claude Code asks at `claude plugin install`.",
        "metavar": null
       }
      ]
