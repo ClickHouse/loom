@@ -207,6 +207,13 @@ Namespace `retention_days` never expires `audit_log` rows. Only
 indefinitely. Namespace `warm_days` can still move audit rows to warm storage. Removing a
 namespace retention window does not change the deployment's explicit audit retention.
 
+`namespace.get` answers `logging_never_set` from the namespace's
+`conversation_logging_set_at` and its audit rows. A Record conversations switch last set
+before that change time was stored, or by the previous build, is known only by its
+`conversation.set_logging` or `namespace.register` audit row. Once
+`LOOM_RETENTION_AUDIT_LOG_DAYS` removes that row, such a namespace with recording off
+reads as never set again.
+
 The `retention_reconcile` worker applies the last two rows as one idempotent
 `ALTER TABLE … MODIFY TTL` per table, per `(org, namespace)` when overrides exist, and
 removes a table's TTL once no namespace and no deployment window is left on it. On
@@ -326,6 +333,12 @@ Category links (`loom.memory_categories`) carry no user, so a `user_id` erasure 
 and the `memory.import` audit rows that list them. For an imported item the link's key is
 `import:` and a digest of its text, which confirms a guessed text; a `namespace` erasure
 removes the links.
+
+A regression suite's result set about a document carries no user either, so a `user_id`
+erasure leaves it, and so does deleting the document. The set holds the document's
+address and the unkeyed SHA-256 of one revision's title and text, and no title or text;
+a `namespace` erasure removes it
+([regression suites](../../architecture/regression-suites.md#erasure)).
 
 A `user_id` erasure removes the verbatim chunks stamped with the user, and the chunks
 stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, whoever's

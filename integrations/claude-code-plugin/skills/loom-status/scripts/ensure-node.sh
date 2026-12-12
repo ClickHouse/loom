@@ -72,21 +72,25 @@ MDM=${LOOM_CLAUDE_MDM_FILE:-/Library/Managed Preferences/com.anthropic.claudecod
 
 # The Bash tool keeps a `cd` between calls, so the start directory is the
 # nearest one up from here that holds this session's transcript, in a folder
-# named for its path with each character other than a letter or digit as `-`.
+# named for its path with each UTF-16 unit other than a letter or digit as `-`,
+# as Claude Code's JavaScript names it.
 start_dir() {
-  d=$(pwd -P)
-  case ${CLAUDE_CODE_SESSION_ID:-} in '' | *[!A-Za-z0-9_-]*) d=/ ;; esac
-  while [ "$d" != / ]; do
-    slug=$(printf '%s' "$d" | tr -c 'A-Za-z0-9' '-')
-    [ -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$slug/$CLAUDE_CODE_SESSION_ID.jsonl" ] && break
-    d=$(dirname "$d")
-  done
-  [ "$d" = / ] && d=$PWD
-  printf '%s\n' "$d"
+  case ${CLAUDE_CODE_SESSION_ID:-} in '' | *[!A-Za-z0-9_-]*) return 0 ;; esac
+  sh "$LAUNCHER" -e '
+    const fs = require("fs");
+    const path = require("path");
+    const [here, id, root] = process.argv.slice(1);
+    const slug = (d) => d.replace(/[^A-Za-z0-9]/g, "-");
+    let d = here;
+    while (d !== path.dirname(d) && !fs.existsSync(path.join(root, "projects", slug(d), `${id}.jsonl`)))
+      d = path.dirname(d);
+    if (d !== path.dirname(d)) console.log(d);' \
+    "$(pwd -P)" "$CLAUDE_CODE_SESSION_ID" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" 2>/dev/null
 }
 
 gui_check() {
   start=$(start_dir)
+  start=${start:-$PWD}
   PATH_FROM=
   # Started in the home directory, the project's settings.json is the user's.
   project_settings=$start/.claude/settings.json

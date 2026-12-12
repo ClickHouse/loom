@@ -485,7 +485,7 @@ def test_the_start_dir_and_the_managed_settings_decide(tmp_path: Path) -> None:
     """Claude Code applies the project settings of the directory it started
     in, wherever its Bash tool has moved since, and over every file its
     managed settings: the MDM profile when it sets a key, else the files."""
-    home, project = tmp_path / "home", tmp_path / "repo"
+    home, project = tmp_path / "home", tmp_path / "répo"  # one `-` per UTF-16 unit
     record = home / ".claude" / "plugins" / "installed_plugins.json"
     record.parent.mkdir(parents=True)
     install = [{"scope": "user", "installPath": str(tmp_path / "p")}]

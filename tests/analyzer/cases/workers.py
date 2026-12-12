@@ -82,9 +82,15 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _recall(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
     from server.memory.domain.recall import RecallFilter, build_count_sql, build_recall_sql
 
     f = RecallFilter(
+        reach=Reach(
+            me="human:a@x.io",
+            mine=("human:a@x.io",),
+            by_ns={NS: NamespaceReach(NS, False, False, False, 0, "")},
+        ),
         tokens=["deploy", "window"],
         match="all" if c["filters"] else "any",
         since=datetime(2026, 1, 1, tzinfo=UTC) if c["filters"] else None,
@@ -434,7 +440,9 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The relink pass's reads: the namespaces holding key links, a page of key links
+    """The relink pass's statements: the namespaces holding links, a slice of row links
+    with the count of those without their row's key (a leg's first slice, a later one,
+    and the same rows read again), the insert that keys a slice, a page of key links
     with the rows that lack a link (the first page, one after a key link and one inside
     a key link), the rest of what a page's rows lack, the rows linking a fact at another
     value (every row, and those written since a time), the rows retired behind another,
@@ -453,6 +461,11 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
         (store.TRIPLES, ("alice", "know", "bob", "k1")),
         (store.PAIRS, ("alice", "bob", "k1")),
     ):
+        await store.key_slice(ch, tables, **scope, after="", limit=10)
+        await store.key_slice(ch, tables, **scope, after=row, limit=10)
+        await store.key_slice(ch, tables, **scope, after=row, last=row)
+        await store.key_links(ch, tables, **scope, after="", last=row)
+        await store.key_links(ch, tables, **scope, after=row, last=row)
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10)
         await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10)
         await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10)
@@ -534,6 +547,8 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await sources.assigned_stored_at(
         ORG, NS, item.source_id, [f"source-doc:{item.source_id}:" + "a" * 64], ch=ch
     )
+    # The copy at one address, as a put reads it: whether its chunks are live.
+    await sources.document_at(ORG, NS, f"source-doc:{item.source_id}:" + "a" * 64, ch=ch)
     # The copy age scan: every org's active assigned sources, from the start and from a
     # cursor.
     await sources.assigned_sources_page(("", "", ""), ch=ch)

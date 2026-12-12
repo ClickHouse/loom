@@ -289,6 +289,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemoryForFileOutput>, crate::CallFailure> {
         self.call("memory.for_file", &request, options)
     }
+    /// Call `memory.instructions_sync`.
+    pub fn memory_instructions_sync(
+        &self,
+        request: crate::InstructionsSyncInput,
+    ) -> Result<crate::InstructionsSyncOutput, crate::Error> {
+        self.memory_instructions_sync_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.instructions_sync` with per-request options and metadata.
+    pub fn memory_instructions_sync_with_options(
+        &self,
+        request: crate::InstructionsSyncInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::InstructionsSyncOutput>, crate::CallFailure> {
+        self.call("memory.instructions_sync", &request, options)
+    }
     /// Call `memory.search`.
     pub fn memory_search(
         &self,
@@ -2300,6 +2317,26 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::WorkerDisconnectOutput>, crate::CallFailure> {
         self.call("knowledge.source.worker_disconnect", &request, options)
+    }
+    /// Call `knowledge.source.worker_capabilities`.
+    pub fn knowledge_source_worker_capabilities(
+        &self,
+        request: crate::WorkerCapabilitiesInput,
+    ) -> Result<crate::WorkerCapabilitiesOutput, crate::Error> {
+        self.knowledge_source_worker_capabilities_with_options(
+            request,
+            crate::CallOptions::default(),
+        )
+        .map(|result| result.data)
+        .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_capabilities` with per-request options and metadata.
+    pub fn knowledge_source_worker_capabilities_with_options(
+        &self,
+        request: crate::WorkerCapabilitiesInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerCapabilitiesOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_capabilities", &request, options)
     }
     /// Call `knowledge.source.worker_resources`.
     pub fn knowledge_source_worker_resources(

@@ -638,7 +638,7 @@ class CodeCallersOutput(_LessonsOut):
     # (static dispatch only). Otherwise "lower_bound", and `causes` says
     # why, from {unresolved_calls, ambiguous_calls, dispatch_seeds_missing,
     # treesitter_only_files, external_calls, ctor_edges_absent (a
-    # constructor seed with no edge in an index that predates constructor
+    # constructor seed with no edge in an index that may lack constructor
     # calls through factories), scip_stale_files (a compiler-tier edge
     # served from a file changed since that tier last ran, or one it skipped; a seed in
     # such a file; for callees past one hop, a symbol the walk expanded that is defined
@@ -787,7 +787,7 @@ class CodeImpactOutput(_LessonsOut):
     # (static dispatch only). Otherwise "lower_bound", and `causes` says
     # why, from {unresolved_calls, ambiguous_calls, dispatch_seeds_missing,
     # treesitter_only_files, external_calls, ctor_edges_absent (a
-    # constructor seed with no edge in an index that predates constructor
+    # constructor seed with no edge in an index that may lack constructor
     # calls through factories), scip_stale_files (a file the namespace holds
     # marked skipped may hold a caller), truncated (the walk or its page stopped short
     # of the graph), unmapped_changes (diff shape: a changed source line sits in

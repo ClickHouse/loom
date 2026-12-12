@@ -1391,8 +1391,9 @@ def test_one_calls_legs_hold_half_the_lane_so_two_calls_fit(monkeypatch, real_cl
 
 def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_client):
     """With the lane full, a leg's reads still run the schema guard's ledger refresh, the
-    namespace probes (the constructor probe's state read and its stale-marks read), the
-    tracker-link snapshot refresh and the tracker registry refresh, outside the lane: a refusal is never kept as every request's answer (an idle guard, a
+    namespace probes (the constructor probe's state read, its claim read and its
+    stale-marks read), the tracker-link snapshot refresh and the tracker registry refresh,
+    outside the lane: a refusal is never kept as every request's answer (an idle guard, a
     namespace held on the dispatch heuristics, an empty snapshot)."""
     from server.code.app.symbol import coverage as symbol_coverage
     from server.code.app.symbol import dispatch
@@ -1443,7 +1444,7 @@ def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_cli
     assert status._cache["value"]["pending"] == [] and "error" not in status._cache["value"]
     assert ch_schema_guard._schema_guard["at"] is not None
     assert binding._OVERRIDES_AT > -math.inf and registry_sources._LOADED_AT > 0
-    assert len(driver.seen) == 6 and not any(in_lane for _sql, in_lane in driver.seen)
+    assert len(driver.seen) == 7 and not any(in_lane for _sql, in_lane in driver.seen)
 
 
 def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkeypatch, real_client):

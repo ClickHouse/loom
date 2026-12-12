@@ -7,8 +7,8 @@ lineage still see that a version existed, who wrote it and when. What holds
 the text of a version, and what this module scrubs:
 
   loom.memory / loom.memory_versions, the version row itself:
-    `value`, `value_json` (the FINAL projection renders `value` from it when
-    it is populated), `evidence` (a quote of the value), `entities` and
+    `value`, `value_json` (the FINAL projection serves it while it is populated
+    and `value` holds no object), `evidence` (a quote of the value), `entities` and
     `concepts` (terms extracted from it). `value_preview` is MATERIALIZED
     from `value` and is recomputed by the mutation.
   loom.memory_embeddings, one row per identity, key, scope and model
@@ -56,6 +56,8 @@ the text of a version, and what this module scrubs:
 
 Out of scope, with the reason:
   `tags`, `files`: caller-supplied labels, not the value's text.
+  `rejection_reason`: a reviewer's own text, kept on the row; `memory.history`
+    returns it only with the version's text, so not for a redacted version.
   `content_sha256`: a hash, kept so audit rows still verify.
   loom.memory_evidence: the source transcript a fact was extracted from, not
     the memory; erasure owns it.

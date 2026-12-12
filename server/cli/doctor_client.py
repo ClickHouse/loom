@@ -964,7 +964,8 @@ def _claude_start_dir(home: Path, env: dict[str, str]) -> Path:
     projects = Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects"
     if re.fullmatch(r"[\w-]+", session):
         for d in (here, *here.parents):
-            slug = re.sub(r"[^A-Za-z0-9]", "-", str(d))
+            # Claude Code's JavaScript writes one `-` per UTF-16 unit.
+            slug = re.sub(r"[^A-Za-z0-9]", lambda m: "-" * (1 + (ord(m[0]) > 0xFFFF)), str(d))
             if (projects / slug / f"{session}.jsonl").is_file():
                 return d
     return here

@@ -1,12 +1,20 @@
 """The `by_fact` projection of the row-link tables against ClickHouse: a read that
 asks which rows link a fact reads the projection, parts stored before the migration
-carry it once the migration ran, without the links deleted from them before it, and
-a delete or an erasure of links leaves none of them in it."""
+carry it once the migration ran, a delete or an erasure of links leaves none of them
+in it, and the columns that name a link's row are read through it from every part,
+whenever the part was written.
+
+Every delete here is the mutation the server sends to a link table,
+`ALTER TABLE … DELETE`: it writes the part again without the links. The cases hold on
+every supported ClickHouse release; run them against the oldest with `LOOM_CH_PORT`
+set to a server of that release migrated from empty."""
 
 from __future__ import annotations
 
 import asyncio
+import re
 import secrets
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -17,7 +25,16 @@ from server.core.ch_names import database
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.journal import split_statements
 from tests.integration._resources import unique_org
-from tests.integration.same_key._rows import NS, _mentions, _stated, _today
+from tests.integration.same_key._rows import (
+    KEY,
+    NS,
+    USER,
+    _mentions,
+    _open_edge_pairs,
+    _stated,
+    _today,
+    _walks_to,
+)
 
 # What the triple writer stores for "favourite_city".
 PARIS = ("user", "favourit_city", "paris")
@@ -169,25 +186,25 @@ async def _by_fact(ch: Any, db: str, table: str, org: str, fact: tuple) -> list[
 
 async def _delete_some(ch: Any, db: str, table: str, org: str) -> tuple[int, list[str]]:
     """Delete about half of the org's links, some of the fact's among them, with the
-    lightweight delete the server issues on `entity_edge_rows`: the rows stay in their
-    part behind a mask. Returns how many links are left and the ids of the rows still
-    linking the table's fact."""
+    mutation the server deletes links with: the part is written again without them and
+    no part keeps a row behind a mask. Returns how many links are left and the ids of
+    the rows still linking the table's fact."""
     fact = _FACTS[table]
     params = {"org": org, "ns": NS, "fact": fact}
     await ch.execute(
         f"""
-        DELETE FROM {db}.{table}
+        ALTER TABLE {db}.{table} DELETE
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND cityHash64(content_sha256) % 2 = 0
+        SETTINGS mutations_sync = 2
         """,
         params=params,
     )
-    masked = await ch.query_all(
-        "SELECT count() AS n FROM system.parts WHERE database = {db:String}"
-        " AND table = {table:String} AND active AND has_lightweight_delete",
+    parts = await ch.query_all(
+        "SELECT sum(rows) AS stored, countIf(has_lightweight_delete) AS masked"
+        " FROM system.parts WHERE database = {db:String} AND table = {table:String} AND active",
         params={"db": db, "table": table},
     )
-    assert masked[0]["n"] > 0
     left = await ch.query_all(
         f"""
         SELECT count() AS n,
@@ -201,6 +218,8 @@ async def _delete_some(ch: Any, db: str, table: str, org: str) -> tuple[int, lis
         """,
         params=params,
     )
+    # The database holds this org's links only: the deleted ones left the parts.
+    assert (int(parts[0]["stored"]), int(parts[0]["masked"])) == (int(left[0]["n"]), 0)
     return int(left[0]["n"]), sorted(str(i) for i in left[0]["ids"])
 
 
@@ -255,9 +274,8 @@ async def test_links_written_before_the_migration_are_read_through_the_projectio
     ch: Any, org: str, before: str, table: str
 ) -> None:
     # Fails when the migration adds the projection and leaves the stored parts
-    # without it: a read by fact would then scan them in the table's order. Fails too
-    # when the projection written into a part holds the links a lightweight delete
-    # masked there: a read by fact would then answer links that were deleted.
+    # without it: a read by fact would then scan them in the table's order. The parts
+    # are those a delete rewrote.
     await _fill(ch, org, table, db=before)
     left, linking = await _delete_some(ch, before, table, org)
     assert 0 < len(linking) < _FILLER // _EVERY and len(linking) < left < _FILLER
@@ -292,8 +310,9 @@ async def test_the_migration_can_be_run_twice(ch: Any, org: str, before: str) ->
 
 
 async def test_a_link_delete_still_runs_and_is_gone_from_the_projection(ch: Any, org: str) -> None:
-    # Fails when a lightweight delete is refused on a table with a projection, or
-    # when it hides the link in the table's parts and leaves it in the projection's.
+    # Fails when the server's delete of a link is refused on a table with a
+    # projection, or hides the link in the table's parts and leaves it in the
+    # projection's, as a lightweight delete does on ClickHouse 26.4.
     from server.memory.store import edge_row_links
 
     row = await _stated(ch, org, "s1", "My favourite city is Paris")
@@ -327,3 +346,236 @@ async def test_an_erasure_removes_a_rows_links_from_the_projection(ch: Any, org:
             params={"org": org},
         )
         assert rows[0]["n"] == 0
+
+
+async def test_an_erased_users_links_are_gone_from_every_read(ch: Any, org: str) -> None:
+    # One part holds a link of the user's row and a link of another user's. The server
+    # deletes the first, as when its row stops naming the pair; the row then links a
+    # pair in a part of its own, and the user is erased with `erasure.request`. Fails
+    # when the server's delete hides the link in its part and leaves it in the part's
+    # projection: the erasure then matches no stored link of that part, the part is not
+    # written again, and a read by pair still answers the erased user's link.
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import handlers
+    from server.memory.store import edge_row_links
+
+    row = await _stated(ch, org, "s1", "My favourite city is Paris")
+    mine = {
+        "org": org,
+        "namespace": NS,
+        "memory_id": str(row["memory_id"]),
+        "user_id": USER,
+        "content_sha256": str(row["content_sha256"]),
+        "entity_a": PAIR[0],
+        "entity_b": PAIR[1],
+        "agent": "bot",
+        "session_id": "s1",
+        "memory_key": KEY,
+    }
+    other = {"memory_id": str(uuid.uuid4()), "user_id": "u2"}
+    theirs = {**mine, **other, "entity_a": "carol", "entity_b": "dave"}
+    await ch.insert("loom.entity_edge_rows", [mine, theirs])
+    await edge_row_links.delete_links(
+        ch, org=org, namespace=NS, links=[(mine["memory_id"], mine["content_sha256"], *PAIR)]
+    )
+    await _mentions(ch, org, row, "alice", "erin")
+    assert await _open_edge_pairs(ch, org) == {("alice", "erin")}
+
+    out = await handlers.handle_erasure_request(
+        ErasureRequestInput(org=org, scope_type="user_id", scope_value=USER, requester="it")
+    )
+    assert out.status == "completed", out
+
+    # The projection's own parts, a read by pair in the table's order and in whichever
+    # order ClickHouse answers it from, and a walk: the other user's link is the one
+    # link left, and no pair of the erased user's row is read.
+    assert await _in_projection(ch, database(), "entity_edge_rows", org, PAIR) == 0
+    assert await _in_projection(ch, database(), "entity_edge_rows", org) == 1
+    for use_projections in (0, 1):
+        rows = await ch.query_all(
+            f"""
+            SELECT user_id, entity_a, entity_b FROM loom.entity_edge_rows
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND (entity_a, entity_b) IN {{pairs:Array(Tuple(String, String))}}
+            SETTINGS select_sequential_consistency = 1,
+                     optimize_use_projections = {use_projections}
+            """,
+            params={"org": org, "ns": NS, "pairs": [PAIR, ("alice", "erin"), ("carol", "dave")]},
+        )
+        assert rows == [{"user_id": "u2", "entity_a": "carol", "entity_b": "dave"}], use_projections
+    assert not await _walks_to(org, "erin")
+
+
+# The columns a link names its row by, beside the `user_id` it already carried.
+_KEY_COLUMNS = ("agent", "session_id", "memory_key")
+_ROW_KEY = ("bot", "s1", "desk")
+_NO_KEY = ("", "", "")
+
+
+@pytest.fixture
+async def before_keys(ch: Any) -> AsyncIterator[str]:
+    """A database holding both link tables as they were before a link carried its row's
+    key: the projection and its settings, and none of the three columns. Neither table
+    merges parts by itself, so each insert stays a part of its own, and a delete and an
+    `OPTIMIZE` still run."""
+    db = f"it_link_key_{secrets.token_hex(4)}"
+    await ch.execute(f"CREATE DATABASE {db}")
+    try:
+        for table in _FACT_COLUMNS:
+            created = await ch.query_all(f"SHOW CREATE TABLE loom.{table}")
+            text = str(next(iter(created[0].values())))
+            before = re.sub(rf"\s*`(?:{'|'.join(_KEY_COLUMNS)})` [^,\n]+,", "", text)
+            assert not any(f"`{column}`" in before for column in _KEY_COLUMNS), before
+            await ch.execute(before.replace(f"loom.{table}", f"{db}.{table}", 1))
+            await ch.execute(
+                f"ALTER TABLE {db}.{table}"
+                " MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1"
+            )
+        yield db
+    finally:
+        await ch.execute(f"DROP DATABASE IF EXISTS {db} SYNC")
+
+
+def _key_migration(db: str) -> list[str]:
+    """The statements of the migration that adds the key columns, addressed to `db`."""
+    (path,) = MIGRATIONS_DIR.glob("*_graph_link_row_key.sql")
+    return [s.replace("loom.", f"{db}.") for s in split_statements(path.read_text())]
+
+
+async def _link_part(
+    ch: Any, db: str, table: str, org: str, key: tuple[str, str, str] | None = None, links: int = 1
+) -> dict[str, tuple[str, str, str]]:
+    """One part of `links` links of the table's fact, each to a new row: written by an
+    insert that names every column when `key` is given, and none of the key columns
+    otherwise. Returns the key each row's link then reads back with, by row id."""
+    rows = [str(uuid.uuid4()) for _ in range(links)]
+    fact = ", ".join(f"{{fact:Array(String)}}[{i}]" for i in range(1, len(_FACTS[table]) + 1))
+    named = ", ".join(f"{{key:Array(String)}}[{i}]" for i in range(1, len(_KEY_COLUMNS) + 1))
+    await ch.execute(
+        f"""
+        INSERT INTO {db}.{table}
+            (org, namespace, memory_id, user_id, content_sha256,
+             {", ".join(_FACT_COLUMNS[table])}{", " + ", ".join(_KEY_COLUMNS) if key else ""})
+        SELECT {{org:String}}, {{ns:String}}, row, 'u1', hex(SHA256(toString(row))),
+               {fact}{", " + named if key else ""}
+        FROM (SELECT arrayJoin({{rows:Array(UUID)}}) AS row)
+        """,
+        params={
+            "org": org,
+            "ns": NS,
+            "rows": rows,
+            "fact": list(_FACTS[table]),
+            "key": list(key or ()),
+        },
+    )
+    return dict.fromkeys(rows, key or _NO_KEY)
+
+
+def _keys_read(db: str, table: str) -> str:
+    """The links of the table's fact with the key each carries, as a walk reads the
+    links of the pairs it reached: refused when ClickHouse reads no part through the
+    projection."""
+    fact = _FACTS[table]
+    return f"""
+        SELECT {", ".join(_FACT_COLUMNS[table])}, agent, user_id, session_id, memory_key,
+               toString(memory_id) AS id, content_sha256
+        FROM {db}.{table}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND ({", ".join(_FACT_COLUMNS[table])})
+              IN ({{fact:Tuple({", ".join(["String"] * len(fact))})}})
+        SETTINGS force_optimize_projection = 1, force_optimize_projection_name = 'by_fact'
+    """
+
+
+async def _keys_by_fact(ch: Any, db: str, table: str, org: str) -> dict[str, tuple[str, ...]]:
+    """The key of each link of the table's fact, by row id, read through the projection
+    from every part: the plan names the projection over all of the table's parts and no
+    read in the table's own order."""
+    params = {"org": org, "ns": NS, "fact": _FACTS[table]}
+    rows = await ch.query_all(_keys_read(db, table), params=params)
+    plan = await ch.query_all(
+        f"EXPLAIN indexes = 1, projections = 1 {_keys_read(db, table)}", params=params
+    )
+    explained = "\n".join(str(next(iter(r.values()))) for r in plan)
+    parts = await ch.query_all(
+        "SELECT count() AS n FROM system.parts"
+        " WHERE database = {db:String} AND table = {table:String} AND active",
+        params={"db": db, "table": table},
+    )
+    assert "ReadFromMergeTree (by_fact)" in explained, explained
+    assert f"ReadFromMergeTree ({db}.{table})" not in explained, explained
+    assert f"Parts: {parts[0]['n']}/{parts[0]['n']}" in explained, explained
+    return {str(r["id"]): tuple(str(r[column]) for column in _KEY_COLUMNS) for r in rows}
+
+
+async def _mutations(ch: Any, db: str, table: str) -> int:
+    rows = await ch.query_all(
+        "SELECT count() AS n FROM system.mutations"
+        " WHERE database = {db:String} AND table = {table:String}",
+        params={"db": db, "table": table},
+    )
+    return int(rows[0]["n"])
+
+
+async def _three_parts(
+    ch: Any, db: str, table: str, org: str, links: int = 1
+) -> list[dict[str, tuple[str, str, str]]]:
+    """A part written before the key columns were added, then the migration, then a part
+    written with its rows' key and one by an insert that names none of the three, as a
+    build that does not know them writes it. Returns each part's links, as `_link_part`."""
+    old = await _link_part(ch, db, table, org, links=links)
+    await _migrate(ch, _key_migration(db))
+    # ADD COLUMN changes the table's metadata only: no part is rewritten.
+    assert await _mutations(ch, db, table) == 0
+    keyed = await _link_part(ch, db, table, org, _ROW_KEY, links=links)
+    bare = await _link_part(ch, db, table, org, links=links)
+    return [old, keyed, bare]
+
+
+@pytest.mark.parametrize("table", sorted(_FACT_COLUMNS))
+async def test_the_key_columns_are_read_through_the_projection_from_every_part(
+    ch: Any, org: str, before_keys: str, table: str
+) -> None:
+    # Fails when the migration rewrites a part, when a part written before it, or by an
+    # insert that omits the three columns, is read in the table's own order once a read
+    # by fact names them, or when a merge loses a key or the projection.
+    db = before_keys
+    old, keyed, bare = await _three_parts(ch, db, table, org)
+    want = old | keyed | bare
+    assert sorted(want.values()) == [_NO_KEY, _NO_KEY, _ROW_KEY]
+    assert await _keys_by_fact(ch, db, table, org) == want
+    created = await ch.query_all(f"SHOW CREATE TABLE {db}.{table}")
+    after = str(next(iter(created[0].values())))
+    assert after.count("PROJECTION by_fact") == 1
+    assert all(f"`{column}`" in after for column in _KEY_COLUMNS)
+
+    # The migration can run again, and the three parts merge into one that keeps both.
+    await _migrate(ch, _key_migration(db))
+    await ch.execute(f"OPTIMIZE TABLE {db}.{table} FINAL")
+    assert await _keys_by_fact(ch, db, table, org) == want
+    assert await _mutations(ch, db, table) == 0
+
+
+@pytest.mark.parametrize("table", sorted(_FACT_COLUMNS))
+async def test_a_delete_after_the_key_migration_leaves_the_keys_read_through_the_projection(
+    ch: Any, org: str, before_keys: str, table: str
+) -> None:
+    # The delete the server issues on a link table, for a row's undeclared pair links
+    # and for an erasure alike, is a mutation that rewrites a part and its projection.
+    # Fails when the rewrite of a part written before the migration leaves its
+    # projection without the key columns (the read by fact then reads that part in the
+    # table's order), gives a surviving link a key it never had, or takes the key of a
+    # link written with one.
+    db = before_keys
+    parts = await _three_parts(ch, db, table, org, links=2)
+    gone = [next(iter(part)) for part in parts]
+    want = {row: key for part in parts for row, key in part.items() if row not in gone}
+    assert sorted(want.values()) == [_NO_KEY, _NO_KEY, _ROW_KEY]
+    await ch.execute(
+        f"ALTER TABLE {db}.{table} DELETE"
+        " WHERE org = {org:String} AND memory_id IN {ids:Array(UUID)}",
+        params={"org": org, "ids": gone},
+        settings={"mutations_sync": 2},
+    )
+    assert await _mutations(ch, db, table) == 1
+    assert await _keys_by_fact(ch, db, table, org) == want

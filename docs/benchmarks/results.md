@@ -2099,14 +2099,16 @@ fixtures.
 **Pairs read under the support rule.** An unlabeled `facts.traverse` and a `facts.path`
 over pairs keep a pair only while a live row names it
 ([entity graph](../features/entity-graph.md)). Each hop and each path frontier reads the
-links of the pairs it reached, by pair, and the current rows of the keys that name those
-pairs: the keys by pair, the identities of the links' users that hold them by key, and
-the rows by identity. With `as_of` it reads them once for each of its two tests. A call
-reads the namespace's retention window once. The table holds the two small fixtures,
-after the relink worker's first sweep has gone past them, against a server built without
-the rule beside the server under test on the same ClickHouse. Each read was sent 50
-times to one server and then 50 times to the other: three such turns for the three reads
-over pairs, whose medians are shown, and one turn for the reads the rule leaves alone.
+links of the pairs it reached, by pair, and the rows those links name from
+`loom.memory`, by their sort key, each once in the statement. The table and the
+paragraphs under it are of a run in which the test found those rows through the pairs'
+key links and the stored versions of their key names, in five reads, twice with `as_of`,
+with one read of the namespace's retention window; the test in two reads is in the
+table under "Pairs a hop tests". The table holds the two small fixtures, after the relink worker's first sweep has
+gone past them, against a server built without the rule beside the server under test on
+the same ClickHouse. Each read was sent 50 times to one server and then 50 times to the
+other: three such turns for the three reads over pairs, whose medians are shown, and one
+turn for the reads the rule leaves alone.
 
 | Read                                  | Fixture           | `read_rows` without the rule | `read_rows` | `read_bytes` | p50 without the rule |      p50 | p50 ratio | p95 without the rule |       p95 | p95 ratio | Bar    |
 | ------------------------------------- | ----------------- | ---------------------------: | ----------: | -----------: | -------------------: | -------: | --------: | -------------------: | --------: | --------: | ------ |
@@ -2137,35 +2139,91 @@ takes 199 to 388 ms longer than without the rule, which is 157 to 298 ms past th
 A walk reads 55,309 rows a call more than without the rule on `hub-small` and 57,752 on
 `relations-small`, a path 54,915 and 56,206, and a walk from the hub, whose first hop
 reaches 10,000 pairs, 79,905 and 64,746. Most of them are the index granules of the two
-link tables, 8,192 rows each, which a read cannot read less of, and the links are read
-twice, for the pairs and for their users. The row read visits every identity of the
-links' users under the pairs' key names, across agents and sessions, with each stored
-version. The row read does not grow with other users' holders of a key name. The
-identity read skips them only inside one agent's run of a key name: holders under other
-agents are read and dropped. Each key name of these fixtures is held by one identity, so
-the table shows neither cost; a test holds the read level as a key name gains holders
-under other users of one agent
-(`test_a_walk_reads_no_more_memory_rows_as_a_key_name_gains_holders`).
+link tables, 8,192 rows each, which a read cannot read less of, and in that run the
+links were read twice, for the pairs and for their users, and the row read visited every
+identity of the links' users under the pairs' key names, across agents and sessions,
+with each stored version. The row read of the test in two reads takes only the keys the
+links name; tests hold it level as a key name gains holders and sessions
+(`test_a_walk_reads_no_more_memory_rows_as_a_key_name_gains_holders`,
+`test_a_walk_reads_no_more_memory_rows_as_a_key_name_gains_sessions`).
 
-The time is the reads, not their rows. The test adds five keyed reads to a statement
-that reads one table without it: the links for the pairs and for their users, the key
-links, the identities and the rows. The reads the rule leaves alone send the statements
-they sent without the rule, and moved between 0.74 and 1.16 times on p50 in their one
-turn, with three of their rows past the bar on p95, so a p95 ratio from one turn is not
-a finding. The large fixtures were not run, so the rows rule of the bar is not applied
-here; two more tests hold the link read and the row read level as a namespace grows
-under other pairs and other key names
+The time is the reads, not their rows. In that run the test added five keyed reads to a
+statement that reads one table without it: the links for the pairs and for their users,
+the key links, the identities and the rows. The reads the rule leaves alone send the
+statements they sent without the rule, and moved between 0.74 and 1.16 times on p50 in
+their one turn, with three of their rows past the bar on p95, so a p95 ratio from one
+turn is not a finding. The large fixtures were not run, so the rows rule of the bar is
+not applied here; two more tests hold the link read and the row read level as a
+namespace grows under other pairs and other key names
 (`test_a_walk_from_a_hub_reads_no_more_link_rows_as_the_namespace_grows`,
 `test_a_walk_reads_no_more_memory_rows_as_the_namespace_grows`).
 
+**Pairs a hop tests.** A hop and a path frontier test only the pairs a parent can keep:
+each parent's first `4 × top_k_per_hop` pairs in rank order, with a second read that
+tests every pair when those cannot answer ([entity graph](../features/entity-graph.md)).
+The table is of a local run under load on the two small fixtures, after the relink
+worker's first sweep, with three servers on one ClickHouse: one built without the rule,
+one that tests every pair a hop reached, and the server under test. Each read was sent
+50 times to each server in turn, five such turns. The times are the medians of the
+turns, `read_rows` is of the first turn, the ratios without a name and the bar are
+against the server without the rule, and the ratios "to every pair tested" are against
+the second server.
+
+| Read                          | Fixture           | `read_rows` without the rule | `read_rows` every pair tested | `read_rows` | p50 without the rule | p50 every pair tested |      p50 | p50 ratio | p50 to every pair tested | p95 without the rule | p95 every pair tested |      p95 | p95 ratio | p95 to every pair tested | Bar  |
+| ----------------------------- | ----------------- | ---------------------------: | ----------------------------: | ----------: | -------------------: | --------------------: | -------: | --------: | -----------------------: | -------------------: | --------------------: | -------: | --------: | -----------------------: | ---- |
+| `facts.traverse from the hub` | `hub-small`       |                      296,549 |                       323,075 |     305,675 |             283.5 ms |              557.6 ms | 463.8 ms |      1.64 |                     0.83 |             878.7 ms |              977.0 ms | 889.7 ms |      1.01 |                     0.91 | over |
+| `facts.traverse`              | `hub-small`       |                      285,537 |                       304,522 |     304,522 |             277.8 ms |              440.8 ms | 437.6 ms |      1.58 |                     0.99 |             647.1 ms |              968.1 ms | 974.3 ms |      1.51 |                     1.01 | over |
+| `facts.path`                  | `hub-small`       |                      236,385 |                       255,201 |     255,201 |             172.9 ms |              347.0 ms | 389.5 ms |      2.25 |                     1.12 |             439.7 ms |              799.4 ms | 816.6 ms |      1.86 |                     1.02 | over |
+| `facts.traverse from the hub` | `relations-small` |                      320,028 |                       345,355 |     329,143 |             309.3 ms |              638.2 ms | 515.5 ms |      1.67 |                     0.81 |             707.4 ms |             1402.9 ms | 921.3 ms |      1.30 |                     0.66 | over |
+| `facts.traverse`              | `relations-small` |                      308,932 |                       329,043 |     329,040 |             271.5 ms |              457.0 ms | 487.5 ms |      1.80 |                     1.07 |             746.2 ms |             1187.4 ms | 956.9 ms |      1.28 |                     0.81 | over |
+| `facts.path`                  | `relations-small` |                      259,777 |                       279,233 |     279,236 |             183.5 ms |              337.5 ms | 397.3 ms |      2.17 |                     1.18 |             614.6 ms |              970.1 ms | 912.6 ms |      1.48 |                     0.94 | over |
+
+The p50 and p95 ratios of the server under test in each turn:
+
+| Read                          | Fixture           | Against           |     Turn 1 |     Turn 2 |     Turn 3 |     Turn 4 |     Turn 5 |
+| ----------------------------- | ----------------- | ----------------- | ---------: | ---------: | ---------: | ---------: | ---------: |
+| `facts.traverse from the hub` | `hub-small`       | without the rule  | 1.28, 1.58 | 1.75, 0.70 | 1.87, 1.67 | 1.56, 0.91 | 1.69, 3.22 |
+| `facts.traverse from the hub` | `hub-small`       | every pair tested | 0.69, 1.22 | 0.83, 0.56 | 0.90, 1.02 | 0.79, 0.82 | 0.82, 1.33 |
+| `facts.traverse`              | `hub-small`       | without the rule  | 1.74, 1.29 | 1.47, 1.08 | 1.66, 1.47 | 1.66, 1.81 | 1.81, 1.21 |
+| `facts.traverse`              | `hub-small`       | every pair tested | 0.96, 1.21 | 0.86, 0.87 | 1.05, 1.42 | 1.05, 1.10 | 1.05, 0.90 |
+| `facts.path`                  | `hub-small`       | without the rule  | 2.07, 1.08 | 2.03, 1.95 | 2.38, 2.78 | 2.25, 1.43 | 4.44, 2.78 |
+| `facts.path`                  | `hub-small`       | every pair tested | 1.01, 1.19 | 1.06, 0.97 | 1.16, 1.62 | 1.12, 0.55 | 1.61, 1.23 |
+| `facts.traverse from the hub` | `relations-small` | without the rule  | 1.80, 2.28 | 1.61, 1.14 | 2.06, 2.14 | 1.67, 1.32 | 1.39, 1.20 |
+| `facts.traverse from the hub` | `relations-small` | every pair tested | 0.76, 1.34 | 0.73, 0.50 | 0.91, 1.06 | 0.81, 0.91 | 0.45, 0.48 |
+| `facts.traverse`              | `relations-small` | without the rule  | 1.70, 1.53 | 1.92, 2.39 | 1.92, 1.25 | 1.65, 0.98 | 1.93, 1.91 |
+| `facts.traverse`              | `relations-small` | every pair tested | 1.07, 0.93 | 1.05, 1.28 | 1.09, 0.89 | 0.98, 0.67 | 1.08, 0.82 |
+| `facts.path`                  | `relations-small` | without the rule  | 2.24, 1.26 | 2.13, 2.00 | 2.17, 1.48 | 2.26, 1.71 | 2.37, 2.29 |
+| `facts.path`                  | `relations-small` | every pair tested | 1.07, 1.22 | 1.05, 0.91 | 1.20, 0.94 | 1.06, 1.11 | 1.32, 1.29 |
+
+A walk from the hub tests 80 of the hub's 10,000 pairs at its first hop. It reads 9,126
+rows a call more than without the rule on `hub-small` and 9,115 on `relations-small`,
+where the test of every pair reads 26,526 and 25,327 more, and its p50 is 0.83 and 0.81
+times that of the test of every pair on the medians. A walk from another entity and a
+path reach no parent with more pairs than a window, so they read what the test of every
+pair reads, 18,816 to 20,108 rows a call more than without the rule. Their p50 is 0.99
+to 1.18 times that of the test of every pair: the statement ranks and counts each
+parent's pairs before it tests them. No parent of these fixtures is short, so no read of
+the run was made twice.
+
+Against the server without the rule the three reads are over the bar on p50 on both
+fixtures: between 1.58 and 2.25 times on the medians. What a call still adds is the two
+keyed reads of each hop and frontier: the window bounds the pairs they are asked about,
+not their number. The large fixtures were not run, so the rows rule of the bar is not
+applied here; a test holds the rows the support test reads level as a hub gains pairs
+whose rows lie spread over the sort key of `loom.memory`
+(`test_a_hop_from_a_hub_tests_no_more_rows_as_the_hub_gains_pairs`). The run takes the
+commands below with one `--run` a server and turn, each naming its server with
+`--base-url`.
+
 Reproduce, on a ClickHouse started for the run, with a server from source with background
-workers off and the fake providers. The support-rule table needs the first sweep of the
-`graph_relink` worker to have gone past the fixtures: until then the rule is not applied,
-and a server with background workers off never runs the worker. After `--build`, start
-the server under test with `LOOM_BACKGROUND_WORKERS=on` (the worker has no switch of its
-own) until the first number of the worker's cursor is 1 or more, then start it with
-workers off again. The cursor is the newest the worker left in `loom.worker_status`, a
-JSON list whose first number counts the sweeps it has finished:
+workers off and the fake providers. The support-rule table needs a sweep of the
+`graph_relink` worker that keys links to have gone past the fixtures: until then the rule
+is not applied, and a server with background workers off never runs the worker. After
+`--build`, start the server under test with `LOOM_BACKGROUND_WORKERS=on` (the worker has
+no switch of its own) until the last number of the worker's cursor is 1 or more, then
+start it with workers off again. The cursor is the newest the worker left in
+`loom.worker_status`, a JSON list whose last number counts the sweeps it has finished
+since sweeps key links:
 
 ```sql
 SELECT argMax(resume_cursor, version) FROM loom.worker_status
@@ -2185,7 +2243,7 @@ B="env PYTHONPATH=$PWD .venv/bin/python -m bench.graph_read_cost --base-url http
 $B --build --fixture hub-small --fixture relations-small
 # with the server on main
 $B --run --fixture hub-small --fixture relations-small --out bench/out/graph_read_cost_main.json
-# with the server on the change, after the graph_relink worker's first sweep has gone past both fixtures
+# with the server on the change, after a graph_relink sweep that keys links has gone past both fixtures
 $B --run --fixture hub-small --fixture relations-small --out bench/out/graph_read_cost.json \
     --baseline bench/out/graph_read_cost_main.json
 $B --erase

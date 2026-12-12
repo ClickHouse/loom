@@ -86,6 +86,13 @@ its caller names the same person as the delegated creator; an answer's child los
 Mirrored source registration remains unavailable while the document-access and session
 protections are incomplete ([document sources](document-sources.md#who-may-read)).
 
+The same rule names the person behind a credential for raw sessions
+(`server/auth/own_namespace.py`, `person_behind`): a sign-in, a personal token, or a root
+token that is not a service account and acts for nobody else (`loom mint-token --subject
+<email> --user-token`). A general service-account token (a Standard or capture dashboard
+token, `loom mint-token` without `--user-token`), an admin-minted token and every child
+token name nobody, so each is its own writer ([session reach](#session-reach)).
+
 **Signing keys.** `LOOM_JWT_SECRET` is the root secret: it signs as kid `default` and
 seals the private half of every other key in `loom.signing_keys`, so a database reader
 without it cannot mint tokens. Every process loads the keyring at boot and every
@@ -605,6 +612,54 @@ middle entity of a path, through the body the suite sends as another tenant, so 
 answer never passes. `curator.` is a covered group: `curator.status` needs the admin role,
 so it is not a read-only op, and the group is what brings it into the walk.
 
+### Session reach
+
+Every raw turn records its writer: a `loom.conversations` row, its `loom.conversation_embeddings`
+row and a `loom.memory_evidence` row carry `writer`, set to `session_owner()`
+(`server/memory/app/provenance.py`). That is `human:<subject>` for the person behind the
+credential (`person_behind`), else the token's own actor (`process:sa:...`). A deferred
+extraction stores the owner when it is queued and stamps it on replay. A row with no writer
+(`''`, written before writers were recorded or by the previous build) is nobody's.
+
+`conversation.search`, `conversation.search_saved_messages` (both legs), `conversation.get`,
+`conversation.list`, `conversation.threads` and `memory.recall` read inside the caller's
+session reach (`server/knowledge/app/session_reach.py`):
+
+- In a namespace that is the caller's own, or whose Record conversations switch is on, the
+  caller reads every session.
+- Elsewhere the caller reads only turns whose `writer` is in its writer list, and never a turn
+  with no writer.
+- A turn older than its namespace's retention window (the namespace's days, else the org's,
+  else the deployment's) is left out of search before the sweep removes it.
+- A thread is listed, counted and opened only from its turns in reach. Its thread row records
+  no writer, and the titler writes its title from the opening turns, so where the caller reads
+  only their own sessions `conversation.get` answers a thread with none of their turns as
+  missing rather than serve its title.
+
+The writer list is `session_owner()` alone for a token, so a token never reads its creator's
+or a sibling token's sessions. For a person it adds the unrevoked tokens the person made that
+read through the person's grants (`inherit_creator_grants`), read from
+`loom.service_accounts` and cached for the revocation refresh interval. Those tokens already
+read whatever the person reads. A registry that cannot be read leaves the person alone in the
+list, which shows fewer sessions, never more. A namespace directory that cannot be read
+refuses the read with 503.
+
+**Own.** `caller_owns` (`server/auth/own_namespace.py`) decides whether a namespace is the
+caller's own. It is own when the person behind the credential is its `owner_email` and the
+namespace is a personal one (`personal-`, `u-`, `col-me-`) or is named after its owner (self
+sign-up and single sign-on accounts, a claimed agent sign-up). An agent sign-up's own service
+account owns its namespace. With sign-in off every namespace is own. A registry that cannot be
+read is not own. `namespace.get` answers `own`, and `own_with_personal_token` when the
+namespace is not own but the person who made this token, or whom a default `loom mint-token`
+token names, owns it: a "My coding agent" token would be own there. It grants nothing.
+`server.identity.app.namespace.namespace_is_own` reads the directory row for a caller that
+holds only the name.
+
+**Why not the `creator` claim.** Every delegated token carries `creator`, including an org
+admin's shared CI token and a narrow token a person hands to a tool. Reading as the creator
+would give each of them the creator's private sessions. The signed `reads_as_creator` claim
+is the one statement that a token is the person.
+
 ### Authority kept past a request
 
 A consent to a copy rule's schedule keeps no token. Whether the rule may run for its owner
@@ -751,10 +806,16 @@ can be switched off.
 
 A namespace's `review_policy` (`loom.namespaces.review_policy`: `''` is off, `independent`
 is on, and any other stored value reads as on) refuses new shared memory from a writer
-who is not a person. It is enforced in one place, the admission every memory commit
-passes (`server/memory/domain/admission.py::admit`, called by `checked_write` under
-ClickHouse and by `commit_versions` under the Postgres memory authority), so a write
-operation added later is covered without being listed.
+who is not a person. It is enforced in the admission every memory commit passes
+(`server/memory/domain/admission.py::admit`, called by `checked_write` under ClickHouse
+and by `commit_versions` under the Postgres memory authority) and, for an op the
+admission does not hold, before that op's first write
+(`server/memory/app/review_routes.py::refuse_non_person`): a promotion to the shared
+tier and a guide save write no memory row, the settlement of a conflict keeps the text
+its rows serve, and a rollback, a restore into a namespace that exists and a
+consolidation would be refused after part of their work. Every op that is not read-only
+is named in `review_policy.ROUTES` or `review_policy.NO_SHARED_CONTENT`, and
+`tests/unit/test_review_policy_routes.py` fails for one that is not.
 
 - **The writer** is the request's (`provenance.writer_actor`): the token's actor, else
   the actor of the running job. Only an actor that begins `human:` is a person; a
@@ -789,7 +850,9 @@ operation added later is covered without being listed.
   with 503 `OVERLOADED`, in a namespace with the rule on or off.
 - **The cost** is one point read of `loom.namespaces` on its key `(org, namespace)` for
   every namespace-wide write by a writer who is not a person, in every namespace. A
-  person's write sends the statements it sent before.
+  person's write sends the statements it sent before. An op refused before its write adds
+  one such read for each call by a writer who is not a person, and `conflicts.bulk_accept`
+  one for each pair that names a shared row.
 - **The restore permit.** `loom instance import` restores rows that were served in the
   instance they came from, and writes them inside `review_policy.restoring()`; nothing
   else enters it.

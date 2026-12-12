@@ -155,14 +155,15 @@ class History:
     codes: list[finding_history.Code]
     # The stored days, newest first, as `store.stored_days` answers them.
     days: list[dict[str, Any]]
-    # The keys of the worklist kinds the caller's role may not list, which the days
-    # read held: they are in no day and no code.
+    # The keys of the worklist kinds the caller is not shown
+    # (`finding_history.shown_worklist`), which the days read held: they are in no day
+    # and no code.
     not_shown: list[str]
 
 
 async def history(org: str, namespace: str, *, since: date, days: int, caller: Caller) -> History:
     """The namespace's stored days from `since` on, `days` at most, as `caller` may
-    read them: the key of a worklist kind above the caller's role is withheld from every
+    read them: the key of a worklist kind the caller is not shown is withheld from every
     day before it is compared with the day before it."""
     rows = await store.stored_days(
         org,

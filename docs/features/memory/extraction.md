@@ -421,8 +421,20 @@ tagged as a claim the session's change ended
 ([facts the session's change ended](#facts-the-sessions-change-ended)). A cause that
 holds a code fence or a line that starts with `-` or `+` is not kept either.
 
+When the extractor's reply leaves no record (it wrote none, or none that passed the
+checks), the record is the one [stated without a model](#the-record-without-a-model),
+unless the session already holds a fix record from an earlier capture, deleted or not.
+The stated record has the key of a record that names the same definitions in the same
+files, so it would revise one that states a cause and bring back one its writer deleted.
+When the session's records cannot be read, none is stated, and the capture notes
+`fix_record_unread` among its degraded effects. A deployment that asks no extractor does
+not hold the record back: every record of a session there is a stated one, and a later
+capture of the session revises it.
+
 `loom.verify_durable` is not shown the record: its rules drop a report of an edit, and the
-session's tool calls are what vouch for this one. A capture whose only fact is the record
+session's tool calls are what vouch for this one. `loom.drop_recall_echoes` and
+`loom.drop_session_echoes` keep it too: it names every changed definition, and a session
+often asked Loom for one of them before it changed it. A capture whose only fact is the record
 makes no verifier call. A fact tagged `fix-record` in any other capture, such as a
 trajectory replay, is judged like every fact. The record is written through
 `memory.bulk_set` like every extracted fact, with the capture's actor and source class.
@@ -430,9 +442,10 @@ trajectory replay, is judged like every fact. The record is written through
 #### The record without a model
 
 On a deployment with `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false` no extractor is asked
-for the record. When the capture's client named the definitions the change is in (the
-`definitions` of its `changed_files`), the record is stated from them, at most six files
-and four names of each, and from the commands that passed:
+for the record, and on any deployment the extractor may leave none. When the capture's
+client named the definitions the change is in (the `definitions` of its `changed_files`),
+the record is then stated from them, at most six files and four names of each, and from
+the commands that passed:
 
 ```text
 Fixed in `parse_header` and `Parser` in http/parse.py. Tests passed after the change:
@@ -455,8 +468,9 @@ and counted in the `evidence.link` drop ledger as a fallback. It carries the tag
 `fix-record` and `code`, and is checked, keyed and
 [marked](#facts-the-sessions-change-ended) like the record a model writes. A name
 or a path that cannot stand in such a sentence (a space, a backtick) is left out, and a
-record left with no definition is not written. A default deployment does not use the
-names: its extractor writes the record, with the cause.
+record left with no definition is not written. A default deployment uses the names
+only for a session its extractor left no record of: the extractor's record states the
+cause.
 
 #### The record and the code on trunk
 
@@ -966,6 +980,61 @@ chunks and recorded observations keep the turns as sent, and `memory.set` and
 the one model-written part, and they follow the policy). Pair it with the
 [blacklist](./conflicts-and-refusal.md) for exact patterns that must never be written.
 
+## Stage and speaker
+
+Every memory read (`memory.get`, `memory.list`, `memory.search`, `memory.brief`) carries
+two fields derived from the row's tags, type, pin and attestation. Nothing new is stored.
+
+- `said_by` names who said it, from the `source_role:` tags a capture writes: `user`,
+  `assistant`, `mixed` (both) or `""` for a row with no role tag, such as a direct
+  `memory.set`. A tool or system turn says nothing about who decided. A bare
+  `source_role:mixed`, as older captures wrote it, reads `mixed`.
+- `stage` is `undecided`, `decided` or `""`. An unpinned row is `undecided` when it holds
+  `decision:proposed`, or when a coding capture stored it (a `source:claude-code`,
+  `source:codex` or `source:cursor` tag, in any case and with any suffix), the assistant
+  alone said it, it reads as a rule (a `preference`, a `decision` or a row tagged
+  `constraint`) and no person attests its current text. Any other coding capture and any
+  `decision` row is `decided`, and every other row is `""`. A pinned row is always
+  `decided`: a pin is a person standing behind it.
+
+A line printed for an agent (the `context.pack` sections, `loom_search`, the reader block,
+the pre-edit block) carries one label before an undecided memory's text, `(undecided)` or
+`(undecided, said=assistant)`, and its section opens with one legend line naming each
+label it printed:
+
+```text
+undecided: put forward, never decided; said=assistant: said by the assistant, adopted by no user turn; lines marked undecided are not rules: ask the user before acting on one.
+```
+
+Where a line names its writer (`by=`), the said part adds "(by names whose session saved
+it, not who said it)". A raw `context.pack` reply prints each legend part once. A
+labelled line has no `[use: …]` tail, and `use_guidance.reasons` carries
+`stage_undecided`. The `memory.ask` window marks the row in its type parenthesis,
+`(decision; undecided, not a rule)`.
+
+A capture stores a floated idea as the option, then the hedge: "Move CI caching to a
+Redis sidecar — floated by the assistant; the user said maybe later". A decided row
+prints the option alone, so a pinned idea loses the hedge on every line, and an
+undecided decision record's statement prints without its "Proposed" verb. The JSON
+`value` stays the stored text; `stage` says how to read it.
+
+No undecided memory reaches the session-start primer (its pinned and recent listings and
+its search), the memory stack, the profile, a symbol's lessons, the review brief's
+decision listing or the memory excerpts of `code.ask`. A search still finds it,
+labelled, and `memory.list undecided_only=true` lists every one. An agent that meets an
+undecided line asks the user before acting on it and never rewrites it as decided; the
+user decides it by pinning it.
+
+### Why a memory no longer appears at session start
+
+A memory a coding session stored from an option nobody decided (an assistant's
+suggestion, or a user's "maybe") reads `stage=undecided`. Loom leaves it out of the
+session-start primer, the profile and the memory stack, and a search still finds it,
+labelled `(undecided)` or `(undecided, said=assistant)`. Older memories said by the
+assistant alone are read the same way. To make one standing context, decide it: pin it.
+`memory.get` shows a memory's `stage` and `said_by`, and `memory.list undecided_only`
+lists them.
+
 ## When captures keep task-only instructions
 
 A coding-agent session capture already drops a task-only ask. What the user states
@@ -995,7 +1064,8 @@ A row that landed anyway is removed by key, with the `agent` stored on the row.
 when no row matched, so read the row back. A call with a different `agent` leaves
 `status` `active`. A call with the row's `agent` sets `status` `rejected`.
 `memory.list` and `memory.search` then leave the key out. `memory.get` still returns
-it, with that status.
+it, with that status, and `memory.history` lists the rejected version with the call's
+`rejection_reason`.
 
 ```console
 $ loom call memory.reject org=dev namespace=local agent=coder memory_key=always-redis

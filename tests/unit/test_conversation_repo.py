@@ -20,6 +20,9 @@ from server.knowledge.store.conversations import (
     search_substring,
 )
 from server.settings import settings
+from tests.unit.session_reach_fakes import everyone
+
+REACH = everyone("ns")
 
 
 class StubCH:
@@ -214,7 +217,7 @@ async def test_append_includes_ts_when_provided() -> None:
 async def test_list_thread_orders_ascending_for_replay() -> None:
     ch = StubCH()
     ch.query_all_returns.append([_msg_row(), _msg_row()])
-    rows = await list_thread("clickhouse", "ns", "claude-desktop", "t-1", ch=ch)
+    rows = await list_thread("clickhouse", "ns", "claude-desktop", "t-1", reach=REACH, ch=ch)
     sql, _ = ch.query_all_calls[0]
     assert "ORDER BY ts ASC, msg_id ASC" in sql
     assert len(rows) == 2 and all(isinstance(r, MessageRow) for r in rows)
@@ -226,13 +229,15 @@ async def test_list_thread_order_desc_reads_the_tail() -> None:
     anything else stays the ascending replay order."""
     ch = StubCH()
     ch.query_all_returns.append([_msg_row()])
-    await list_thread("clickhouse", "ns", "claude-desktop", "t-1", order="desc", ch=ch)
+    await list_thread("clickhouse", "ns", "claude-desktop", "t-1", order="desc", reach=REACH, ch=ch)
     sql, params = ch.query_all_calls[0]
     assert "ORDER BY ts DESC, msg_id DESC" in sql
     assert "LIMIT {limit:UInt32}" in sql and params["limit"] == 500
 
     ch.query_all_returns.append([])
-    await list_thread("clickhouse", "ns", "claude-desktop", "t-1", order="sideways", ch=ch)
+    await list_thread(
+        "clickhouse", "ns", "claude-desktop", "t-1", order="sideways", reach=REACH, ch=ch
+    )
     sql, _ = ch.query_all_calls[1]
     assert "ORDER BY ts ASC, msg_id ASC" in sql
 
@@ -251,6 +256,7 @@ async def test_list_thread_cursor_and_run_id_filter() -> None:
         "t-1",
         run_id="run-42",
         after=after,
+        reach=REACH,
         ch=ch,
     )
     sql, params = ch.query_all_calls[0]
@@ -266,7 +272,7 @@ async def test_list_thread_cursor_and_run_id_filter() -> None:
 async def test_list_thread_no_cursor_no_run_id_omits_clauses() -> None:
     ch = StubCH()
     ch.query_all_returns.append([])
-    await list_thread("clickhouse", "ns", "bot", "t-1", ch=ch)
+    await list_thread("clickhouse", "ns", "bot", "t-1", reach=REACH, ch=ch)
     sql, _ = ch.query_all_calls[0]
     assert "(ts, msg_id) > " not in sql
     assert "run_id = " not in sql
@@ -285,6 +291,7 @@ async def test_search_substring_uses_positioncaseinsensitive() -> None:
         "deploy",
         scope=WHOLE_NAMESPACE,
         thread_id="t-1",
+        reach=REACH,
         ch=ch,
     )
     sql, params = ch.query_all_calls[0]

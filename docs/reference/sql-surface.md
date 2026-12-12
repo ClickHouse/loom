@@ -46,6 +46,13 @@ listed with its value until the expiry sweep acts on it, as `memory.list` lists 
 | `sensitivity`, `source_class`, `actor`                             | the label, the provenance class, the token subject that wrote it                                   |
 | `created_at`, `updated_at`, `expires_at`, `valid_at`, `invalid_at` | when it was written and last changed, when it expires, when the fact became and stopped being true |
 
+`value` is the row's JSON column for a value that is an object and its stored text for any
+other. The column of a row stored with ClickHouse's date inference on holds a string that
+reads as a date or a time as a `Date` or a `DateTime`, so the view renders such a string
+in ClickHouse's spelling (`2024-1-1` as `2024-01-01`), where `memory.get` serves it as
+written. Loom parses a value it stores with the inference off; a version written without a
+new value keeps the column's rendering of the row it copies.
+
 For a report that selects counts by agent and provenance, see
 [Count active memories by agent and source](../use-cases/self-hosted-clickhouse.md#count-active-memories-by-agent-and-source).
 

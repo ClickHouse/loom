@@ -35,6 +35,7 @@ from ._syntax import (
     has_cc_control,
     visible_ascii,
 )
+from .protocol import CapabilityReport, Offered
 
 ErrorCode = Literal[
     "config",
@@ -130,6 +131,12 @@ def _guard_state(deadline: float, failure: ErrorCode | None, *, active: bool = T
 # The JSON-RPC methods that read a resource or call a mapped tool; only their 403 is
 # `forbidden`.
 _READ_METHODS = frozenset({"resources/read", "tools/call"})
+# A watching session lives this long at most, whatever it watches.
+MAX_WATCH_SECONDS = 3600
+# Not a setting: an hour of keep-alives and two rounds of 8 sources of 240 ids.
+_WATCH_REQUESTS = 4096
+# The only JSON-RPC requests a watching session sends.
+_WATCH_METHODS = frozenset({"initialize", "ping", "resources/subscribe", "resources/unsubscribe"})
 
 
 def _check_response(
@@ -807,8 +814,15 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
         session_failure: Callable[[], ErrorCode | None],
         transport: httpx.AsyncBaseTransport | None = None,
         guard_tool_dispatch: Callable[[], None] | None = None,
+        watching: bool = False,
     ) -> None:
         self.guard_tool_dispatch = guard_tool_dispatch
+        self.watching = watching
+        self.max_requests = _WATCH_REQUESTS if watching else config.limits.max_requests
+        # The server's last answer to the notification stream's GET: True once it opened
+        # the stream, False once it refused it, None while it has answered none.
+        self.streaming: bool | None = None
+        self.stream_answered = asyncio.Event()
         # The client owns the closing flag and the rule for which failures stop a request.
         self.closing, self.session_failure = closing, session_failure
         self.endpoint = _endpoint_url(config.endpoint)
@@ -855,6 +869,9 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
         message = types.JSONRPCMessage.model_validate_json(body).root
         if not isinstance(message, types.JSONRPCRequest):
             return None
+        # A watching session calls no tool and reads no resource, whatever built the request.
+        if self.watching and message.method not in _WATCH_METHODS:
+            raise MCPSourceError("denied")
         if message.method == "tools/call" and self.guard_tool_dispatch is not None:
             self.guard_tool_dispatch()
         return message.method
@@ -903,7 +920,7 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
                 # The closing DELETE ends the session; it is outside the read's budget.
                 if not closing:
                     self.requests += 1
-                    if self.requests > self.limits.max_requests:
+                    if self.requests > self.max_requests:
                         raise MCPSourceError("limit")
                 await self._authorize()
                 # A request that waited on name resolution checks again before it sends.
@@ -973,6 +990,9 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
                     reads=rpc_method in _READ_METHODS,
                 )
                 handed_off = validated is response
+                if request.method == "GET":
+                    self.streaming = response.status_code == 200
+                    self.stream_answered.set()
                 return validated
         except Exception as error:  # noqa: BLE001 — poison the session before awaiting private failure cleanup
             raise MCPSourceError(self.record_failure(error)) from None
@@ -1016,6 +1036,13 @@ class MCPSourceClient:
     It may run concurrently for protocol I/O. It can raise ``MCPSourceError('denied')``
     to revoke access. SDK and HTTP diagnostics are not filtered: keep logging and tracing
     disabled in the process, as the worker's ``main`` does.
+
+    A ``watching`` session subscribes to resources and passes the server's notices to
+    ``on_notice``: a resource's address, or None when the resource list changed. It
+    lives ``MAX_WATCH_SECONDS`` in place of the profile's timeout, opens inside
+    ``deadline``, sends at most ``_WATCH_REQUESTS`` requests under the profile's wire
+    budget, and sends only ``initialize``, ``ping``, ``resources/subscribe`` and
+    ``resources/unsubscribe``: it reads nothing and calls no tool.
     """
 
     def __init__(
@@ -1025,9 +1052,15 @@ class MCPSourceClient:
         *,
         validate_access: Callable[[], Awaitable[None]],
         deadline: float | None = None,
+        watching: bool = False,
+        on_notice: Callable[[str | None], None] | None = None,
         _transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         validate_source_config(config)
+        if watching != (on_notice is not None):
+            raise MCPSourceError("config")
+        self._watching = watching
+        self._on_notice = on_notice
         self._config = copy.deepcopy(config)
         self._test_transport = _transport
         self._credential = credential
@@ -1051,6 +1084,10 @@ class MCPSourceClient:
         self._deadline = 0.0
         self._outer_deadline = deadline
         self._resources = False
+        # What else the server advertises; only a capability report reads these.
+        self._subscribe = False
+        self._list_changed = False
+        self._tools = False
         self._tool_epoch = 0
         self._tool_dispatch_epoch: int | None = None
 
@@ -1102,13 +1139,20 @@ class MCPSourceClient:
         if self._owner_task is not None or self._deadline:
             raise MCPSourceError("closed")
         loop = asyncio.get_running_loop()
-        self._deadline = loop.time() + self._config.limits.timeout_seconds
-        if self._outer_deadline is not None:
-            self._deadline = min(self._deadline, self._outer_deadline)
+        opening: float | None = None
+        if self._watching:
+            # The caller's deadline bounds the opening; the session outlives the call.
+            self._deadline = loop.time() + MAX_WATCH_SECONDS
+            opening = self._outer_deadline
+        else:
+            self._deadline = loop.time() + self._config.limits.timeout_seconds
+            if self._outer_deadline is not None:
+                self._deadline = min(self._deadline, self._outer_deadline)
         self._ready = loop.create_future()
         self._owner_task = asyncio.create_task(self._serve_session())
         try:
-            await self._ready
+            async with asyncio.timeout_at(opening):
+                await self._ready
             self._check_state(require_session=True)
             return self
         except asyncio.CancelledError:
@@ -1155,6 +1199,7 @@ class MCPSourceClient:
             session_failure=lambda: self._failure(closing=self._closing),
             transport=self._test_transport,
             guard_tool_dispatch=self._check_tool_dispatch,
+            watching=self._watching,
         )
         self._transport = transport
         client = await stack.enter_async_context(
@@ -1165,7 +1210,7 @@ class MCPSourceClient:
                 timeout=httpx.Timeout(self._config.limits.request_seconds),
             )
         )
-        read, write, _ = await stack.enter_async_context(
+        read, write, session_id = await stack.enter_async_context(
             streamable_http_client(self._config.endpoint, http_client=client)
         )
         self._session = await stack.enter_async_context(
@@ -1177,8 +1222,28 @@ class MCPSourceClient:
             )
         )
         result = await self._request(ClientSession.initialize)
-        self._resources = result.capabilities.resources is not None
+        resources = result.capabilities.resources
+        self._resources = resources is not None
+        self._subscribe = resources is not None and resources.subscribe is True
+        self._list_changed = resources is not None and resources.listChanged is True
+        self._tools = result.capabilities.tools is not None
+        # The library opens the notification stream only for a server that named a
+        # session; a watch waits for the server's answer to it.
+        if self._watching and self._subscribe and session_id() is not None:
+            await self._stream_answer(transport)
         await self._authorize()
+
+    @staticmethod
+    async def _stream_answer(transport: _PinnedTransport) -> None:
+        """Return once the server has answered the notification stream's GET; a failure
+        of the session ends the wait."""
+        answered = asyncio.ensure_future(transport.stream_answered.wait())
+        try:
+            await asyncio.wait((answered, transport.failed), return_when=asyncio.FIRST_COMPLETED)
+            if not answered.done():
+                raise MCPSourceError(transport.failed.result())
+        finally:
+            answered.cancel()
 
     async def _close(self) -> None:
         owner = self._owner_task
@@ -1216,10 +1281,15 @@ class MCPSourceClient:
         if isinstance(message, Exception):
             assert self._transport is not None
             self._transport.record_failure(MCPSourceError("protocol"))
-        elif isinstance(message, types.ServerNotification) and isinstance(
-            message.root, types.ToolListChangedNotification
-        ):
-            self._tool_epoch += 1
+        elif isinstance(message, types.ServerNotification):
+            notice = message.root
+            if isinstance(notice, types.ToolListChangedNotification):
+                self._tool_epoch += 1
+            elif self._on_notice is not None:
+                if isinstance(notice, types.ResourceUpdatedNotification):
+                    self._on_notice(str(notice.params.uri))
+                elif isinstance(notice, types.ResourceListChangedNotification):
+                    self._on_notice(None)
 
     async def _request(self, action: Callable[[ClientSession], Awaitable[_T]]) -> _T:
         # The SDK RPC can keep waiting after its HTTP task has refused the request.
@@ -1277,8 +1347,24 @@ class MCPSourceClient:
     async def _discover(
         self, session: ClientSession, read: MCPToolMapping | MCPSearchMapping
     ) -> int:
+        """The tool list's epoch, once the list names `read` with its approved schemas."""
+        epoch, _ = await self._tool_listing(session, read)
+        return epoch
+
+    async def _tool_listing(
+        self,
+        session: ClientSession,
+        read: MCPToolMapping | MCPSearchMapping | None,
+        probe: MCPSearchMapping | None = None,
+    ) -> tuple[int, bool]:
+        """Page the server's tool list once. `read` must be listed with its approved
+        schemas, or the call fails as a read does. Whether `probe` is so listed is the
+        second answer: its absence, or schemas that differ or pass their bounds, refuse
+        nothing. A tool's description and annotations are parsed with the page and
+        compared with nothing."""
         epoch = self._tool_epoch
-        found = False
+        found = read is None
+        offered = False
         cursor: str | None = None
         seen: set[str] = set()
         limits, policy = self._config.limits, self._config.data_policy
@@ -1300,16 +1386,23 @@ class MCPSourceClient:
                 {k: v for k, v in data.items() if k != "tools"}, limits.max_wire_bytes, policy
             )
             for tool in tools:
-                if isinstance(tool, dict) and tool.get("name") == read.name:
+                if read is not None and isinstance(tool, dict) and tool.get("name") == read.name:
                     _bounded_members(tool, limits.max_wire_bytes, policy)
             result = types.ListToolsResult.model_validate(data)
-            for tool in result.tools:
+            for raw, tool in zip(tools, result.tools, strict=True):
                 if tool.name in seen:
                     raise MCPSourceError("schema")
                 seen.add(tool.name)
-                if tool.name == read.name:
+                if read is not None and tool.name == read.name:
                     _check_tool_schema(tool, read)
                     found = True
+                if probe is not None and tool.name == probe.name:
+                    try:
+                        _bounded_members(raw, limits.max_wire_bytes, policy)
+                        _check_tool_schema(tool, probe)
+                        offered = True
+                    except MCPSourceError:
+                        offered = False
             if len(seen) > limits.max_results:
                 raise MCPSourceError("limit")
             cursor = result.nextCursor
@@ -1322,7 +1415,7 @@ class MCPSourceClient:
             raise MCPSourceError("unsupported")
         if epoch != self._tool_epoch:
             raise MCPSourceError("schema")
-        return epoch
+        return epoch, offered
 
     def _check_tool_dispatch(self) -> None:
         if self._tool_dispatch_epoch != self._tool_epoch:
@@ -1397,7 +1490,70 @@ class MCPSourceClient:
             raise MCPSourceError("protocol")
         return evidence
 
+    def _require(self, *, watching: bool) -> None:
+        """Refuse a method of the other mode before anything is sent."""
+        if self._watching != watching:
+            raise MCPSourceError("denied")
+
+    @property
+    def notifies(self) -> bool:
+        """Whether the server advertised subscriptions and opened the notification
+        stream. False once the server refused the stream, and for a server that named
+        no session, whose stream the library never opens."""
+        transport = self._transport
+        return self._subscribe and transport is not None and transport.streaming is True
+
+    @property
+    def failure(self) -> ErrorCode | None:
+        """The code the session ended with; None while it can still send."""
+        try:
+            self._check_state(require_session=True)
+        except MCPSourceError as error:
+            return error.code
+        return None
+
+    async def subscribe(self, uri: str) -> bool:
+        """Ask the server to notify this session when the resource at `uri` changes.
+        False, with the session left open, when the address rule of a read refuses
+        `uri`, which sends nothing, or the server answers the request with an error."""
+        return await self._subscription(uri, subscribe=True)
+
+    async def unsubscribe(self, uri: str) -> bool:
+        """Withdraw a subscription; False as `subscribe` answers it."""
+        return await self._subscription(uri, subscribe=False)
+
+    async def _subscription(self, uri: str, *, subscribe: bool) -> bool:
+        self._require(watching=True)
+        try:
+            address = _resource_url(uri)
+        except MCPSourceError:
+            return False
+        request: types.SubscribeRequest | types.UnsubscribeRequest
+        if subscribe:
+            request = types.SubscribeRequest(params=types.SubscribeRequestParams(uri=address))
+        else:
+            request = types.UnsubscribeRequest(params=types.UnsubscribeRequestParams(uri=address))
+
+        async def action(session: ClientSession) -> bool:
+            try:
+                await session.send_request(types.ClientRequest(request), types.EmptyResult)
+            except McpError as error:
+                # The library's own request timeout is an McpError too, and stays terminal.
+                if isinstance(error.__context__, TimeoutError):
+                    raise
+                return False
+            return True
+
+        return await self._execute(action, calls_tool=False)
+
+    async def ping(self) -> None:
+        """One keep-alive: the protocol's `ping`, preceded by the access check every
+        request has."""
+        self._require(watching=True)
+        await self._execute(lambda session: session.send_ping(), calls_tool=False)
+
     async def read(self, identity: str) -> MCPEvidence:
+        self._require(watching=False)
         # An identity the worker could never accept back is content it does not serve:
         # refused before any tool or resource request.
         try:
@@ -1439,6 +1595,7 @@ class MCPSourceClient:
         *,
         calls_tool: bool,
     ) -> MCPListing:
+        self._require(watching=False)
         # A cursor the worker could never have answered is refused before any request.
         if cursor is not None:
             try:
@@ -1529,3 +1686,40 @@ class MCPSourceClient:
             return _page(rows, next_cursor, len(found))
 
         return await self._listing(action, cursor, calls_tool=True)
+
+    async def capabilities(self) -> CapabilityReport:
+        """What the server advertised when the session opened and what the profile maps.
+        A mapped read tool, or a mapped search tool on a server that advertises tools,
+        also runs the tool discovery a read runs; nothing else is sent: no listing, no
+        read, no tool call and no subscription. A mapped read tool that is absent or
+        changed fails the call, as it fails a read."""
+        self._require(watching=False)
+        config = self._config
+        # A server that advertises no tools refuses a request for its tool list, which
+        # would fail the call: a search mapping alone asks for none there, and reads as
+        # a search tool that is not listed.
+        discovers = config.read is not None or (config.search is not None and self._tools)
+
+        async def action(session: ClientSession) -> bool:
+            if not discovers:
+                return False
+            _, searches = await self._tool_listing(session, config.read, config.search)
+            return searches
+
+        searches = await self._execute(action, calls_tool=discovers)
+        self._read_completed = True
+        # A mapped read takes an id that is no resource address, so such a profile neither
+        # lists nor subscribes, whatever the server advertises.
+        listing = self._resources and config.read is None
+
+        def word(offered: bool) -> Offered:
+            return "supported" if offered else "unsupported"
+
+        return CapabilityReport(
+            listing=word(listing),
+            search=word(searches),
+            revisions=word(config.read is not None and config.read.revision_path is not None),
+            subscriptions=word(listing and self._subscribe),
+            list_changes=word(listing and self._list_changed),
+            complete_enumeration="unknown" if listing else "unsupported",
+        )

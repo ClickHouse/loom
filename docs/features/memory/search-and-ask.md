@@ -527,7 +527,7 @@ When the retrieved memories hold a definition whose name another definition of t
 namespace also holds, the answering model is told to state each definition it is given
 and to prefer none. It is given the other definitions the hit's
 `use_guidance.definition_dispute` lists (at most three, each cut at 600 characters), each
-under its own key, marked as disputed, as an alternative for another team or product, or
+under its own key, marked as disputed, as an alternative for another team, product or period, or
 as applying too, is told when that list is incomplete, and is told that a later date does
 not make one definition replace another. The same holds for a `conflicted` definition
 and for one that could not be compared, which includes every definition a token narrowed

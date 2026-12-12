@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,6 +32,13 @@ MAX_PENDING_DRAFTS = 200  # not a setting: `get` serves every pending draft in o
 # A report an origin names is stored in the run id's place, under this prefix: a build
 # that knows only runs keeps the entry through its own publish. No run id takes it.
 REPORT_PREFIX = "report:"
+# The two columns of a suite's head that select what the suite covers, by the kind a
+# result set is about (`target_kind` of loom.knowledge_suite_results): memory keys, or
+# documents by address.
+_SELECTION_COLUMNS = {
+    "memory": ("memory_keys", "memory_key_prefixes"),
+    "document": ("source_uris", "source_uri_prefixes"),
+}
 
 
 def selection(values: Iterable[str]) -> list[str]:
@@ -46,15 +53,22 @@ def requirement_change(
     keys: tuple[Sequence[str], Sequence[str]],
     prefixes: tuple[Sequence[str], Sequence[str]],
     case_ids: tuple[Sequence[str], Sequence[str]],
+    *,
+    addresses: tuple[Sequence[str], Sequence[str]],
+    address_prefixes: tuple[Sequence[str], Sequence[str]],
 ) -> dict[str, Any] | None:
     """What a publish records about its suite's requirement, None when it records
     nothing. `was` and `required` are the requirement before and after; each of `keys`,
-    `prefixes` and `case_ids` is the current revision's list and the next one's. A record
-    is due when the requirement changes, and when a required suite loses a key, a prefix
-    or a case: each lets through a proposal the suite held. It names the keys and the
-    prefixes and counts the cases: a case id can say what its case checks, and every
-    reader of the namespace reads the audit log."""
-    gone = [sorted(set(before) - set(after)) for before, after in (keys, prefixes, case_ids)]
+    `prefixes`, `case_ids`, `addresses` and `address_prefixes` is the list in force
+    before the publish and the one after it. A record is due when the requirement
+    changes, and when a required suite loses a key, a key prefix, a document address,
+    an address prefix or a case: each lets through a write the suite held. It names the
+    keys, the addresses and the prefixes and counts the cases: a case id can say what
+    its case checks, and every reader of the namespace reads the audit log."""
+    gone = [
+        sorted(set(before) - set(after))
+        for before, after in (keys, prefixes, case_ids, addresses, address_prefixes)
+    ]
     if required == was and not (was and any(gone)):
         return None
     return {
@@ -62,6 +76,8 @@ def requirement_change(
         "required": required,
         "keys_removed": gone[0],
         "prefixes_removed": gone[1],
+        "addresses_removed": gone[3],
+        "address_prefixes_removed": gone[4],
         "cases_removed": len(gone[2]),
     }
 
@@ -250,6 +266,13 @@ def coverage(heads: Iterable[tuple[str, Sequence[str], Sequence[str]]]) -> Cover
         keys.update(dict.fromkeys(memory_keys, suite))
         prefixes.update(dict.fromkeys(memory_key_prefixes, suite))
     return Coverage(keys, prefixes, tuple(sorted({len(p) for p in prefixes})))
+
+
+def coverage_of(heads: Iterable[Mapping[str, Any]], kind: str) -> Coverage:
+    """The coverage of suite heads as the store reads them, over the selection of
+    `kind`: `memory` for keys, `document` for addresses."""
+    exact, prefixes = _SELECTION_COLUMNS[kind]
+    return coverage((h["suite"], h[exact], h[prefixes]) for h in heads)
 
 
 def overlap(

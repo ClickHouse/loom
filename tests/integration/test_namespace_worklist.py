@@ -9,7 +9,9 @@ the `report` kind, listed to an admin, the oldest filed first. The served facts 
 cited document holds other text or is gone are items of the `evidence_changed` kind,
 each with which of the two as its `state`; the curator's drafted answers that wait for
 review are entries of the `curator_draft` kind, listed to an admin, the oldest proposed
-first and without their text.
+first and without their text; the corrections that stopped or whose change plan waits
+are entries of the `correction` kind, listed to an admin whole and to a writer by
+opener, the oldest change first.
 
 Rows that need no embedding are inserted directly; a read whose rule is under test is a
 real `memory.search`. Served rows are background inserts, so a test that reads one
@@ -60,6 +62,9 @@ DRAFT = "skill_draft"
 REPORT = "report"
 CHANGED = EVIDENCE_CHANGED
 ANSWER = "curator_draft"
+CORRECTION = "correction"
+# The plan states the correction list's Awaiting review filter names.
+WAITING_PLANS = ["awaiting_review", "partly_applied"]
 # What a drafted answer written directly holds that no worklist answer may carry.
 ANSWER_WORDS = (
     "Returns are accepted within 30 days of delivery.",
@@ -241,6 +246,66 @@ class _Tenant:
             column_names=list(rows[0]),
         )
         return ids
+
+    def corrections(self, count: int, **columns: Any) -> list[str]:
+        """`count` corrections written directly in one insert, as the record's writer
+        writes version 1: open, with an idle limit of 60 seconds and a last write an
+        hour ago, so each reads as interrupted, and each last changed a second after the
+        one before. `columns` sets columns by name on every row; a callable is given the
+        correction's number. Returns the ids, the oldest change first; an id says
+        nothing of the order."""
+        changed = datetime.now(UTC) - timedelta(hours=1)
+        ids = [f"cor-{uuid.uuid4().hex[:20]}-01" for _ in range(count)]
+        rows = [
+            {
+                "org": self.org,
+                "namespace": self.ns,
+                "agent": "cli",
+                "correction_id": correction_id,
+                "version": 1,
+                "attempt": 1,
+                "opened_by": "process:sa:host",
+                "people": ["host"],
+                "max_idle_s": 60,
+                "state": "open",
+                "result": "",
+                "plan_state": "",
+                "plan_items": 0,
+                "applied_items": 0,
+                "actor": "process:sa:host",
+                "source_class": "asserted",
+                "opened_at": changed,
+                "updated_at": changed + timedelta(seconds=n),
+                **{name: value(n) if callable(value) else value for name, value in columns.items()},
+            }
+            for n, correction_id in enumerate(ids)
+        ]
+        self.ch.insert(
+            "loom.corrections", [list(row.values()) for row in rows], column_names=list(rows[0])
+        )
+        return ids
+
+    def correction_changed(self, ids: list[str], *, idle_s: int = 0, **columns: Any) -> None:
+        """The next version of each stored correction in `ids`, as the record's writer
+        writes a change: the whole row with `columns` set, last written `idle_s` seconds
+        ago."""
+        sets = "".join(
+            f", {{set_{name}:{'UInt32' if isinstance(value, int) else 'String'}}} AS {name}"
+            for name, value in columns.items()
+        )
+        self.ch.command(
+            "INSERT INTO loom.corrections SELECT * REPLACE (version + 1 AS version,"
+            f" now64(3) - toIntervalSecond({{idle:UInt32}}) AS updated_at{sets})"
+            " FROM loom.corrections FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND correction_id IN {ids:Array(String)}",
+            parameters={
+                "org": self.org,
+                "ns": self.ns,
+                "ids": ids,
+                "idle": idle_s,
+                **{f"set_{name}": value for name, value in columns.items()},
+            },
+        )
 
     def answer_drafts(self, count: int, **columns: Any) -> list[str]:
         """`count` pending drafted answers of the curator written directly in one insert,
@@ -719,6 +784,7 @@ def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
         "proposal",
         ANSWER,
         DRAFT,
+        CORRECTION,
     ]
     assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (3, True)
     assert (kinds["proposal"]["total"], kinds["proposal"]["truncated"]) == (2, False)
@@ -752,6 +818,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         REPORT: 0,
         CHANGED: 0,
         ANSWER: 0,
+        CORRECTION: 0,
     }
 
     # A settled conflict is a newer version under another status; a deleted one a tombstone.
@@ -785,6 +852,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         REPORT: 0,
         CHANGED: 0,
         ANSWER: 0,
+        CORRECTION: 0,
     }
     assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [
         ("conflict", kept),
@@ -804,17 +872,19 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
         ("proposal", 0, False),
         (ANSWER, 0, False),
         (DRAFT, 0, False),
+        (CORRECTION, 0, False),
     ]
     assert out["items"] == [] and out["served_recorded"] is False
     # An admin lists every kind, and no item is under stewardship, no name is disputed
     # no skill has a draft and no report is open: nothing is an entry or withheld.
     assert (out["entries"], out["not_listed"], out["unknown_kinds"]) == ([], [], [])
     assert all(k["capped"] is False for k in out["kinds"])
-    # Every reader lists every kind but the skill drafts, which are their writers', and
-    # the reports and the curator's drafted answers, which are their admins'.
+    # Every reader lists every kind but the skill drafts and the corrections, which are
+    # their writers', and the reports and the curator's drafted answers, which are their
+    # admins'.
     assert {
         k["kind"]: k["listing_role"] for k in out["kinds"] if k["listing_role"] != "viewer"
-    } == {DRAFT: "writer", REPORT: "admin", ANSWER: "admin"}
+    } == {DRAFT: "writer", REPORT: "admin", ANSWER: "admin", CORRECTION: "writer"}
     assert (out["org"], out["namespace"], out["window_days"]) == (tenant.org, NS, 30)
     assert all(k["reason"] and k["settle_op"] for k in out["kinds"])
     assert "key lookups" in out["served_covers"]
@@ -962,6 +1032,7 @@ def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> N
         ("proposal", 1),
         (ANSWER, 0),
         (DRAFT, 0),
+        (CORRECTION, 0),
     ]
 
 
@@ -1022,6 +1093,7 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
         REPORT: 0,
         CHANGED: 0,
         ANSWER: 0,
+        CORRECTION: 0,
     }
     # Background rows land after the answer: a counted read of the sentinel is awaited, so
     # a row the worklist call had written would have landed too.
@@ -1049,7 +1121,7 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
     conflicts = [tenant.row(f"conflict/{i}", "conflicted") for i in range(3)]
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
     whole = {"conflict": 3, "proposal": 2, STALE: 0, REVIEW: 0, DISPUTE: 0, DRAFT: 0, REPORT: 0}
-    whole |= {CHANGED: 0, ANSWER: 0}
+    whole |= {CHANGED: 0, ANSWER: 0, CORRECTION: 0}
     # An empty list counts every kind and lists none.
     out = tenant.worklist(kinds=[], limit=2)
     assert _totals(out) == whole
@@ -1072,6 +1144,7 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
 
 def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tenant) -> None:
     seeded, readers, stewarded, drafted, reported = 200, 40, MAX_ITEMS, 200, 200
+    stopped = 100
     statuses = ("conflicted", "proposed")
     writing = threading.Event()
     # A namespace at the stewardship ceiling: every read derives each item's state.
@@ -1088,6 +1161,8 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
     tenant.call("knowledge.add", {"source_uri": CITED_DOC, "content": CITED_TEXT})
     changed = set(tenant.citing(SCAN_CAP + 100, CITED_DOC))
     tenant.answer_drafts(DRAFT_COUNT_CAP + 1)
+    # The corrections that stopped: every read counts them and lists the oldest.
+    tenant.corrections(stopped)
     # Every listed key was served to more runs than one read examines, each with a run
     # row: every read counts the runs and looks for the newest run rows of each key.
     served_runs = RUNS_EXAMINED + 10
@@ -1139,6 +1214,7 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
         # The newest facts the citing rule scanned, and the drafts counted up to the cap.
         CHANGED: SCAN_CAP,
         ANSWER: DRAFT_COUNT_CAP,
+        CORRECTION: stopped,
     }
     assert (_kinds(out)[CHANGED]["capped"], _kinds(out)[ANSWER]["capped"]) == (True, True)
     listed_changed = _items(out, CHANGED)
@@ -1251,11 +1327,12 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "viewer",
     )
     assert out["items"] == []
-    # A viewer reads every kind but the two an admin lists and the one a writer lists.
+    # A viewer reads every kind but the two an admin lists and the two a writer lists.
     assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
         (REPORT, "role"),
         (ANSWER, "role"),
         (DRAFT, "role"),
+        (CORRECTION, "role"),
     ]
     # The list's order: by state, so the item with no review comes before the late one.
     first, second = out["entries"]
@@ -1653,6 +1730,7 @@ def test_a_viewer_gets_the_skill_draft_kind_in_not_listed(tenant: _Tenant) -> No
             {"kind": REPORT, "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": ANSWER, "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": DRAFT, "cause": "role", "listing_role": "writer", "code": ""},
+            {"kind": CORRECTION, "cause": "role", "listing_role": "writer", "code": ""},
         ]
         assert out["entries"] == [] and name not in str(out)
     # The writer who saved it is listed it.
@@ -2774,3 +2852,240 @@ def test_a_draft_written_during_the_read_never_fails_it(
     out = _answers(tenant, limit=100)
     assert [e["ref"] for e in out["entries"]] == written[::2]
     assert _kinds(out)[ANSWER]["total"] == drafts // 2
+
+
+def _waiting_corrections(tenant: _Tenant, token: str = "", **body: Any) -> dict[str, Any]:
+    out: dict[str, Any] = tenant.call("namespace.worklist", {"kinds": [CORRECTION], **body}, token)
+    return out
+
+
+def _refs(out: dict[str, Any]) -> list[str]:
+    return [e["ref"] for e in out["entries"] if e["kind"] == CORRECTION]
+
+
+def _opened(tenant: _Tenant, token: str, run_id: str) -> str:
+    """A correction `token` opens over HTTP on a run of its own, with the shortest idle
+    limit; its id."""
+    scope = {"agent": "cli", "run_id": run_id}
+    tenant.call("run.begin", {**scope, "goal": "Check a doubtful fact."}, token)
+    opened = tenant.call(
+        "knowledge.corrections.open",
+        {"agent": "cli", "inputs": [f"run:{run_id}"], "limits": {"max_idle_s": 60}},
+        token,
+    )
+    return str(opened["correction"]["correction_id"])
+
+
+def test_an_interrupted_correction_is_listed_and_opens_its_record(tenant: _Tenant) -> None:
+    """A host opens two corrections over HTTP and falls silent on one past its idle
+    limit. Fails unless the entry's `ref` is an id `knowledge.corrections.get` finds,
+    its state is `interrupted`, and the correction still inside its idle limit is not
+    listed."""
+    host = tenant.token_for("writer", "sa:host")
+    stopped = _opened(tenant, host, f"run-{uuid.uuid4().hex[:8]}")
+    live = _opened(tenant, host, f"run-{uuid.uuid4().hex[:8]}")
+    assert stopped != live
+    # Both are inside their idle limit: nothing waits.
+    out = _waiting_corrections(tenant)
+    assert (_kinds(out)[CORRECTION]["total"], out["entries"], out["not_listed"]) == (0, [], [])
+    # The record of a host that has written nothing for two minutes.
+    tenant.correction_changed([stopped], idle_s=120)
+    for token in (tenant.token, host):
+        out = _waiting_corrections(tenant, token)
+        kind = _kinds(out)[CORRECTION]
+        assert (kind["total"], kind["truncated"], kind["capped"]) == (1, False, False)
+        assert (kind["settle_op"], kind["settle_role"], kind["listing_role"]) == (
+            "knowledge.corrections.apply",
+            "admin",
+            "writer",
+        )
+        (entry,) = out["entries"]
+        waiting_since = entry.pop("waiting_since")
+        assert entry == {
+            "kind": CORRECTION,
+            "target_kind": "correction",
+            "target_key": stopped,
+            "agent": "-",
+            "ref": stopped,
+            "revision": None,
+            "state": "interrupted",
+            "label": "",
+            **NO_STEWARD,
+        }
+        # The id opens the record, which reports the same state and the same last change.
+        record = tenant.call("knowledge.corrections.get", {"correction_id": entry["ref"]}, token)
+        assert record["found"] is True
+        assert (record["correction"]["correction_id"], record["correction"]["interrupted"]) == (
+            stopped,
+            True,
+        )
+        assert _since(waiting_since) == _since(record["correction"]["updated_at"])
+        assert live not in str(out)
+    # A call that does not name the kind counts it and lists nothing.
+    counted = tenant.worklist(kinds=[])
+    assert (_totals(counted)[CORRECTION], counted["entries"]) == (1, [])
+
+
+def test_a_plan_awaiting_review_is_listed_until_applied_or_rejected(tenant: _Tenant) -> None:
+    """Fails when a correction stays after its plan is accepted whole or rejected, or
+    leaves while the plan is partly applied."""
+    plan = {"state": "closed", "result": "awaiting_review", "plan_state": "awaiting_review"}
+    accepted, rejected = tenant.corrections(2, max_idle_s=3600, plan_items=3, **plan)
+    # A closed correction with no plan, and one cancelled, wait for nobody.
+    tenant.corrections(1, state="closed", result="no_correction_needed")
+    tenant.corrections(1, state="cancelled")
+    out = _waiting_corrections(tenant)
+    assert [(e["ref"], e["state"], e["label"]) for e in out["entries"]] == [
+        (accepted, "awaiting_review", ""),
+        (rejected, "awaiting_review", ""),
+    ]
+    assert _kinds(out)[CORRECTION]["total"] == 2
+    # One of three items is published: the plan still waits, now the newest change.
+    tenant.correction_changed([accepted], plan_state="partly_applied", applied_items=1)
+    out = _waiting_corrections(tenant)
+    assert [(e["ref"], e["state"], e["label"]) for e in out["entries"]] == [
+        (rejected, "awaiting_review", ""),
+        (accepted, "partly_applied", "1 of 3 plan items applied"),
+    ]
+    # Accepted whole, and rejected: neither waits.
+    tenant.correction_changed([accepted], plan_state="applied", applied_items=3)
+    out = _waiting_corrections(tenant)
+    assert (_refs(out), _kinds(out)[CORRECTION]["total"]) == ([rejected], 1)
+    tenant.correction_changed([rejected], plan_state="rejected")
+    out = _waiting_corrections(tenant)
+    assert (out["entries"], _kinds(out)[CORRECTION]["total"], out["not_listed"]) == ([], 0, [])
+    # A stale plan is decided too.
+    (stale,) = tenant.corrections(1, max_idle_s=3600, **{**plan, "plan_state": "stale"})
+    assert stale not in str(_waiting_corrections(tenant))
+
+
+def test_a_writer_sees_only_the_corrections_they_opened(tenant: _Tenant) -> None:
+    """Fails when a writer is listed or counted a correction another principal opened,
+    when an admin is not listed the namespace's, or when an entry names its opener."""
+    ann, ben = tenant.token_for("writer", "sa:ann"), tenant.token_for("writer", "sa:ben")
+    as_ann = trust.actor_for("sa:ann", is_service_account=True)
+    hers = tenant.corrections(2, opened_by=as_ann)
+    his = tenant.corrections(1, opened_by=trust.actor_for("sa:ben", is_service_account=True))
+    hosts = tenant.corrections(1)
+    for token, own in ((ann, hers), (ben, his)):
+        out = _waiting_corrections(tenant, token)
+        assert _refs(out) == own
+        assert _kinds(out)[CORRECTION]["total"] == len(own)
+        counted = tenant.call("namespace.worklist", {"kinds": []}, token)
+        assert (_totals(counted)[CORRECTION], counted["entries"]) == (len(own), [])
+        assert not [other for other in {*hers, *his, *hosts} - set(own) if other in str(out)]
+    out = _waiting_corrections(tenant)
+    assert sorted(_refs(out)) == sorted([*hers, *his, *hosts])
+    assert _kinds(out)[CORRECTION]["total"] == 4
+    # No entry names who opened it.
+    assert not [who for who in ("sa:ann", "sa:ben", "sa:host") if who in str(out)]
+
+
+def test_a_viewer_gets_the_correction_kind_in_not_listed(tenant: _Tenant) -> None:
+    """Fails on a total or an entry of the kind in a viewer's answer."""
+    (stopped,) = tenant.corrections(1)
+    assert _refs(_waiting_corrections(tenant)) == [stopped]
+    viewer = tenant.token_for("viewer", "sa:reader")
+    withheld = {"kind": CORRECTION, "cause": "role", "listing_role": "writer", "code": ""}
+    for asked in ({}, {"kinds": [CORRECTION]}, {"kinds": []}):
+        out = tenant.call("namespace.worklist", asked, viewer)
+        assert CORRECTION not in _kinds(out)
+        assert withheld in out["not_listed"]
+        assert out["entries"] == [] and stopped not in str(out)
+
+
+def test_the_oldest_waiting_correction_is_listed_when_more_wait_than_the_limit(
+    tenant: _Tenant,
+) -> None:
+    """Fails when the correction that waited longest is cut by the limit, or when a kind
+    that holds more than it lists does not say so."""
+    limit = 2
+    newest = datetime.now(UTC) - timedelta(hours=1)
+    # The correction written last changed first.
+    ids = tenant.corrections(limit + 1, updated_at=lambda n: newest - timedelta(minutes=n))
+    oldest_first = ids[::-1]
+    out = _waiting_corrections(tenant, limit=limit)
+    assert _refs(out) == oldest_first[:limit]
+    kind = _kinds(out)[CORRECTION]
+    assert (kind["total"], kind["truncated"], kind["capped"]) == (limit + 1, True, False)
+    whole = _waiting_corrections(tenant, limit=limit + 1)
+    assert _refs(whole) == oldest_first
+    assert _kinds(whole)[CORRECTION]["truncated"] is False
+
+
+def test_the_worklist_and_the_correction_list_agree_on_what_waits(tenant: _Tenant) -> None:
+    """For an admin and for a writer, the ids the worklist lists equal those of the
+    correction list's interrupted filter joined with its two waiting plan states. Fails
+    when the two reads disagree on a state, an idle limit or an opener."""
+    ann = tenant.token_for("writer", "sa:ann")
+    closed = {"state": "closed", "max_idle_s": 3600}
+    for opener in (trust.actor_for("sa:ann", is_service_account=True), "process:sa:host"):
+        by = {"opened_by": opener}
+        tenant.corrections(2, **by)
+        # Open and written a second ago; idle for an hour under a day's limit.
+        tenant.corrections(1, updated_at=datetime.now(UTC) - timedelta(seconds=1), **by)
+        tenant.corrections(1, max_idle_s=86400, **by)
+        tenant.corrections(1, state="cancelled", **by)
+        tenant.corrections(1, result="no_correction_needed", **closed, **by)
+        for plan_state in ("awaiting_review", "partly_applied", "applied", "rejected", "stale"):
+            tenant.corrections(
+                1, result="awaiting_review", plan_state=plan_state, plan_items=2, **closed, **by
+            )
+    sizes = []
+    for token in (tenant.token, ann):
+        listed: set[str] = set()
+        for asked in ({"states": ["open"], "interrupted": True}, {"plan_states": WAITING_PLANS}):
+            page = tenant.call("knowledge.corrections.list", {**asked, "limit": 100}, token)
+            assert page["next_cursor"] == ""
+            listed |= {i["correction_id"] for i in page["items"]}
+        out = _waiting_corrections(tenant, token, limit=100)
+        assert set(_refs(out)) == listed
+        assert _kinds(out)[CORRECTION]["total"] == len(listed) == len(_refs(out))
+        sizes.append(len(listed))
+    # Four wait for each opener: the admin lists both openers' and the writer her own.
+    assert sizes == [8, 4]
+
+
+def test_a_correction_cancelled_during_the_read_never_fails_it(tenant: _Tenant) -> None:
+    """A hundred waiting corrections are cancelled, ten at a time, while twenty reads
+    run at once. Fails on a read that is not answered 200, on a read where the kind is
+    not listed, on a total above what was seeded, on an entry for a correction whose
+    cancel was written before the read began, or on any entry once the writes are
+    done."""
+    seeded, readers, batch = 100, 20, 10
+    ids = tenant.corrections(seeded)
+    assert _kinds(_waiting_corrections(tenant))[CORRECTION]["total"] == seeded
+    writing = threading.Event()
+    # Correction id -> when its cancelled version was written.
+    cancelled: dict[str, float] = {}
+
+    def write() -> None:
+        for start in range(0, seeded, batch):
+            some = ids[start : start + batch]
+            tenant.correction_changed(some, state="cancelled")
+            done = time.monotonic()
+            cancelled.update(dict.fromkeys(some, done))
+            writing.set()
+
+    def read() -> tuple[float, httpx.Response]:
+        started = time.monotonic()
+        return started, tenant.post("namespace.worklist", {"kinds": [CORRECTION], "limit": 100})
+
+    with ThreadPoolExecutor(max_workers=readers + 1) as pool:
+        writer = pool.submit(write)
+        # The reads start once the first cancels landed, all at once, while the rest land.
+        assert writing.wait(timeout=120)
+        answers = [f.result() for f in [pool.submit(read) for _ in range(readers)]]
+        writer.result()
+    assert [r.status_code for _, r in answers] == [200] * readers
+    for started, r in answers:
+        out = r.json()
+        assert out["not_listed"] == [], out["not_listed"]
+        refs = _refs(out)
+        assert set(refs) <= set(ids)
+        assert len(refs) <= _kinds(out)[CORRECTION]["total"] <= seeded
+        # A correction whose cancel was written before the read was sent is not listed.
+        assert not [ref for ref in refs if cancelled.get(ref, started) < started]
+    # Once the writes are done every correction is final: none waits.
+    out = _waiting_corrections(tenant, limit=100)
+    assert (out["entries"], _kinds(out)[CORRECTION]["total"], out["not_listed"]) == ([], 0, [])

@@ -45,7 +45,7 @@ function fixture() {
   const runAt = (script, ...args) => spawnSync("/bin/sh", [script, ...args], { encoding: "utf8", env, cwd: dir });
   const run = (...args) => runAt(helper, ...args);
   // The helper and the launcher it calls run under these.
-  for (const command of ["sh", "dirname", "env", "tr"]) fs.symlinkSync(whichSync(command), path.join(bin, command));
+  for (const command of ["sh", "dirname", "env"]) fs.symlinkSync(whichSync(command), path.join(bin, command));
   return { dir, bin, env, put, run, runAt };
 }
 
@@ -194,7 +194,8 @@ test("loom-status Node check applies the settings of the directory Claude Code s
     };
     write(path.join(f.dir, ".claude"), "settings.json", { LOOM_NODE_SYSTEM_DIRS: "" });
     f.env.CLAUDE_PLUGIN_ROOT = path.join(f.dir, "plugin");
-    const project = path.join(f.dir, "repo");
+    // Non-ASCII: Claude Code names its transcript folder per UTF-16 unit.
+    const project = path.join(f.dir, "répo");
     const elsewhere = path.join(f.dir, "other");
     fs.mkdirSync(elsewhere);
     // A PATH in the project's settings.local.json reaches the hooks there only.
