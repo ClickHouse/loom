@@ -219,7 +219,10 @@ async function sessionHeaders(env) {
   publishProject({ cwd: repo, session_id: "repo" }, { pid: client.pid, identity: () => client, tmp });
   const project = await sessionProject({ pid: client.pid, identity: () => client, tmp, waitMs: 0 });
   const indexed = { ts: Date.now(), indexed: true, org: "clickhouse", namespace: "code-example-private" };
-  fs.writeFileSync(cachePathFor(repo, tmp, { serverUrl: resolveServerUrl(), token: "env.tok" }), JSON.stringify(indexed));
+  fs.writeFileSync(
+    cachePathFor(repo, tmp, { serverUrl: resolveServerUrl(), token: "env.tok" }),
+    JSON.stringify(indexed),
+  );
   return withTmpdir(tmp, () => connectionHeaders("env.tok", project, { fixed: false, env }));
 }
 
@@ -275,7 +278,10 @@ test("Codex's fixed entry names its working directory's repository with X-Loom-C
   const { parsed } = run({ LOOM_API_KEY: "env.tok", LOOM_MCP_CODE_SCOPE: "off" }, box, { helper: CODEX_HELPER });
   assert.deepEqual(parsed, { ...BEARER, ...REPO_HEADER, "X-Loom-Client": "codex" });
   // Outside a checkout there is no repository to name.
-  assert.deepEqual(run({ LOOM_API_KEY: "env.tok", LOOM_MCP_CODE_SCOPE: "off" }, sandbox(), { helper: CODEX_HELPER }).parsed, BEARER);
+  assert.deepEqual(
+    run({ LOOM_API_KEY: "env.tok", LOOM_MCP_CODE_SCOPE: "off" }, sandbox(), { helper: CODEX_HELPER }).parsed,
+    BEARER,
+  );
 });
 
 test("the spawned helper sends the bearer and loading header without a scope where none applies", () => {
@@ -355,7 +361,10 @@ test("memory mode publishes the project: SessionStart and the helper's wait foll
   assert.equal(projectContextOn({ ...entry, LOOM_MCP_CODE_SCOPE: "off" }), true);
   assert.equal(projectContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: at("code") }), true);
   // Code mode with the scope off needs neither header.
-  assert.equal(projectContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: at("code"), LOOM_MCP_CODE_SCOPE: "off" }), false);
+  assert.equal(
+    projectContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: at("code"), LOOM_MCP_CODE_SCOPE: "off" }),
+    false,
+  );
   // A hand-wired client runs no SessionStart that publishes one; an invalid endpoint has no plane.
   assert.equal(projectContextOn({ LOOM_CLIENT: "claude-code" }), false);
   assert.equal(projectContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/invalid" }), false);

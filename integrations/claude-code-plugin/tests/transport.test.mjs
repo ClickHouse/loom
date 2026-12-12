@@ -56,7 +56,10 @@ test("postBounded returns the body of a 2xx answer and sends the bearer", async 
 
 test("repoHeader names the scope's repository, and the client only for one whose instruction files the server reads", () => {
   const scope = { repo: { id: "0123456789", slug: "o/r" } };
-  assert.deepEqual(repoHeader(scope, "claude-code"), { "X-Loom-Repo": "repo:0123456789", "X-Loom-Client": "claude-code" });
+  assert.deepEqual(repoHeader(scope, "claude-code"), {
+    "X-Loom-Repo": "repo:0123456789",
+    "X-Loom-Client": "claude-code",
+  });
   assert.deepEqual(repoHeader(scope, "codex"), { "X-Loom-Repo": "repo:0123456789", "X-Loom-Client": "codex" });
   assert.deepEqual(repoHeader(scope, "cursor"), { "X-Loom-Repo": "repo:0123456789" });
   // No repository (outside a checkout, or a checkout with no remote): nothing to name.

@@ -1076,7 +1076,10 @@ test("in memory mode SessionStart publishes the checkout, and the MCP connection
   // The helper starts first and waits for the context the hook publishes.
   const carried = helperHeaders(loom, endpoint, home);
   await new Promise((r) => setTimeout(r, 150));
-  await startSession(loom.url, dir, home, { env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint }, source: "startup" });
+  await startSession(loom.url, dir, home, {
+    env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: endpoint },
+    source: "startup",
+  });
   const sent = await carried;
   assert.deepEqual([sent["X-Loom-Repo"], sent["X-Loom-Client"]], [XY_REPO, "claude-code"]);
   // Memory mode binds no code namespace and looks no index up.
