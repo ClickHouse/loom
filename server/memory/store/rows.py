@@ -253,7 +253,8 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
     if row is None:
         return None
     # Usage totals can be overlaid by the read and change without a version insert.
-    # Compare served values, not the projection's JSON encoding or preview metadata.
+    # The value is the object of the stored text (`compared_value`), not the rendering a
+    # read served, the projection's JSON encoding or preview metadata.
     state = row.model_dump(
         exclude={
             "recall_count",
@@ -270,8 +271,15 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
 
 
 def compared_value(row: MemoryRow) -> str:
-    """`row`'s value as `memory_head_state` compares it."""
-    return json.dumps(row.value, sort_keys=True, separators=(",", ":"), default=str)
+    """`row`'s value as `memory_head_state` compares it: the object of the stored text,
+    which every full read carries. `row.value` depends on the statement that read the
+    row: the JSON type's rendering from the full projection, the parsed text from a
+    `SELECT *`, a version row or a Postgres head. The rendering is not the text's object
+    where it drops a null or empty-object member, serves a whole float as an integer or
+    nests a dotted key, so one head read both ways would compare as two. A row with no
+    text (a preview page, a row built from a parsed value) is compared by its `value`."""
+    value = parse_memory_value(row.value_text) if row.value_text else row.value
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
 # Canonical column list for loom.memory — single source of truth for
