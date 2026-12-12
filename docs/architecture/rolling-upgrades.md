@@ -3931,7 +3931,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      once N serves alone; it finds only these rows. No gate holds the rollout
      ([instruction-file refs](memory-architecture.md#instruction-file-refs)).
 
-204. **A redaction clears the rejection reason** (no migration): N's `memory.redact`
+204. **Session writers and the recording switch's change time** (migration
+     `194_session_writers.sql`): nothing is gated. N-1 stores `writer = ''` on the
+     conversation, embedding and evidence rows it writes. Session reach serves such a row
+     only where every session is read, an own namespace or one that records, so in a shared
+     namespace with recording off a turn N-1 wrote is nobody's
+     ([session reach](security.md#session-reach)). A deferred extraction N queued and N-1
+     replays stores `''` too; one N-1 queued and N replays stamps the token that queued it.
+     N-1's `namespace.register` names its columns, so each settings save it serves writes
+     `conversation_logging_set_at = 0`, and its `conversation.set_logging` keeps the stored
+     value. A turn-off N-1 served, like every turn-off made before the migration, can
+     therefore leave the change time at 0. `namespace.get`'s `logging_never_set` also reads
+     `loom.audit_log`: it is true only when no `conversation.set_logging` row and no
+     `namespace.register` row that sent `conversation_logging_enabled` as true or false
+     exists for the namespace. Every build audits both ops, so a turn-off N-1 served counts
+     as set. A failed audit read answers false. A rollback changes no data: N-1 reads
+     neither column.
+
+205. **A redaction clears the rejection reason** (no migration): N's `memory.redact`
      sets `rejection_reason` to empty on every version row it scrubs, in `loom.memory`
      and `loom.memory_versions` and, under the Postgres memory authority, in the heads
      and the revision journal. N-1 scrubs the same rows and leaves the reason, which can

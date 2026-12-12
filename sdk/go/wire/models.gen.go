@@ -3828,6 +3828,7 @@ type ConversationSetLoggingOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Namespace   string             `json:"namespace"`
 	Enabled     bool               `json:"enabled"`
+	SetAt       *int64             `json:"set_at,omitempty"`
 }
 
 // ConversationThreadSummary is a model used by Loom operations.
@@ -12135,6 +12136,10 @@ type NamespaceGetOutput struct {
 	Tags                                Optional[[]string]                     `json:"tags,omitempty"`
 	Active                              Optional[bool]                         `json:"active,omitempty"`
 	ConversationLoggingEnabled          Optional[bool]                         `json:"conversation_logging_enabled,omitempty"`
+	ConversationLoggingSetAt            *int64                                 `json:"conversation_logging_set_at,omitempty"`
+	LoggingNeverSet                     *bool                                  `json:"logging_never_set,omitempty"`
+	Own                                 *bool                                  `json:"own,omitempty"`
+	OwnWithPersonalToken                *bool                                  `json:"own_with_personal_token,omitempty"`
 	CaptureGenerationIo                 Optional[bool]                         `json:"capture_generation_io,omitempty"`
 	CoverageSweep                       Optional[bool]                         `json:"coverage_sweep,omitempty"`
 	ConsolidationEnabled                Optional[bool]                         `json:"consolidation_enabled,omitempty"`

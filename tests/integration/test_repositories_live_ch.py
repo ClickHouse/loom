@@ -602,6 +602,7 @@ async def test_conversation_repo_append_list_thread(
     ch: Any,
     isolated_id: str,
 ) -> None:
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
     from server.knowledge.store import conversations as conversation_repo
 
     org, ns = "itest-org", isolated_id
@@ -619,18 +620,25 @@ async def test_conversation_repo_append_list_thread(
     )
     await conversation_repo.append(msg, ch=ch)
 
+    # A writer-less turn reads in a namespace where every session is read.
+    reach = Reach(
+        me="",
+        mine=(),
+        by_ns={ns: NamespaceReach(ns, True, True, False, 0, "")},
+    )
     msgs = await conversation_repo.list_thread(
         org,
         ns,
         agent,
         thread_id,
+        reach=reach,
         ch=ch,
         limit=10,
     )
     assert len(msgs) >= 1
     assert msgs[-1].content == "hello"
 
-    n = await conversation_repo.count_thread_msgs(org, ns, agent, thread_id, ch=ch)
+    n = await conversation_repo.count_thread_msgs(org, ns, agent, thread_id, reach=reach, ch=ch)
     assert n >= 1
 
 
