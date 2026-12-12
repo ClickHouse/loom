@@ -307,9 +307,9 @@ async function readShapedItem(job, opts) {
 }
 
 /** classifyGrep with the symbol rule's once-per-symbol budget:
- *  the budget shares the read-cap counts file under a `sym:` key. Inside a
- *  `compound` command the grep that would be a symbol lookup passes as one,
- *  and spends nothing. */
+ *  the budget shares the read-cap counts file under a `sym:` key. A grep that
+ *  would be a symbol lookup spends nothing when it passes: as one part of a
+ *  `compound` command, or as one whose lookup the deadline leaves no time for. */
 function classifySymbolGrep(job, ctx, compound = false) {
   const symbol = ctx.isFile ? symbolInPattern(ctx.pattern) : "";
   if (!symbol) return classifyGrep(ctx);
@@ -321,6 +321,7 @@ function classifySymbolGrep(job, ctx, compound = false) {
     symbolBudgetSpent: capBudgetSpent(counts, key, SYMBOL_GREP_DENIALS_PER_SYMBOL),
   });
   if (verdict.symbol && compound) return COMPOUND_COMMAND;
+  if (verdict.symbol && !lookupMs(job)) return INDEX_UNANSWERED;
   if (verdict.symbol && !writeCapCounts(job.sessionId, spendCapBudget(counts, key)))
     return { deny: null, reason: BUDGET_UNRECORDED };
   return verdict;

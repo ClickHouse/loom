@@ -247,17 +247,21 @@ test("a command of several parts gives one event per read or search and is never
   });
 });
 
-test("a lookup the deadline leaves no time for is not made: the read runs, and the file is asked about later", async () => {
-  await inSession(OUTLINE, {}, async ({ dir, seen }) => {
-    const late = await judge(readCall(dir, "src/a.cpp"), { deadline: Date.now() + 300, segments: [] });
-    assert.equal(late.action, "allow");
-    assert.deepEqual(
-      late.events.map((e) => e.reason),
-      ["index_unanswered"],
-    );
+test("a lookup the deadline leaves no time for is not made: the read or symbol grep runs, and is answered later", async () => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, seen }) => {
+    const late = () => ({ deadline: Date.now() + 300, segments: [] });
+    const read = readCall(dir, "src/a.cpp");
+    const symbol = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
+    for (const call of [read, symbol]) {
+      const v = await judge(call, late());
+      assert.deepEqual([v.action, v.events.map((e) => e.reason)], ["allow", ["index_unanswered"]], call.tool);
+    }
     assert.deepEqual(seen, []);
-    // Not remembered as a file the index has no declarations for.
-    assert.equal((await judge(readCall(dir, "src/a.cpp"), ample())).action, "deny");
+    // Neither the file's miss nor the symbol's one refusal is spent.
+    assert.equal((await judge(read, ample())).action, "deny");
+    const answered = await judge(symbol, ample());
+    assert.equal(answered.action, "deny");
+    assert.match(answered.text, /Index answer: DB::renameTempPartAndAdd is defined at src\/a\.cpp:7327-7344/);
   });
 });
 
