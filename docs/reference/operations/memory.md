@@ -1401,6 +1401,48 @@ Inspect one user, agent or session of a namespace, read-only.
 | `settings` | `InspectSettings` | The guide, categories and extraction policy that create the subject's memories. |
 | `skipped` | `list[str]` | Sections that could not be read, as "section: reason". |
 
+## `memory.instructions_plan`
+
+Plan the rules from Loom for one instruction file of a repository.
+
+`POST /v1/memory.instructions_plan` · MCP `loom_memory_instructions_plan` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespaces` | `list[str]` | *(computed)* | 1–4 namespaces to read rules from. |
+| `optional_namespaces` | `list[str]` | *(computed)* | Namespaces read after `namespaces` while fewer than 4 are listed, and skipped when the token may not read them (the plugin sends the checkout's code namespace here). |
+| `include_taken_up` | `bool` | `True` | Also read the memory namespaces the caller took up, after the others, while fewer than 4 are listed. |
+| `repo` | `str` | required | The repository: its "repo:<10 hex>" tag, or a remote URL the tag is computed from. |
+| `files` | `list[InstructionFile]` | *(computed)* | The repository's instruction files the client loads at session start, the target among them when it exists. |
+| `target_path` | `str` | `''` | The file to edit: one of `files[].path`, or a file that does not exist yet (the plan creates it). "" chooses: AGENTS.md or CLAUDE.md, as the client loads them. |
+| `client` | `str` | `''` | The client the file is for: "claude-code", "codex" or another; it decides which sent files count as loaded at session start. |
+| `memory_ids` | `list[str]` | *(computed)* | Memories to add even when nobody else said them (full ids or their first 12 hex digits); each one refused is listed in `refused`. |
+| `limit` | `int` | `5` | The most rules to add, best first. |
+| `count_only` | `bool` | `False` | Only count the rules a plan would add (scanned.addable), with no edit. |
+| `user_id` | `str` | `'-'` | Identity-tuple convention; a token pinned to one user plans that user's memories. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `repo` | `str` | The repository as "repo:<10 hex>". |
+| `target_path` | `str` | The file the edit is for. |
+| `base_sha256` | `str` | sha256 of the target's text as received; "" for a file that does not exist yet. |
+| `edits` | `list[InstructionEdit]` | The edit as line edits of the received text. |
+| `new_text` | `str \| None` | The received text with `edits` applied; null when nothing changes (never write it then). |
+| `diff` | `str` | The same edit as a unified diff `git apply` accepts; "" when nothing changes. |
+| `added` | `list[InstructionLine]` |  |
+| `updated` | `list[InstructionLine]` |  |
+| `removed` | `list[InstructionLine]` |  |
+| `already_stated` | `list[InstructionLine]` | Rules a loaded file already states: marked in place when the line is in the target. |
+| `close` | `list[InstructionLine]` | Rules left out as close to a file line: the same rule reworded, or a conflict. |
+| `refused` | `list[InstructionRefusal]` | Named memories that cannot become rules. |
+| `reason` | `Literal['', 'no_namespace', 'not_readable', 'no_repo_tagged_memories', 'none_eligible', 'no_room', 'only_close', 'all_stated']` | Why nothing was added: no_namespace, not_readable, no_repo_tagged_memories, none_eligible, no_room (the 32 KiB Codex reads), only_close, all_stated. |
+| `refused_namespace` | `str` | With not_readable: the first named namespace the token cannot read. |
+| `scanned` | `InstructionsScanned` |  |
+| `unavailable` | `list[str]` | A check the plan could not run or ran in part, as "unavailable: …" or "partial: …". |
+| `notes` | `list[Literal['over_200_lines', 'over_32_kib', 'cut_at_32_kib']]` | over_200_lines, over_32_kib (an AGENTS file past what Codex reads), cut_at_32_kib. |
+| `lines_after` | `int` | The target's line count after the edit. |
+
 ## `memory.instructions_sync`
 
 Record which memories a repository's instruction files carry at one default-branch commit, and the lines a reviewer declined or kept.

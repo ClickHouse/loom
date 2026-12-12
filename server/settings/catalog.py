@@ -7455,6 +7455,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The refs of one repository (a key-prefix read under FINAL), at most one locate of
     # the markers no ref knows and one head read, then one insert.
     "memory.instructions_sync": 500,
+    # One locate of the repository's keys, the refs, one served-days read and one head
+    # read, then one embedding call of up to 430 short texts (3 s timeout).
+    "memory.instructions_plan": 4000,
     # Bounded by namespace size.
     "memory.keys": 2000,
     # Bounded queries: shared point-lookup, audit by request_id, learnings_queue
