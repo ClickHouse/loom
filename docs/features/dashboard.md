@@ -320,7 +320,10 @@ state, and a source whose copies are in a mirror shows no held file. See
 Where the server answers a member's own source worker accounts, the open section shows
 **Worker accounts**: the worker profiles the collection approves, with **Connect my
 account** and **Disconnect** for the member's account on each
-([document sources](knowledge.md#document-sources)).
+([document sources](knowledge.md#document-sources)). A connected account there, and the
+row menu of a source worker's registration for its owner, open **What this server
+supports**: eight lines that each read Yes, No or Not known
+([what a worker account's server supports](knowledge.md#seeing-what-a-worker-accounts-server-supports)).
 
 Above the rows the section says how many of the place's sources assigned to a worker
 subject were not verified for more than a day, and how many lost their copies to the age
@@ -434,8 +437,8 @@ left to Loom, which runs it only on fact-dense turns. **Curator** sets the
 **Findings only, no model**, under which a scheduled pass reports what in the namespace
 needs a person, or **Findings, opinions and drafts, uses a model**, under which the pass
 also asks the deployment's model whether each pending proposal fits the namespace's
-guide, and to draft an answer to a question people keep asking from a shared document
-that answers it. A drafted answer waits in the **Review queue** until an admin accepts
+guide, and to draft an answer to a question people keep asking, or to an open
+missing-knowledge report, from a shared document that answers it. A drafted answer waits in the **Review queue** until an admin accepts
 it. Before that third mode is saved, the dialog says what is sent to the model
 provider, how much the curator's share of the namespace's daily cost cap allows in 24
 hours, and each thing the curator still needs, with what it is needed for and who can
@@ -1807,8 +1810,11 @@ The Reports tab lists the [problem reports](knowledge.md#knowledge-reports) file
 the namespace's memories and documents, the latest change first: every report for an
 admin, and for anyone else the reports they filed (under the heading **Reports you
 filed** where the dashboard knows the caller is below admin). It opens on the reports that are open, taken or waiting for evidence, and
-filters by state and by kind; an admin also filters to the reports assigned to them. A
-row opens the report in a dialog: the item and the revision it is about,
+filters by state and by kind; an admin also filters to the reports assigned to them.
+**By revision** shows, under the same filters, each reported revision with its counts of
+reports, reporters and runs and the time of its last report, and a row there opens the
+list of that revision's reports. A row of the list opens the report in a dialog: the item
+and the revision it is about,
 whether that item changed or went away since, the reporter's words, the
 [search that found nothing usable](../architecture/knowledge-reports.md#the-search-a-report-names)
 as its caller reported it when the report names one, the evidence, the
@@ -2165,7 +2171,11 @@ the document, its revision, who wrote it and when. The writer and the time are s
 only when the check compared the cited revision, not a later one that holds the same
 text. All of it is plain text: nothing in a question, an answer or a passage is drawn as
 markup or as a link. A question the namespace no longer keeps reads "The question is no
-longer kept". The
+longer kept". A draft that answers a missing-knowledge report reads "Answers a
+missing-knowledge report" under its key, and its review shows the report in place of
+the question, under **Answers a report**: its text, who filed it, its state and **Open
+the report**, which opens it in the **Reports** tab. A report that no longer exists
+reads "The report is gone", and one that could not be read says so with **Retry**. The
 [evidence is checked](../architecture/curator.md#drafts) when the review is read:
 
 - A quote that is no longer in the cited document, or a document that is gone, reads
@@ -2176,8 +2186,9 @@ longer kept". The
   the server's reason.
 
 **Accept** approves the text shown, by its hash. It is unavailable, with the reason, for
-a caller who is not signed in as a person, and when the draft changed after its evidence
-was read: close the review and open it again. **Reject** needs a reason. A rejection
+a caller who is not signed in as a person, when the draft changed after its evidence
+was read (close the review and open it again), and for a report's draft while the
+report's text is not shown. **Reject** needs a reason. A rejection
 cannot be undone, which the review says under the reason, and no second dialog asks. The
 check compares words; whether they support the answer is the reviewer's call. The same
 review can be done
@@ -2359,6 +2370,8 @@ routes serve the dashboard; they are not an integration surface.
   on the same namespaces.
 - `insights.sql_access`: the **SQL read access** line of a namespace's settings and of
   its row menu reads it, with the viewer role on the namespace.
+- `knowledge.source.worker_capabilities`: the **What this server supports** panel reads
+  it each time it opens, for the person's own worker account, and keeps no answer.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

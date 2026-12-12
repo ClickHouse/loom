@@ -346,7 +346,6 @@ def test_a_refused_call_gets_no_cached_vector(monkeypatch) -> None:
 
     monkeypatch.setattr(settings, "inference_customer_header", "")
     monkeypatch.setattr(settings, "inference_customer_required", True)
-    monkeypatch.setattr(_cache, "_cache", _cache._LRU(max_size=8, ttl_s=60.0))
     embedder = embed_mod.OpenAIEmbedder(model="text-embedding-3-small", dim=8, api_key="k")
     _request("acme")
     try:

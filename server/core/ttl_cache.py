@@ -11,10 +11,11 @@ file's text) also takes `weigh` and `maxweight`: past `maxweight` in total, the 
 recently used entries are dropped too.
 
 Each cache has a `name`, unique in the code. `process_cache_entries` (a setting, read
-when the cache is built) may replace its `maxsize`, and `evicted` counts the entries
-the bound dropped while a request could still have been served from them: unexpired,
-and put or read within the entry's `fresh_s`. `loom.cache.evictions` reports that
-count per name, so a rising one names the cache whose cap its working set outgrew.
+when the cache is built) may replace its `maxsize`, unless the cap is a setting of its
+own, passed as a callable that reads it. `evicted` counts the entries the bound dropped
+while a request could still have been served from them: unexpired, and put or read
+within the entry's `fresh_s`. `loom.cache.evictions` reports that count per name, so a
+rising one names the cache whose cap its working set outgrew.
 
 Every cache registers itself; `clear_all()` empties them all, which is how the
 unit suite starts each test from cold caches.
@@ -33,10 +34,11 @@ from typing import Any, overload
 log = logging.getLogger(__name__)
 
 _CACHES: list[TtlCache[Any, Any]] = []
-_MISS = object()
+# The `default` of a `get` on a cache that stores None as a value, to tell a miss apart.
+MISS: Any = object()
 
-# How long after its last use a dropped entry still counts as an eviction, for the caches
-# that track recent use.
+# How long after its last use a dropped entry that never expires still counts as an
+# eviction, unless its cache or its put names `fresh_s`.
 # not a setting: it defines what loom.cache.evictions counts, alike on every deployment
 RECENT_USE_S = 3600.0
 
@@ -61,33 +63,50 @@ CACHE_NAMES = frozenset(
         "code.as_of",
         "code.barrels",
         "code.blame",
+        "code.blame_wide",
+        "code.commits_since",
         "code.conventions",
+        "code.corpus_df",
+        "code.corpus_namespaces",
+        "code.coverage",
         "code.coverage_note",
+        "code.covered",
         "code.ctor_coverage",
         "code.empty_verdicts",
         "code.error_codes",
+        "code.foreign_commits",
         "code.fork_failed",
         "code.fork_upstream",
         "code.go_listing",
         "code.go_module_index",
         "code.guard_stage",
+        "code.header_texts",
         "code.held_rebuilds",
         "code.history_chunks",
         "code.index_definitions",
         "code.lag",
+        "code.lag_between",
         "code.ledger_passes",
         "code.manifest_views",
         "code.map",
+        "code.mirror_heads",
+        "code.mirror_pr_facts",
         "code.override_probe",
         "code.package_json",
+        "code.paths_since",
         "code.pr_file_edges",
         "code.pr_file_facts",
         "code.pr_overlay",
         "code.py_layout",
         "code.recent_commits",
+        "code.recent_dirs",
         "code.symbol_stage",
+        "code.symbol_stats",
+        "code.table_counts",
         "code.tsconfig",
+        "code.unit_risk",
         "code.workspace",
+        "embedding.vectors",
         "identity.autoregistered",
         "identity.history_rules",
         "identity.namespace_rows",
@@ -96,17 +115,58 @@ CACHE_NAMES = frozenset(
         "identity.taxonomy",
         "identity.traffic_class",
         "identity.visibility",
+        "insights.agents_connected",
+        "insights.incident_locks",
+        "insights.incident_reads",
+        "insights.mentor_sessions",
+        "knowledge.bm25_corpus",
+        "knowledge.bm25_df",
+        "knowledge.bm25_sessions",
+        "knowledge.copy_stamps",
+        "knowledge.query_history_breakers",
         "llm.gateway_held",
         "llm.identity",
+        "memory.admission_vectors",
+        "memory.code_link_anchors",
+        "memory.coverage_sweep",
+        "memory.definition_names",
+        "memory.facts_walks",
         "memory.instruction_refs_org",
         "memory.instruction_refs_present",
+        "memory.list_counts",
+        "memory.namespace_health",
         "memory.own_namespace",
+        "memory.pending_extraction",
+        "memory.query_entities",
+        "memory.query_spellings",
+        "memory.retrieval_defaults",
+        "memory.review_counts",
+        "memory.review_drops",
+        "memory.scan_counts",
+        "memory.spelling_failures",
+        "memory.verb_synonyms",
+        "observability.capture_consent",
+        "storage.frontend_assets",
+        "storage.frontend_misses",
         "storage.retention_backfills",
         "storage.warm_volume_tables",
+        "tracker.source_rows",
         "transport.budget_windows",
         "transport.mcp_agents",
         "transport.mcp_begin_failed",
+        "transport.mcp_instructed",
         "transport.mcp_runs",
+    }
+)
+# The caches whose `maxsize` is a callable reading a setting of their own, so a
+# `process_cache_entries` entry naming one is logged and ignored.
+OWN_SETTING_CAPS = frozenset(
+    {
+        "code.corpus_df",
+        "embedding.vectors",
+        "knowledge.query_history_breakers",
+        "memory.admission_vectors",
+        "memory.scan_counts",
     }
 )
 
@@ -136,9 +196,13 @@ def warn_unknown_names() -> None:
     It is not refused: builds N-1 and N read one settings file."""
     from server.settings import settings
 
-    unknown = sorted(set(parse_entries(settings.process_cache_entries)) - CACHE_NAMES)
-    if unknown:
+    named = set(parse_entries(settings.process_cache_entries))
+    if unknown := sorted(named - CACHE_NAMES):
         log.warning("LOOM_PROCESS_CACHE_ENTRIES names no cache of this build, ignored: %s", unknown)
+    if own := sorted(named & OWN_SETTING_CAPS):
+        log.warning(
+            "LOOM_PROCESS_CACHE_ENTRIES names a cache sized by its own setting, ignored: %s", own
+        )
 
 
 class _Entry[V]:
@@ -155,25 +219,24 @@ class TtlCache[K, V]:
     """A bounded LRU map whose entries expire `ttl_s` seconds after their `put`.
 
     `fresh_s`: how long after its last put or read a dropped entry counts as an
-    eviction, the entry's TTL by default. A cache that never expires (`math.inf`)
-    names it, or every drop of an entry nobody reads any more would count."""
+    eviction: the entry's TTL by default, or `RECENT_USE_S` for an entry that never expires.
+    `maxsize` as a callable: the cap is a setting of its own, read at each `put`, and
+    `process_cache_entries` does not apply."""
 
     def __init__(
         self,
         ttl_s: float | Callable[[], float],
         *,
         name: str,
-        maxsize: int = 1024,
+        maxsize: int | Callable[[], int] = 1024,
         fresh_s: float | None = None,
         weigh: Callable[[V], int] | None = None,
         maxweight: int = 0,
     ) -> None:
         self.name = name
         self._ttl = ttl_s
-        self.maxsize = max(1, int(_cap(name, maxsize)))
+        self._maxsize = maxsize if callable(maxsize) else _cap(name, maxsize)
         self.fresh_s = fresh_s
-        if fresh_s is None and math.isinf(self.ttl_s):
-            raise ValueError(f"{name}: a cache with no expiry names fresh_s")
         self._items: OrderedDict[K, _Entry[V]] = OrderedDict()
         self._weigh = weigh
         self.maxweight = int(maxweight)
@@ -192,13 +255,18 @@ class TtlCache[K, V]:
         """The TTL a `put` gives its entry by default, read now."""
         return float(self._ttl() if callable(self._ttl) else self._ttl)
 
+    @property
+    def maxsize(self) -> int:
+        """The entries held at most, read now."""
+        return max(1, int(self._maxsize() if callable(self._maxsize) else self._maxsize))
+
     @overload
     def get(self, key: K) -> V | None: ...
     @overload
     def get[D](self, key: K, default: D) -> V | D: ...
     def get(self, key: K, default: Any = None) -> Any:
         """The live value under `key`, or `default` (absent or expired). A cache that
-        stores None as a value passes a sentinel `default` to tell a miss apart."""
+        stores None as a value passes `MISS` as `default` to tell a miss apart."""
         entry = self._items.get(key)
         if entry is None:
             return default
@@ -211,21 +279,37 @@ class TtlCache[K, V]:
         return entry.value
 
     def put(
-        self, key: K, value: V, *, ttl_s: float | None = None, fresh_s: float | None = None
+        self,
+        key: K,
+        value: V,
+        *,
+        ttl_s: float | None = None,
+        fresh_s: float | None = None,
+        started: float | None = None,
     ) -> None:
-        """Store `value` for `ttl_s` seconds (the cache's TTL by default). Expired entries
-        at the least recently used end leave first, then the bound drops from there."""
+        """Store `value` for `ttl_s` seconds (the cache's TTL by default), counted from
+        `started` when given: the `time.monotonic()` taken before the read the value comes
+        from, so a slow read is not kept past its TTL, and one slower than it not at all.
+        Expired entries at the least recently used end leave first, then the bound drops
+        from there."""
         now = time.monotonic()
         life = self.ttl_s if ttl_s is None else float(ttl_s)
+        if started is not None:
+            life -= now - started
+            if life <= 0:
+                return
         fresh = fresh_s if fresh_s is not None else self.fresh_s
+        if fresh is None:
+            fresh = life if math.isfinite(life) else RECENT_USE_S
         if key in self._items:
             self._drop(key)
-        self._items[key] = _Entry(now + life, life if fresh is None else fresh, now, value)
+        self._items[key] = _Entry(now + life, fresh, now, value)
         if self._weigh is not None:
             self.weight += self._weigh(value)
         while self._items and next(iter(self._items.values())).expires <= now:
             self._drop(next(iter(self._items)))
-        while len(self._items) > self.maxsize or (
+        cap = self.maxsize
+        while len(self._items) > cap or (
             self.maxweight and self.weight > self.maxweight and len(self._items) > 1
         ):
             dropped = self._drop(next(iter(self._items)))
@@ -256,7 +340,7 @@ class TtlCache[K, V]:
         return len(self._items)
 
     def __contains__(self, key: object) -> bool:
-        return self.get(key, _MISS) is not _MISS  # type: ignore[arg-type]  # any key misses
+        return self.get(key, MISS) is not MISS  # type: ignore[arg-type]  # any key misses
 
 
 def clear_all() -> None:
@@ -275,6 +359,8 @@ def evictions() -> list[tuple[str, int]]:
 
 __all__ = [
     "CACHE_NAMES",
+    "MISS",
+    "OWN_SETTING_CAPS",
     "RECENT_USE_S",
     "TtlCache",
     "clear_all",

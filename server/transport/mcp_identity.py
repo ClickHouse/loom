@@ -20,7 +20,7 @@ from server.auth.authz import acts_in_other_orgs
 from server.auth.context import caller_org
 from server.code.app.common import plane_org_for
 from server.core.naming import present, slugify
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import default_and_readable, home_subject
 from server.operations.base import Operation, Role
 from server.transport import access_refusal as ar
@@ -31,7 +31,7 @@ from server.transport.mcp_config import _DEFAULT_MCP_AGENT
 # Session -> agent, kept while the session is in use. A session the cap drops writes as
 # the agent its id names, or the default agent, until it initializes again.
 _MCP_AGENT_BY_SESSION: TtlCache[str, str] = TtlCache(
-    math.inf, name="transport.mcp_agents", maxsize=4096, fresh_s=RECENT_USE_S
+    math.inf, name="transport.mcp_agents", maxsize=4096
 )
 
 

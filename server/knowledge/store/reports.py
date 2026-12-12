@@ -7,6 +7,7 @@ with FINAL. Every read filters on the (org, namespace) prefix.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
@@ -115,7 +116,7 @@ async def reporters(
     return {(str(r["namespace"]), str(r["report_id"])): str(r["reporter"]) for r in rows}
 
 
-async def list_reports(
+def _filters(
     org: str,
     namespace: str,
     *,
@@ -123,20 +124,18 @@ async def list_reports(
     kinds: list[str],
     target_kind: str,
     target_key: str,
+    target_version: int | None,
     assignee: str,
     reporter: str,
-    limit: int,
-    copies: list[str] | None = None,
-    oldest_first: bool = False,
-    ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """The namespace's reports, newest change first, or with `oldest_first` the oldest
-    filed first, read with sequential consistency so a page shows every acknowledged
-    change. An empty filter matches every report; `reporter` and `assignee` compare
-    exactly. With `copies`, a document report is listed only when its copy is one of
-    them, before the limit. A row holds every column but `search`."""
+    copies: list[str] | None,
+) -> tuple[list[str], dict[str, Any]]:
+    """The predicates and parameters of the queue's filters, for the list and for the
+    fold, so the two never match different reports. An empty filter matches every
+    report; `reporter` and `assignee` compare exactly; `target_version` None is no
+    filter and 0 is revision 0. With `copies`, a document report matches only when its
+    copy is one of them."""
     where = ["org = {org:String}", "namespace = {ns:String}"]
-    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
+    params: dict[str, Any] = {"org": org, "ns": namespace}
     if states:
         where.append("state IN {states:Array(String)}")
         params["states"] = states
@@ -149,6 +148,9 @@ async def list_reports(
     if target_key:
         where.append("target_key = {tkey:String}")
         params["tkey"] = target_key
+    if target_version is not None:
+        where.append("target_version = {tv:UInt64}")
+        params["tv"] = int(target_version)
     if assignee:
         where.append("assignee = {assignee:String}")
         params["assignee"] = assignee
@@ -158,11 +160,104 @@ async def list_reports(
     if copies is not None:
         where.append("(target_kind != 'document' OR has({copies:Array(String)}, target_copy))")
         params["copies"] = copies
+    return where, params
+
+
+async def list_reports(
+    org: str,
+    namespace: str,
+    *,
+    states: list[str],
+    kinds: list[str],
+    target_kind: str,
+    target_key: str,
+    assignee: str,
+    reporter: str,
+    limit: int,
+    target_version: int | None = None,
+    copies: list[str] | None = None,
+    oldest_first: bool = False,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The namespace's reports, newest change first, or with `oldest_first` the oldest
+    filed first, read with sequential consistency so a page shows every acknowledged
+    change, under the queue's filters (`_filters`), which apply before the limit. A row
+    holds every column but `search`."""
+    where, params = _filters(
+        org,
+        namespace,
+        states=states,
+        kinds=kinds,
+        target_kind=target_kind,
+        target_key=target_key,
+        target_version=target_version,
+        assignee=assignee,
+        reporter=reporter,
+        copies=copies,
+    )
     order = "created_at ASC, report_id" if oldest_first else "updated_at DESC, report_id"
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_LIST_SELECT} FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
         f" ORDER BY {order} LIMIT {{limit:UInt32}}" + _SEQUENTIAL,
-        params=params,
+        params={**params, "limit": limit},
+    )
+    return [dict(r) for r in rows]
+
+
+async def fold_by_target(
+    org: str,
+    namespace: str,
+    *,
+    states: list[str],
+    kinds: list[str],
+    target_kind: str,
+    target_key: str,
+    assignee: str,
+    reporter: str,
+    limit: int,
+    target_version: int | None = None,
+    copies: list[str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the revisions the namespace's reports are about, the one reported
+    last first: each with how many reports name it (`report_count`), from how many
+    reporters (`reporter_count`) and runs (`run_count`; a report that names no run adds
+    none) and when the newest was filed (`last_reported_at`). One row is a kind, a key,
+    a document's copy, a revision and, for a memory, the row identity (`at_agent`,
+    `at_user`, `at_session`): two copies at one address and two rows at one key fold
+    apart. A report with no target is in no row. The queue's filters (`_filters`) apply
+    before the grouping. The order ends in the whole group key, so two reads cut the
+    same rows. Read with sequential consistency."""
+    where, params = _filters(
+        org,
+        namespace,
+        states=states,
+        kinds=kinds,
+        target_kind=target_kind,
+        target_key=target_key,
+        target_version=target_version,
+        assignee=assignee,
+        reporter=reporter,
+        copies=copies,
+    )
+    # No alias is a column of the table: a same-name alias shadows the column in every
+    # clause, the GROUP BY included.
+    rows = await (ch or _default_client()).query_all(
+        "SELECT target_kind, target_key, target_copy, target_version,"
+        " if(target_kind = 'memory', agent, '') AS at_agent,"
+        " if(target_kind = 'memory', user_id, '') AS at_user,"
+        " if(target_kind = 'memory', session_id, '') AS at_session,"
+        " count() AS report_count,"
+        " uniqExact(reporter) AS reporter_count,"
+        " uniqExactIf(run_id, run_id != '') AS run_count,"
+        " max(created_at) AS last_reported_at"
+        f" FROM {TABLE} FINAL WHERE {' AND '.join(where)} AND target_kind != ''"
+        " GROUP BY target_kind, target_key, target_copy, target_version,"
+        " at_agent, at_user, at_session"
+        " ORDER BY last_reported_at DESC, target_kind, target_key, target_copy,"
+        " target_version, at_agent, at_user, at_session"
+        " LIMIT {n:UInt32}" + _SEQUENTIAL,
+        params={**params, "n": int(limit)},
     )
     return [dict(r) for r in rows]
 
@@ -229,6 +324,28 @@ async def open_counts(org: str, namespace: str, *, ch: _CHClient | None = None) 
         params={"org": org, "ns": namespace, "states": list(OPEN_STATES)},
     )
     return dict(row)
+
+
+async def open_missing(
+    org: str, namespace: str, day: date, limit: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the namespace's `missing` reports with no target that are `open`
+    or `taken`, each with its id, its words and when it was filed, oldest filed first.
+    Which of them are read is decided by a hash of the report's id with `day`, so the
+    window moves each day and a report behind others no document answers is read on
+    another one. `day` is bound, never read inside the statement: two reads of one day
+    name the same reports. Read with sequential consistency."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT report_id, problem, created_at FROM ("
+        f"SELECT report_id, problem, created_at FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND kind = 'missing' AND target_kind = '' AND state IN ('open', 'taken')"
+        " ORDER BY sipHash64(report_id, {day:Date}), report_id"
+        " LIMIT {n:UInt32}"
+        ") ORDER BY created_at, report_id" + _SEQUENTIAL,
+        params={"org": org, "ns": namespace, "day": day, "n": int(limit)},
+    )
+    return [dict(r) for r in rows]
 
 
 async def open_on_targets(

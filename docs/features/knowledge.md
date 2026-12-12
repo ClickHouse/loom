@@ -738,6 +738,19 @@ resources, which may still leave some out. A caller in a declared session sends 
 fields to `knowledge.source.worker_capabilities`; the rule for each word is in
 [what a server supports](../architecture/mcp-source-worker-boundary.md#what-a-server-supports).
 
+In the dashboard, **What this server supports** opens the same answer in two places: on
+a connected account in the **Worker accounts** dialog, which is where to read it before
+choosing how a source is read, and in the row menu of a source worker's registration,
+for its owner alone. A source assigned to a worker subject has no such item. The panel
+lists the eight keys, each with one sentence and one of three words: **Yes** for
+`supported`, **No** for `unsupported` and **Not known** for `unknown`, and for any word
+the dashboard does not know. It asks each time it opens and keeps no answer. An answer
+other than `ok` shows one sentence and no key: "Not available for this account" for
+`denied`, "This server's answer could not be read." for `unsupported`, and the worker's
+status for the rest, with **Try again** after `overloaded`, `timeout` or a failed
+request. A server that does not serve the operation reads "This server does not report
+what it supports." The panel only reports: it hides no mode and no control.
+
 ### Changing a source worker's selection
 
 The owner of a source worker's registration changes which resources it holds and keeps
@@ -3996,6 +4009,13 @@ missing knowledge, is resolved by naming the memory or document that now holds i
 server stores the revision it read there. A reporter lists the reports they
 filed with the same `knowledge.reports.list`, which serves anyone below admin their own
 reports alone, and adds evidence to their own report with `knowledge.reports.evidence`.
+
+`knowledge.reports.list` with `group_by: ["target"]` answers the revisions the reports
+are about in place of the reports: one row for each revision of a memory row or a
+document copy, with how many reports, distinct reporters and distinct runs name it and
+when it was last reported, the one reported last first. The filters of the list apply,
+and `target_version` beside `target_key` keeps the reports about one revision
+([reading reports](../architecture/knowledge-reports.md#reading-reports)).
 
 A report with no target can also name the search that found nothing usable, in `search`:
 the `X-Request-Id` of the search's response, its op, the verdict the answer carried

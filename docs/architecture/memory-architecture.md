@@ -270,12 +270,13 @@ admits such a fill only while the head holds the stub's content. A filled row th
 other text keeps it until its key is written again or `memory.reindex` runs with `force`;
 one with no key-axis vector is also given it by `loom reembed --key-only`. A row that keeps
 failing accrues `embed_attempts` and is marked `embed_failed_at` so it cannot stall the
-batch. A key the provider refuses (a 401 outside the bearer mode, or Gemini's 400
-`API_KEY_INVALID`) is no row's failure: after one call, the identity's rows (the org's,
-with no identity header set) are held for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` with
-no attempt spent, and the pass records a failed leg naming the org, with the status and
-error code, never the provider's message, which can quote part of the key. A 403 stays each row's
-failure, stored the same short way. Every vector leg filters `embedding_dim > 0`.
+batch; `memory.reindex` re-embeds it from its stored value. A key the provider refuses (a
+401 outside the bearer mode, or Gemini's 400 `API_KEY_INVALID`) is no row's failure: after
+one call, the identity's rows (the org's, with no identity header set) are held for
+`LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` with no attempt spent, and the pass records a
+failed leg naming the org, with the status and error code, never the provider's message,
+which can quote part of the key. A 403 stays each row's failure, stored the same short
+way. Every vector leg filters `embedding_dim > 0`.
 
 ### Repair walks
 
@@ -1165,6 +1166,38 @@ the markers still open, when none was made), then reconciles as before.
 London undone over Paris and then revised or retired away leaves Paris current from then
 on, and its earlier interval stays as history. A value that ended on its own stays
 ended.
+
+A value is current only while a live row holds it. A delete and a rejection close none
+of the row's facts, so the value stays open and counts for nothing: the relation is
+read as having no value, and the newest value a live row still holds is stated again as
+above. The interval repair of those markers leaves out the open values no live row
+holds, which are newer and would close them as they start, so it ends nothing of the
+retired row's. An insert into `loom.memory` that carries a deleted, rejected or `high`
+row schedules this beside the response, for the single-valued relations the row links
+(read by `memory_id`, the link table's sort key: a row with no link costs that one
+read). It runs in the process that writes the row to ClickHouse under either memory
+authority, one at a time a namespace, each for every row retired since the one before
+began. A superseded row is left to the follow. A write that makes a row `high` through
+`memory.set`, `memory.update`, `memory.bulk_set` or the sensitivity sweep also closes
+the facts no other live row holds and keeps one value current itself. A row that
+expired by time is settled by the expiry sweep's write. The settle has no record and no
+repair pass: a process that dies before it runs leaves the relation empty, never the
+retired value, until the next write that touches the relation
+([failure and recovery](failure-and-recovery.md#consistency-boundaries)).
+
+A write that may make a row a holder again and states nothing (a restore, a rollback
+page, an accepted proposal, an expiry pass, a touch or a write that keeps the value of a
+row that was expired, ended or `high`) runs the interval repair for the open values of
+the single-valued relations the row links that a live row holds: the value stated again
+while the row held none is the older, and ends when the row's value starts. One value
+stays current. Such a write can land while a retirement's settle runs, so each looks
+after it wrote: the settle reads again, once its markers are in, which of the values it
+left out a live row holds by then, and one that is held takes part in the repair and
+ends the markers; the write's repair is scheduled once its row is in ClickHouse, which
+under the Postgres authority is after its publication and not at its commit, and reads
+the markers that landed before it. A publication its lease leaves to the delivery
+worker is not waited for: both values stay current until the next write of the
+relation.
 
 ### Undo
 
@@ -2354,7 +2387,12 @@ the rule. A pending candidate's supporters are re-read right before its delete, 
 supporter that lands between that read and the delete can lose its candidate. A candidate
 carries no `user_id`, and once a user's supporter rows are gone nothing ties an
 unsupported candidate to that user, so the census counts every unsupported candidate that
-still holds its rule in the org, whichever erasure left it.
+still holds its rule in the org, whichever erasure left it. The step also takes each
+`curator_draft` candidate that answers a missing-knowledge report the org no longer
+holds, which the `knowledge_reports.delete` step deleted before it: a pending one is
+deleted, a decided one keeps its decision with its text blanked, and the census counts
+one that still holds its text
+([redaction and erasure](curator.md#redaction-and-erasure)).
 
 Private definition candidates retain their original proposal time in every version.
 Claim, model-completion and review writes share an org lease with the namespace queue
