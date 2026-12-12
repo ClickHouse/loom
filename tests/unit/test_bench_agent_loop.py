@@ -1,7 +1,8 @@
 """bench/agent_loop.py: the bounded tool loop, its costs, and the spend ledger.
 
 The Anthropic API is an httpx.MockTransport that answers each request with the next
-scripted reply and keeps every request body, so a test reads exactly what was sent.
+scripted reply (or raises the next scripted transport error) and keeps every request body,
+so a test reads exactly what was sent.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from bench.agent_loop import (
     spend_cap,
 )
 from server.llm import traits
+from server.observability import cost_accumulator
 from server.observability.cost_accumulator import turn_cost_usd
 
 MODEL = "claude-sonnet-5-5"
@@ -62,15 +64,19 @@ def _reply(*blocks: dict[str, Any], stop: str = "end_turn", **usage: Any) -> htt
 
 
 class _Api:
-    """Answers each request with the next scripted response and keeps the bodies."""
+    """Answers each request with the next scripted response, or raises the next scripted
+    transport error, and keeps the bodies."""
 
-    def __init__(self, *responses: httpx.Response) -> None:
+    def __init__(self, *responses: httpx.Response | httpx.TransportError) -> None:
         self.queue = list(responses)
         self.bodies: list[dict[str, Any]] = []
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.bodies.append(json.loads(request.content))
-        return self.queue.pop(0)
+        response = self.queue.pop(0)
+        if isinstance(response, httpx.TransportError):
+            raise response
+        return response
 
 
 class _Tools:
@@ -84,7 +90,9 @@ class _Tools:
         return ToolOutcome(text=f"result-{len(self.calls)}", is_error=False, op="memory.search")
 
 
-async def _run(api: _Api, tools: Any = None, limits: LoopLimits | None = None) -> LoopResult:
+async def _run(
+    api: _Api, dispatcher: agent_loop.Dispatcher | None = None, limits: LoopLimits | None = None
+) -> LoopResult:
     async with httpx.AsyncClient(transport=httpx.MockTransport(api.handle)) as client:
         return await agent_loop.run_loop(
             client,
@@ -92,10 +100,30 @@ async def _run(api: _Api, tools: Any = None, limits: LoopLimits | None = None) -
             system="Answer the question.",
             tools=TOOLS,
             first_user=[_text("Current date: 2023/05/20\n\nWhere did I go?")],
-            dispatcher=tools or _Tools(),
+            dispatcher=dispatcher or _Tools(),
             limits=limits or LoopLimits(),
             model_sem=asyncio.Semaphore(4),
         )
+
+
+@pytest.fixture
+def _no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retries resend at once instead of sleeping out their backoff."""
+
+    async def no_wait(_s: float) -> None:
+        return None
+
+    monkeypatch.setattr(_http.asyncio, "sleep", no_wait)
+
+
+def _starved() -> httpx.Response:
+    """A reply whose thinking spent the whole 4,096-token cap."""
+    return _reply(
+        {"type": "thinking", "thinking": "", "signature": "s"},
+        stop="max_tokens",
+        output_tokens=4096,
+        output_tokens_details={"thinking_tokens": 4096},
+    )
 
 
 def _results_of(body: dict[str, Any]) -> list[dict[str, Any]]:
@@ -133,9 +161,9 @@ async def test_parallel_calls_past_budget_get_error_results() -> None:
         _reply(_use("a"), _use("s", "ToolSearch"), _use("b"), _use("c")),
         _reply(_text("Paris.")),
     )
-    tools = _Tools()
-    result = await _run(api, tools, LoopLimits(tool_calls=2, tool_search_calls=0))
-    assert [name for name, _ in tools.calls] == ["memory_search", "memory_search"]
+    dispatcher = _Tools()
+    result = await _run(api, dispatcher, LoopLimits(tool_calls=2, tool_search_calls=0))
+    assert [name for name, _ in dispatcher.calls] == ["memory_search", "memory_search"]
     sent = _results_of(api.bodies[1])
     assert [r["tool_use_id"] for r in sent] == ["a", "s", "b", "c"]
     assert [r["is_error"] for r in sent] == [False, True, False, True]
@@ -226,13 +254,7 @@ async def test_refusal_negotiation_drops_field() -> None:
 
 
 async def test_starved_reply_resent_and_charged() -> None:
-    starved = _reply(
-        {"type": "thinking", "thinking": "", "signature": "s"},
-        stop="max_tokens",
-        output_tokens=4096,
-        output_tokens_details={"thinking_tokens": 4096},
-    )
-    api = _Api(starved, _reply(_text("Paris.")))
+    api = _Api(_starved(), _reply(_text("Paris.")))
     result = await _run(api)
     assert result.answer == "Paris." and result.turns == 1
     assert [r.resent for r in result.requests] == [False, True]
@@ -243,11 +265,45 @@ async def test_starved_reply_resent_and_charged() -> None:
     )
 
 
-async def test_final_5xx_marks_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def no_wait(_s: float) -> None:
-        return None
+async def test_every_reply_sets_thinking_reserve() -> None:
+    # A reply that thinks without starving raises the next request's cap, as in Loom's client.
+    thought = _reply(_use("a"), stop="tool_use", output_tokens_details={"thinking_tokens": 3000})
+    api = _Api(thought, _reply(_text("ok")))
+    await _run(api)
+    assert api.bodies[0]["max_tokens"] == 4096
+    assert api.bodies[1]["max_tokens"] == 4096 + 6000
 
-    monkeypatch.setattr(_http.asyncio, "sleep", no_wait)
+
+@pytest.mark.usefixtures("_no_backoff")
+async def test_starved_resend_failure_keeps_first_reply() -> None:
+    overloaded = [
+        httpx.Response(529, text="overloaded") for _ in range(agent_loop.REQUEST_ATTEMPTS)
+    ]
+    result = await _run(_Api(_starved(), *overloaded))
+    assert result.error.startswith("model request failed: 529")
+    assert len(result.requests) == 1 and result.requests[0].output == 4096
+
+
+@pytest.mark.usefixtures("_no_backoff")
+async def test_transport_error_retried() -> None:
+    reset = httpx.ReadError("connection reset")
+    api = _Api(reset, reset, _reply(_text("Paris.")))
+    result = await _run(api)
+    assert (result.answer, result.error, len(api.bodies)) == ("Paris.", "", 3)
+    assert len(result.requests) == 1
+
+
+@pytest.mark.usefixtures("_no_backoff")
+async def test_transport_errors_past_attempts_mark_row() -> None:
+    resets = [httpx.ReadTimeout("timed out") for _ in range(agent_loop.REQUEST_ATTEMPTS)]
+    api = _Api(_reply(_use("a")), *resets)
+    result = await _run(api)
+    assert result.error == "model request failed: ReadTimeout: timed out"
+    assert len(result.requests) == 1 and len(api.bodies) == 1 + agent_loop.REQUEST_ATTEMPTS
+
+
+@pytest.mark.usefixtures("_no_backoff")
+async def test_final_5xx_marks_row() -> None:
     overloaded = [
         httpx.Response(529, text="overloaded") for _ in range(agent_loop.REQUEST_ATTEMPTS)
     ]
@@ -351,6 +407,11 @@ def test_modelled_cost_forced_turn_rewrites_messages() -> None:
     assert modelled_cost_usd(MODEL, resent, static_prefix=800) == pytest.approx(
         expected + _priced(read=2_000)
     )
+
+
+def test_min_cache_prefix_covers_priced_claude_models() -> None:
+    priced = {m for m in cost_accumulator.PRICE_PER_1K_TOKENS if m.startswith("claude")}
+    assert {agent_loop.model_family(m) for m in priced} <= agent_loop.MIN_CACHE_PREFIX.keys()
 
 
 def test_observed_cost_matches_turn_cost_usd() -> None:
@@ -489,5 +550,13 @@ def test_replay_drops_unterminated_last_line(tmp_path: Path) -> None:
     replay = replay_journal(path)
     assert replay.open == {"A": (7.0, "lme-a"), "B": (5.0, "lme-b")}
     assert replay.settled_usd == 0.0
+    assert path.read_text(encoding="utf-8") == text  # the cut line is gone from the file
+    # The resume settles B at its reserved figure on a line of its own; a second resume
+    # replays that line.
+    with path.open("a", encoding="utf-8") as journal:
+        SpendLedger(100.0, 0.0, journal).settle("B", 5.0, interrupted=True)
+    again = replay_journal(path)
+    assert again.settled_usd == again.interrupted_usd == 5.0
+    assert again.open == {"A": (7.0, "lme-a")}
     path.write_text(text + '{"op": "reserve", "key": "C"', encoding="utf-8")
     assert "C" not in replay_journal(path).open

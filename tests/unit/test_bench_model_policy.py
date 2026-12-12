@@ -41,14 +41,13 @@ def _snap(**values: str) -> dict[str, str]:
     return snap | values
 
 
-def _cli(*args: str, env_file: Path | None) -> subprocess.CompletedProcess[str]:
+def _cli(*args: str, env_file: Path) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
     env["PYTHONPATH"] = str(REPO)
-    if env_file is not None:
-        env["LOOM_ENV_FILE"] = str(env_file)
+    env["LOOM_ENV_FILE"] = str(env_file)
     return subprocess.run(
         [sys.executable, "-m", "bench.models_used", *args],
-        cwd=env_file.parent if env_file else REPO,
+        cwd=env_file.parent,
         env=env,
         text=True,
         capture_output=True,

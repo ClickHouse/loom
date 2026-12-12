@@ -44,10 +44,10 @@ from server.llm import traits
 from server.observability.cost_accumulator import turn_cost_usd
 
 try:
-    from bench._http import apost
+    from bench._http import apost, backoff_5xx_s
     from bench.judges import ANTHROPIC_URL
 except ModuleNotFoundError:  # `python bench/<runner>.py` puts bench/ on sys.path
-    from _http import apost  # type: ignore[no-redef]
+    from _http import apost, backoff_5xx_s  # type: ignore[no-redef]
     from judges import ANTHROPIC_URL  # type: ignore[no-redef]
 
 # The tool_result a call past its budget gets: the API needs a result for every tool_use.
@@ -55,8 +55,9 @@ BUDGET_MESSAGE = "Tool budget used up. Answer now from what you have found."
 # The client-side tool search of the shipped arms, budgeted apart from the Loom calls.
 TOOL_SEARCH = "ToolSearch"
 
-# How one model request is retried (bench._http): 5xx and 529 up to 6 sends, 429 up to 12
-# waits; a turn with long thinking can take minutes.
+# How one model request is retried: 5xx and 529 up to 6 sends and 429 up to 12 waits
+# (bench._http), a transport error up to 6 sends (`_post`); a turn with long thinking can
+# take minutes.
 REQUEST_ATTEMPTS = 6
 REQUEST_WAITS_429 = 12
 REQUEST_TIMEOUT_S = 300.0
@@ -68,12 +69,12 @@ _CUT_MARKER_ROOM = 40
 
 # The minimum prompt length (tokens) the API caches, by model, from Anthropic's
 # prompt-caching documentation. A shorter prefix is never cached, whatever its
-# cache_control says. A model missing here raises KeyError in `modelled_cost_usd`.
+# cache_control says. A model missing here raises KeyError in `modelled_cost_usd`, so every
+# priced Claude model has an entry (test_min_cache_prefix_covers_priced_claude_models).
 MIN_CACHE_PREFIX: dict[str, int] = {
     "claude-fable-5": 512,
     "claude-fable-5-1": 512,
     "claude-fable-5-2": 512,
-    "claude-mythos-5": 512,
     "claude-mythos-5-1": 512,
     "claude-mythos-5-2": 512,
     "claude-opus-5": 512,
@@ -156,7 +157,10 @@ class LoopResult:
 
 
 class Dispatcher(Protocol):
-    async def call(self, name: str, args: dict[str, Any]) -> ToolOutcome: ...
+    async def call(self, name: str, args: dict[str, Any]) -> ToolOutcome:
+        """Never raises: a refused or failed call, HTTP or transport, returns
+        ToolOutcome(is_error=True) with a non-empty text."""
+        ...
 
 
 async def run_loop(
@@ -316,10 +320,11 @@ async def _send(
 
     payload, data = await _post_negotiated(client, model, build, model_sem)
     requests.append(_usage(data, forced))
+    spent = _anthropic._thinking_tokens(data)
+    traits.note_hidden(model, spent)  # every reply sets the reserve, as Loom's client does
     if not _anthropic._thinking_starved(data):
         return data
     # The reply spent its whole cap on thinking: send the same turn again with room.
-    spent = _anthropic._thinking_tokens(data)
     sent_cap = int(payload["max_tokens"])
 
     def build_with_room() -> dict[str, Any]:
@@ -327,6 +332,7 @@ async def _send(
 
     _, data = await _post_negotiated(client, model, build_with_room, model_sem)
     requests.append(replace(_usage(data, forced), resent=True))
+    traits.note_hidden(model, _anthropic._thinking_tokens(data))
     return data
 
 
@@ -353,15 +359,28 @@ async def _post_negotiated(
 async def _post(
     client: httpx.AsyncClient, payload: dict[str, Any], model_sem: asyncio.Semaphore
 ) -> dict[str, Any]:
-    async with model_sem:
-        r = await apost(
-            client,
-            ANTHROPIC_URL,
-            payload,
-            attempts=REQUEST_ATTEMPTS,
-            waits_429=REQUEST_WAITS_429,
-            timeout_s=REQUEST_TIMEOUT_S,
-        )
+    """The reply to one request. bench._http retries 429 and 5xx and leaves a transport
+    error (a reset, a timeout) to its caller; here one is retried until REQUEST_ATTEMPTS
+    sends have failed, with the 5xx backoff between them and no model slot held while
+    waiting, so one dropped connection does not end a paid loop."""
+    failed = 0
+    while True:
+        try:
+            async with model_sem:
+                r = await apost(
+                    client,
+                    ANTHROPIC_URL,
+                    payload,
+                    attempts=REQUEST_ATTEMPTS,
+                    waits_429=REQUEST_WAITS_429,
+                    timeout_s=REQUEST_TIMEOUT_S,
+                )
+            break
+        except httpx.TransportError:
+            failed += 1
+            if failed == REQUEST_ATTEMPTS:
+                raise
+        await asyncio.sleep(backoff_5xx_s(failed - 1))
     data: dict[str, Any] = r.json()
     return data
 
@@ -610,15 +629,20 @@ class JournalReplay:
 
 def replay_journal(path: Path) -> JournalReplay:
     """The spend a journal records. Lines in file order: a reserve opens its key, a settle
-    adds its usd and closes it. A last line without its newline (a kill during the write)
-    is dropped: a reserve line is written before its work starts, so a cut one paid for
-    nothing, and a cut settle line leaves its reservation open, counted at its figure."""
-    lines = path.read_text(encoding="utf-8").split("\n")
-    lines.pop()  # "" after the final newline, or the unterminated line a kill left
+    adds its usd and closes it. What follows the last newline (a line a kill cut, or the
+    zeros a host restart left) is dropped and cut from the file, so the resume that appends
+    next starts on a line of its own. A reserve line is written before its work starts, so
+    a cut one paid for nothing; a cut settle line leaves its reservation open, counted at
+    its figure."""
+    data = path.read_bytes()
+    complete = data[: data.rfind(b"\n") + 1]
+    if len(complete) < len(data):
+        with path.open("r+b") as f:
+            f.truncate(len(complete))
     settled = interrupted = 0.0
     open_keys: dict[str, tuple[float, str]] = {}
     namespaces: list[str] = []
-    for raw in lines:
+    for raw in complete.decode("utf-8").splitlines():
         line = json.loads(raw)
         if line["op"] == "reserve":
             open_keys[line["key"]] = (line["usd"], line["namespace"])
