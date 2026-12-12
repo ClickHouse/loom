@@ -88,6 +88,12 @@ A fact with a `valid_at`, a `valid_to` or a `foresight` window is compared with 
 memory. A `valid_at` equal to the time of the latest timestamped turn the fact cites does
 not count: that fact is compared. An `append_only` namespace skips this read.
 
+A fact the text says ended (`valid_to`) takes no stand-in start on or after that end: not
+the cited turn's time, the call's `valid_at`, the fact's `temporal_anchor` or the
+observation date. With none before the end, the row keeps no `valid_at`, nor its edges
+and triples a `valid_from`: the fact held from an unknown time until that end. A start
+the extractor stated is kept, as is a foresight row's.
+
 **Coding captures** are requests whose `extra_tags` carry `source:claude-code`,
 `source:codex` or `source:cursor` (the plugins tag every capture), or a trajectory replay
 from the observe plane. Only these run `loom.drop_non_durable` and `loom.verify_durable`.
@@ -1022,9 +1028,13 @@ undecided decision record's statement prints without its "Proposed" verb. The JS
 No undecided memory reaches the session-start primer (its pinned and recent listings and
 its search), the memory stack, the profile, a symbol's lessons, the review brief's
 decision listing or the memory excerpts of `code.ask`. A search still finds it,
-labelled, and `memory.list undecided_only=true` lists every one. An agent that meets an
-undecided line asks the user before acting on it and never rewrites it as decided; the
-user decides it by pinning it.
+labelled, and `memory.list undecided_only=true` lists every one, as the dashboard's
+Memories page does under Status → Undecided. An agent that meets an undecided line asks
+the user before acting on it and never rewrites it as decided; the user decides it by
+pinning it or by editing it on the dashboard. The dashboard's pin and edit write the
+`kept_tags` that `memory.get` serves for a memory undecided by its tags, so the memory
+then reads decided whether or not it is pinned
+([undecided memories on the dashboard](../dashboard.md#undecided-memories)).
 
 ### Why a memory no longer appears at session start
 
@@ -1032,9 +1042,10 @@ A memory a coding session stored from an option nobody decided (an assistant's
 suggestion, or a user's "maybe") reads `stage=undecided`. Loom leaves it out of the
 session-start primer, the profile and the memory stack, and a search still finds it,
 labelled `(undecided)` or `(undecided, said=assistant)`. Older memories said by the
-assistant alone are read the same way. To make one standing context, decide it: pin it.
-`memory.get` shows a memory's `stage` and `said_by`, and `memory.list undecided_only`
-lists them.
+assistant alone are read the same way. To make one standing context, decide it: pin it,
+or edit it on the dashboard. To see them all, filter the dashboard's Memories by
+Status → Undecided. `memory.get` shows a memory's `stage` and `said_by`, and
+`memory.list undecided_only` lists them.
 
 ## When captures keep task-only instructions
 
@@ -1102,7 +1113,7 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 | `extra_tags`                   | Added to every extracted fact. `source:<client>` marks a coding capture.                                                                    |
 | `extraction_instructions`      | A prompt suffix (up to 4,096 characters). The [operator's policy](#operator-extraction-policy) outranks it.                                 |
 | `record_schema` + `memory_key` | Extract one typed record ([typed records](./writing.md#typed-records)). Never deferred by the allowlist.                                    |
-| `valid_at`                     | Fallback validity time for facts the extractor did not anchor.                                                                              |
+| `valid_at`                     | Fallback validity time for facts the extractor did not anchor; not taken by a fact that ended on or before it.                              |
 | `defer`                        | `true` queues instead of extracting inline; `false` extracts inline even for an agent on `LOOM_EXTRACTION_DEFER_AGENTS`.                    |
 | `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on. |
 

@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import acl_change_adopted, wait_until
+from tests.integration._resources import decided_nothing_for_a_writer
 from tests.integration.test_copy_rule_preview import _Pair, ok, person, post
 
 _COPIES = """
@@ -263,7 +264,7 @@ def test_a_service_account_cannot_accept_it(
         org=pair.org, namespaces=[pair.team], roles=["admin"], subject="sa:reviewer"
     )
     r = pair.decide(robot, "accept", "share/a")
-    assert (r.status_code, r.json()["detail"]["code"]) == (403, "AUTH_INSUFFICIENT"), r.text
+    assert decided_nothing_for_a_writer(r), r.text
     assert pair.copies()["share/a"]["status"] == "proposed"
 
 

@@ -84,15 +84,25 @@ const ApplyReview = lazy(() => import("../flows/ApplyReview").then((m) => ({ def
 // DOM, same scroll, same find-in-page once it settles.
 const FIRST_SCREEN_CARDS = 12; // A screen shows eight or nine
 
-/** What the Status select shows. Pinned, Conflicted and the two instruction-file statuses
- *  are server filters; Verified reads the newest 1,000 and keeps the matching rows.
+/** What the Status select shows. Pinned, Conflicted, Undecided and the two instruction-file
+ *  statuses are server filters; Verified reads the newest 1,000 and keeps the matching rows.
  *  "Verified by another person" is the search's filter: the list is read as Live, and the
  *  rows shown are a search's hits. */
-type Status = "live" | "pinned" | "conflicted" | "verified" | "reviewed" | "in_file" | "declined_in_review" | "deleted";
+type Status =
+  | "live"
+  | "pinned"
+  | "conflicted"
+  | "undecided"
+  | "verified"
+  | "reviewed"
+  | "in_file"
+  | "declined_in_review"
+  | "deleted";
 const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "live", label: "Live" },
   { value: "pinned", label: "Pinned" },
   { value: "conflicted", label: "Conflicted" },
+  { value: "undecided", label: "Undecided" },
   { value: "verified", label: "Verified" },
   { value: "reviewed", label: "Verified by another person" },
   { value: "in_file", label: "In an instruction file" },
@@ -264,10 +274,10 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // A filter covers the whole namespace, not the page on screen. A tag or agent filter is
   // asked of the server, which returns the rows carrying every tag, in any case (a server a
   // release behind matches any one tag exactly, and the list then requires every tag
-  // itself). Pinned and Conflicted are asked of the server too; Verified reads the newest
-  // 1,000 and keeps the matching ones (a server a release behind lists Pinned and Conflicted
-  // the same way). What is typed is debounced, so `tag:…` sends
-  // one read, not one per key; a chip applies at once.
+  // itself). Pinned, Conflicted, Undecided and the instruction-file statuses are asked of the
+  // server too; Verified reads the newest 1,000 and keeps the matching ones (a server a
+  // release behind lists those statuses the same way). What is typed is debounced, so `tag:…`
+  // sends one read, not one per key; a chip applies at once.
   const typedNow = useSameFilter(filterOf(parsed));
   const [typed, setTyped] = useState(typedNow);
   // A tag chosen on a card or elsewhere in the app, or Clear filters, applies at once.
@@ -283,6 +293,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     (tag: string) => applyQuery(toggleQueryToken(queryRef.current, `tag:${tag}`)),
     [applyQuery],
   );
+  // A card's "undecided" chip applies the Undecided status, or takes it off again. One
+  // callback for every card, so the memoised cards keep their props.
+  const toggleUndecided = useCallback(() => setStatus((s) => (s === "undecided" ? "live" : "undecided")), []);
   // A tag picked elsewhere in the app (searchByTag) joins the same way.
   useEffect(() => {
     if (!memoryTagFilter) return;
@@ -473,6 +486,8 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     // A row's own status: another agent's or user's row under a conflicted key is not
     // conflicted.
     else if (status === "conflicted") all = all.filter((e) => e.status === "conflicted");
+    // The server's stage, never a tag: a pinned row is decided whatever its tags.
+    else if (status === "undecided") all = all.filter((e) => e.stage === "undecided");
     else if (status === "verified") all = all.filter((e) => e.verification === "human" || e.verification === "process");
     // Kept here too, by each row's refs: a server a release behind lists every row.
     else if (status === "in_file") all = all.filter((e) => (e.instruction_refs ?? []).some(inFile));
@@ -763,8 +778,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         ? // What a search covers: the newest rows holding the word, when there are more.
           `${matches(flatList.length)}${keywordTotal > keywordKeys.size ? ` · the newest ${keywordKeys.size.toLocaleString()} of ${keywordTotal.toLocaleString()} holding "${keywordFor}"` : ""}${ranking ? " · finding related…" : ""}`
         : showDeleted || listFiltered
-          ? // A tag or agent filter, Pinned and Conflicted are matched on the server, whose
-            // total is exact; Verified counts the rows kept here.
+          ? // A tag or agent filter, Pinned, Conflicted, Undecided and the instruction-file
+            // statuses are matched on the server, whose total is exact; Verified counts the
+            // rows kept here.
             matches(
               // Of the filter it read: not of a typed tag still on its way.
               !showDeleted &&
@@ -1284,6 +1300,8 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
                       readOnly={e.memory_key.startsWith("chunk:") ? PASSAGE_PREVIEW : undefined}
                       onTagClick={toggleTag}
                       activeTags={activeTags}
+                      onStageClick={toggleUndecided}
+                      stageActive={status === "undecided"}
                       meta={searchScores.get(rowId)}
                       aside={searchAsides.get(rowId)}
                     />
@@ -1339,7 +1357,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
           pageSize={pageSize}
           shown={(listFiltered && filterRead) || (!listFiltered && browsedCurrent) ? pageList.length : 0}
           total={listFiltered ? (filterRead ? listTotal : undefined) : browsedTotal}
-          // A tag, agent, Pinned or Conflicted read the server cut short holds its newest
+          // A tag, agent or server-filtered status read the server cut short holds its newest
           // matches, not every one. Verified is kept among the rows read, which the note under
           // the toolbar says.
           capped={

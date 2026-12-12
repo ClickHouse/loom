@@ -140,6 +140,64 @@ describe("MemoryCard", () => {
   });
 });
 
+describe("MemoryCard stage", () => {
+  afterEach(() => cleanup());
+
+  // An assistant-only preference from a coding session: undecided by the server's stage,
+  // with no decision:proposed tag at all.
+  const idea: MemoryListEntry = {
+    ...entry,
+    memory_key: "ci/caching",
+    memory_type: "preference",
+    pinned: false,
+    tags: ["source:claude-code", "source_role:assistant"],
+    stage: "undecided",
+  };
+  const card = (e: MemoryListEntry, onStageClick?: () => void) => (
+    <MemoryCard
+      identity={identity}
+      entry={e}
+      onSelect={() => {}}
+      onStageClick={onStageClick}
+      active={false}
+      value="x"
+    />
+  );
+
+  it("undecided badge from stage: the badge, its words and a chip that says how to decide it", async () => {
+    const onStageClick = vi.fn();
+    const { container } = render(card(idea, onStageClick));
+    expect(screen.getByText("Undecided")).toBeInTheDocument();
+    const open = screen.getByRole("button", { name: "ci/caching" });
+    expect(open).toHaveAccessibleDescription(/undecided: put forward in a session, never decided/);
+    // The badge sits in the open button; the control is the chip beside it.
+    const chip = screen.getByRole("button", { name: "Filter by Undecided" });
+    expect(open).not.toContainElement(chip);
+    chip.focus();
+    await screen.findByRole("tooltip");
+    expect(chip).toHaveAccessibleDescription(/pin it/);
+    expect(chip).toHaveAccessibleDescription(/edit it/);
+    await userEvent.click(chip);
+    expect(onStageClick).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[title]")).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("no badge on a pinned proposed row: a pin decided it", () => {
+    render(card({ ...idea, pinned: true, tags: [...idea.tags, "decision:proposed"], stage: "decided" }, vi.fn()));
+    expect(screen.queryByText("Undecided")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Filter by Undecided" })).toBeNull();
+    expect(screen.queryByText(/proposed/)).toBeNull();
+  });
+
+  it("shows no badge from a server a release behind, which sends no stage", () => {
+    const { stage: _, ...older } = idea;
+    render(card(older, vi.fn()));
+    expect(screen.queryByText("Undecided")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Filter by Undecided" })).toBeNull();
+  });
+});
+
 // One badge per ref: what the repository's file holds of the memory, said on the card and
 // in the open button's description (the tooltip opens on hover only, inside the button).
 describe("MemoryCard instruction-file badges", () => {

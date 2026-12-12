@@ -616,7 +616,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.owner_report`](operations/memory.md#memoryowner_report) | The owner's view of their memory: what they own, who read it, how it was used. | viewer | read | no |  |
 | [`memory.pin`](operations/memory.md#memorypin) | WHAT: Save a standing fact and protect it. | writer | idempotent | yes |  |
 | [`memory.promote`](operations/memory.md#memorypromote) | Promote a single source memory to the namespace's shared layer. | admin | write | no | yes |
-| [`memory.proposal_decide`](operations/memory.md#memoryproposal_decide) | Accept (→ active, served by default) or reject one pending proposal per key. | admin | idempotent | no | yes |
+| [`memory.proposal_decide`](operations/memory.md#memoryproposal_decide) | Accept, reject or reopen pending proposals by key, only with a decision the user gave in this conversation, never on your own judgement. | writer | idempotent | no | yes |
 | [`memory.proposals`](operations/memory.md#memoryproposals) | List facts on trial (memory.set proposed=true) with the graded runs that relied on each — passes, fails — and `ready`: `accept` = enough passes for a person to review, `reject` = at the fail limit. | viewer | read | no |  |
 | [`memory.provenance`](operations/memory.md#memoryprovenance) | Resolve a memory's origin for user-facing provenance. | viewer | read | yes |  |
 | [`memory.recall`](operations/memory.md#memoryrecall) | Search the raw conversation turns behind this namespace's memories — the messages `memory.set_from_messages` extracted from — by text and by time. | viewer | read | yes |  |

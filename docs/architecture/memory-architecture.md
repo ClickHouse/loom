@@ -93,8 +93,16 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    snapshots. The storage commit checks the locked current head before activating it or
    clearing that bit. Only `memory.proposal_decide` can grant a permit for the exact
    source and destination revisions, after an independent authenticated human
-   administrator supplies the hash of the content reviewed. Linked subjects count as
+   administrator supplies the hash of the content reviewed, or, in a namespace that is
+   the caller's own, after the writer of a session memory (an `extracted` proposal of
+   one of its sessions) supplies the hash of its own text. Linked subjects count as
    the same reviewer. Unknown proposer identity and failed alias reads refuse approval.
+   The writer's keep attests nothing (no `verified_by`): it is the writer adopting what
+   its own session said, where no second person is served from the namespace, so a
+   second reviewer would add no check; a read that keeps only verified memories still
+   leaves the row out. A writer decides no other row, and in a namespace that is not
+   its own it decides nothing; an own read that fails is not own
+   ([who decides a proposal](security.md#who-decides-a-proposal)).
    Automatic grading can reject or mark a proposal ready, but never accepts one.
    The storage commit admits its rows through one function
    (`server/memory/domain/admission.py::admit`), in a fixed order: the pending-content
@@ -2013,9 +2021,11 @@ nothing written.
   head's own `actor` and `source_class`. The head is re-emitted because the newest
   version of a key is its head in `loom.memory` and for every read with no time field:
   without the copy the correction would become the current text. When the span ends
-  after the head's world start, the copy states `valid_at` at the span's end, and the
-  search document, which copies `valid_at`, is re-emitted at the copy's version with no
-  embedding call.
+  after the head's world start, or the head has none, the copy states `valid_at` at the
+  span's end, and the search document, which copies `valid_at`, is re-emitted at the
+  copy's version with no embedding call. A read of the past starts the version above a
+  correction no earlier than the span's end, whatever start the build that wrote it gave
+  it.
 
 Both stamps are drawn in one microsecond (`rows.amend_versions`), the unit a record
 time is asked in, so no `known_as_of` holds the correction without the copy; the stamp

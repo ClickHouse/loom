@@ -340,7 +340,7 @@ server/memory/app/embedder_calibration.py::calibrate_embedder::2                
 server/memory/app/embedder_calibration.py::get_namespace_calibration_stored_key::1     logged_only_nonanswer  # the code_calibration worker's key check
 server/memory/app/embedder_calibration.py::publish_calibration::1                      write
 server/memory/app/embedder_calibration.py::refresh_shared::1                           logged_only_nonanswer
-server/memory/app/entity_communities.py::run_entity_communities::1                     logged_only_nonanswer
+server/memory/app/entity_communities.py::_compute_namespace::1                         logged_only_nonanswer
 server/memory/app/entity_resolution.py::resolve_entities_for_write::1                  write
 server/memory/app/entity_resolution.py::resolve_entities_for_write::2                  write
 server/memory/app/event_coverage_gaps.py::refresh::1                                   logged_only_nonanswer  # the registry refresh timer's coverage-gap snapshot keeps its last reading

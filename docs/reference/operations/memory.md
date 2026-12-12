@@ -1120,8 +1120,8 @@ WHAT: Fetch one memory by exact `memory_key`.
 | --- | --- | --- |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
 | `recorded_at` | `datetime \| None` | When the version served was committed. |
-| `valid_from` | `datetime \| None` | When the version's content starts to hold. |
-| `valid_basis` | `Literal['stated', 'anchor', 'first_write'] \| None` | Where `valid_from` came from: `stated` by the writer, the time the text is `anchor`ed to, or the key's `first_write`. |
+| `valid_from` | `datetime \| None` | When the version's content starts to hold; null when it held from an unknown time until its `valid_to` (no stated start, and its anchor and first write not before that end). |
+| `valid_basis` | `Literal['stated', 'anchor', 'first_write'] \| None` | Where `valid_from` came from: `stated` by the writer, the time the text is `anchor`ed to, or the key's `first_write`; with a null `valid_from`, where it would have come from. |
 | `since` | `Literal['current', 'changed', 'deleted'] \| None` | What happened to the key after the version served: `current` (its content and status are still the key's), `changed`, or `deleted`. |
 | `superseded_at` | `datetime \| None` | When the next version of the key was committed; None when there is none. |
 | `status_dated` | `bool \| None` | False when the time the version's status took effect is not recorded. |
@@ -1202,8 +1202,8 @@ Fetch a memory by its UUID (not memory_key).
 | --- | --- | --- |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
 | `recorded_at` | `datetime \| None` | When the version served was committed. |
-| `valid_from` | `datetime \| None` | When the version's content starts to hold. |
-| `valid_basis` | `Literal['stated', 'anchor', 'first_write'] \| None` | Where `valid_from` came from: `stated` by the writer, the time the text is `anchor`ed to, or the key's `first_write`. |
+| `valid_from` | `datetime \| None` | When the version's content starts to hold; null when it held from an unknown time until its `valid_to` (no stated start, and its anchor and first write not before that end). |
+| `valid_basis` | `Literal['stated', 'anchor', 'first_write'] \| None` | Where `valid_from` came from: `stated` by the writer, the time the text is `anchor`ed to, or the key's `first_write`; with a null `valid_from`, where it would have come from. |
 | `since` | `Literal['current', 'changed', 'deleted'] \| None` | What happened to the key after the version served: `current` (its content and status are still the key's), `changed`, or `deleted`. |
 | `superseded_at` | `datetime \| None` | When the next version of the key was committed; None when there is none. |
 | `status_dated` | `bool \| None` | False when the time the version's status took effect is not recorded. |
@@ -1873,17 +1873,17 @@ Promote a single source memory to the namespace's shared layer.
 
 ## `memory.proposal_decide`
 
-Accept (→ active, served by default) or reject one pending proposal per key.
+Accept, reject or reopen pending proposals by key, only with a decision the user gave in this conversation, never on your own judgement.
 
-`POST /v1/memory.proposal_decide` · MCP `loom_memory_proposal_decide` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+`POST /v1/memory.proposal_decide` · MCP `loom_memory_proposal_decide` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_keys` | `list[str]` | required | Keys of the proposals to decide, one pending row per key; a key that is not a proposal is left as is and reported. |
-| `decision` | `Literal['accept', 'reject']` | required | `accept` makes each proposal live (`active`, or `conflicted` when contradicted on trial); `reject` sets it `rejected`. |
-| `approved_sha256` | `dict[str, str]` | *(computed)* | Binds either decision to the text the reviewer read: for each key the `content_sha256` of that read, from `memory.get_by_id` to accept, from it or from `memory.proposals` to reject. |
+| `decision` | `Literal['accept', 'reject', 'reopen']` | required | `accept` makes each proposal live (`active`, or `conflicted` when contradicted on trial); `reject` sets it `rejected`; `reopen` sets a rejected proposal waiting again. |
+| `approved_sha256` | `dict[str, str]` | *(computed)* | Binds the decision to the text the reviewer read: for each key the `content_sha256` of that read, from `memory.get_by_id` to accept, from it or from `memory.proposals` to reject; a reopen names the hash the proposal held when it was… |
 | `reason` | `str` | `''` | Why; stored as the rejection reason on `reject` ("proposal rejected" when empty). |
 
 | Output field | Type | Meaning |
@@ -1909,6 +1909,7 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `order` | `Literal['newest', 'oldest']` | `'newest'` | Which end of the queue is listed first: `newest` (the default) or `oldest`, the proposals that waited longest; both go by first write, to the second, then by id in the same direction. |
 | `cursor` | `str` | `''` | The `next_cursor` of the answer before, to read the page after it. |
 | `count_only` | `bool` | `False` | Answer `total`, the exact number of pending proposals that match prefix, tags and memory_keys, and the namespace's `policy`, with no proposal or graded count read; default off. |
+| `mine` | `bool` | `False` | Only the session memories waiting for the caller's review: captures (`source_class` extracted, a session id) still proposed. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2563,7 +2564,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `coverage_sweep` | `bool \| None` | `None` | The coverage sweep (turn- and sentence-level second reading) per call — None = the namespace, then the density gates. |
 | `agent_learnings` | `bool \| None` | `None` | None follows memory_extract_agent_learnings (default off); false skips filing the assistant's rules for this call, and true while the setting is off is named in ignored_args. |
 | `pipeline_steps` | `list[dict[str, Any]]` | *(computed)* | Per-call workflow override. |
-| `valid_at` | `datetime \| None` | `None` | Fallback valid_at for facts the extractor didn't anchor itself. |
+| `valid_at` | `datetime \| None` | `None` | Fallback valid_at for facts the extractor didn't anchor itself, not taken by a fact that ended on or before it. |
 | `defer` | `bool` | `False` | Capture now, extract later. |
 
 | Output field | Type | Meaning |
@@ -2692,8 +2693,8 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 | `entity` | `str` | `''` | Only memories tagged with this entity, in any spelling a stored node can have for it (`repo` for `repos`); empty = no filter. |
 | `tags` | `list[str]` | *(computed)* | Only memories carrying at least one of these tags; empty = no filter. |
 | `memory_key_prefix` | `str` | `''` | Only memories whose key starts with this; empty = no filter. |
-| `since` | `datetime \| None` | `None` | Inclusive lower bound on `coalesce(valid_at, created_at)`; `None` = unbounded. |
-| `until` | `datetime \| None` | `None` | Inclusive upper bound on `coalesce(valid_at, created_at)`; `None` = unbounded. |
+| `since` | `datetime \| None` | `None` | Inclusive lower bound on the sort key; `None` = unbounded. |
+| `until` | `datetime \| None` | `None` | Inclusive upper bound on the sort key; `None` = unbounded. |
 | `top_k` | `int` | `50` | At most this many events; `total_matching` counts them all. |
 | `order` | `Literal['desc', 'asc']` | `'desc'` | `desc` returns newest first, `asc` oldest first. |
 
