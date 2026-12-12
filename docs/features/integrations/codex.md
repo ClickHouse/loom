@@ -121,7 +121,7 @@ outranks the file.
 
 | Codex                                                            | Effect                                                                                                                                                                                                                                                                                                                                                                     |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| no `Read` / `Grep` tools; files are read through the shell tool  | the code shunt watches the shell tool (`Bash`, `shell`, `exec_command`, `local_shell`) for `cat`, `rg`, `grep -r`; the command may be a string or an argv array                                                                                                                                                                                                            |
+| no `Read` / `Grep` tools; files are read through the shell tool  | the code shunt watches the shell tool (`Bash`, `shell`, `exec_command`, `local_shell`) for `cat`, `rg`, `grep -r`; the command may be a string or an argv array, and its paths are read from the call's `workdir` when it names one                                                                                                                                        |
 | edits go through `apply_patch`                                   | file context and blast radius read the target paths out of the patch text (`*** Update File:` / `*** Add File:`)                                                                                                                                                                                                                                                           |
 | `transcript_path` may be missing or in Codex's own shape         | the hooks keep a turn journal: `loom-run` records each prompt, `loom-conversation` each reply (`last_assistant_message`) at Stop; the working-memory note, the run close, the conversation plane and session memory read it                                                                                                                                                |
 | no per-turn token counters in the payload                        | `loom-usage` is not wired                                                                                                                                                                                                                                                                                                                                                  |
@@ -158,8 +158,10 @@ Codex has no install option, so the variables decide
 when unset, which adds the code index's pointers to each prompt where the Loom the session
 talks to holds the checkout's own repository and sends no prompt text to the code index
 elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
-`LOOM_PROMPT_CONTEXT=off` stops both. `LOOM_PROMPT_PACK=off` is the one line that turns the
-pointers off. Where prompts get pointers the skill writes no block and removes the one it
+`LOOM_PROMPT_CONTEXT=off` stops both. A prompt that asks about past sessions ("why did we",
+"last time") also gets the past-session turns that hold its words, on at most three prompts
+a session, as [under Claude Code](claude-code.md#claude-does-not-call-loom-tools).
+`LOOM_PROMPT_PACK=off` is the one line that turns the pointers off. Where prompts get pointers the skill writes no block and removes the one it
 finds: the pointer block of a search answer says what to do with it. Run the skill again
 after setting or
 unsetting the variable or

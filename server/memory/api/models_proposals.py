@@ -189,6 +189,10 @@ class MemoryProposal(BaseModel):
     # Self-reported usage (run.complete / memory.outcome counters).
     used_count: int = 0
     harm_count: int = 0
+    # How often its text was said: 1, plus each time a session said it again (an exact
+    # repeat folded into it, from the usage totals' evidence count). 0 when the counts
+    # were not read.
+    seen_count: int = 0
     # What the policy thresholds say: `accept` = enough passes for a person to review,
     # `reject` = at the fail limit, "" = neither.
     ready: Literal["", "accept", "reject"] = ""

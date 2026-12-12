@@ -324,6 +324,10 @@ account** and **Disconnect** for the member's account on each
 row menu of a source worker's registration for its owner, open **What this server
 supports**: eight lines that each read Yes, No or Not known
 ([what a worker account's server supports](knowledge.md#seeing-what-a-worker-accounts-server-supports)).
+A connected account there also offers **Add a source** wherever the section offers it: a
+dialog names the source, takes how it is read and its resources, typed or picked from
+the account's list, and adds it only after a preview
+([registering a worker source](knowledge.md#registering-a-worker-source)).
 
 Above the rows the section says how many of the place's sources assigned to a worker
 subject were not verified for more than a day, and how many lost their copies to the age
@@ -347,7 +351,8 @@ subject that assigned it, who pauses it with the writer role and resumes it with
 admin role, with Sync now for any writer and Retire for a platform admin.
 Each asks first and then says what the server answered of the stored copies. The owner
 of a source worker's registration, with the writer role, also gets **Edit selection**: a
-dialog lists the source's resource ids, previews how many resources a change adds,
+dialog lists the source's resource ids, which are typed or picked from the account's
+list, previews how many resources a change adds,
 removes and keeps and how many stored copies go, and saves only a previewed selection
 ([changing a source worker's selection](knowledge.md#changing-a-source-workers-selection)).
 The subject that assigned a source, with the admin role, also gets **Edit assignment**:
@@ -2419,6 +2424,9 @@ routes serve the dashboard; they are not an integration surface.
   its row menu reads it, with the viewer role on the namespace.
 - `knowledge.source.worker_capabilities`: the **What this server supports** panel reads
   it each time it opens, for the person's own worker account, and keeps no answer.
+- `knowledge.source.worker_resources`: **Pick from a list**, in the dialogs that take a
+  worker source's selection, reads it when it is opened, searched or paged, for the
+  person's own worker account, and keeps no answer.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

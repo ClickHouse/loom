@@ -437,14 +437,13 @@ async def _backfill(args: argparse.Namespace) -> int:
 
 async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitStack) -> int:
     from server.code.store.index import CodeRepo
-    from server.core.ch import get_client
+    from server.core.ch import get_client, set_query_tag
 
-    if getattr(args, "languages", ()) and (getattr(args, "paths_file", "") or args.limit):
-        print(
-            "--languages re-reads every file of its languages: drop --paths-file and --limit",
-            file=sys.stderr,
-        )
+    if refused := _repair_refusal(args):
+        print(refused, file=sys.stderr)
         return 2
+    if getattr(args, "contract_facets", False):
+        set_query_tag("code.contract_facets.backfill")
     if args.phase == "embed":
         if (args.workers or 1) > 1:
             print("--workers applies to --phase index", file=sys.stderr)
@@ -543,6 +542,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # Before the edge pass, so that it binds against this commit's files only: a
         # call to a function that moved out of a gone file otherwise keeps no edge.
         await _retire_gone(run, tree, counters)
+    if getattr(args, "contract_facets", False) and not held:
+        await _retire_orphan_contracts(run, counters)
     if owed and not held:
         if recorded:
             print(f"edge second pass owed by an earlier run of this backfill ({recorded})")
@@ -696,18 +697,88 @@ def lane_languages(text: str) -> tuple[str, ...]:
     return langs
 
 
+async def _retire_orphan_contracts(run: _Run, counters: dict[str, int]) -> None:
+    """The orphan sweep of `--contract-facets`: tombstone the live contract facts of the
+    paths the index no longer holds, 100 paths at a time, each path counted in
+    `contracts_retired`. Those are the rows of files deleted or renamed while a build
+    that did not retire them served, which the re-read of the tip cannot see. A path's
+    rows younger than two ingest passes are kept (`orphan_contract_paths`): the sweep
+    holds no ingest lease, and a file being ingested writes them before its file row.
+    A failed read or write is named on stderr and counted in `errors`, and the run
+    still closes its index phase; the next run retires what is left."""
+    from server.code.store.index import CodeRepo
+    from server.settings import settings
+
+    grace_s = 2 * int(settings.code_ingest_max_pass_seconds)
+    try:
+        orphans = await run.repo.orphan_contract_paths(run.org, run.ns, grace_s)
+    except Exception as e:  # noqa: BLE001 — the index phase must still close
+        counters["errors"] += 1
+        print(f"  ! read the orphan contract paths: {type(e).__name__}: {e}", file=sys.stderr)
+        return
+    retired = 0
+    for start in range(0, len(orphans), 100):
+        batch = orphans[start : start + 100]
+        try:
+            live = await run.repo.live_contracts_for_paths(run.org, run.ns, batch)
+            rows = [
+                CodeRepo.tombstone_of("code_contract_facets", r) for rs in live.values() for r in rs
+            ]
+            if rows:
+                await run.repo.insert_rows("code_contract_facets", rows)
+        except Exception as e:  # noqa: BLE001 — the index phase must still close
+            counters["errors"] += 1
+            print(
+                f"  ! retire the contract facts of {len(batch)} paths from {batch[0]}: "
+                f"{type(e).__name__}: {e}",
+                file=sys.stderr,
+            )
+            continue
+        retired += sum(1 for rs in live.values() if rs)
+    counters["contracts_retired"] = retired
+    print(f"retired the contract facts of {retired} files the index no longer holds")
+
+
+def _repair_refusal(args: argparse.Namespace) -> str:
+    """Why the run refuses its flags, or "": `--languages` and `--contract-facets` each
+    re-read every file of a set at the tip, which a path list, a sample or the other
+    set would cut."""
+    languages = getattr(args, "languages", ())
+    contracts = getattr(args, "contract_facets", False)
+    cut = getattr(args, "paths_file", "") or getattr(args, "limit", 0)
+    if languages and contracts:
+        return (
+            "--languages and --contract-facets each choose the files to re-read: "
+            "run them one at a time"
+        )
+    if languages and cut:
+        return "--languages re-reads every file of its languages: drop --paths-file and --limit"
+    if contracts and cut:
+        return (
+            "--contract-facets re-reads every file that can state a contract fact: "
+            "drop --paths-file and --limit"
+        )
+    return ""
+
+
 def _is_repair(args: argparse.Namespace) -> bool:
-    """Whether the run re-reads chosen files (`--paths-file`, `--languages`) and leaves the
-    watermark, the cursor and the rest of the tree alone."""
-    return bool(getattr(args, "paths_file", "") or getattr(args, "languages", ()))
+    """Whether the run re-reads chosen files (`--paths-file`, `--languages`,
+    `--contract-facets`) and leaves the watermark, the cursor and the rest of the tree
+    alone."""
+    return bool(
+        getattr(args, "paths_file", "")
+        or getattr(args, "languages", ())
+        or getattr(args, "contract_facets", False)
+    )
 
 
 async def _backfill_paths(
     cfg: Any, args: argparse.Namespace, head: str
 ) -> tuple[list[str], list[str] | None]:
     """The paths the run indexes, headers first, and the commit's whole listing when
-    the run walks all of it: None for a `--paths-file` or `--languages` repair and a
-    `--limit` sample, which say nothing about the files they leave out."""
+    the run walks all of it: None for a `--paths-file`, `--languages` or
+    `--contract-facets` repair and a `--limit` sample, which say nothing about the files
+    they leave out."""
     from server.code.app.index.ingest_headers import headers_first
     from server.code.domain.extract.lang_text import lane_for_path
 
@@ -722,6 +793,16 @@ async def _backfill_paths(
         indexed, _ = await _tree_paths_with_coverage(cfg.git_dir, head, prefixes)
         paths = [p for p in indexed if lane_for_path(p) in languages]
         print(f"repair mode: {len(paths)} files of {', '.join(languages)} at the tip")
+    elif getattr(args, "contract_facets", False):
+        from server.code.domain.contracts import is_contract_path
+        from server.code.domain.extract.lang_detect import detect_by_extension
+        from server.code.domain.extract.treesitter import lang_for_path
+
+        indexed, _ = await _tree_paths_with_coverage(cfg.git_dir, head, prefixes)
+        paths = [
+            p for p in indexed if is_contract_path(p, lang_for_path(p) or detect_by_extension(p))
+        ]
+        print(f"repair mode: {len(paths)} files that can state a contract fact at the tip")
     else:
         paths, tree = await _tree_paths_with_coverage(cfg.git_dir, head, prefixes)
     if args.limit:
@@ -766,8 +847,8 @@ def edge_pass_owed(
     declines it. A cursor run records the reason before its first batch and
     clears it once the pass is done (`recorded`), so a resumed run, or a rerun
     after an interrupted pass, still runs it. A resumed run with nothing
-    recorded, and a `--paths-file` repair, imply nothing; `_edge_pass` asks for the
-    pass on a `--languages` run.
+    recorded, and a repair (`--paths-file`, `--languages`, `--contract-facets`), imply
+    nothing; `_edge_pass` asks for the pass on a `--languages` run.
 
     A run whose workers wrote batches side by side (`side_by_side`) owes it
     whatever the flags say: a file there resolved against a name table the other

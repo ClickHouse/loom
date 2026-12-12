@@ -67,6 +67,8 @@ from tests.knowledge_factory_scripted import (
     tokens,
     unlisted,
 )
+from tests.unit.test_sdk_example_knowledge_factory_agent import command as agent_command
+from tests.unit.test_sdk_example_knowledge_factory_agent import run_agent
 
 ROOT = EXAMPLE.parents[3]
 GUIDE = ROOT / "docs/guides/knowledge-factory-workflow.md"
@@ -167,7 +169,14 @@ async def test_coverage_has_one_source_and_qualified_follows_the_gating_entries(
     for entry in result["coverage"].values():
         entry["exercised"] = entry["exercised"] or entry["gates_qualified"]
     assert kf.qualified(result) is True
-    assert not result["coverage"]["real_agent_run"]["exercised"]
+    # A run without an agent command names the flag that takes one, and the entry
+    # does not gate.
+    agent = {"kind": "criterion", "exercised": False, "gates_qualified": False}
+    assert result["coverage"]["real_agent_run"] == {**agent, "needs": "--agent-cmd"}
+    assert kf.coverage("correction", [], agent=True)["real_agent_run"] == {
+        **agent,
+        "exercised": True,
+    }
     assert kf.qualified({**result, "status": "failed"}) is False
     result["coverage"]["report"]["exercised"] = False
     assert kf.qualified(result) is False
@@ -1795,8 +1804,10 @@ async def test_the_audit_read_is_paged_to_its_end(
     control = [body for body in reads if body["actor"] == PERSON]
     readers = [body for body in reads if body["actor"] == WRITER]
     # First the reviewer's rows, down to the definition's first write, then the
-    # reporter's: each read sends its actors, and no other actor is asked for.
-    assert reads == control + readers and len(control) > 1 and len(readers) == 2
+    # reporter's: each read sends its actors, and no other actor is asked for. The
+    # reporter's rows are the two of the reflection and the two of its run, the
+    # begin and the completion.
+    assert reads == control + readers and len(control) > 1 and len(readers) == 4
     for pages in (control, readers):
         # Every page after the first names the place the page before ended at, and
         # carries the filters again.
@@ -4285,7 +4296,11 @@ async def test_a_status_read_that_does_not_find_the_erasure_changes_nothing_reco
 
 
 async def test_no_token_reaches_the_result_file_or_a_stream(
-    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    kf: ModuleType,
+    server: ScriptedLoom,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     path = tmp_path / "result.json"
     assert (await run(kf, path))[0] == 0
@@ -4295,6 +4310,30 @@ async def test_no_token_reaches_the_result_file_or_a_stream(
     secrets = [part for key in tokens().values() for part in (key, key.split(".")[1])]
     for text in (path.read_text(), printed.out, printed.err):
         assert not [secret for secret in secrets if secret in text]
+
+    # An agent run, whose result records each turn's task. Its command prints its
+    # environment, which holds the token of its role: on its standard error, which is
+    # discarded, and on its standard output, which is then refused whole.
+    for role, key in tokens().items():
+        monkeypatch.setenv(f"LOOM_{role.upper()}_API_KEY", key)
+    for stream, ended in (("stderr", 0), ("stdout", 1)):
+        printing = f"print(json.dumps(dict(os.environ)), file=sys.{stream})"
+        with monkeypatch.context() as patch:
+            loom = scripted_server(patch)
+            path = tmp_path / f"{stream}.json"
+            code, result = await run_agent(kf, path, agent_command(tmp_path, printing))
+            assert code == ended, stream
+            first = stage(result, "run_1")["agent_turn"]
+            assert "task" in first and first["role"] == "reporter"
+            if stream == "stdout":
+                assert (first["outcome"], first["reason"]) == (
+                    "agent_error",
+                    "credential_in_answer",
+                )
+            assert await cleanup(kf, path) == 0 and not loom.state["rows"]
+            printed = capsys.readouterr()
+            for text in (path.read_text(), printed.out, printed.err):
+                assert not [secret for secret in secrets if secret in text], stream
 
 
 SECRET = tokens()["curator"]

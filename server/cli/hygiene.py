@@ -520,6 +520,7 @@ def _re_verify_scope(row: Mapping[str, Any]) -> tuple[str, str | list[str], bool
     """(census scope_type, census scope_value, purge, external) of a ledger row."""
     from server.erasure.domain.scopes import (
         applied_purge,
+        census_scope_type,
         parse_external_flag,
         parse_namespace_list,
     )
@@ -534,7 +535,7 @@ def _re_verify_scope(row: Mapping[str, Any]) -> tuple[str, str | list[str], bool
             purge,
             parse_external_flag(scope_value),
         )
-    return ("user_id" if scope_type == "user_id" else "namespace", scope_value, purge, True)
+    return (census_scope_type(scope_type), scope_value, purge, True)
 
 
 def _re_verify_input(row: Mapping[str, Any], *, skip_external: bool) -> Any:
@@ -596,6 +597,10 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
     from server.erasure.store import mutations as erasure_mutations
 
     org = str(row["org"])
+    if row["scope_type"] == "session":
+        # Its three checks are of tables a session saga never reaches.
+        print(f"  {row['id']} {org}/session completed: nothing to re-check")
+        return 0
     scope_type, scope_value, _purge, _external = _re_verify_scope(row)
     # The orphan links and a namespace's receipts stop at the census time: what the scope
     # holds from then on is not the saga's. A user's receipts stop at the recorded second.

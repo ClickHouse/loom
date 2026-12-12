@@ -142,7 +142,10 @@ The payload is normalized once (`normalizePayload` in `lib/loom-client.mjs`):
 Claude Code's field names are canonical, the other spellings a generic
 client may use (`sessionId`, `transcriptPath`, `toolName`, `toolInput`,
 `tool_result`, `output`, `user_prompt`) fold onto them, and a field of the
-wrong type is dropped.
+wrong type is dropped. The code hook (`loom-code-shunt`) is the exception: it
+reads each client's own field names through that client's adapter
+(`lib/adapters/<client>.mjs`; for Claude Code and Codex, `tool_name`,
+`tool_input`, `session_id` and `cwd`) and maps no other spellings onto them.
 
 ## Events, in firing order
 
@@ -208,7 +211,7 @@ What a hook sends belongs to one of three planes. **memory** is what the
 session's memory is made of or read from: tool observations, the
 conversation, briefs, the working-memory note, the session hand-off the
 server extracts facts from, recall, a file's memories and the repository
-rules sync. **code** is the
+rules sync and offer. **code** is the
 code index: the shunt, the prompt's code pointers, the blast radius, the test
 gate and the outcome of a code lookup. **ledger** is the session's own
 record: the run and its usage counters.
@@ -471,7 +474,9 @@ in.
   (`LOOM_COLLECTIONS_LINE=off`); the setup line (`LOOM_SETUP_LINE=off`); for
   a wiring whose MCP entry may list the
   conversation tools, the recording line, which states the owner's Record
-  conversations switch; and a once-a-day notice when
+  conversations switch (off: `# Loom: full transcripts are not recorded for
+<namespace>; turns kept for memories are still searched.`, then not to call
+  the conversation tools itself); and a once-a-day notice when
   ~/.claude.json also mounts the same server. Outside an indexed checkout the
   code line says why no index is read, as the server answered it: no
   checkout, no remote, no answer in time, a repository this Loom does not
@@ -514,6 +519,27 @@ in.
   `loom-promote` skill) runs the same sync on request; under `--ci` it takes
   its namespaces from `LOOM_NAMESPACES` and its target file from
   `LOOM_TARGET`.
+- **loom-session-start, repository rules offer.** At most once a week per
+  repository, slot 4 of the needs-attention section says how many memories
+  could become rules in the file the agent loads, and asks the agent to offer
+  the `loom-promote` skill once. The count is the one a detached background
+  plan saved earlier (`count_only: true`, files sent through
+  `redactSecrets`), so the primer waits for no plan and the provider sends no
+  request. The offer state lives in `~/.loom/config.json` under
+  `instructions_offer`, per repository: an offer is made only with 2 or more
+  rules counted within the last week, never within a week of the last printed
+  offer, not after two printed offers with no plan since, and not after
+  `loom-instructions offer off`. The background plan runs at most once a day
+  while there is no fresh count, skips a repository whose remote has a
+  `loom/instructions` branch (`git ls-remote`, which never asks for a
+  credential, else the last fetch), and starts at once after a printed offer.
+  An offer folded into `Also waiting` counts as not made and changes nothing.
+  The offer is a question for the person: it gives way when the session's one
+  question is taken, and a printed offer takes it. Every plugin plan of the
+  repository sends `offer_shown_at`, the epoch second of the last printed
+  offer (0 for none, and from `--ci`), so the ledger counts the plans that
+  followed an offer. The offer and its refresh are memory-plane work: a
+  code-mode install shows no offer and sends no instructions request.
 - **loom-session-start, the plugin's own MCP entry.** Claude Code runs its
   plugin's hooks with `CLAUDE_PLUGIN_ROOT`, and that plugin mounts its own MCP
   entry. Its helper binds `loom_code_*` calls to the checkout's repository when
@@ -794,6 +820,10 @@ in.
   not-indexed. A sed -n 'A,Bp' / head -n N / tail -n +A / awk NR-range slice
   of one indexed file in Bash is a ranged read under the same cap;
   tail -n N is judged as the file's last N lines.
+  One policy judges every client's calls (lib/code-policy.mjs), and one
+  adapter per client (lib/adapters/) reads its payload and writes its
+  output: whatever fails or hangs, the hook prints the client's allow output
+  and exits 0. An issue search writes no decision line.
   LOOM_CODE_SHUNT=off disables.
 - **loom-mentor-hint.** On a loom tool result, lifts the store's one `hint`
   (and `hint_code`) out of the result and hands it back as
@@ -859,6 +889,28 @@ in.
   option `prompt_recall`) for every prompt, `off` for none, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) for none whatever
   the mode (**What a prompt gets**, above).
+  A prompt with a history cue (`HISTORY_CUE_RE` in `lib/prompt-pack.mjs`: "why
+  did we", "what did we decide about", "last time", "in a previous session",
+  "have we tried" and their kin; "why did I" and "the last time" are none)
+  also asks for `conversations`, the past-session turns that hold its words,
+  with `include_conversations` and `history_cue: true`, on at most three
+  prompts a session, the first included (a counter in the session's tmp
+  state). Its query is the prompt's request text (`searchQuery`) without the
+  cue phrases. Under `first` a later prompt with a cue asks for
+  `conversations` alone; under `on` a cue past the third asks for the memory
+  planes only. A prompt without a cue never asks for past turns, in any mode,
+  nor does one of cue phrases alone, which leaves no word to search. A cue
+  qualifies the prompt for recall as a memory question does, and its
+  file-linked records come whole; the code pointers and
+  `loom-prompt-rows` read it as any other prompt. The turns are taken when
+  `section_meta.conversations.lexical_hits` is above 0 (the server's
+  word gate, whatever memory's confidence; an older server sends no count and
+  no turns are added), and follow the memory planes inside the same block,
+  under their own tag (`episodic.conversations`): the section's header line,
+  then whole turn lines in the pack's order while the text stays within the
+  cap, none the session has seen (its refs join the seen list). With no room
+  for one turn line the header is left out too. The three-plane cap counts
+  the memory planes only.
   The repository's test cost row, command conventions row and command cost
   row are memories
   of the namespace the pack reads and match every prompt about the
@@ -2419,7 +2471,8 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   scratchpad block.
 - **loom-conversation.** See the guarantees above. It reads at most 8 MB and
   sends at most 50 turns per Stop from its byte cursor; the rest follows at
-  the next Stop. With the owner's Record conversations switch cached off it
+  the next Stop. In a checkout with a remote each append carries
+  `metadata: {"repo": "<id>"}`, the id of the session's `repo:<id>` tag. With the owner's Record conversations switch cached off it
   sends nothing and moves the cursor past the window. Without a parseable
   transcript it posts the turn journal's rows plus `last_assistant_message`.
 - **loom-session-brief.** Reads the transcript from its byte cursor (the

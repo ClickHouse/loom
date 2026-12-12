@@ -16,6 +16,7 @@ import {
   readRange,
   readTail,
 } from "../lib/transcript.mjs";
+import { repoIdentity } from "../lib/loom-client.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const tmpFile = (text) => {
@@ -197,6 +198,35 @@ test("a turn still being written when Stop fires is sent by the next Stop", asyn
     fs.appendFileSync(transcript, last.slice(20) + "\n");
     await stop(env, payload);
     assert.ok(await until(() => appended.includes("a3")), `sent: ${appended.join(",")}`);
+  });
+  removeTmp(dir);
+});
+
+test("a Stop in a checkout with a remote names its repository on every turn it sends, and none outside one", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-conv-repo-"));
+  const transcript = path.join(dir, "t.jsonl");
+  fs.writeFileSync(transcript, [turn(0), turn(1)].join("\n") + "\n");
+  const remote = "https://git.example/acme/widgets.git";
+  await withLoom(async (url, appended) => {
+    // git looks for no checkout above the folder.
+    const base = {
+      PATH: process.env.PATH,
+      HOME: dir,
+      TMPDIR: dir,
+      LOOM_BASE_URL: url,
+      LOOM_API_KEY: fakeToken(),
+      LOOM_CONV_SETTLE_MS: "0",
+      GIT_CEILING_DIRECTORIES: path.dirname(dir),
+    };
+    const sent = (i) => JSON.parse(appended.bodies[i]);
+    const inRepo = hostEnv({ ...base, LOOM_REPO_REMOTE: remote });
+    await stop(inRepo, { session_id: "conv-repo", transcript_path: transcript, cwd: dir });
+    await stop(inRepo, { session_id: "conv-repo-events", last_assistant_message: "done", cwd: dir });
+    assert.ok(await until(() => appended.length === 3), `sent ${appended.length}`);
+    for (let i = 0; i < 3; i++) assert.deepEqual(sent(i).metadata, { repo: repoIdentity(remote).id });
+    await stop(hostEnv(base), { session_id: "conv-no-repo", transcript_path: transcript, cwd: dir });
+    assert.ok(await until(() => appended.length === 5), `sent ${appended.length}`);
+    assert.equal("metadata" in sent(3) || "metadata" in sent(4), false);
   });
   removeTmp(dir);
 });

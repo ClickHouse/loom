@@ -78,6 +78,16 @@ function turnFrom(obj) {
   return null;
 }
 
+/** The fields every append of this session carries: its identity and, in a
+ *  checkout with a remote, the repository it works in (`metadata.repo`, the id
+ *  its `repo:<id>` tag carries), so a session search can keep one repository's
+ *  turns. */
+function sessionFields(scope, sessionId) {
+  const fields = { org: scope.org, namespace: scope.namespace, agent: scope.agent, thread_id: sessionId };
+  if (scope.repo?.id) fields.metadata = { repo: scope.repo.id };
+  return fields;
+}
+
 /** Hand appends to the DETACHED flusher (see the transcript path below for
  *  why): it outlives this hook, awaits every write, and advances the cursor
  *  only when all land. Falls back to inline fire-and-forget without
@@ -112,11 +122,9 @@ function fromEvents(payload, sessionId, scope) {
   const fresh = rowsSince(rows, readJournalCursor(sessionId)).slice(0, MAX_TURNS_PER_RUN);
   if (!fresh.length) return true;
   const token = resolveToken();
+  const fields = sessionFields(scope, sessionId);
   const appends = fresh.map((r) => ({
-    org: scope.org,
-    namespace: scope.namespace,
-    agent: scope.agent,
-    thread_id: sessionId,
+    ...fields,
     msg_id: `${sessionId}-j${r.i}`,
     role: r.role,
     // Redact before the cut, so a clipped secret cannot slip past its pattern.
@@ -156,6 +164,7 @@ async function main() {
   const appends = [];
   let advanceTo = next;
   const token = resolveToken();
+  const fields = sessionFields(scope, sessionId);
   for (const line of lines) {
     if (appends.length >= MAX_TURNS_PER_RUN) {
       advanceTo = line.start;
@@ -170,10 +179,7 @@ async function main() {
     const turn = turnFrom(obj);
     if (!turn) continue;
     appends.push({
-      org: scope.org,
-      namespace: scope.namespace,
-      agent: scope.agent,
-      thread_id: sessionId,
+      ...fields,
       msg_id: obj.uuid || `${sessionId}-o${line.start}`,
       role: turn.role,
       content: truncate(redactHead(turn.content, MAX_CONTENT, token), MAX_CONTENT),

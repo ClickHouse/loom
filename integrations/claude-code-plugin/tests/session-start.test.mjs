@@ -7,7 +7,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { hostEnv } from "./host-env.mjs";
 import {
   bookmarkBranch,
@@ -44,7 +44,7 @@ import {
   readCache,
   writeCache,
 } from "../lib/repo-scope.mjs";
-import { askedStatePath, repoIdentity } from "../lib/loom-client.mjs";
+import { askedStatePath, repoIdentity, writePrivateFile } from "../lib/loom-client.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { installPointers } from "../lib/plugin-options.mjs";
@@ -617,10 +617,12 @@ function receiptKey(endpoint, session = "s1") {
   return projectReceiptKey({ identity: ownIdentity, session }, endpoint);
 }
 
-function startSession(url, cwd, home, { client, env = {}, source } = {}) {
+/** Run the hook for a session in `cwd`; `processCwd` is the hook process's
+ *  own folder, which a detached child it starts keeps. */
+function startSession(url, cwd, home, { client, env = {}, source, processCwd = home } = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [HOOK, "SessionStart", ...(client ? [client] : [])], {
-      cwd: home,
+      cwd: processCwd,
       env: hostEnv({
         PATH: process.env.PATH,
         HOME: home,
@@ -646,13 +648,18 @@ const SCOPE_OWN = String.raw`# Loom code index: x\/y @ main; pass namespace "cod
 /** A checkout whose origin is `slug` (x/y is the indexed one) and a home,
  *  removed after the test; `slug` null leaves a folder outside any checkout.
  *  It holds no instruction file, which is how setup leaves an indexed
- *  checkout at the default pointers setting. */
-function checkout(t, slug = "x/y") {
+ *  checkout at the default pointers setting. The home's rules offer for the
+ *  repository is `offer`, off by default: a session start then starts no
+ *  background plan, whose `git ls-remote` would reach github.com. */
+function checkout(t, slug = "x/y", offer = { off: true }) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-home-")));
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-repo-")));
   if (slug) {
+    const origin = `git@github.com:${slug}.git`;
     execFileSync("git", ["init", "-q"], { cwd: dir });
-    execFileSync("git", ["remote", "add", "origin", `git@github.com:${slug}.git`], { cwd: dir });
+    execFileSync("git", ["remote", "add", "origin", origin], { cwd: dir });
+    const offers = { instructions_offer: { [repoIdentity(origin).id]: offer } };
+    writePrivateFile(path.join(home, ".loom", "config.json"), JSON.stringify(offers));
   }
   t.after(() => {
     fs.rmSync(home, { recursive: true, force: true });
@@ -690,6 +697,58 @@ test("the Claude Code plugin's session in an indexed checkout hears one line; an
       /\n\n# Loom memory primer: Repository x\/y — hook captures carry the tag `repo:[0-9a-f]+`; pass tags: \["repo:[0-9a-f]+"\] to loom_search[^\n]*\n\n# Loom: the Stop hook records this conversation[^\n]*\n$/,
     );
   }
+});
+
+/** The home's rules offer state for the checkout's repository, x/y. */
+const offerStateOf = (home) =>
+  JSON.parse(fs.readFileSync(path.join(home, ".loom", "config.json"), "utf8")).instructions_offer[
+    repoIdentity("git@github.com:x/y.git").id
+  ];
+const offerJobs = (home) => fs.readdirSync(home).filter((name) => name.startsWith("loom-instructions-offer-"));
+
+test("SessionStart in a seeded checkout spawns no offer refresh", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  for (const mode of ["both", "memory"]) {
+    await startSession(loom.url, dir, home, {
+      env: { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, mode) },
+    });
+  }
+  // The provider stamps `refreshing_at` before the hook exits: a missing seed or an ignored `off` fails here.
+  assert.deepEqual(offerStateOf(home), { off: true });
+  assert.deepEqual(offerJobs(home), []);
+  assert.ok(!loom.ops.includes("memory.instructions_plan"), loom.ops.join(" "));
+});
+
+test("an armed checkout's session start prints the offer once, and its refresh reports the printed offer", async (t) => {
+  const { home, dir } = checkout(t, "x/y", { pending: { n: 3, target: "AGENTS.md", at: Date.now() } });
+  // The origin's rules branch is checked on a local copy: url.insteadOf keeps the remote's URL.
+  const bare = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-start-origin-")));
+  t.after(() => fs.rmSync(bare, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", "--bare"], { cwd: bare });
+  execFileSync("git", ["config", `url.${pathToFileURL(bare).href}.insteadOf`, "git@github.com:x/y.git"], { cwd: dir });
+  const loom = await fakeLoom({ answers: { "memory.instructions_plan": () => ({ scanned: { addable: 2 } }) } });
+  t.after(loom.close);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "memory") };
+  // The refresh keeps the hook's folder: outside the home, which Windows will not remove while it is in use.
+  const out = await startSession(loom.url, dir, home, { env, processCwd: os.tmpdir() });
+  assert.match(
+    out,
+    /\n## Loom: needs attention\n3 memories for y could become rules in AGENTS\.md\. At a natural break, offer once to add them \(loom-promote skill\)\.\n/,
+  );
+  const printed = offerStateOf(home);
+  assert.deepEqual([printed.unanswered, printed.pending, typeof printed.shown_at], [1, null, "number"]);
+  // The refresh started at once: its count-only plan carries the printed offer's stamp.
+  const deadline = Date.now() + 30_000;
+  while (!offerStateOf(home).pending && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(offerStateOf(home).pending?.n, 2);
+  const plan = loom.bodies["memory.instructions_plan"];
+  assert.deepEqual([plan.count_only, plan.offer_shown_at], [true, printed.shown_at]);
+  // The next session start within the week offers nothing.
+  const again = await startSession(loom.url, dir, home, { env, processCwd: os.tmpdir() });
+  assert.doesNotMatch(again, /could become rules/);
+  assert.deepEqual(offerJobs(home), []);
 });
 
 test("the owned endpoint selects the SessionStart plane even when LOOM_MODE differs", async (t) => {
@@ -1836,7 +1895,7 @@ test("record_sessions leaves a switch someone set, and a refusal for the next se
   const { home, dir } = checkout(t);
   const off = await startSession(loom.url, dir, home, { env: allTools(loom.url) });
   assert.ok(!loom.ops.includes("conversation.set_logging"));
-  assert.match(off, /conversation recording is off for code-x/);
+  assert.match(off, /full transcripts are not recorded for code-x; turns kept for memories are still searched/);
   // A cached "never set" is asked again before record_sessions acts on it: the dashboard
   // turned it off meanwhile, and that stands.
   own.state.setAt = 1_700_000_000_000;
@@ -1855,7 +1914,7 @@ test("record_sessions leaves a switch someone set, and a refusal for the next se
     const out = await startSession(strict.url, other.dir, other.home, {
       env: allTools(strict.url, { LOOM_RECORD_SESSIONS: "true" }),
     });
-    assert.match(out, /conversation recording is off for code-x/);
+    assert.match(out, /full transcripts are not recorded for code-x; turns kept for memories are still searched/);
   }
   assert.equal(strict.ops.filter((op) => op === "conversation.set_logging").length, 2);
 });

@@ -4,11 +4,11 @@ out-of-date revision (`guidance_event_flags`), `memory.get`'s `events`,
 `memory.health`'s `staleness.event_*` and `namespace.validate`'s `event_stale`.
 
 A memory is out of date when a PR or issue its current text calls unfinished merged or
-closed after the text was written (`event_refs.marks`). The link worker keeps each
-memory's refs in loom.memory_event_refs; a read joins them here to the PR-history
-mirror's current rows of their items (`item_states_of`), so nothing about an item is
-stored with the memory. Every read keeps only the refs of repositories the caller may
-read, before any item is read.
+closed after the text was written, or a PR from a branch it calls unfinished merged then
+(`event_refs.marks`). The link worker keeps each memory's refs in loom.memory_event_refs;
+a read joins them here to the PR-history mirror's current rows of their items
+(`item_states_of`), so nothing about an item is stored with the memory. Every read keeps
+only the refs of repositories the caller may read, before any item is read.
 
 `configured_repos()` raises `RegistryUnread` until the self-service registry has been read
 since the process started. `guidance_event_flags` reads it through `guidance_candidates`,
@@ -49,6 +49,7 @@ from server.memory.domain.event_refs import (
     EventFlag,
     EventRef,
     ItemState,
+    branch_state,
     closed_after_write,
     item_state,
     marks,
@@ -85,22 +86,46 @@ def _item_of(items: Mapping[tuple[str, str], ItemState], ref: Mapping[str, Any])
 async def item_states_of(
     org: str, refs: Sequence[Mapping[str, Any]]
 ) -> dict[tuple[str, str], ItemState]:
-    """(code namespace, ref) -> the item's state as the mirror holds it now, for each
-    number among `refs`: one read per repository, side by side. A number the mirror does
-    not hold reads unknown, and so never marks."""
+    """(code namespace, ref) -> the item's state as the mirror holds it now, for each ref
+    among `refs`: a number's PR or issue, or the newest merged PR opened from a branch.
+    One read per repository for numbers and one for branches, all side by side. A ref
+    the mirror does not hold reads unknown, and so never marks. A failed number read
+    raises; a failed branch read leaves only the branches unknown (`_branch_states`)."""
     numbers: dict[str, set[int]] = defaultdict(set)
+    branches: dict[str, set[str]] = defaultdict(set)
     for r in refs:
-        if str(r["ref"]).isdigit():
-            numbers[str(r["code_namespace"])].add(int(r["ref"]))
-    trunks = sorted(numbers)
-    reads = await asyncio.gather(
-        *(code.item_states(org, cns, sorted(numbers[cns])) for cns in trunks)
+        cns, ref = str(r["code_namespace"]), str(r["ref"])
+        if ref.isdigit():
+            numbers[cns].add(int(ref))
+        else:
+            branches[cns].add(ref)
+    number_trunks, branch_trunks = sorted(numbers), sorted(branches)
+    number_reads, branch_reads = await asyncio.gather(
+        asyncio.gather(
+            *(code.item_states(org, cns, sorted(numbers[cns])) for cns in number_trunks)
+        ),
+        asyncio.gather(*(_branch_states(org, cns, sorted(branches[cns])) for cns in branch_trunks)),
     )
-    return {
+    states = {
         (cns, str(n)): item_state(rows.get(n, []))
-        for cns, rows in zip(trunks, reads, strict=True)
+        for cns, rows in zip(number_trunks, number_reads, strict=True)
         for n in numbers[cns]
     }
+    for cns, merged in zip(branch_trunks, branch_reads, strict=True):
+        for name, row in merged.items():
+            states[(cns, name)] = branch_state(row)
+    return states
+
+
+async def _branch_states(org: str, cns: str, names: list[str]) -> dict[str, dict[str, Any]]:
+    """`code.branch_states`, or {} when it fails: branch refs then read unknown, and the
+    number refs read beside them keep their states."""
+    try:
+        return await code.branch_states(org, cns, names)
+    except Exception as e:  # noqa: BLE001 — a failed branch read must not take the number refs' marks with it
+        degradations.partial("event_refs", "branch_state_unknown", e)
+        log.debug("branch states unavailable: %s", type(e).__name__)
+        return {}
 
 
 async def guidance_event_flags(
@@ -108,11 +133,12 @@ async def guidance_event_flags(
 ) -> list[EventFlag | None]:
     """The event flag of each row (a revision a read serves), aligned with `rows`: set
     when a PR or issue its text calls unfinished merged or closed after it was written,
-    else None. All None when the refs or the items cannot be read within `timeout_s`, so
-    an unreadable event leaves every read as it was. A row carries what
-    `guidance_candidates` and `event_refs.marks` read (`memory_id`, `namespace`, `tags`,
-    `files`, `user_id`, `content_sha256`, `status` and the attestation columns) and its
-    `actor`, which the flag names when the caller did not write it (`others_writer`).
+    or a PR from a branch it calls unfinished merged then, else None. All None when the
+    refs or the items cannot be read within `timeout_s`, so an unreadable event leaves
+    every read as it was. A row carries what `guidance_candidates` and `event_refs.marks`
+    read (`memory_id`, `namespace`, `tags`, `files`, `user_id`, `content_sha256`,
+    `status` and the attestation columns) and its `actor`, which the flag names when the
+    caller did not write it (`others_writer`).
     Nothing is read when no row is in a repository indexed here, which includes every row
     while the registry is unread (`guidance_candidates`)."""
     try:
@@ -256,9 +282,9 @@ def sample_of(m: Marked) -> EventStaleSample:
 
 
 async def events_of(org: str, head: dict[str, Any]) -> list[EventRef]:
-    """The PRs and issues `head` (a memory.get row in `code_link_reads.head_of`'s shape)
-    names as it is now, in repositories the caller may read, each with its item's state
-    and whether it makes the memory out of date; [] when they cannot be read."""
+    """The PRs, issues and branches `head` (a memory.get row in `code_link_reads.head_of`'s
+    shape) names as it is now, in repositories the caller may read, each with its item's
+    state and whether it makes the memory out of date; [] when they cannot be read."""
     try:
         if not code.code_namespaces():
             return []  # no repository is indexed: no ref can name one
@@ -281,13 +307,19 @@ async def events_of(org: str, head: dict[str, Any]) -> list[EventRef]:
         degradations.partial("memory.get", "events_dropped", e)
         log.debug("event refs unavailable: %s", e)
         return []
-    # by repository, then numbers in numeric order (refs hold no leading zeros)
-    refs.sort(key=lambda r: (str(r["code_namespace"]), len(str(r["ref"])), str(r["ref"])))
+    refs.sort(key=_event_order)
     events = []
     for r in refs:
         item = _item_of(items, r)
         events.append(to_event_ref(r, item, marked=marks(r, item, head, now)))
     return events
+
+
+def _event_order(ref: Mapping[str, Any]) -> tuple[str, int, str]:
+    """memory.get's order of a memory's refs: by repository, numbers first in numeric
+    order (refs hold no leading zeros and at most 7 digits), then branches by name."""
+    cns, name = str(ref["code_namespace"]), str(ref["ref"])
+    return (cns, 0, name.zfill(7)) if name.isdigit() else (cns, 1, name)
 
 
 # --- memory.health and namespace.validate ------------------------------------------------

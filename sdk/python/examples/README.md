@@ -70,7 +70,10 @@ the reporter's token: `knowledge_factory_mcp.py` holds that stage, which checks 
 both transports were served one revision and that the report filed again is the first
 one. The run's last stage reads the definition's runs by revision: the failed run is
 listed under the reported revision with its report, and the fresh run under the
-published one. The [workflow guide](../../../docs/guides/knowledge-factory-workflow.md)
+published one. `run --agent-cmd CMD` gives the reporter's and the curator's turns to a
+command of the agent command contract; `knowledge_factory_agent.py` holds that mode and,
+with `--scripted`, a stand-in command that calls no model. The
+[workflow guide](../../../docs/guides/knowledge-factory-workflow.md)
 has the commands, what a pass proves, what the run does not exercise and the cleanup.
 
 The folder `knowledge_factory_fixture/two-source/` holds a two-source reporting case, a

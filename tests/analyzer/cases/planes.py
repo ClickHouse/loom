@@ -543,7 +543,8 @@ def _memory_ops_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> None:
     """Session search's statements: the word statistics, each source's words ranking scored
     and unscored and its partition count, the sessions with recordings, each source's turn
-    numbers and the titles."""
+    numbers and the titles; and a ref read's: which namespaces hold the session, and each
+    source's window."""
     from server.knowledge.app import bm25 as kb
     from server.knowledge.store import session_lexical as L
 
@@ -593,6 +594,11 @@ async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> N
     await L.conversation_turn_numbers(ORG, [(NS, "t1", "m1"), (NS, "t2", "m1")], ch=ch)
     await L.evidence_turn_numbers(ORG, [(NS, "s1", "user", "ab")], ch=ch)
     await L.thread_titles(ORG, [(NS, "t1")], ch=ch)
+    # conversation.get {ref}: where the session is, then its window from either source.
+    await L.session_source(ORG, [NS, "team"], "s1", ch=ch)
+    writers = ["human:me@x"] if f else None
+    await L.conversation_window(ORG, NS, "t1", 1, 7, writers=writers, ch=ch)
+    await L.evidence_window(ORG, NS, "s1", 1, 7, writers=writers, ch=ch)
 
 
 async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:

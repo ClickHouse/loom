@@ -107,7 +107,7 @@ Soft-delete one thread: its messages, thread row and embeddings no other agent h
 
 ## `conversation.get`
 
-Fetch one thread by id: thread metadata + optional messages.
+Fetch one thread by id, or the turns around a search hit's `ref`.
 
 `POST /v1/conversation.get` · MCP `loom_conversation_get` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -116,7 +116,10 @@ Fetch one thread by id: thread metadata + optional messages.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | "*" or "-" reads every agent's turns in the thread (a turn two agents both logged once), for a caller that has only its id, as conversation.search reads "*" and "-"; any other value reads that one agent's. |
-| `thread_id` | `str` | required | The thread to fetch. |
+| `thread_id` | `str \| None` | `None` | The thread to fetch; pass it or `ref`. |
+| `ref` | `str \| None` | `None` | A turn of a search hit (`session:<id>#<n>`): reads `window` turns on each side of it. |
+| `window` | `int` | `3` | Turns read on each side of the `ref` turn (0-20). |
+| `max_chars` | `int` | `2000` | Characters of each turn a `ref` read returns (40-8000); a longer turn is cut and marked `truncated`. |
 | `include_messages` | `bool` | `False` | Default off: keeps the metadata lookup to two point reads. |
 | `limit` | `int` | `100` | At most this many messages when `include_messages` is set (1-1000). |
 | `offset` | `int` | `0` | Messages to skip from the end `order` counts from. |
@@ -124,8 +127,8 @@ Fetch one thread by id: thread metadata + optional messages.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `found` | `bool` | False when the thread has neither a thread row nor any live message. |
-| `thread_id` | `str` | Echo of the input `thread_id`. |
+| `found` | `bool` | False when the thread has neither a thread row nor any live message; on a `ref` read, when the ref's turn cannot be read. |
+| `thread_id` | `str` | Echo of the input `thread_id`; on a `ref` read, the ref's session. |
 | `title` | `str` | Title from `conversation.create` or `update`; empty when none was set. |
 | `metadata` | `dict[str, Any]` | Thread metadata JSON; `{}` when none was set, apart from the titler's `title_refused` mark. |
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
@@ -133,9 +136,12 @@ Fetch one thread by id: thread metadata + optional messages.
 | `agent` | `str` | The thread's owner (the agent of its thread row); for a thread built by appends only, the latest writer among the messages read, so empty without `include_messages`. |
 | `created_at` | `datetime \| None` | When the thread row was first written; None for a thread built by appends only. |
 | `updated_at` | `datetime \| None` | When the thread row last changed; None for a thread built by appends only. |
-| `msg_count` | `int` | Live (not tombstoned) messages in the thread, returned even without messages. |
+| `msg_count` | `int` | Live (not tombstoned) messages in the thread, returned even without messages; on a `ref` read, the session's highest turn number. |
 | `messages` | `list[_ConversationEntry]` | Populated only when include_messages=True; simple limit/offset slicing (cursor-paginated walks belong on conversation.list). |
 | `next_cursor` | `str \| None` | With `order="asc"`, the `conversation.list` cursor for the turns after this page; None when the page reaches the end, or the order is `desc`. |
+| `source` | `Literal['conversation', 'evidence', '']` | On a `ref` read: where the turns were read from, the recorded conversation or the turns kept for memory extraction; empty on a thread read. |
+| `namespace` | `str` | On a `ref` read: the namespace the session was read in; empty on a thread read. |
+| `turns` | `list[_SessionTurn]` | On a `ref` read: the ref's turn and its live neighbours within `window`, in order. |
 
 ## `conversation.import`
 

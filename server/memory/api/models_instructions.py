@@ -71,6 +71,10 @@ class InstructionsPlanInput(BaseModel):
     limit: int = Field(default=5, ge=1, le=20)
     # Only count the rules a plan would add (scanned.addable), with no edit.
     count_only: bool = False
+    # Epoch seconds of the session-start offer the plugin last printed for this
+    # repository; 0 for none, and from CI and MCP clients. The plan ignores it: the
+    # ledger keeps it, so a plan that followed an offer is one query.
+    offer_shown_at: int = Field(default=0, ge=0, le=4_294_967_295)
     # Identity-tuple convention; a token pinned to one user plans that user's memories.
     user_id: IdentityName = "-"
 
@@ -130,6 +134,7 @@ RefusalReason = Literal[
     "undecided",
     "not_active",
     "expired",
+    "out_of_date",
     "declined",
     "sensitive",
     "another_user",
@@ -149,7 +154,9 @@ class InstructionRefusal(BaseModel):
     memory_id: str
     reason: RefusalReason
     # Words to print in place of the reason's own; for "procedural", the command that
-    # saves the memory as a skill.
+    # saves the memory as a skill. Always set for "out_of_date": "out of date: PR #812
+    # merged 2026-12-09", or "out-of-date check unavailable; run the plan again" when the
+    # check could not be read.
     detail: str = ""
 
 
@@ -173,8 +180,8 @@ class InstructionsScanned(BaseModel):
     said_by_assistant: int = 0
     # Put forward, never decided.
     undecided: int = 0
-    # Refused for any other reason: conflicted, expired, sensitive, another user's, a
-    # procedure, not one line of text.
+    # Refused for any other reason: conflicted, expired, out of date (or its check could
+    # not be read), sensitive, another user's, a procedure, not one line of text.
     other: int = 0
     # Waiting for review.
     waiting_review: int = 0
@@ -198,7 +205,7 @@ PlanReason = Literal[
     "only_close",
     "all_stated",
 ]
-PlanNote = Literal["over_200_lines", "over_32_kib", "cut_at_32_kib"]
+PlanNote = Literal["over_200_lines", "over_32_kib", "cut_at_32_kib", "out_of_date_unread"]
 
 
 class InstructionsPlanOutput(BaseModel):
@@ -233,7 +240,8 @@ class InstructionsPlanOutput(BaseModel):
     scanned: InstructionsScanned = Field(default_factory=InstructionsScanned)
     # A check the plan could not run or ran in part, as "unavailable: …" or "partial: …".
     unavailable: list[str] = Field(default_factory=list)
-    # over_200_lines, over_32_kib (an AGENTS file past what Codex reads), cut_at_32_kib.
+    # over_200_lines, over_32_kib (an AGENTS file past what Codex reads), cut_at_32_kib,
+    # out_of_date_unread (a namespace's out-of-date check failed: its rules were left out).
     notes: list[PlanNote] = Field(default_factory=list)
     # The target's line count after the edit.
     lines_after: int = 0

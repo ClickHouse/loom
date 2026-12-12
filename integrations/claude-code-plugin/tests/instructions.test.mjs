@@ -1,6 +1,7 @@
 // Repository rules: lib/instructions.mjs (markers, loaded_by, the sync and its
 // saved outcomes, the line edits) and bin/loom-instructions.mjs (plan,
-// decline, keep, undecline, decline --branch, review, foreign-commits, sync),
+// decline, keep, undecline, decline --branch, review, foreign-commits, sync,
+// the session-start offer and its refresh),
 // against fixture git checkouts and a local stub of the server.
 import "./temp-home.mjs";
 import { test } from "node:test";
@@ -10,12 +11,13 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { hostEnv, withEnv, withTmpdir } from "./host-env.mjs";
 
 process.env.LOOM_HOOK_NO_MAIN = "1";
 const lib = await import("../lib/instructions.mjs");
 const cli = await import("../bin/loom-instructions.mjs");
+const attention = await import("../lib/attention.mjs");
 const { repoIdentity } = await import("../lib/loom-client.mjs");
 
 const BIN = fileURLToPath(new URL("../bin/loom-instructions.mjs", import.meta.url));
@@ -885,6 +887,34 @@ test("plan exits 2 on no_namespace, not_readable, an unknown op and a target out
   assert.match(outside.stdout, /README.md is not a file Claude Code or Codex loads; pass --target/);
 });
 
+test("plan --ci exits 1 on out_of_date_unread and writes nothing", async (t) => {
+  const home = tempDir(t, "loom-instr-home-");
+  const dir = checkout(t, { "AGENTS.md": "# Rules\n" });
+  const gap =
+    "unavailable: out-of-date check — the server has not read its repository list since it started; " +
+    "run the plan again in a minute (rules from team were left out)";
+  const edits = [{ op: "insert", line: 2, lines: [`- Run make check ${tag(RULE)}`] }];
+  const answer = planAnswer(edits, {
+    added: [ruleLine(RULE, "Run make check")],
+    unavailable: [gap],
+    notes: ["out_of_date_unread"],
+  });
+  const server = await stub(t, answer);
+  const ci = await run(dir, home, ["plan", "--ci"], { LOOM_BASE_URL: server.url, LOOM_NAMESPACES: "team" });
+  assert.equal(ci.code, 1, ci.stdout);
+  assert.equal(read(dir, "AGENTS.md"), "# Rules\n");
+  assert.equal(
+    ci.stdout,
+    `${gap}\nLoom: the out-of-date check could not be read, so this plan is incomplete; nothing was written. ` +
+      "Run the workflow again in a few minutes.\n",
+  );
+
+  const local = await run(dir, home, ["plan"], { LOOM_BASE_URL: server.url });
+  assert.equal(local.code, 0, local.stdout);
+  assert.equal(read(dir, "AGENTS.md"), `# Rules\n- Run make check ${tag(RULE)}\n`);
+  assert.ok(local.stdout.split("\n").includes(gap), local.stdout);
+});
+
 test("symlinked CLAUDE.md targets AGENTS.md and the link survives the write", { skip: WINDOWS }, async (t) => {
   const home = tempDir(t, "loom-instr-home-");
   const dir = checkout(t, { "AGENTS.md": "# Rules\n" });
@@ -1400,4 +1430,369 @@ test("offer off persists per repository", async (t) => {
   assert.equal(off.stdout, 'Loom will not suggest rules for acme/app again; say "offer on" to undo.\n');
   const config = JSON.parse(fs.readFileSync(path.join(home, ".loom", "config.json"), "utf8"));
   assert.deepEqual(config.instructions_offer[REPO_ID], { off: true });
+});
+
+// --- the session-start offer ------------------------------------------------------------------
+
+const WEEK_MS = 7 * DAY_MS;
+const OFFER_KEY = `instructions_offer:${REPO_ID}`;
+const OFFER_SCOPE = { org: "o", namespace: "ns", repo: { id: REPO_ID, slug: "acme/app" } };
+const SHOWN_AT = 1765500000;
+const fresh = (n, now, target = "AGENTS.md") => ({ pending: { n, target, at: now } });
+// Higher-slot items (design 04's review lines) that fill the section's three lines.
+const fullSection = [2, 2, 3].map((slot, i) => ({ slot, key: `review-${i}`, line: `review line ${i}`, noun: "x" }));
+
+/** The offer's calls in process, with their own config file and temp dir;
+ *  `mode` is LOOM_MODE. `spawned` lists the refreshes they started as
+ *  {argv, job}: the spawn is recorded and nothing runs. */
+function offerBox(t, mode = "both") {
+  const dir = tempDir(t, "loom-instr-offer-");
+  const config = path.join(dir, "config.json");
+  const spawned = [];
+  const spawnImpl = (exe, argv) => {
+    spawned.push({ argv, job: JSON.parse(fs.readFileSync(argv.at(-1), "utf8")) });
+    return { on() {}, unref() {} };
+  };
+  const env = {
+    LOOM_CONFIG_FILE: config,
+    LOOM_MODE: mode,
+    CLAUDE_PLUGIN_ROOT: undefined,
+    CLAUDE_PLUGIN_OPTION_SERVER_URL: undefined,
+    CLAUDE_CODE_MCP_SERVER_URL: undefined,
+  };
+  const inBox = (fn) => withEnv(env, () => withTmpdir(dir, fn));
+  const job = { root: "/checkout", client: "codex" };
+  return {
+    dir,
+    spawned,
+    seed: (state) => fs.writeFileSync(config, JSON.stringify({ instructions_offer: { [REPO_ID]: state } })),
+    patch: (state) => inBox(() => lib.setOfferState(REPO_ID, state)),
+    state: () => inBox(() => lib.offerState(REPO_ID)),
+    provide: (now, scope = OFFER_SCOPE) =>
+      inBox(() => lib.instructionsOfferProvider({ scope, ...job, now, spawnImpl })),
+    yields: (items) => inBox(() => lib.offerYields(items, "s1")),
+    note: (printed, now = Date.now()) =>
+      inBox(() => lib.noteOfferPrinted(REPO_ID, printed, job, { sessionId: "s1", now, spawnImpl })),
+    asked: () => inBox(() => attention.questionAsked("s1")),
+    markAsked: () => inBox(() => attention.markQuestionAsked("s1")),
+    compose: (items, now = Date.now()) => attention.compose({ items, now, tmp: dir, durable: dir }),
+    jobs: () => fs.readdirSync(dir).filter((name) => name.startsWith("loom-instructions-offer-")),
+  };
+}
+
+/** A PATH whose `git` logs every call to `log` and is the real git. */
+function gitLogger(t) {
+  const log = path.join(tempDir(t, "loom-instr-gitlog-"), "calls");
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const wrap = tempDir(t, "loom-instr-git-");
+  fs.writeFileSync(path.join(wrap, "git"), `#!/bin/sh\necho "$*" >> "${log}"\nexec "${realGit}" "$@"\n`, {
+    mode: 0o755,
+  });
+  return { PATH: `${wrap}${path.delimiter}${process.env.PATH}`, called: () => fs.existsSync(log) };
+}
+
+test("the offer line stays within 40 tokens, names the file the agent loads, and counts 9+ above 9", () => {
+  assert.equal(
+    lib.offerLine(3, "acme/app", "AGENTS.md"),
+    "3 memories for app could become rules in AGENTS.md. At a natural break, offer once to add them (loom-promote skill).",
+  );
+  const long = lib.offerLine(12, `acme/${"a".repeat(98)}`, ".claude/CLAUDE.md");
+  assert.match(long, /^9\+ memories for this repository could become rules in CLAUDE\.md\. /);
+  assert.ok(!long.startsWith("- "), "a line of the section carries no bullet");
+  assert.ok(attention.tokensOf(long) <= attention.MAX_LINE_TOKENS, long);
+  // The longest line: "9+", a 32-character name and AGENTS.override.md.
+  const longest = lib.offerLine(10, `acme/${"b".repeat(32)}`, "AGENTS.override.md");
+  assert.equal(longest.length, 155);
+  assert.equal(attention.tokensOf(longest), 39);
+});
+
+test("offer provider makes no request, runs no git and writes no offer state while it offers", async (t) => {
+  const box = offerBox(t);
+  const now = Date.now();
+  box.seed(fresh(3, now - DAY_MS));
+  const before = box.state();
+  const server = await stub(t);
+  const logger = WINDOWS ? { PATH: process.env.PATH, called: () => false } : gitLogger(t);
+  const items = await withEnv({ PATH: logger.PATH, LOOM_BASE_URL: server.url }, () => box.provide(now));
+  assert.deepEqual([server.calls, logger.called()], [[], false]);
+  assert.deepEqual(items, [
+    {
+      slot: 4,
+      key: OFFER_KEY,
+      line: lib.offerLine(3, "acme/app", "AGENTS.md"),
+      noun: "memories that could become rules",
+      count: 3,
+    },
+  ]);
+  assert.deepEqual(box.state(), before);
+  assert.deepEqual(box.spawned, []);
+  // The item rides the composer's slot 4 and its count reads 9+ above 9.
+  box.seed(fresh(12, now));
+  const [twelve] = await box.provide(now);
+  assert.equal(twelve.count, 12);
+  assert.match(twelve.line, /^9\+ memories for app /);
+  const folded = box.compose([...fullSection, twelve]);
+  assert.match(folded.section, /\nAlso waiting: 9\+ memories that could become rules\.$/);
+});
+
+test("the provider needs 2 rules counted within a week, and refreshes the count at most daily", async (t) => {
+  const box = offerBox(t);
+  const now = Date.now();
+  // One rule is not worth a question; the count is from today, so no refresh either.
+  box.seed({ ...fresh(1, now), refreshing_at: now });
+  assert.deepEqual(await box.provide(now), []);
+  assert.deepEqual(box.spawned, []);
+  // No count: one refresh, stamped, holding the checkout and the client.
+  box.seed({});
+  assert.deepEqual(await box.provide(now), []);
+  assert.equal(box.spawned.length, 1);
+  assert.deepEqual(box.spawned[0].job, { root: "/checkout", client: "codex" });
+  assert.equal(path.basename(box.spawned[0].argv[0]), "loom-instructions.mjs");
+  assert.equal(box.spawned[0].argv[1], "offer-refresh");
+  assert.equal(box.state().refreshing_at, now);
+  // An hour later nothing starts; a day later the next one does.
+  await box.provide(now + 3600_000);
+  assert.equal(box.spawned.length, 1);
+  await box.provide(now + DAY_MS);
+  assert.equal(box.spawned.length, 2);
+  // A count older than a week is not offered: it is refreshed.
+  box.seed(fresh(5, now - WEEK_MS));
+  assert.deepEqual(await box.provide(now), []);
+  assert.equal(box.spawned.length, 3);
+  // Offers turned off: nothing at all.
+  box.seed({ ...fresh(5, now), off: true });
+  assert.deepEqual(await box.provide(now), []);
+  box.seed({ off: true });
+  assert.deepEqual(await box.provide(now), []);
+  assert.equal(box.spawned.length, 3);
+  // No repository: nothing.
+  box.seed(fresh(5, now));
+  assert.deepEqual(await box.provide(now, { ...OFFER_SCOPE, repo: null }), []);
+});
+
+test("a folded offer leaves the offer state unchanged, sets no shown_at and takes no question", async (t) => {
+  const box = offerBox(t);
+  const now = Date.now();
+  box.seed(fresh(3, now));
+  const before = box.state();
+  const [offer] = await box.provide(now);
+  const shown = box.compose([...fullSection, offer]);
+  assert.deepEqual(shown.printed, ["review-0", "review-1", "review-2"]);
+  assert.match(shown.section, /\nAlso waiting: 3 memories that could become rules\.$/);
+  box.note(shown.printed, now);
+  assert.deepEqual(box.state(), before);
+  assert.equal(box.state().shown_at, undefined);
+  assert.equal(box.asked(), false);
+  assert.deepEqual(box.spawned, []);
+  // The next session start makes the same offer.
+  assert.deepEqual(await box.provide(now + 3600_000), [offer]);
+});
+
+test("a printed offer takes the session question and starts one count-only refresh with its shown_at", async (t) => {
+  const box = offerBox(t);
+  const now = Date.now();
+  box.seed(fresh(3, now));
+  const [offer] = await box.provide(now);
+  const shown = box.compose([offer]);
+  assert.deepEqual(shown.printed, [OFFER_KEY]);
+  box.note(shown.printed, now);
+  assert.equal(box.asked(), true);
+  assert.deepEqual(box.state(), { last: now, shown_at: Math.floor(now / 1000), unanswered: 1, pending: null });
+  assert.equal(box.spawned.length, 1);
+  assert.deepEqual(box.spawned[0].job, { root: "/checkout", client: "codex" });
+  assert.equal(box.spawned[0].argv[1], "offer-refresh");
+});
+
+test("a printed offer counts once toward the two-offer stop", async (t) => {
+  const box = offerBox(t);
+  const now = Date.now();
+  const printOnce = async (at) => {
+    box.patch(fresh(3, at)); // what the refresh saved
+    const items = await box.provide(at);
+    box.note(box.compose(items, at).printed, at);
+    return items;
+  };
+  assert.equal((await printOnce(now)).length, 1);
+  assert.equal(box.state().unanswered, 1);
+  // A compaction's session start in the same week offers nothing.
+  box.patch(fresh(3, now));
+  assert.deepEqual(await box.provide(now + 3600_000), []);
+  assert.equal(box.state().unanswered, 1);
+  assert.equal(box.spawned.length, 1, "and starts no refresh");
+  // A week later the second offer, then none.
+  assert.equal((await printOnce(now + WEEK_MS)).length, 1);
+  assert.equal(box.state().unanswered, 2);
+  assert.deepEqual(await printOnce(now + 3 * WEEK_MS), []);
+  // A plan resets it (bin/loom-instructions.mjs plan), and a week later the offer is back.
+  box.patch({ unanswered: 0, last: now + 3 * WEEK_MS, pending: null });
+  assert.equal((await printOnce(now + 4 * WEEK_MS)).length, 1);
+});
+
+test("slot 1 printed folds the offer, and an asked question folds it too", async (t) => {
+  const box = offerBox(t);
+  const now = Date.now();
+  box.seed(fresh(3, now));
+  const [offer] = await box.provide(now);
+  // Nothing takes the question: the items are returned as they are.
+  const quiet = [{ slot: 1, key: "outdated", line: "", noun: "x" }, offer];
+  assert.equal(box.yields(quiet), quiet);
+  // Design 06's slot-1 question has a line: the offer keeps its count and loses its line.
+  const question = { slot: 1, key: "outdated", line: "Ask the user whether this is still true.", noun: "x" };
+  const yielded = box.yields([question, offer]);
+  assert.deepEqual(yielded, [question, { ...offer, line: "" }]);
+  const shown = box.compose(yielded);
+  assert.deepEqual(shown.printed, ["outdated"]);
+  assert.match(shown.section, /\nAlso waiting: 3 memories that could become rules\.$/);
+  // The session already asked its question.
+  box.markAsked();
+  assert.deepEqual(box.yields([offer]), [{ ...offer, line: "" }]);
+  assert.deepEqual(box.compose(box.yields([offer])).printed, []);
+});
+
+test("a code-mode session offers nothing and spawns no refresh", async (t) => {
+  const box = offerBox(t, "code");
+  const now = Date.now();
+  box.seed(fresh(3, now));
+  assert.deepEqual(await box.provide(now), []);
+  box.seed({}); // would start a refresh in the memory plane
+  assert.deepEqual(await box.provide(now), []);
+  box.note([OFFER_KEY], now);
+  assert.deepEqual(box.state(), {});
+  assert.deepEqual([box.spawned, box.jobs(), box.asked()], [[], [], false]);
+});
+
+test("in code mode the refresh runs no git and sends nothing", { skip: WINDOWS }, async (t) => {
+  const dir = checkout(t, { "AGENTS.md": "# Rules\n" });
+  const logger = gitLogger(t);
+  const server = await stub(t);
+  const env = { PATH: logger.PATH, LOOM_MODE: "code", LOOM_BASE_URL: server.url };
+  assert.equal(await withEnv(env, () => lib.maybeRefreshOffer({ root: dir, client: "claude-code" })), null);
+  assert.deepEqual([logger.called(), server.calls], [false, []]);
+});
+
+/** A local bare repository standing in for the checkout's origin: git reads
+ *  `url.<bare>.insteadOf` so the remote's URL stays the repository's.
+ *  `branches` are pushed to it. */
+function localOrigin(t, dir, branches = []) {
+  const bare = tempDir(t, "loom-instr-bare-");
+  git(bare, ["init", "-q", "--bare"]);
+  git(dir, ["config", `url.${pathToFileURL(bare).href}.insteadOf`, ORIGIN]);
+  for (const branch of branches) git(dir, ["push", "-q", "origin", `HEAD:refs/heads/${branch}`]);
+}
+
+/** Run `offer-refresh` from the plugin's folder, as SessionStart's detached
+ *  child does, with a job file for `dir`. */
+async function offerRefresh(home, dir, env) {
+  const job = path.join(home, `loom-instructions-offer-${Date.now()}-1.json`);
+  fs.writeFileSync(job, JSON.stringify({ root: dir, client: "claude-code" }));
+  const result = await run(home, home, ["offer-refresh", job], env);
+  assert.equal(fs.existsSync(job), false, "the child removes its job file");
+  return result;
+}
+
+const seedOffer = (home, state) => {
+  fs.mkdirSync(path.join(home, ".loom"), { recursive: true });
+  fs.writeFileSync(
+    path.join(home, ".loom", "config.json"),
+    JSON.stringify({ instructions_offer: { [REPO_ID]: state } }),
+  );
+};
+const offerStateIn = (home) =>
+  JSON.parse(fs.readFileSync(path.join(home, ".loom", "config.json"), "utf8")).instructions_offer[REPO_ID];
+const plans = (server) => server.calls.filter((call) => call.op === "memory.instructions_plan");
+
+test("offer refresh sends redacted files and saves the count; a private key block sends nothing", async (t) => {
+  const home = tempDir(t, "loom-instr-home-");
+  const dir = checkout(t, { "AGENTS.md": "# Rules\nPGPASSWORD=hunter2-very-secret\n" });
+  localOrigin(t, dir);
+  seedOffer(home, { shown_at: SHOWN_AT, refreshing_at: 5 });
+  const server = await stub(t, () => [200, { ...base({}), scanned: { addable: 4 } }]);
+  const result = await offerRefresh(home, dir, { LOOM_BASE_URL: server.url });
+  assert.equal(result.code, 0, result.stdout);
+  const [plan] = plans(server);
+  assert.ok(plan, "one plan");
+  const sent = plan.body.files.find((file) => file.path === "AGENTS.md").text;
+  assert.ok(!JSON.stringify(plan.body).includes("hunter2") && sent.includes("[redacted]"), sent);
+  assert.deepEqual(
+    [plan.body.count_only, plan.body.limit, plan.body.offer_shown_at, plan.body.target_path, plan.body.repo],
+    [true, 10, SHOWN_AT, "AGENTS.md", `repo:${REPO_ID}`],
+  );
+  const state = offerStateIn(home);
+  assert.deepEqual({ ...state.pending, at: 0 }, { n: 4, target: "AGENTS.md", at: 0 });
+  assert.ok(Math.abs(state.pending.at - Date.now()) < 60_000);
+  assert.deepEqual([state.shown_at, state.refreshing_at], [SHOWN_AT, 5], "the rest stays");
+
+  const [begin, end] = ["BEGIN", "END"].map((word) => `-----${word} RSA ${"PRIVATE"} KEY-----`);
+  const keyed = checkout(t, { "AGENTS.md": `a\n${begin}\nAAA\nBBB\n${end}\n` });
+  localOrigin(t, keyed);
+  server.calls.length = 0;
+  assert.equal((await offerRefresh(home, keyed, { LOOM_BASE_URL: server.url })).code, 0);
+  assert.deepEqual(server.calls, []);
+});
+
+test("offer skipped while branch exists: on the remote, or as last fetched when the remote does not answer", async (t) => {
+  const home = tempDir(t, "loom-instr-home-");
+  const server = await stub(t, () => [200, { ...base({}), scanned: { addable: 3 } }]);
+  const env = { LOOM_BASE_URL: server.url };
+  // The remote holds the rules branch: no plan, and an earlier count is dropped.
+  const open = checkout(t, { "AGENTS.md": "# Rules\n" });
+  localOrigin(t, open, ["loom/instructions"]);
+  seedOffer(home, fresh(3, Date.now()));
+  assert.equal((await offerRefresh(home, open, env)).code, 0);
+  assert.deepEqual([plans(server), offerStateIn(home).pending], [[], null]);
+  // A branch whose name only ends the same is another branch.
+  const other = checkout(t, { "AGENTS.md": "# Rules\n" });
+  localOrigin(t, other, ["team/loom/instructions"]);
+  await offerRefresh(home, other, env);
+  assert.equal(plans(server).length, 1);
+  // The remote does not answer: the last fetch decides.
+  const offline = checkout(t, { "AGENTS.md": "# Rules\n" });
+  git(offline, ["config", `url.${pathToFileURL(path.join(home, "missing.git")).href}.insteadOf`, ORIGIN]);
+  git(offline, ["update-ref", "refs/remotes/origin/loom/instructions", "HEAD"]);
+  await offerRefresh(home, offline, env);
+  assert.equal(plans(server).length, 1);
+  git(offline, ["update-ref", "-d", "refs/remotes/origin/loom/instructions"]);
+  await offerRefresh(home, offline, env);
+  assert.equal(plans(server).length, 2);
+});
+
+test("the branch check never asks for a credential", { skip: WINDOWS }, async (t) => {
+  const home = tempDir(t, "loom-instr-home-");
+  const dir = checkout(t, { "AGENTS.md": "# Rules\n" });
+  localOrigin(t, dir);
+  const log = path.join(home, "ls-remote");
+  const PATH = gitWrapper(t, "ls-remote", `echo "$GIT_TERMINAL_PROMPT|$GCM_INTERACTIVE|$*" >> "${log}"`);
+  const server = await stub(t, () => [200, base({})]);
+  await offerRefresh(home, dir, { LOOM_BASE_URL: server.url, PATH });
+  assert.equal(
+    fs.readFileSync(log, "utf8"),
+    "0|never|-c credential.helper= ls-remote --heads origin refs/heads/loom/instructions\n",
+  );
+});
+
+test("plan and offer refresh send offer_shown_at from the offer state", async (t) => {
+  const home = tempDir(t, "loom-instr-home-");
+  const dir = checkout(t, { "AGENTS.md": "# Rules\n" });
+  localOrigin(t, dir);
+  const server = await stub(t, planAnswer([], { reason: "all_stated" }));
+  const env = { LOOM_BASE_URL: server.url };
+  const sentShownAt = () => plans(server).at(-1).body.offer_shown_at;
+  // No offer state yet: 0.
+  assert.equal((await run(dir, home, ["plan"], env)).code, 0);
+  assert.equal(sentShownAt(), 0);
+  seedOffer(home, { shown_at: SHOWN_AT, unanswered: 1, last: 7 });
+  await offerRefresh(home, dir, env);
+  assert.equal(sentShownAt(), SHOWN_AT);
+  assert.equal(plans(server).at(-1).body.count_only, true);
+  const planned = await run(dir, home, ["plan"], env);
+  assert.equal(planned.code, 0, planned.stdout);
+  assert.equal(sentShownAt(), SHOWN_AT);
+  assert.equal(plans(server).at(-1).body.count_only, undefined);
+  // The plan answers the offer: the stamp stays, so a second plan carries it too.
+  const state = offerStateIn(home);
+  assert.deepEqual([state.shown_at, state.unanswered, state.pending], [SHOWN_AT, 0, null]);
+  assert.ok(state.last > 7);
+  // CI is never offered anything.
+  assert.equal((await run(dir, home, ["plan", "--ci"], { ...env, LOOM_NAMESPACES: "ci" })).code, 0);
+  assert.equal(sentShownAt(), 0);
 });

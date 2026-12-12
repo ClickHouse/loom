@@ -147,6 +147,98 @@ async def test_turn_numbers_name_the_writers_of_each_turn() -> None:
     ]
 
 
+def _long_session(turns: int) -> _SqlClient:
+    """Session `c` of namespace `n` with `turns` user and assistant turns a second apart,
+    turn k saying `turn k`, beside another session and a tool turn neither counts."""
+    ch = _SqlClient("VALUES ('o','n','a','other','m1','user','another session','u',false)")
+    ch.setup.append(
+        "INSERT INTO loom.conversations (org,namespace,agent,thread_id,msg_id,role,content,"
+        "user_id,writer,ts) SELECT 'o','n','a','c',concat('m',toString(number+1)),"
+        "if(number % 2 = 0,'user','assistant'),concat('turn ',toString(number+1)),'u','w',"
+        f"toDateTime64('2026-11-02 10:00:00',3,'UTC') + number FROM numbers({turns})"
+    )
+    ch.setup.append(
+        "INSERT INTO loom.conversations (org,namespace,agent,thread_id,msg_id,role,content,"
+        "user_id,ts) VALUES ('o','n','a','c','tool','tool','tool output','u',"
+        "toDateTime64('2026-11-02 10:00:30.500',3,'UTC'))"
+    )
+    return ch
+
+
+async def test_the_window_reads_the_turns_around_a_ref_as_search_numbers_them() -> None:
+    ch = _long_session(50)
+    rows = await S.conversation_window("o", "n", "c", 38, 44, ch=ch)
+    assert [(r["n"], r["said"], r["turn_text"]) for r in rows] == [
+        (n, "user" if n % 2 else "assistant", f"turn {n}") for n in range(38, 45)
+    ]
+    assert {r["total"] for r in rows} == {50} and rows[0]["writers"] == ["w"]
+    assert str(rows[0]["ts"]).startswith("2026-11-02 10:00:37")
+    # the numbers a search hit's ref carries
+    [hit] = await S.conversation_turn_numbers("o", [("n", "c", "m41")], ch=ch)
+    assert (hit["n"], hit["turn_text"]) == (41, "turn 41")
+
+
+async def test_the_window_serves_live_turns_and_keeps_deleted_ones_numbered() -> None:
+    ch = _SqlClient(
+        "VALUES ('o','n','a','c','m1','user','first','u',false),"
+        "('o','n','b','c','m1','user','first','u',false),"
+        "('o','n','a','c','m2','tool','tool output','u',false),"
+        "('o','n','a','c','m3','assistant','gone','u',false),"
+        "('o','n','a','c','m4','assistant','last','u',false)"
+    )
+    ch.setup.append(
+        "ALTER TABLE loom.conversations UPDATE tombstoned_at = now() WHERE msg_id = 'm3' "
+        "SETTINGS mutations_sync = 2"
+    )
+    rows = await S.conversation_window("o", "n", "c", 1, 3, ch=ch)
+    # one row per turn however many agents logged it; m3 keeps its number but is not served
+    assert [(r["n"], r["turn_text"], r["total"]) for r in rows] == [
+        (1, "first", 3),
+        (3, "last", 3),
+    ]
+
+
+async def test_the_window_with_a_writer_list_keeps_the_turns_one_of_them_logged() -> None:
+    ch = _SqlClient("VALUES ('o','n','a','other','m0','user','another session','u',false)")
+    ch.setup.append(
+        "INSERT INTO loom.conversations (org,namespace,agent,thread_id,msg_id,role,content,"
+        "user_id,writer,ts) SELECT 'o','n',agent,'c',msg,'user',text,'u',writer,"
+        "toDateTime64('2026-11-02 10:00:00',3,'UTC') + at FROM values("
+        "'agent String, msg String, text String, writer String, at UInt8', "
+        "('a','m0','nobody','',0), ('a','m1','by ana','wa',1), ('a','m2','by both','wb',2), "
+        "('b','m2','by both','wa',2), ('a','m3','by ben','wb',3))"
+    )
+
+    async def served(writers: list[str] | None) -> list[tuple[int, str]]:
+        rows = await S.conversation_window("o", "n", "c", 1, 9, writers=writers, ch=ch)
+        return [(r["n"], r["turn_text"]) for r in rows]
+
+    assert await served(None) == [(1, "nobody"), (2, "by ana"), (3, "by both"), (4, "by ben")]
+    assert await served(["wa"]) == [(2, "by ana"), (3, "by both")]
+    # a turn with no writer is nobody's, even for a list that names ''
+    assert await served([""]) == [] and await served([]) == []
+
+
+async def test_the_source_of_a_session_is_read_in_each_namespace() -> None:
+    ch = _EvidenceClient(
+        [
+            *_evidence(
+                ("message", "user", "kept", "2026-11-01 10:00:00", "2026-11-01 10:05:00", 0)
+            ),
+            ddl("conversations"),
+            f"INSERT INTO loom.conversations {COLUMNS} VALUES "
+            "('o','n','a','c','m1','tool','tool output','u',false),"
+            "('o','rec','a','c','m1','user','said','u',false),"
+            "('o','rec','a','d','m1','user','other session','u',false)",
+        ]
+    )
+    got = await S.session_source("o", ["n", "rec", "none"], "c", ch=ch)
+    # any recorded row makes a session recorded, as search's source rule reads it
+    assert got == {("n", "evidence"), ("n", "conversation"), ("rec", "conversation")}
+    assert await S.session_source("o", ["rec"], "d", ch=ch) == {("rec", "conversation")}
+    assert await S.session_source("p", ["n", "rec"], "c", ch=ch) == set()
+
+
 class _Recording:
     """A client that keeps each statement, its parameters and settings, and returns no
     rows."""
@@ -286,6 +378,37 @@ async def test_kept_turns_are_numbered_by_their_first_copy() -> None:
         (1, "where is the retry budget"),
         (3, "raise it to five"),
     ]
+
+
+async def test_the_kept_window_numbers_turns_as_search_does() -> None:
+    ch = _EvidenceClient(KEPT)
+    rows = await S.evidence_window("o", "n", "c", 1, 9, ch=ch)
+    # the repeated turn at its first copy; the document is not a turn
+    assert [(r["n"], r["said"], r["turn_text"], r["total"]) for r in rows] == [
+        (1, "user", "where is the retry budget", 3),
+        (2, "assistant", "the budget is in settings", 3),
+        (3, "user", "raise it to five", 3),
+    ]
+    assert str(rows[0]["ts"]).startswith("2026-11-01 10:00:00") and rows[0]["writers"] == [""]
+    narrow = await S.evidence_window("o", "n", "c", 2, 3, writers=["w"], ch=ch)
+    assert narrow == []
+
+
+async def test_a_long_kept_session_reads_three_turns_each_side_of_the_ref() -> None:
+    turns = [
+        (
+            "message",
+            "user" if k % 2 else "assistant",
+            f"turn {k}",
+            f"2026-11-01 10:{k:02d}:00",
+            f"2026-11-01 11:{(k - 1) // 10:02d}:00",
+            (k - 1) % 10,
+        )
+        for k in range(1, 51)
+    ]
+    rows = await S.evidence_window("o", "n", "c", 38, 44, ch=_EvidenceClient(_evidence(*turns)))
+    assert [(r["n"], r["turn_text"]) for r in rows] == [(n, f"turn {n}") for n in range(38, 45)]
+    assert {r["total"] for r in rows} == {50}
 
 
 async def test_kept_turns_rank_page_and_count_once_each() -> None:
