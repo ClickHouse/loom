@@ -37,10 +37,15 @@ VERSION = 1
 _LEDGER_DAYS = 89
 # The actor of the ledger rows an apply writes, which a second apply trusts.
 ACTOR = cli_actor("restore-carry")
+END = "end"
 WOULD = "would issue"
 ISSUED = "issued"
 
-_ORGS = "SELECT DISTINCT org FROM loom.memory_refusals ORDER BY org"
+# Every org with a refusal or a tombstone: a sweep's records no refusal.
+_ORGS = (
+    "SELECT DISTINCT org FROM (SELECT org FROM loom.memory_refusals UNION ALL "
+    "SELECT org FROM loom.memory_versions) ORDER BY org"
+)
 # One removal's fingerprint rows: those it wrote in one insert, for one row it removed.
 _REFUSALS = (
     "SELECT namespace, agent, user_id, session_id, scope_kind, scope_value, actor, "
@@ -54,11 +59,23 @@ _REFUSALS = (
 # tombstones are neither.
 _DELETES = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
-    "content_sha256, tombstoned_at FROM loom.memory_versions WHERE org = {org:String} "
+    "if(startsWith(expire_reason, {sweep:String}), expire_reason, '') AS swept, "
+    "tombstoned_at FROM loom.memory_versions WHERE org = {org:String} "
     "AND tombstoned_at IS NOT NULL AND (startsWith(expire_reason, {sweep:String}) OR "
     "(namespace, user_id, content_sha256) IN (SELECT scope_value, user_id, digest "
     "FROM loom.memory_refusals WHERE org = {org:String} AND scope_kind = 'identity' "
     "AND kind = 'value')) "
+    "ORDER BY tombstoned_at LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version"
+)
+# The tombstones of rows stored with no hash of their value (written before the column,
+# or restored from a snapshot entry without one) in a scope with a point refusal: the
+# delete's refusal holds the hash of the value, matched in `_unhashed`.
+_UNHASHED = (
+    "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
+    "'' AS swept, tombstoned_at, {served} AS served FROM loom.memory_versions "
+    "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL AND content_sha256 IN ('', '0') "
+    "AND (namespace, user_id) IN (SELECT scope_value, user_id FROM loom.memory_refusals "
+    "WHERE org = {{org:String}} AND scope_kind = 'identity' AND kind = 'value') "
     "ORDER BY tombstoned_at LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version"
 )
 _BLACKLIST = (
@@ -212,6 +229,9 @@ async def _entries(
         async for r in stream_rows(ch, _DELETES, {"org": org, "sweep": SWEEP_REASON_PREFIX}):
             at = r.pop("tombstoned_at")
             yield {"kind": "memory_delete", "at": _when(at), "org": org, **r}
+        async for r in _unhashed(ch, org):
+            at = r.pop("tombstoned_at")
+            yield {"kind": "memory_delete", "at": _when(at), "org": org, **r}
     async for r in stream_rows(ch, _BLACKLIST, {}):
         if kept(r["org"]):
             yield {"kind": "blacklist", "at": _when(r.pop("created_at")), **r}
@@ -224,6 +244,22 @@ async def _entries(
     async for r in stream_rows(ch, _REVOKED, {}):
         if kept(r["org"]):
             yield {"kind": "grant_revoke", "at": _when(r.pop("revoked_at")), **r}
+
+
+async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
+    """The tombstones `_UNHASHED` reads whose value a point refusal of its scope holds."""
+    from server.cli.instance_export import stream_rows
+    from server.core.hashing import served_row_value, sha256_value
+    from server.memory.store.refusals import held_refusals
+    from server.memory.store.sql import SERVED_VALUE
+
+    # Read whole before the refusals are: a few rows, and one statement at a time.
+    rows = [r async for r in stream_rows(ch, _UNHASHED.format(served=SERVED_VALUE), {"org": org})]
+    for r in rows:
+        digest = sha256_value(served_row_value({"value": r.pop("served")}))
+        key = ("identity", str(r["namespace"]), str(r["user_id"]), "value", "0", digest)
+        if await held_refusals(ch, org, [key]):
+            yield r
 
 
 def _unended(row: dict[str, Any]) -> bool:
@@ -294,6 +330,8 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
                 async for entry in _entries(ch, erasures, kept):
                     f.write(json.dumps(entry, default=str) + "\n")
                     counts[entry["kind"]] += 1
+                # Its last line: a record cut off before it is refused.
+                f.write(json.dumps({"kind": END, "entries": counts.total()}) + "\n")
         except BaseException:
             await in_thread(out.unlink, missing_ok=True)  # never a partial record
             raise
@@ -306,8 +344,8 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
 
 
 def _checked(path: Path) -> dict[str, Any]:
-    """The record's header, once every line of it reads: ValueError names the first that
-    does not, before anything is issued."""
+    """The record's header, once every line of it reads and its end line counts its
+    entries: ValueError names the first line that does not, before anything is issued."""
     kinds = {kind for kind, _ in _STEPS}
     with path.open() as f:
         try:
@@ -320,15 +358,29 @@ def _checked(path: Path) -> dict[str, Any]:
             raise ValueError(
                 f"{path} is of format version {header.get('version')!r}, not {VERSION}"
             )
+        _instant(header, "erasures_from", f"{path}:1")
+        n, entries, last = 1, 0, None
         for n, line in enumerate(f, start=2):
             try:
-                entry = json.loads(line)
-                datetime.fromisoformat(entry["at"])
-                if entry["kind"] not in kinds:
-                    raise ValueError(entry["kind"])
+                last = json.loads(line)
+                if last["kind"] != END:
+                    if last["kind"] not in kinds:
+                        raise ValueError(last["kind"])
+                    _instant(last, "at", "")
+                    entries += 1
             except (ValueError, KeyError, TypeError):
                 raise ValueError(f"{path}:{n} is not an entry of the record") from None
+    if not isinstance(last, dict) or last["kind"] != END or last.get("entries") != entries:
+        raise ValueError(f"{path} ends at line {n} without its end line: export again")
     return header
+
+
+def _instant(line: dict[str, Any], field: str, where: str) -> datetime:
+    """`line[field]`, a time with its offset, or ValueError."""
+    at = datetime.fromisoformat(str(line[field]))
+    if at.tzinfo is None:
+        raise ValueError(f"{where} {field} carries no offset")
+    return at
 
 
 def _read(path: Path, kind: str) -> Iterator[dict[str, Any]]:
@@ -340,7 +392,7 @@ def _read(path: Path, kind: str) -> Iterator[dict[str, Any]]:
                 yield entry
 
 
-async def _refusal(header: dict[str, Any], point: datetime, *, live: bool, ch: Any) -> str:
+async def _refusal(header: dict[str, Any], point: datetime, *, ch: Any) -> str:
     """Why the apply may not run, or ''."""
     now = datetime.now(UTC)
     held = await _deployment_id(ch)
@@ -351,38 +403,34 @@ async def _refusal(header: dict[str, Any], point: datetime, *, live: bool, ch: A
         )
     if point > now:
         return f"the point {point.isoformat()} is later than now ({now.isoformat()})"
-    oldest = datetime.fromisoformat(str(header["erasures_from"]))
+    oldest = _instant(header, "erasures_from", "")
     if point < oldest:
         return (
             f"the point {point.isoformat()} is older than the erasures the record holds "
             f"(from {oldest.isoformat()}): the erasure ledger keeps {_LEDGER_DAYS} days"
         )
-    if not live:
-        from server.knowledge.store.connected_accounts import restore_workers_recent
+    from server.knowledge.store.connected_accounts import restore_workers_recent
 
-        try:
-            recent = await restore_workers_recent(ch=ch)
-        except Exception:  # noqa: BLE001 — workers that cannot be read refuse the apply
-            return "the workers' last passes could not be read"
-        if recent:
-            return (
-                "a worker reported a pass within two workers-lease terms "
-                "(LOOM_SUPERVISOR_LEASE_TTL_S): stop every server and worker, then run again"
-            )
+    try:
+        recent = await restore_workers_recent(ch=ch)
+    except Exception:  # noqa: BLE001 — workers that cannot be read refuse the apply
+        return "the workers' last passes could not be read"
+    if recent:
+        return (
+            "a worker reported a pass within two workers-lease terms "
+            "(LOOM_SUPERVISOR_LEASE_TTL_S): stop every server and worker, then run again"
+        )
     return ""
 
 
-async def apply_record(
-    path: Path, point: datetime, *, apply: bool, live: bool = False, ch: Any
-) -> int:
-    """The apply's body; returns its exit code. `live` skips the check that no worker ran
-    lately, for a test whose server is up."""
+async def apply_record(path: Path, point: datetime, *, apply: bool, ch: Any) -> int:
+    """The apply's body; returns its exit code."""
     try:
         header = _checked(path)
     except (OSError, ValueError) as e:
         print(f"loom restore-carry: refused: {e}", file=sys.stderr)
         return 2
-    if why := await _refusal(header, point, live=live, ch=ch):
+    if why := await _refusal(header, point, ch=ch):
         print(f"loom restore-carry: refused: {why}", file=sys.stderr)
         return 2
     if apply:
@@ -395,24 +443,48 @@ async def apply_record(
                 file=sys.stderr,
             )
             return 2
-    # Times are kept to the second: an entry of the point's own second may be later than
-    # the point, and every step reads the copy first, so it is issued.
-    second = point.replace(microsecond=0)
+    # A removal draws its time before its write lands, and times are kept to the second:
+    # every step reads the copy first, so the entries of that span are checked too.
+    since = (point - margin()).replace(microsecond=0)
     run = _Apply(ch, apply, point)
+    await _open_erasures(path, ch)
     before = failed = 0
     for kind, carry in _STEPS:
         for entry in _read(path, kind):
-            if datetime.fromisoformat(entry["at"]) < second:
+            if datetime.fromisoformat(entry["at"]) < since:
                 before += 1
                 continue
             status = await _run(carry(run, entry))
             print(f"  {kind} {_ids(entry)} at {entry['at']}: {status}")
             failed += status.startswith("failed")
-    print(f"  skipped: before the point {point.isoformat()}: {before}")
+    print(f"  skipped: before {since.isoformat()}: {before}")
     if failed:
         print(f"loom restore-carry: {failed} entries failed; run again", file=sys.stderr)
         return 1
     return 0
+
+
+def margin() -> timedelta:
+    """How long before the point a removal may draw its time and still land after it: the
+    wait for its write fences and its insert, each bounded by the write limit."""
+    from server.core.ch import write_limit_s
+
+    return timedelta(seconds=2 * write_limit_s())
+
+
+async def _open_erasures(path: Path, ch: Any) -> None:
+    """Name each erasure the copy holds unfinished that the record does not carry: a
+    carried delete in its scope waits for it and fails, as every memory write there does."""
+    from server.erasure.store.ledger import still_open
+
+    carried = {str(e["id"]) for e in _read(path, "erasure")}
+    for row in await still_open(ch=ch):
+        if str(row["id"]) not in carried:
+            print(
+                f"  the copy holds erasure {row['id']} ({row['org']} {row['scope_type']}) "
+                "unfinished: a carried delete in its scope fails until it ends "
+                "(`loom erasure-re-verify --resume`)"
+            )
 
 
 @dataclass(frozen=True)
@@ -486,7 +558,7 @@ async def _memory_delete(run: _Apply, e: dict[str, Any]) -> str:
         return WOULD + over
     from server.memory.app.handlers import tombstone_head
 
-    await tombstone_head(head, refuse_value=False)
+    await tombstone_head(head, refuse_value=False, expire_reason=str(e["swept"]))
     input_obj = MemoryDeleteInput(**who, memory_key=str(e["memory_key"]))
     await _audit("memory.delete", who["org"], who["namespace"], input_obj)
     return ISSUED + over
@@ -623,13 +695,14 @@ async def _grant_revoke(run: _Apply, e: dict[str, Any]) -> str:
     return ISSUED
 
 
-# The kinds in the order apply issues them. Tombstones go before the refusals: a tombstone
-# is checked against the erasure refusals of its scope, so one of a user erased later
-# would be refused; that erasure, run after, removes it with the rest.
+# The kinds in the order apply issues them. Erasures first: a memory write waits for an
+# unfinished erasure that may reach it, and the copy may hold one the record finishes.
+# Then the tombstones, before the refusals: a tombstone is checked against the erasure
+# refusals of its scope, which an erasure run here records only once its rows are gone.
 _STEPS: tuple[tuple[str, Callable[[_Apply, dict[str, Any]], Awaitable[str]]], ...] = (
+    ("erasure", _erasure),
     ("memory_delete", _memory_delete),
     ("refusal", _refusal_rows),
     ("blacklist", _blacklist),
-    ("erasure", _erasure),
     ("grant_revoke", _grant_revoke),
 )

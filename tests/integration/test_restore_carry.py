@@ -82,9 +82,11 @@ class _Org:
         assert r.status_code == 200, (op, r.text)
         return r.json()
 
-    async def set(self, user: str, key: str, value: str, agent: str = "a") -> None:
+    async def set(self, user: str, key: str, value: str, agent: str = "a") -> str:
         body = {"agent": agent, "user_id": user, "memory_key": key, "value": value}
-        await self.call("memory.set", {**body, "memory_type": "semantic"})
+        return str(
+            (await self.call("memory.set", {**body, "memory_type": "semantic"}))["memory_id"]
+        )
 
     async def served(self, user: str, key: str, agent: str = "a") -> bool:
         body = {"agent": agent, "user_id": user, "memory_key": key}
@@ -115,17 +117,30 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     ch_client: Any,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.cli import restore_carry
+    from server.knowledge.store import connected_accounts
     from server.memory.domain.provenance import cli_actor, pipeline_actor
 
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    # The server under test is up, with its workers off; other tests' workers may report.
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+
     o = _Org(control_plane_url, mint_test_token)
-    for user in ("u1", "u2"):
-        for key in ("k0", "k1", "k2"):
-            await o.set(user, key, f"{key} of {user}")
+    ids = {
+        (user, key): await o.set(user, key, f"{key} of {user}")
+        for user in ("u1", "u2")
+        for key in ("k0", "k1", "k2")
+    }
     await o.set("u2", "k1", f"u2 notes: {_DELETED}")
     await o.set("u2", "k3", "the cleared agent's note", agent="b")
     await o.set("u2", "k5", f"a note with the {_PATTERN} in it")  # the pattern's sweep takes it
+    locked = await o.set("u2", "k6", "a note locked in the backup")
+    k6 = {"agent": "a", "user_id": "u2", "memory_key": "k6"}
+    assert (await o.call("memory.lock", {**k6, "mode": "no_delete", "reason": "hold"}))["locked"]
     await o.call("grants.create", {"subject": "carol", "role": "writer"})
     # Before the point: in the backup, and skipped by the apply.
     await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k0"})
@@ -134,8 +149,10 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     await o.set("u2", "k4", "written after the point, never deleted")
     backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
 
-    # After the backup: every kind of removal.
+    # After the backup: every kind of removal, and an unlock the restore loses.
     await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k1"})
+    await o.call("memory.unlock", k6)
+    assert (await o.call("memory.delete", k6))["tombstoned"]
     clear = {"agent": "b", "user_id": "u2", "confirm_subject": "u2"}
     assert (await o.call("memory.clear", clear))["total"] >= 1
     pattern = {"pattern": _PATTERN, "reason": "carried", "sweep": True}
@@ -170,10 +187,10 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         if rows.result_rows:
             ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
     assert await o.served("u2", "k1") and await o.served("u1", "k2")
-    assert await o.served("u2", "k5")
+    assert await o.served("u2", "k5") and await o.served("u2", "k6")
 
     with pipeline_actor(cli_actor("restore-carry")):
-        rc = await restore_carry.apply_record(record, point, apply=False, live=True, ch=store)
+        rc = await restore_carry.apply_record(record, point, apply=False, ch=store)
     assert rc == 0
     dry = capsys.readouterr().out
     assert "would issue" in dry and ": issued" not in dry
@@ -181,12 +198,14 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 
     applied = datetime.now(UTC).replace(microsecond=0)
     with pipeline_actor(cli_actor("restore-carry")):
-        rc = await restore_carry.apply_record(record, point, apply=True, live=True, ch=store)
+        rc = await restore_carry.apply_record(record, point, apply=True, ch=store)
     out = capsys.readouterr().out
     assert rc == 0, out
     assert ": failed" not in out
-    # k0's delete is before the point: not on any line.
-    assert "k0" not in out and "skipped: before the point" in out
+    lines = {line.split(" at ")[0].split()[-2]: line for line in out.splitlines() if " v" in line}
+    assert lines[locked].endswith(": issued over the copy's lock"), out
+    # k0's delete is just before the point: in the backup, and checked against it.
+    assert lines[ids[("u2", "k0")]].endswith(": skipped: deleted in the copy"), out
     assert _PATTERN not in out
 
     async def removed() -> bool:
@@ -195,6 +214,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
             or await o.served("u2", "k3", agent="b")
             or await o.served("u1", "k2")
             or await o.served("u2", "k5")
+            or await o.served("u2", "k6")
         )
 
     await eventually(removed, description="no carried removal is served")
@@ -213,11 +233,18 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         refused = await o.post(op, {"agent": "a", "user_id": "u2", **body})
         assert refused.status_code == 422, (op, refused.text)
         assert refused.json()["detail"]["reason"] == "forgotten", (op, refused.text)
-    # The copy holds every refusal row of the store, as it was written.
+    # The copy holds every refusal of the store: a delete's row as it was written, an
+    # erasure's as its run in the copy recorded it again.
     held = set(
         ch_client.query(refusals_sql, settings=_SEQUENTIAL, parameters={"o": o.org}).result_rows
     )
-    assert fingerprints and fingerprints <= held, fingerprints - held
+    deletes = {r for r in fingerprints if r[4] == "identity"}
+    assert deletes and deletes <= held, deletes - held
+
+    def keys(rows: set[Any]) -> set[Any]:
+        return {(r[4], r[5], r[2], r[8], r[9], r[10]) for r in rows}
+
+    assert len(deletes) < len(fingerprints) and keys(fingerprints) <= keys(held)
     # The pattern under its own id and author, as written, the grant revoked.
     patterns = [p for p in (await o.call("blacklist.list", {}))["rows"] if p["pattern"] == _PATTERN]
     assert len(patterns) == 1, patterns
@@ -242,6 +269,6 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 
     # Every step reads the copy first: a second run issues nothing.
     with pipeline_actor(cli_actor("restore-carry")):
-        rc = await restore_carry.apply_record(record, point, apply=True, live=True, ch=store)
+        rc = await restore_carry.apply_record(record, point, apply=True, ch=store)
     again = capsys.readouterr().out
     assert rc == 0 and ": issued" not in again, again

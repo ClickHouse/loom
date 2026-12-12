@@ -553,22 +553,28 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   blacklist, off the machine with the backup.
 - `loom restore-carry apply --file <file> --point <time>` issues again in the restored
   copy each entry from `--point` on, a dry run unless `--apply`. `--point` is the time the
-  backup started, in UTC when it carries no offset. An earlier time is safe: each entry
-  is checked against the copy first, and one the copy holds is skipped. It refuses a
-  file of another deployment, a point later than now or older than the erasures the
-  file holds, and a run while a worker reported a pass within two lease terms (a minute
-  by default).
+  backup started, in UTC when it carries no offset. Each entry is checked against the
+  copy first, and one the copy holds is skipped, so an earlier time is safe; the apply
+  starts twice the write limit (`LOOM_CH_TIMEOUT_WRITE_S`) before the point, since a
+  removal draws its time before its write lands. It refuses a file of another
+  deployment, one cut off before its last line, a point later than now or older than
+  the erasures the file holds, and a run while a worker reported a pass within two lease
+  terms (a minute by default).
 
-The apply tombstones a key the copy still serves at a version older than its delete,
-over a lock the copy holds (the delete came after its unlock, which the restore lost),
-writes each refusal fingerprint the copy does not hold, adds a pattern the copy does not
-hold under its own id and author, runs an erasure again under its own id, and revokes a
-grant the copy holds live. The erasure runs past the steps the copy's ledger shows done
-before the point, and leaves out the external backends and a `loom authority migrate`
-pre-copy, which the restore did not bring back. A revocation that would leave a
-namespace no admin is refused when its other admin was granted after the backup: grant
-one again with `grants.create`, then run the apply again. Each delete, pattern, erasure
-and revocation it issues leaves the audit row its op writes, with `restore_carry: true`.
+The apply runs an erasure again under its own id, tombstones a key the copy still serves
+at a version older than its delete or sweep, over a lock the copy holds (the delete came
+after its unlock, which the restore lost), writes each refusal fingerprint the copy does
+not hold, adds a pattern the copy does not hold under its own id and author, and revokes
+a grant the copy holds live. The erasure runs past the steps the copy's ledger shows
+done before the point, and leaves out the external backends and a pre-copy of
+`loom authority migrate`, which the restore did not bring back. An erasure the copy holds
+unfinished and the file does not carry is named: a carried delete in its scope fails
+until it ends. A revocation that would leave a namespace no admin is refused when its
+other admin was granted after the backup: start the server with its workers off
+(`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for, grant one
+again with `grants.create`, stop it, and run the apply again. Each delete, pattern,
+erasure and revocation it issues leaves the audit row its op writes, with
+`restore_carry: true`.
 It prints one line per entry (a pattern by its id, never its text) and exits 1 when one
 failed, after running the rest; run again, it issues only what the copy still lacks.
 The erasure's receipt, from `erasure.status` of the same id, is then a census of the
