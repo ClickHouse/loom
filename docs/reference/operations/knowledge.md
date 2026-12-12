@@ -820,6 +820,7 @@ Report that a memory claim or a document passage is incorrect or outdated, or th
 | `suggested_correction` | `str` | `''` |  |
 | `evidence` | `list[str]` | *(computed)* | References only, never copied text: gap:<id>, reflection:<id>, run:<id> or schema_check:<result id>. |
 | `related` | `list[str]` | *(computed)* | Other report ids about the same problem. |
+| `search` | `KnowledgeReportSearch \| None` | `None` | For a report with no target: the search that found nothing usable, as you report it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1527,6 +1528,32 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `created` | `bool` | Whether this call made the source. |
 | `changed` | `bool` | Whether this call wrote a row; false when the assignment was already as sent. |
 
+## `knowledge.source.worker_capabilities`
+
+Read what the server behind the caller's own worker account supports; nothing is stored.
+
+`POST /v1/knowledge.source.worker_capabilities` · MCP `loom_knowledge_source_worker_capabilities` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the account is linked in. |
+| `worker_id` | `UUID` | required | Worker of the approved profile. |
+| `profile_digest` | `str` | required | Digest of the approved profile. |
+| `connection_id` | `UUID` | required | Opaque ID of the caller's own worker account, as the accounts list names it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'reconnect', 'unsupported', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the eight words, each none otherwise; `denied`: the caller is not a member of the collection in a session that declared protection, or the connection is not the caller's own active account on that profile; `reconnect`: the… |
+| `listing` | `Literal['supported', 'unsupported', 'unknown'] \| None` | `supported` when the server advertises resources and the profile reads them by the protocol's own call, which is when `knowledge.source.worker_resources` lists; `unsupported` otherwise. |
+| `search` | `Literal['supported', 'unsupported', 'unknown'] \| None` | `supported` when the profile maps a search tool and the server lists that tool with the schemas the profile was approved with; `unsupported` otherwise. |
+| `revisions` | `Literal['supported', 'unsupported', 'unknown'] \| None` | `supported` when the profile's read mapping names a revision field; `unsupported` otherwise, and Loom then tells a change by comparing content hashes. |
+| `removal_evidence` | `Literal['supported', 'unsupported', 'unknown'] \| None` | Always `unsupported`: the protocol gives no proof that a resource is gone, so a stored copy is retired only when the server itself denies the read. |
+| `subscriptions` | `Literal['supported', 'unsupported', 'unknown'] \| None` | `supported` when the server advertises resource subscriptions and the profile reads resources by the protocol's own call; `unsupported` otherwise. |
+| `list_changes` | `Literal['supported', 'unsupported', 'unknown'] \| None` | `supported` when the server advertises that it announces a changed resource list and the profile reads resources by the protocol's own call; `unsupported` otherwise. |
+| `complete_enumeration` | `Literal['supported', 'unsupported', 'unknown'] \| None` | `unknown` when `listing` is `supported`, since nothing in a listing promises to be everything; `unsupported` when it is not; never `supported`. |
+| `document_permissions` | `Literal['supported', 'unsupported', 'unknown'] \| None` | Always `unsupported`: Loom cannot read who may see a document on the server, which is why a copy stays with its owner. |
+
 ## `knowledge.source.worker_disconnect`
 
 Disconnect the caller's own worker accounts on one profile of a collection.
@@ -1815,7 +1842,7 @@ Publish one frozen revision of a namespace's regression suite: the memory keys, 
 
 ## `knowledge.suites.results`
 
-The state of one content of a memory key under the suite that covers the key, with the newest result set for that content at the suite's current revision.
+The state of one content of a memory key or of a document under the suite that covers it, with the newest result set for that content at the suite's current revision.
 
 `POST /v1/knowledge.suites.results` · not served over MCP · role `admin` · idempotent
 
@@ -1823,16 +1850,17 @@ The state of one content of a memory key under the suite that covers the key, wi
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `memory_key` | `str` | required | The memory key to read results for. |
+| `memory_key` | `str \| None` | `None` | The memory key to read results for; name this or `source_uri`, exactly one. |
+| `source_uri` | `str \| None` | `None` | The document to read results for, by its `source_uri` exactly as it is stored; name this or `memory_key`, exactly one. |
 | `content_sha256` | `str` | required | The `content_sha256` of the content to read results for. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `covered` | `bool` | False when no suite of the namespace covers the key; every other field is then empty. |
-| `suite` | `str` | The suite that covers the key, and its current revision. |
+| `covered` | `bool` | False when no suite of the namespace covers the key or the document; every other field is then empty. |
+| `suite` | `str` | The suite that covers the key or the document, and its current revision. |
 | `revision` | `int` |  |
 | `required` | `bool` | Whether accepting a proposal on this key needs the state `satisfied` for the proposal's content. |
-| `state` | `Literal['satisfied', 'failed', 'missing', 'outdated', '']` | `satisfied`, `failed` and `missing` describe the newest result set for this content at the current revision; `missing` is also the state when the key has no result set, and `outdated` when its only sets are for other content or an earlier… |
+| `state` | `Literal['satisfied', 'failed', 'missing', 'outdated', '']` | `satisfied`, `failed` and `missing` describe the newest result set for this content at the current revision; `missing` is also the state when the key or the document has no result set, and `outdated` when its only sets are for other… |
 | `passed` | `int` | Cases of the deciding set by their outcome with the candidate; zeros without one. |
 | `failed` | `int` |  |
 | `unavailable` | `int` |  |
@@ -1846,7 +1874,7 @@ The state of one content of a memory key under the suite that covers the key, wi
 
 ## `knowledge.suites.submit_results`
 
-Record how every case of a suite's current revision went for one exact content of a memory key the suite covers.
+Record how every case of a suite's current revision went for one exact content of a memory key or a document the suite covers.
 
 `POST /v1/knowledge.suites.submit_results` · not served over MCP · role `admin` · idempotent · audited
 
@@ -1856,7 +1884,8 @@ Record how every case of a suite's current revision went for one exact content o
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `suite` | `str` | required | The suite whose cases were run. |
 | `revision` | `int` | required | The revision whose cases were run; it must be the suite's current revision. |
-| `memory_key` | `str` | required | The memory key the candidate content is proposed for; the suite must cover it. |
+| `memory_key` | `str \| None` | `None` | The memory key the candidate content is proposed for, which the suite must cover; name this or `source_uri`, exactly one. |
+| `source_uri` | `str \| None` | `None` | The document the candidate content is a revision of, by its `source_uri` exactly as it is stored, which the suite must cover; name this or `memory_key`, exactly one. |
 | `content_sha256` | `str` | required | The `content_sha256` the server served for the candidate content: 64 lower-case hex characters. |
 | `outcomes` | `list[SuiteCaseOutcome]` | required | One entry for every case of the revision, each case once. |
 | `config` | `dict[str, str]` | required | What produced the outcomes, at most 16 pairs: a key of 1 to 32 lower-case letters, digits and `_`, a value of at most 128 characters. |

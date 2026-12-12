@@ -704,17 +704,19 @@ async def handle_memory_aggregate(
     for k in input.filter:
         _assert_safe_ident(k, "filter key")
 
-    # Read the native value_json column; dict-shaped writes populate it, but
-    # scalar values still live in the String `value`, so fall back to
-    # JSONExtract on value when value_json is empty/null.
+    # A string field is read from the stored text, as written: the value_json path of a
+    # row stored with date inference on holds a string that reads as a date as a Date.
+    # The path serves a field that is no string there (a number, or an object an import
+    # keeps beside a string value).
     select_parts: list[str] = []
     group_aliases: list[str] = []
 
     def _json_string(field: str) -> str:
         return (
             f"coalesce("
+            f"  nullIf(JSONExtractString(value, '{field}'), ''), "
             f"  nullIf(toString(value_json.{field}), ''), "
-            f"  JSONExtractString(value, '{field}')"
+            f"  ''"
             f")"
         )
 

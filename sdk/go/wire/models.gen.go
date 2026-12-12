@@ -3531,6 +3531,8 @@ type ConversationAppendOutput struct {
 	Ts          string             `json:"ts"`
 	Stored      *bool              `json:"stored,omitempty"`
 	Reason      *string            `json:"reason,omitempty"`
+	Indexed     *bool              `json:"indexed,omitempty"`
+	NotIndexed  *string            `json:"not_indexed,omitempty"`
 }
 
 // ConversationCompactInput is the request to conversation.compact.
@@ -4855,6 +4857,7 @@ type DefinitionClaim struct {
 	Aliases           *[]string                `json:"aliases,omitempty"`
 	Body              Optional[string]         `json:"body,omitempty"`
 	AppliesTo         *map[string]string       `json:"applies_to,omitempty"`
+	AppliesToInvalid  *bool                    `json:"applies_to_invalid,omitempty"`
 	Actor             *string                  `json:"actor,omitempty"`
 	SourceClass       *string                  `json:"source_class,omitempty"`
 	SourceResourceID  *string                  `json:"source_resource_id,omitempty"`
@@ -7027,34 +7030,74 @@ type KnowledgeReport struct {
 
 // KnowledgeReportDetail is a model used by Loom operations.
 type KnowledgeReportDetail struct {
-	ReportID            string    `json:"report_id"`
-	Version             int64     `json:"version"`
-	Kind                string    `json:"kind"`
-	State               string    `json:"state"`
-	TargetKind          *string   `json:"target_kind,omitempty"`
-	TargetKey           *string   `json:"target_key,omitempty"`
-	TargetVersion       *uint64   `json:"target_version,omitempty"`
-	TargetVersionText   *string   `json:"target_version_text,omitempty"`
-	Reporter            string    `json:"reporter"`
-	Assignee            *string   `json:"assignee,omitempty"`
-	CreatedAt           string    `json:"created_at"`
-	UpdatedAt           string    `json:"updated_at"`
-	TargetChanged       *bool     `json:"target_changed,omitempty"`
-	Problem             string    `json:"problem"`
-	SuggestedCorrection *string   `json:"suggested_correction,omitempty"`
-	RunID               *string   `json:"run_id,omitempty"`
-	Evidence            *[]string `json:"evidence,omitempty"`
-	Related             *[]string `json:"related,omitempty"`
-	Reason              *string   `json:"reason,omitempty"`
-	ResolutionRevision  *string   `json:"resolution_revision,omitempty"`
-	ResolutionKind      *string   `json:"resolution_kind,omitempty"`
-	ResolutionKey       *string   `json:"resolution_key,omitempty"`
-	ResolutionAgent     *string   `json:"resolution_agent,omitempty"`
-	TargetReadable      *bool     `json:"target_readable,omitempty"`
-	FiledByMe           *bool     `json:"filed_by_me,omitempty"`
-	TargetAgent         *string   `json:"target_agent,omitempty"`
-	TargetUserID        *string   `json:"target_user_id,omitempty"`
-	TargetSessionID     *string   `json:"target_session_id,omitempty"`
+	ReportID            string                                `json:"report_id"`
+	Version             int64                                 `json:"version"`
+	Kind                string                                `json:"kind"`
+	State               string                                `json:"state"`
+	TargetKind          *string                               `json:"target_kind,omitempty"`
+	TargetKey           *string                               `json:"target_key,omitempty"`
+	TargetVersion       *uint64                               `json:"target_version,omitempty"`
+	TargetVersionText   *string                               `json:"target_version_text,omitempty"`
+	Reporter            string                                `json:"reporter"`
+	Assignee            *string                               `json:"assignee,omitempty"`
+	CreatedAt           string                                `json:"created_at"`
+	UpdatedAt           string                                `json:"updated_at"`
+	TargetChanged       *bool                                 `json:"target_changed,omitempty"`
+	Problem             string                                `json:"problem"`
+	SuggestedCorrection *string                               `json:"suggested_correction,omitempty"`
+	RunID               *string                               `json:"run_id,omitempty"`
+	Evidence            *[]string                             `json:"evidence,omitempty"`
+	Related             *[]string                             `json:"related,omitempty"`
+	Reason              *string                               `json:"reason,omitempty"`
+	ResolutionRevision  *string                               `json:"resolution_revision,omitempty"`
+	ResolutionKind      *string                               `json:"resolution_kind,omitempty"`
+	ResolutionKey       *string                               `json:"resolution_key,omitempty"`
+	ResolutionAgent     *string                               `json:"resolution_agent,omitempty"`
+	TargetReadable      *bool                                 `json:"target_readable,omitempty"`
+	FiledByMe           *bool                                 `json:"filed_by_me,omitempty"`
+	TargetAgent         *string                               `json:"target_agent,omitempty"`
+	TargetUserID        *string                               `json:"target_user_id,omitempty"`
+	TargetSessionID     *string                               `json:"target_session_id,omitempty"`
+	Search              Optional[KnowledgeReportSearchServed] `json:"search,omitempty"`
+}
+
+// KnowledgeReportSearch is a model used by Loom operations.
+type KnowledgeReportSearch struct {
+	RequestID     string                      `json:"request_id"`
+	Op            string                      `json:"op"`
+	AbstainCode   *string                     `json:"abstain_code,omitempty"`
+	TermLeg       *string                     `json:"term_leg,omitempty"`
+	RetrievalRisk *string                     `json:"retrieval_risk,omitempty"`
+	Degraded      *[]string                   `json:"degraded,omitempty"`
+	Hits          *[]KnowledgeReportSearchHit `json:"hits,omitempty"`
+}
+
+// KnowledgeReportSearchHit is a model used by Loom operations.
+type KnowledgeReportSearchHit struct {
+	Kind    string  `json:"kind"`
+	Key     string  `json:"key"`
+	Version *uint64 `json:"version,omitempty"`
+}
+
+// KnowledgeReportSearchHitServed is a model used by Loom operations.
+type KnowledgeReportSearchHitServed struct {
+	Kind        string  `json:"kind"`
+	Key         string  `json:"key"`
+	Version     *uint64 `json:"version,omitempty"`
+	VersionText *string `json:"version_text,omitempty"`
+	Recorded    *bool   `json:"recorded,omitempty"`
+}
+
+// KnowledgeReportSearchServed is a model used by Loom operations.
+type KnowledgeReportSearchServed struct {
+	ClientReported *bool                             `json:"client_reported,omitempty"`
+	RequestID      string                            `json:"request_id"`
+	Op             string                            `json:"op"`
+	AbstainCode    *string                           `json:"abstain_code,omitempty"`
+	TermLeg        *string                           `json:"term_leg,omitempty"`
+	RetrievalRisk  *string                           `json:"retrieval_risk,omitempty"`
+	Degraded       *[]string                         `json:"degraded,omitempty"`
+	Hits           *[]KnowledgeReportSearchHitServed `json:"hits,omitempty"`
 }
 
 // KnowledgeReportsEvidenceInput is the request to knowledge.reports.evidence.
@@ -7120,22 +7163,23 @@ type KnowledgeReportsListOutput struct {
 
 // KnowledgeReportsSubmitInput is the request to knowledge.reports.submit.
 type KnowledgeReportsSubmitInput struct {
-	Org                 string    `json:"org"`
-	Namespace           string    `json:"namespace"`
-	Agent               *string   `json:"agent,omitempty"`
-	UserID              *string   `json:"user_id,omitempty"`
-	SessionID           *string   `json:"session_id,omitempty"`
-	RunID               *string   `json:"run_id,omitempty"`
-	Kind                string    `json:"kind"`
-	TargetKind          *string   `json:"target_kind,omitempty"`
-	TargetKey           *string   `json:"target_key,omitempty"`
-	TargetVersion       *uint64   `json:"target_version,omitempty"`
-	TargetSHA256        *string   `json:"target_sha256,omitempty"`
-	TargetDocID         *string   `json:"target_doc_id,omitempty"`
-	Problem             string    `json:"problem"`
-	SuggestedCorrection *string   `json:"suggested_correction,omitempty"`
-	Evidence            *[]string `json:"evidence,omitempty"`
-	Related             *[]string `json:"related,omitempty"`
+	Org                 string                          `json:"org"`
+	Namespace           string                          `json:"namespace"`
+	Agent               *string                         `json:"agent,omitempty"`
+	UserID              *string                         `json:"user_id,omitempty"`
+	SessionID           *string                         `json:"session_id,omitempty"`
+	RunID               *string                         `json:"run_id,omitempty"`
+	Kind                string                          `json:"kind"`
+	TargetKind          *string                         `json:"target_kind,omitempty"`
+	TargetKey           *string                         `json:"target_key,omitempty"`
+	TargetVersion       *uint64                         `json:"target_version,omitempty"`
+	TargetSHA256        *string                         `json:"target_sha256,omitempty"`
+	TargetDocID         *string                         `json:"target_doc_id,omitempty"`
+	Problem             string                          `json:"problem"`
+	SuggestedCorrection *string                         `json:"suggested_correction,omitempty"`
+	Evidence            *[]string                       `json:"evidence,omitempty"`
+	Related             *[]string                       `json:"related,omitempty"`
+	Search              Optional[KnowledgeReportSearch] `json:"search,omitempty"`
 }
 
 // KnowledgeReportsSubmitOutput is the response from knowledge.reports.submit.
@@ -7779,6 +7823,12 @@ type KnowledgeSourceWorkerAttention struct {
 	Reason    *string `json:"reason,omitempty"`
 }
 
+// KnowledgeSourceWorkerCapabilitiesInput is the request to knowledge.source.worker_capabilities.
+type KnowledgeSourceWorkerCapabilitiesInput = WorkerCapabilitiesInput
+
+// KnowledgeSourceWorkerCapabilitiesOutput is the response from knowledge.source.worker_capabilities.
+type KnowledgeSourceWorkerCapabilitiesOutput = WorkerCapabilitiesOutput
+
 // KnowledgeSourceWorkerClaimInput is the request to knowledge.source.worker.claim.
 type KnowledgeSourceWorkerClaimInput struct {
 	Org            string   `json:"org"`
@@ -8078,10 +8128,11 @@ type KnowledgeSuitesPublishOutput struct {
 
 // KnowledgeSuitesResultsInput is the request to knowledge.suites.results.
 type KnowledgeSuitesResultsInput struct {
-	Org           string `json:"org"`
-	Namespace     string `json:"namespace"`
-	MemoryKey     string `json:"memory_key"`
-	ContentSHA256 string `json:"content_sha256"`
+	Org           string           `json:"org"`
+	Namespace     string           `json:"namespace"`
+	MemoryKey     Optional[string] `json:"memory_key,omitempty"`
+	SourceURI     Optional[string] `json:"source_uri,omitempty"`
+	ContentSHA256 string           `json:"content_sha256"`
 }
 
 // KnowledgeSuitesResultsOutput is the response from knowledge.suites.results.
@@ -8113,7 +8164,8 @@ type KnowledgeSuitesSubmitResultsInput struct {
 	Namespace     string             `json:"namespace"`
 	Suite         string             `json:"suite"`
 	Revision      int64              `json:"revision"`
-	MemoryKey     string             `json:"memory_key"`
+	MemoryKey     Optional[string]   `json:"memory_key,omitempty"`
+	SourceURI     Optional[string]   `json:"source_uri,omitempty"`
 	ContentSHA256 string             `json:"content_sha256"`
 	Outcomes      []SuiteCaseOutcome `json:"outcomes"`
 	Config        map[string]string  `json:"config"`
@@ -9820,6 +9872,7 @@ type MemoryHistoryRow struct {
 	Agent           *string           `json:"agent,omitempty"`
 	WrittenAt       Optional[string]  `json:"written_at,omitempty"`
 	Status          *string           `json:"status,omitempty"`
+	RejectionReason Optional[string]  `json:"rejection_reason,omitempty"`
 	ConflictWith    *[]string         `json:"conflict_with,omitempty"`
 	Tags            *[]string         `json:"tags,omitempty"`
 	VerifiedAt      Optional[string]  `json:"verified_at,omitempty"`
@@ -17392,6 +17445,32 @@ type WorkerApproveOutput struct {
 	Degraded           *[]string          `json:"degraded,omitempty"`
 	Status             string             `json:"status"`
 	ApprovalGeneration Optional[string]   `json:"approval_generation,omitempty"`
+}
+
+// WorkerCapabilitiesInput is a model used by Loom operations.
+type WorkerCapabilitiesInput struct {
+	Org           string `json:"org"`
+	Namespace     string `json:"namespace"`
+	WorkerID      string `json:"worker_id"`
+	ProfileDigest string `json:"profile_digest"`
+	ConnectionID  string `json:"connection_id"`
+}
+
+// WorkerCapabilitiesOutput is a model used by Loom operations.
+type WorkerCapabilitiesOutput struct {
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	Status              string             `json:"status"`
+	Listing             Optional[string]   `json:"listing,omitempty"`
+	Search              Optional[string]   `json:"search,omitempty"`
+	Revisions           Optional[string]   `json:"revisions,omitempty"`
+	RemovalEvidence     Optional[string]   `json:"removal_evidence,omitempty"`
+	Subscriptions       Optional[string]   `json:"subscriptions,omitempty"`
+	ListChanges         Optional[string]   `json:"list_changes,omitempty"`
+	CompleteEnumeration Optional[string]   `json:"complete_enumeration,omitempty"`
+	DocumentPermissions Optional[string]   `json:"document_permissions,omitempty"`
 }
 
 // WorkerDisconnectInput is a model used by Loom operations.

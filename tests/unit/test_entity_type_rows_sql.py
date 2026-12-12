@@ -235,6 +235,28 @@ async def test_a_revised_rows_older_types_take_no_place_in_the_sample(
 
 
 @pytest.mark.asyncio
+async def test_a_row_whose_value_was_given_two_types_votes_once(tmp_path: Path) -> None:
+    """A's value typed `team` by one extraction and `service` by a later one: A votes for
+    `service`, the first by name, and ties B's `team`, which the name order breaks."""
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("entity_type_rows"),
+        ddl("namespace_ontology"),
+        _accept("service", "team"),
+        _memory(A, SHA[A]),
+        _memory(B, SHA[B]),
+    )
+    await ch.insert(
+        "loom.entity_type_rows",
+        [_row("ledger", "team", A), _row("ledger", "service", A), _row("ledger", "team", B)],
+    )
+    got = await entity_type_rows.entity_types(ch, org="o", namespace="n", entities=["ledger"])
+    assert got == {"ledger": "service"}  # counting A for both would give `team` two votes
+
+
+@pytest.mark.asyncio
 async def test_past_its_row_cap_the_type_read_fails_and_the_page_has_no_types(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -318,7 +340,7 @@ async def test_the_type_read_finds_each_memory_row_by_its_sort_key(tmp_path: Pat
     ((sql, params),) = sent
     # EXPLAIN does not expand an IN subquery's plan: explain the `loom.memory` one itself,
     # under the statement's `WITH`.
-    voting = sql[sql.index("WITH voting") : sql.index("SELECT entity, entity_type")]
+    voting = sql[sql.index("WITH voting") : sql.index("SELECT entity, first_type")]
     start = sql.index("SELECT memory_id, content_sha256 FROM loom.memory")
     check = sql[start : sql.rindex(")", start, sql.index("GROUP BY"))]
     plan = "\n".join(

@@ -48,9 +48,10 @@ async def entity_types(
     (`TYPE_HOLDER_SQL`): a delete, a revision, a retirement, an expiry or a 'high' relabel
     stops its vote, and a restore of that value brings it back; the end of the row's
     validity window does not. A revised row is one row, all its versions' type rows one
-    place. The type rows are read by key range from 128-row granules, and each voting row
-    by its identity, `loom.memory`'s sort key: three reads of each entity's key range and
-    one `loom.memory` granule per voting row in each part that holds the namespace's rows.
+    place, and it votes once: for the first by name of the types its value was given. The
+    type rows are read by key range from 128-row granules, and each voting row by its
+    identity, `loom.memory`'s sort key: three reads of each entity's key range and one
+    `loom.memory` granule per voting row in each part that holds the namespace's rows.
     Raises past `MAX_ROWS_READ`."""
     if not entities:
         return {}
@@ -67,19 +68,22 @@ async def entity_types(
                   AND entity_type IN ({ACCEPTED_SQL})
                 ORDER BY entity, cityHash64(memory_id)
                 LIMIT {VOTE_SAMPLE} BY entity)
-            SELECT entity, entity_type, uniqExact(memory_id) AS rows
-            FROM loom.entity_type_rows
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND entity IN {{entities:Array(String)}}
-              AND entity_type IN ({ACCEPTED_SQL})
-              AND (entity, memory_id) IN (SELECT entity, memory_id FROM voting)
-              AND (memory_id, content_sha256) IN (
-                SELECT memory_id, content_sha256 FROM loom.memory FINAL
-                WHERE (org, namespace, agent, user_id, session_id, memory_key) IN (
-                      SELECT org, namespace, agent, user_id, session_id, memory_key
-                      FROM voting)
-                  AND {TYPE_HOLDER_SQL})
-            GROUP BY entity, entity_type
+            SELECT entity, first_type AS entity_type, count() AS rows
+            FROM (
+                SELECT entity, memory_id, min(entity_type) AS first_type
+                FROM loom.entity_type_rows
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND entity IN {{entities:Array(String)}}
+                  AND entity_type IN ({ACCEPTED_SQL})
+                  AND (entity, memory_id) IN (SELECT entity, memory_id FROM voting)
+                  AND (memory_id, content_sha256) IN (
+                    SELECT memory_id, content_sha256 FROM loom.memory FINAL
+                    WHERE (org, namespace, agent, user_id, session_id, memory_key) IN (
+                          SELECT org, namespace, agent, user_id, session_id, memory_key
+                          FROM voting)
+                      AND {TYPE_HOLDER_SQL})
+                GROUP BY entity, memory_id)
+            GROUP BY entity, first_type
             """,
             params={"org": org, "ns": namespace, "entities": part},
             # Skip indexes off: a primary-key read, which the n-gram index on `memory_key`

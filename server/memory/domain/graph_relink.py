@@ -13,16 +13,21 @@ from server.memory.domain import triples_follow_rows as tfr
 
 WORKER = "graph_relink"
 
-# The legs of one namespace, in the order a sweep runs them.
+# The legs of one namespace, in the order a sweep runs them. The first two give the
+# stored row links their row's sort key; their place is one row id, never the five
+# elements the build before reads as a place inside `triple_keys`.
+TRIPLE_LINK_KEYS, PAIR_LINK_KEYS = "triple_link_keys", "pair_link_keys"
 TRIPLE_KEYS, PAIR_KEYS, CARRIED = "triple_keys", "pair_keys", "carried"
 KEPT, DECLARED = "kept", "declared_pairs"
-LEGS = (TRIPLE_KEYS, PAIR_KEYS, CARRIED, KEPT, DECLARED)
+LEGS = (TRIPLE_LINK_KEYS, PAIR_LINK_KEYS, TRIPLE_KEYS, PAIR_KEYS, CARRIED, KEPT, DECLARED)
 
 # The hash of a link that says a row's key named a fact the row does not hold now.
 NO_VALUE = ""
 
 # The longest cursor the status row keeps (`pass_context.MAX_CURSOR`).
 MAX_CURSOR = 512  # not a setting: the width the status row stores
+
+_COMPACT = (",", ":")
 
 # How far the clock of the process that wrote a row may run behind the worker's.
 _CLOCK_MARGIN = timedelta(minutes=5)  # not a setting: a bound on clock skew
@@ -34,19 +39,25 @@ class Cursor:
     the sweep under way the namespace it is in, the leg of that namespace and the last
     key that leg read. Every namespace that sorts before (`org`, `namespace`) is done.
     `began` is when the sweep under way began and `since` when the one before it did
-    (ISO, UTC; empty for none)."""
+    (ISO, UTC; empty for none). `keyed` counts the sweeps finished since a sweep keys
+    the row links: a read finds a link's row by that key."""
 
     sweeps: int = 0
     org: str = ""
     namespace: str = ""
-    leg: str = TRIPLE_KEYS
+    leg: str = LEGS[0]
     after: tuple[str, ...] = ()
     began: str = ""
     since: str = ""
+    keyed: int = 0
 
     def passed(self, org: str, namespace: str) -> bool:
-        """Whether a first sweep has gone past the namespace."""
-        return self.sweeps > 0 or (org, namespace) < (self.org, self.namespace)
+        """Whether a sweep that keys links has gone past the namespace."""
+        return self.keyed > 0 or (org, namespace) < (self.org, self.namespace)
+
+    def place(self) -> tuple[int, int, str, str]:
+        """How far the pass is, to compare two cursors of one worker."""
+        return (self.keyed, self.sweeps, self.org, self.namespace)
 
     def written_since(self) -> datetime | None:
         """The time from which the legs that judge a row by its text read rows: a row
@@ -58,19 +69,28 @@ class Cursor:
             return None
 
     def text(self) -> str:
-        """The cursor as the status row stores it. A key too long to store is left out:
-        the next pass reads that leg of the namespace from its start again."""
-        where = [self.sweeps, self.began, self.since, self.org, self.namespace]
-        for parts in ([*where, self.leg, list(self.after)], [*where, self.leg, []], where):
-            text = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
+        """The cursor as the status row stores it: eight elements, `keyed` last, so
+        the build before reads the first seven as its own. What is too long to store is
+        left blank, the last key first, then the leg, then the namespace: the next pass
+        reads from the start of what is left."""
+        when = [self.sweeps, self.began, self.since]
+        for where in (
+            [self.org, self.namespace, self.leg, list(self.after)],
+            [self.org, self.namespace, self.leg, []],
+            [self.org, self.namespace, "", []],
+            [self.org, "", "", []],
+        ):
+            text = json.dumps([*when, *where, self.keyed], ensure_ascii=False, separators=_COMPACT)
             if len(text) <= MAX_CURSOR:
                 return text
-        return json.dumps([self.sweeps, self.began, self.since])
+        return json.dumps([*when, "", "", "", [], self.keyed], separators=_COMPACT)
 
     @classmethod
     def parse(cls, text: str) -> Cursor:
         """The cursor `text` stores; the start of a first sweep for none, or for one
-        this class did not write."""
+        this class did not write. A cursor with no `keyed` was written before a sweep
+        keyed links: it reads as the start of a sweep, with its count of sweeps and the
+        time the sweep before began, so every namespace is swept for its links' keys."""
         try:
             parts = json.loads(text)
         except ValueError:
@@ -81,31 +101,42 @@ class Cursor:
         if len(parts) < 3 or not all(isinstance(p, str) for p in parts[1:5]):
             return cls(sweeps)
         began, since = parts[1], parts[2]
-        if len(parts) < 5:
-            return cls(sweeps, began=began, since=since)
-        leg = parts[5] if len(parts) > 5 and parts[5] in LEGS else TRIPLE_KEYS
-        after = parts[6] if len(parts) > 6 and isinstance(parts[6], list) else []
-        return cls(sweeps, parts[3], parts[4], leg, tuple(str(a) for a in after), began, since)
+        if len(parts) < 8 or not isinstance(parts[7], int):
+            return cls(sweeps, since=since)
+        leg = parts[5] if parts[5] in LEGS else LEGS[0]
+        after = parts[6] if isinstance(parts[6], list) else []
+        keyed = max(parts[7], 0)
+        return cls(
+            sweeps, parts[3], parts[4], leg, tuple(str(a) for a in after), began, since, keyed
+        )
+
+
+def furthest(texts: Sequence[str]) -> str:
+    """Of the cursors the worker's newest passes left (`texts`, newest first), the one
+    furthest along; '' for none. A pass cancelled at a lease handover writes its row
+    when it stops, after the new holder wrote a later place, so the newest row alone
+    can be behind."""
+    return max(texts, key=lambda text: Cursor.parse(text).place(), default="")
 
 
 class Candidate(NamedTuple):
-    """A fact a row lacks a link for: the row, its writer, the hash of the value it
-    holds now, the triple or the pair, and the memory key whose link names the fact
-    (empty for a fact found by the row's own links)."""
+    """A fact a row lacks a link for: the row, its sort key, the hash of the value it
+    holds now, and the triple or the pair. A candidate read through a key link is a row
+    of that link's memory key."""
 
     memory_id: str
-    user_id: str
+    key: tfr.SortKey
     content_sha256: str
     fact: tuple[str, ...]
-    memory_key: str = ""
 
 
 class PairLink(NamedTuple):
-    """A link to write between a row's value and a pair of entities."""
+    """A link to write between a row's value and a pair of entities, with the row's
+    sort key."""
 
     memory_id: str
     content_sha256: str
-    user_id: str
+    key: tfr.SortKey
     pair: tuple[str, str]
 
 
@@ -116,7 +147,7 @@ def _triple(candidate: Candidate) -> tfr.Triple:
 
 def key_link(candidate: Candidate) -> tuple[str, ...]:
     """The key link a candidate was read through: the fact and the memory key."""
-    return (*candidate.fact, candidate.memory_key)
+    return (*candidate.fact, candidate.key.memory_key)
 
 
 def whole_key_links(
@@ -149,9 +180,9 @@ def key_triple_links(
     nothing. A row that does not is linked at no value."""
     return sorted(
         {
-            tfr.RowLink(c.memory_id, c.content_sha256, c.user_id, _triple(c), True)
+            tfr.RowLink(c.memory_id, c.content_sha256, c.key, _triple(c), True)
             if c.memory_id in held.get(_triple(c), ())
-            else tfr.RowLink(c.memory_id, NO_VALUE, c.user_id, _triple(c), False)
+            else tfr.RowLink(c.memory_id, NO_VALUE, c.key, _triple(c), False)
             for c in candidates
         }
     )
@@ -164,7 +195,7 @@ def held_triple_links(
     and holds now by its key's link (`held`, as `key_triple_links` reads it)."""
     return sorted(
         {
-            tfr.RowLink(c.memory_id, c.content_sha256, c.user_id, _triple(c), True)
+            tfr.RowLink(c.memory_id, c.content_sha256, c.key, _triple(c), True)
             for c in candidates
             if c.memory_id in held.get(_triple(c), ())
         }
@@ -182,7 +213,7 @@ def key_pair_links(
             PairLink(
                 c.memory_id,
                 c.content_sha256 if (c.memory_id, *c.fact) in held else NO_VALUE,
-                c.user_id,
+                c.key,
                 (c.fact[0], c.fact[1]),
             )
             for c in candidates
@@ -197,7 +228,7 @@ def declared_pair_links(
     whose two entities the row stores and its value still names (`named`, by row id)."""
     return sorted(
         {
-            PairLink(c.memory_id, c.content_sha256, c.user_id, (c.fact[0], c.fact[1]))
+            PairLink(c.memory_id, c.content_sha256, c.key, (c.fact[0], c.fact[1]))
             for c in candidates
             if set(c.fact) <= set(named.get(c.memory_id, ()))
         }

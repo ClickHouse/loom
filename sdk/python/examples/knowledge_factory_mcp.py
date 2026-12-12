@@ -107,6 +107,14 @@ def tool_answer(run: Any, answer: Any) -> Any:
     return run.Answer({}, status, str(body.get("code") or ""), detail=body)
 
 
+def text_of(answer: Any) -> str:
+    """The text of the answer of a `tools/call`: its text blocks, one under the other.
+    Empty for an answer that carries none."""
+    content = answer.data.get("content")
+    blocks = content if isinstance(content, list) else []
+    return "\n".join(str(block.get("text") or "") for block in blocks if isinstance(block, dict))
+
+
 def accepted(run: Any, answer: Any, what: str) -> dict[str, Any]:
     """The body of an MCP answer that must be a success. An operation the connection
     does not route ends the stage `unavailable`, as an endpoint that is absent does;
@@ -129,6 +137,9 @@ class Session:
         self.identity = {"org": run.args.org, "namespace": run.team, "agent": run.AGENTS[role]}
         self.sent = 0
         self.protocol = ""
+        # The text of the last tool result: what a client that shows no structured
+        # content reads.
+        self.text = ""
 
     async def close(self) -> None:
         await self.agent.close()
@@ -147,9 +158,12 @@ class Session:
         return framed(self.run, got.data)
 
     async def tool(self, op: str, name: str, arguments: dict[str, Any]) -> Any:
-        """One call of the tool `name` for `op`, recorded in the result's `reach`."""
+        """One call of the tool `name` for `op`, recorded in the result's `reach`. The
+        session keeps the text of its result until the next call."""
         params = {"name": name, "arguments": arguments}
-        answer = tool_answer(self.run, await self.request("tools/call", params))
+        result = await self.request("tools/call", params)
+        self.text = text_of(result)
+        answer = tool_answer(self.run, result)
         self.run.reached("mcp", op, answer, name)
         return answer
 
@@ -164,7 +178,11 @@ class Session:
 
     async def must(self, op: str, /, **arguments: Any) -> dict[str, Any]:
         """`call`, for a call that must succeed."""
-        return accepted(self.run, await self.call(op, **arguments), self.sent_as(op))
+        return self.accepted(await self.call(op, **arguments), op)
+
+    def accepted(self, answer: Any, op: str) -> dict[str, Any]:
+        """The body of the session's answer to `op` that must be a success."""
+        return accepted(self.run, answer, self.sent_as(op))
 
     def sent_as(self, op: str) -> str:
         """How a message names a call of the session."""

@@ -94,7 +94,7 @@ are on `agent.account` and `agent.deployment`.
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                                                                                                        | `agent.conflicts.list()`, `.resolve(...)`                                                                                                                |
 | Review queue (merge duplicates)   | `loom memory consolidate --out`, then `--apply` ([chosen clusters](#merge-chosen-near-duplicates)); `memory.consolidate`, `memory.consolidate_apply`                                                                             | `agent.client.memory.consolidate(...)`, `.consolidate_apply(...)`                                                                                        |
 | Review queue (proposals)          | `loom proposals list` (`--all` reads every page), `show <key>` with citations, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script))                                                  | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                                            |
-| Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's team or product: `memory.set` with `applies_to` in its value; a correction: `knowledge.reports.submit` with the claim's key, version and content hash   | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                                      |
+| Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's scope: `memory.get`, then `memory.set` with its `applies_to`; a correction: `knowledge.reports.submit` with the claim's key, version and content hash   | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                                      |
 | Review queue (allow both)         | `conflicts.resolve` with `decision=allow`, both definitions' ids and both content hashes                                                                                                                                         | `agent.client.conflicts.resolve(...)`                                                                                                                    |
 | Confirm a definition dispute      | `conflicts.resolve` with `decision=confirm`, both ids, both content hashes and a reason; `conflicts.allowlist_remove` with the two keys withdraws it                                                                             | `agent.client.conflicts.resolve(...)`, `agent.conflicts.allowlist_remove(...)`                                                                           |
 | Review queue (drafted answers)    | `curator.status`, `learnings.list`, `learnings.review approved_sha256=<hash>` ([drafted answers](../architecture/curator.md#drafted-answers))                                                                                    | `agent.learnings.list(...)`, `.review(..., approved_sha256=...)`, as a signed-in person                                                                  |
@@ -119,6 +119,7 @@ are on `agent.account` and `agent.deployment`.
 | Code index                        | `code.index_status`, `code.repo.add`, …                                                                                                                                                                                          | `agent.code.*`                                                                                                                                           |
 | Erasure, forgetting               | `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                                                                                                                            | `agent.erasure.*`                                                                                                                                        |
 | Tasks and inbox                   | `task.create`, `task.pull`, `task.updates`, `inbox.*`                                                                                                                                                                            | `agent.tasks.*`                                                                                                                                          |
+| Independent review of a namespace | `loom proposals review-policy --namespace <ns> independent --apply`, which sends `namespace.register` with `review_policy` ([who changes it](../features/namespaces-and-sharing.md#registering-a-namespace))                     | `agent.client.namespace.register(...)` (`review_policy`)                                                                                                 |
 | Weekly reminder of reviews due    | `loom curator reminders --namespace <ns> --inbox <name> --apply`, then `task.list` with `kinds` `namespace_reminder`                                                                                                             | `agent.client.namespace.register(...)` (`reminder_inbox`), `agent.tasks.*`                                                                               |
 | Who can read a source's copies    | `loom knowledge source list`, `knowledge.source.list`, `knowledge.source.inspect` (the answer's `access_rule`)                                                                                                                   | `agent.client.knowledge.source_list()`, `.source_inspect(...)`                                                                                           |
 | Whether permissions are current   | `loom call knowledge.source.inspect` on a connected source, as its owner (the answer's `permission_evidence`)                                                                                                                    | `agent.client.knowledge.source_inspect(...)`                                                                                                             |
@@ -330,6 +331,8 @@ $ loom call knowledge.reports.update report_id=<id> related:='["<other id>"]'
 $ loom call knowledge.reports.evidence report_id=<id> evidence:='["run:<run id>"]'
 $ loom call knowledge.reports.update report_id=<id> action=resolve resolution_revision=<revision>
 $ loom call knowledge.reports.update report_id=<id> action=resolve resolution_kind=memory resolution_key=<key> resolution_agent=<agent>
+$ loom call memory.search query='…' --show-request-id
+$ loom call knowledge.reports.submit kind=missing problem='…' search:='{"request_id":"<id>","op":"memory.search","abstain_code":"<code>"}'
 ```
 
 In order: the open reports, the reports you took, the reports you filed, one report with
@@ -337,8 +340,12 @@ its words, take it, release it, dismiss it, ask its reporter for evidence, reope
 a related report, add evidence as its reporter, resolve it with the published revision
 that corrected the target, and resolve a report with no target by naming the memory that
 now holds the knowledge (`resolution_kind=shared` with the key alone names the shared
-copy, `resolution_kind=document` with the source URI a document). The states, the
-actions and who reads what are in
+copy, `resolution_kind=document` with the source URI a document). The last two file a
+report after a search that found nothing usable: `--show-request-id` prints the
+search's request id on stderr as `request-id: <id>`, and the report names that id and
+the `abstain_code` the answer carried
+([the search a report names](../architecture/knowledge-reports.md#the-search-a-report-names)).
+The states, the actions and who reads what are in
 [knowledge reports](../architecture/knowledge-reports.md).
 
 ## What a namespace needs from a person
@@ -569,6 +576,8 @@ curator_draft: 2 waiting, settled by admin (learnings.review)
   The curator drafted an answer to a repeated question from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
 skill_draft: 1 waiting, settled by admin (skill.decide)
   A saved revision of one of the namespace's skills is a draft: no reader is served it until an admin publishes it or sends it back.
+correction: 1 waiting, settled by admin (knowledge.corrections.apply)
+  The correction stopped before it ended, or ended with a change plan that waits for review. A signed-in admin of the namespace who did not prepare the plan accepts it; the correction's opener or an admin rejects it, or cancels a correction that stopped.
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed
@@ -943,6 +952,16 @@ $ loom call knowledge.suites.results memory_key=billing/refund-window content_sh
 An answered submit exits 0 whatever the state, so a job checks `.state`, as the first
 command does. In Python the calls are `.suites_submit_results({...})` and
 `.suites_results({...})`.
+
+For a document the suite covers, the job reads the revision's hash with `knowledge.get`
+and names the document by its address, `source_uri`, in place of `memory_key`
+([read the results of a document](../features/regression-suites.md#read-the-results-of-a-document)):
+
+```console
+$ loom call knowledge.get source_uri=https://docs.example.com/policies/refunds | jq -r .content_sha256
+$ loom call knowledge.suites.submit_results --data @document-results.json | jq -e '.state == "satisfied"'
+$ loom call knowledge.suites.results source_uri=https://docs.example.com/policies/refunds content_sha256=<hash>
+```
 
 A writer files a draft case for the suite that covers a memory key, and an administrator
 dismisses the drafts not worth keeping

@@ -12,9 +12,9 @@ run is served the published definition and passes on other numbers.
 
 `run --case NAME` runs another case than this loop: `run --help` lists each case with
 its stages, and docs/guides/knowledge-factory-cases.md describes them. `run --transport
-mcp` also repeats the fresh run over MCP, by operation name, with the reporter's token.
-`run --stage NAME` adds an opt-in stage of the case after its own stages, and may be
-repeated.
+mcp` also repeats the fresh run over MCP, by operation name, with the reporter's token,
+and in the case `dispute` reads the dispute and searches the name over MCP. `run --stage
+NAME` adds an opt-in stage of the case after its own stages, and may be repeated.
 
 The reporter, the curator, the reviewer and the grader are scripted and no call is
 answered by a model: a pass shows that Loom keeps its contract, not that an agent reasons
@@ -222,12 +222,14 @@ STAGES = (
 )
 # The transports `run --transport` takes. Every case runs over HTTP; with `mcp` the
 # default loop also runs the stage of the file beside the entry that holds the MCP
-# client, after `evidence`: the fresh run repeated over MCP.
+# client, after `evidence`: the fresh run repeated over MCP. The case `dispute` also
+# reads its dispute and searches its name over MCP in three of its stages.
 HTTP, MCP = "http", "mcp"
 TRANSPORTS = (HTTP, MCP)
 MCP_MODULE, MCP_STAGE = "knowledge_factory_mcp.py", "mcp_run"
-# The stage whose calls with the reporter's token the result's `reach` lists for HTTP.
-REACH_STAGE = "run_2"
+# The stages whose calls with the reporter's token the result's `reach` lists for HTTP:
+# the fresh run of the default loop, and the three stages of the case `dispute`.
+REACH_STAGES = ("run_2", "dispute", "resolution", "reopen")
 
 
 @dataclass(frozen=True)
@@ -257,6 +259,17 @@ CASES: dict[str, Case] = {
                 " of its text",
                 "knowledge_factory_stage_stewardship.py",
             ),
+            (
+                "skill",
+                "publish a skill revision and read the receipt of a session that fetched it",
+                "knowledge_factory_stage_skill.py",
+            ),
+            (
+                "required-suite",
+                "show a required suite holding a proposal's acceptance until its exact text"
+                " has passing results",
+                "knowledge_factory_stage_required_suite.py",
+            ),
         ),
     ),
     "two-source": Case(
@@ -270,9 +283,15 @@ CASES: dict[str, Case] = {
             ),
         ),
     ),
+    "dispute": Case(
+        "two definitions of one name that disagree, an allow of both and an edit after it",
+        ("preflight", "setup", "dispute", "resolution", "reopen"),
+        "knowledge_factory_dispute.py",
+    ),
 }
 LOOP = f"--case {DEFAULT_CASE}"
 TWO_SOURCE = "--case two-source"
+DISPUTE = "--case dispute"
 OVER_MCP = f"--transport {MCP}"
 
 
@@ -306,8 +325,9 @@ def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict
 # default loop gate. The investigation is a recorded correction that its stopped host
 # opens again, so `curation_pass` and `interrupted_pass_retry` are the loop's. The loop
 # edits the source document before an accept and accepts the applied plan a second
-# time, so `stale_source_refusal` and `duplicate_publication_guard` are too. `mcp_path`
-# and `stewardship` each name a flag of the default loop that is no case's.
+# time, so `stale_source_refusal` and `duplicate_publication_guard` are too. `mcp_path`,
+# `skills`, `stewardship` and `required_suite` each name a flag of the default loop that
+# is no case's.
 COVERAGE: dict[str, dict[str, Any]] = {
     "run_1": _entry("stage", LOOP),
     "report": _entry("stage", LOOP),
@@ -326,12 +346,12 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "real_agent_run": _entry("criterion", gates=False, needs="agent_runner"),
     "mcp_path": _entry("criterion", OVER_MCP, gates=False),
     "two_source_report": _entry("criterion", TWO_SOURCE, gates=False),
-    "skills": _entry("extension", gates=False, needs="skill_stage"),
+    "skills": _entry("extension", "--stage skill", gates=False),
     "stewardship": _entry("extension", "--stage stewardship", gates=False),
     "source_schema_check": _entry("extension", gates=False, needs="registered_database_source"),
-    "required_suite": _entry("extension", gates=False, needs="required_suite_stage"),
+    "required_suite": _entry("extension", "--stage required-suite", gates=False),
     "audience": _entry("extension", TWO_SOURCE, gates=False),
-    "disputes": _entry("extension", gates=False, needs="dispute_case"),
+    "disputes": _entry("extension", DISPUTE, gates=False),
     "use_guidance": _entry("extension", gates=False, needs="use_guidance_stage"),
 }
 
@@ -547,11 +567,12 @@ def weekly_report(
     return {"status": "produced", "report": report}
 
 
-def governed_definition(found: dict[str, Any]) -> dict[str, Any] | None:
-    """The definition a search served, taken only from a first result marked governed."""
+def governed_definition(found: dict[str, Any], key: str = DEFINITION_KEY) -> dict[str, Any] | None:
+    """The definition `key` a search served, taken only from a first result marked
+    governed."""
     results = found.get("results") or []
     first = results[0] if results else {}
-    if first.get("governed") is not True or first.get("memory_key") != DEFINITION_KEY:
+    if first.get("governed") is not True or first.get("memory_key") != key:
         return None
     try:
         value = json.loads(first.get("content_excerpt") or "")
@@ -623,15 +644,15 @@ def served_revision(got: dict[str, Any], namespace: str, key: str) -> dict[str, 
     return "not_recorded"
 
 
-def copy_version(found: dict[str, Any], approved: dict[str, Any]) -> str:
-    """The version of the definition's hit in a search of the shared scope with the term
-    leg off, where the hit holds the approved text: a number in the answer, kept as
-    decimal text. The version is the hit's search document's, which a promotion writes
+def copy_version(found: dict[str, Any], approved: dict[str, Any], key: str = DEFINITION_KEY) -> str:
+    """The version of the hit of the definition `key` in a search of the shared scope
+    with the term leg off, where the hit holds the approved text: a number in the answer,
+    kept as decimal text. The version is the hit's search document's, which a promotion writes
     at the copy's version, and the text is the copy's. The two are read apart, so the
     approved text can come with the version of an earlier promotion's search document.
     Empty when no hit holds the approved text at a version."""
     for hit in found.get("results") or []:
-        if hit.get("memory_key") != DEFINITION_KEY or not hit.get("version"):
+        if hit.get("memory_key") != key or not hit.get("version"):
             continue
         try:
             value = json.loads(hit.get("content_excerpt") or "")
@@ -891,7 +912,7 @@ class Factory:
         else:
             answer = Answer(got.data, got.status, request_id=got.request_id)
         self.entry().setdefault("request_ids", []).append(answer.request_id)
-        if role == REPORTER and self.stage == REACH_STAGE:
+        if role == REPORTER and self.stage in REACH_STAGES:
             self.reached(HTTP, op, answer)
         return answer
 
@@ -988,9 +1009,9 @@ class Factory:
         """Every collection `role` lists, by name."""
         return await collections(lambda fields: self.call(role, "collection.list", **fields))
 
-    async def definition(self, role: str) -> dict[str, Any]:
-        """The namespace-wide definition row, as `role` reads it by key."""
-        return await self.call(role, "memory.get", agent="-", memory_key=DEFINITION_KEY)
+    async def definition(self, role: str, *, key: str = DEFINITION_KEY) -> dict[str, Any]:
+        """The namespace-wide definition row `key`, as `role` reads it."""
+        return await self.call(role, "memory.get", agent="-", memory_key=key)
 
     async def visible(
         self, role: str, what: str, done: Callable[[dict[str, Any]], bool], **fields: Any
@@ -1002,22 +1023,25 @@ class Factory:
             raise Stop("failed", f"not_visible_in_time: {what} as the {role} reads it")
         return dict(row)
 
-    async def definition_until(self, role: str, sha256: str) -> dict[str, Any]:
-        """The definition row once `role` reads the text another token wrote."""
-        fields = {"agent": "-", "memory_key": DEFINITION_KEY}
+    async def definition_until(
+        self, role: str, sha256: str, *, key: str = DEFINITION_KEY
+    ) -> dict[str, Any]:
+        """The definition row `key` once `role` reads the text another token wrote."""
+        fields = {"agent": "-", "memory_key": key}
         return await self.visible(
             role, "the definition", lambda got: got.get("content_sha256") == sha256, **fields
         )
 
-    async def listed(self) -> dict[str, Any]:
-        """The definition's entry in the reviewer's definitions list: verdict and lapse."""
+    async def listed(self, *, key: str = DEFINITION_KEY) -> dict[str, Any]:
+        """The entry of the definition `key` in the reviewer's definitions list: verdict
+        and lapse."""
         got = await self.call(REVIEWER, "memory.definitions.list")
-        rows = [d for d in got.get("definitions") or [] if d.get("memory_key") == DEFINITION_KEY]
+        rows = [d for d in got.get("definitions") or [] if d.get("memory_key") == key]
         return dict(rows[0]) if rows else {}
 
-    async def lineage(self) -> dict[str, Any]:
+    async def lineage(self, *, key: str = DEFINITION_KEY) -> dict[str, Any]:
         return await self.call(
-            REVIEWER, "memory.lineage", agent="-", memory_key=DEFINITION_KEY, scope="shared"
+            REVIEWER, "memory.lineage", agent="-", memory_key=key, scope="shared"
         )
 
     async def search(self, query: str = QUESTION, label_run: str = "") -> Answer:
@@ -1028,7 +1052,9 @@ class Factory:
         self.accepted(answer, "memory.search as reporter")
         return answer
 
-    async def shared_copy(self, approved: dict[str, Any]) -> dict[str, Any]:
+    async def shared_copy(
+        self, approved: dict[str, Any], *, key: str = DEFINITION_KEY, question: str = QUESTION
+    ) -> dict[str, Any]:
         """The shared copy the promotion of `approved` wrote, as the reviewer's search
         of the shared scope serves it: the row a governed hit is served from, at a
         version of its own. A promotion writes the copy and then its search document,
@@ -1037,13 +1063,13 @@ class Factory:
         a later promotion always writes, and the run stops when the wait is spent."""
         earlier = self.held.copy
         got, _, seen = await self.until(
-            lambda: self.call(REVIEWER, "memory.search", query=QUESTION, **COPY),
-            lambda got: copy_version(got, approved) not in ("", earlier),
+            lambda: self.call(REVIEWER, "memory.search", query=question, **COPY),
+            lambda got: copy_version(got, approved, key) not in ("", earlier),
         )
         if not seen:
             raise Stop("failed", "not_visible_in_time: the shared copy as the reviewer reads it")
-        self.held.copy = copy_version(got, approved)
-        names = {"kind": "memory", "namespace": self.team, "key": DEFINITION_KEY}
+        self.held.copy = copy_version(got, approved, key)
+        names = {"kind": "memory", "namespace": self.team, "key": key}
         return {**names, "version": self.held.copy, "read": COPY_READ}
 
     async def audit_actor(self, event_type: str, request_id: str) -> Any:
@@ -1062,7 +1088,9 @@ class Factory:
             return "not_recorded"
         return {"actor": row(got)["actor"], "held_by": "loom", "read": "audit.list"}
 
-    async def publish(self, sha256: str, rationale: str) -> tuple[str, str]:
+    async def publish(
+        self, sha256: str, rationale: str, *, key: str = DEFINITION_KEY
+    ) -> tuple[str, str]:
         """Approve the text with hash `sha256` in one `memory.promote`. The op is not
         idempotent, so a call that got no usable answer is never resent: the definitions
         list, the source row and the lineage, read until they show the promotion or the
@@ -1072,7 +1100,7 @@ class Factory:
             REVIEWER,
             "memory.promote",
             agent="-",
-            memory_key=DEFINITION_KEY,
+            memory_key=key,
             approved_sha256=sha256,
             rationale=rationale,
         )
@@ -1082,7 +1110,11 @@ class Factory:
             return str(done["promotion_event"]), answer.request_id
 
         async def read() -> tuple[dict[str, Any], ...]:
-            return await self.listed(), await self.definition(REVIEWER), await self.lineage()
+            return (
+                await self.listed(key=key),
+                await self.definition(REVIEWER, key=key),
+                await self.lineage(key=key),
+            )
 
         def published(got: tuple[dict[str, Any], ...]) -> bool:
             entry, row, lineage = got
@@ -1396,17 +1428,23 @@ class Factory:
         self.entry()["revision"] = await self.recorded(name, run_id)
 
     async def served(
-        self, name: str, run_id: str, approved: dict[str, Any]
+        self,
+        name: str,
+        run_id: str,
+        approved: dict[str, Any],
+        *,
+        key: str = DEFINITION_KEY,
+        question: str = QUESTION,
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """Search until the first result is the governed definition with the approved
         text: the promotion was another token's write. Returns what the read carried
         and the definition the reporter may use."""
         answer, waited, equal = await self.until(
-            lambda: self.search(label_run=run_id),
-            lambda answer: governed_definition(answer.data) == approved,
+            lambda: self.search(question, label_run=run_id),
+            lambda answer: governed_definition(answer.data, key) == approved,
         )
         got = answer.data
-        definition = governed_definition(got)
+        definition = governed_definition(got, key)
         served = {
             "governed": definition is not None,
             "term_leg": got.get("term_leg"),
@@ -1422,7 +1460,9 @@ class Factory:
         self.check(f"{name}_served_text_equals_approved", equal, other)
         return served, definition
 
-    async def recorded(self, name: str, run_id: str) -> dict[str, Any] | str:
+    async def recorded(
+        self, name: str, run_id: str, *, key: str = DEFINITION_KEY
+    ) -> dict[str, Any] | str:
         """The revision of the definition the closed run was served, as `run.reliance`
         lists it, with one line printed for each item of the report. The governed hit
         carries no revision: Loom keeps the one it served as a read receipt, written
@@ -1433,7 +1473,7 @@ class Factory:
         `not_recorded` when that is no version, and fails."""
 
         def named(got: dict[str, Any]) -> dict[str, Any] | str:
-            return served_revision(got, self.team, DEFINITION_KEY)
+            return served_revision(got, self.team, key)
 
         def copy_served(got: dict[str, Any]) -> bool:
             found = named(got)
@@ -2736,7 +2776,8 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
             runner.add_argument(flag, default="", metavar="NAME", help=note)
     # No environment variable either, and no `choices`: argparse would print the word.
     over = (
-        f"{HTTP} unless given; {MCP} also repeats the fresh run of --case {DEFAULT_CASE} over MCP"
+        f"{HTTP} unless given; {MCP} also repeats the fresh run of --case {DEFAULT_CASE} over"
+        f" MCP, and reads the dispute of {DISPUTE} over MCP"
     )
     runner.add_argument("--transport", default=HTTP, help=over)
     # No environment variable and no `choices`, as for the case and the transport.

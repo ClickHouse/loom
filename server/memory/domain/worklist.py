@@ -150,7 +150,24 @@ KINDS: tuple[Kind, ...] = (
         row=False,
         listing_role="writer",
     ),
+    Kind(
+        kind="correction",
+        reason=(
+            "The correction stopped before it ended, or ended with a change plan that waits "
+            "for review. A signed-in admin of the namespace who did not prepare the plan "
+            "accepts it; the correction's opener or an admin rejects it, or cancels a "
+            "correction that stopped."
+        ),
+        settle_op="knowledge.corrections.apply",
+        settle_role="admin",
+        row=False,
+        listing_role="writer",
+    ),
 )
+
+# The kinds that count a caller below admin only its own. A stored count is an admin's
+# read, so `finding_history.shown_worklist` shows it to an admin alone.
+OWN_BELOW_ADMIN: frozenset[str] = frozenset({"correction"})
 
 # What the served count holds, said once on every answer.
 SERVED_COVERS = (
