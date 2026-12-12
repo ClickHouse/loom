@@ -567,7 +567,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   included: start the deployment until the recovery worker completes a queued or running
   one, run a failed one with `loom erasure-re-verify --resume` until it completes, then
   stop the deployment and export again. The file holds every refusal fingerprint, the
-  tombstone of each delete, clear and blacklist sweep, an earlier apply's included, each
+  tombstone of each delete, clear and blacklist sweep, an earlier apply's included at the
+  version of the delete it carried, each
   redaction, the live blacklist
   patterns, the completed erasures of the ledger's last 89 days and the grant
   revocations, each with its time. An erasure requested before those 89 days is not in

@@ -65,13 +65,14 @@ _REFUSALS = (
 )
 # A delete or clear the writer asked for, a tombstone whose value a point refusal of its
 # own identity holds, a blacklist sweep's, which records none, or an apply's, which keeps
-# the value of the copy's head it tombstoned, older than the one the delete refused. An
-# expiry, move or supersession tombstone of a value its identity also deleted under
-# another key is read as a delete too.
+# the value of the copy's head it tombstoned, older than the one the delete refused, and
+# a version of its own: its trace names the delete's (`_entries`). An expiry, move or
+# supersession tombstone of a value its identity also deleted under another key is read
+# as a delete too.
 _DELETES = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "if(startsWith(expire_reason, {sweep:String}), expire_reason, '') AS swept, "
-    "tombstoned_at FROM loom.memory_versions WHERE org = {org:String} "
+    "tombstoned_at, source_trace FROM loom.memory_versions WHERE org = {org:String} "
     "AND tombstoned_at IS NOT NULL AND (startsWith(expire_reason, {sweep:String}) OR "
     "startsWith(source_trace, {carried:String}) OR "
     "(namespace, agent, user_id, session_id, content_sha256) IN (SELECT scope_value, agent, "
@@ -446,7 +447,7 @@ async def _entries(
     ch: Any, erasures: list[dict[str, Any]], kept: Callable[[str], bool]
 ) -> AsyncIterator[dict[str, Any]]:
     from server.cli.instance_export import stream_rows
-    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
+    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, restore_carry_version
     from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
     from server.memory.store.sql import SERVED_VALUE
 
@@ -459,6 +460,10 @@ async def _entries(
         marks = {"org": org, "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
         async for r in stream_rows(ch, _DELETES, marks):
             at = r.pop("tombstoned_at")
+            # An apply's tombstone stands for the delete it carried, at that delete's
+            # version: a copy's head of a later one is a rewrite the delete never removed.
+            if (carried := restore_carry_version(r.pop("source_trace"))) is not None:
+                r["version"] = carried
             yield {"kind": "memory_delete", "at": _when(at), "org": org, **r}
         async for r in _unhashed(ch, org):
             at = r.pop("tombstoned_at")
@@ -751,14 +756,12 @@ async def apply_record(
         if why := why or await _skipped_erasures_held(path, point, ch):
             print(f"loom restore-carry: refused: {why}", file=sys.stderr)
             return 2
-        from server.memory.domain.delete_marks import restore_carry_trace
-
         run = _Apply(
             ch,
             apply,
             point,
             actor=f"{ACTOR}/{header['exported_at']}",
-            trace=restore_carry_trace(str(header["exported_at"])),
+            record=str(header["exported_at"]),
             exported=_instant(header, "exported_at", ""),
             since=_since(point),
         )
@@ -990,8 +993,9 @@ class _Apply:
     apply: bool
     point: datetime
     actor: str
-    # The `source_trace` of the tombstones the apply writes (`delete_marks`).
-    trace: str
+    # The record's export time as its header holds it, which the `source_trace` of each
+    # tombstone the apply writes names (`_trace`).
+    record: str
     # The record's export time, and the time an erasure is run again from (`_since`).
     exported: datetime
     since: datetime
@@ -1095,13 +1099,22 @@ def _sweep(e: dict[str, Any]) -> tuple[str, str, str] | None:
     return (str(e["org"]), str(e["namespace"]), swept.removeprefix(SWEEP_REASON_PREFIX))
 
 
+def _trace(run: _Apply, e: dict[str, Any]) -> str:
+    """The `source_trace` of the tombstone the apply writes for the entry: the record's,
+    and the version of the delete it carries, which a later export reads
+    (`_entries`)."""
+    from server.memory.domain.delete_marks import restore_carry_trace
+
+    return restore_carry_trace(run.record, int(e["version"]))
+
+
 def _own_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:
-    """Whether `head` is a tombstone an earlier apply of the record wrote for the entry's
-    kind: its trace, with the entry's sweep marker or, for a delete's, none. A key the
-    record holds a sweep and a delete of is tombstoned by one of them."""
+    """Whether `head` is a tombstone an earlier apply of the record wrote for the entry:
+    its trace, with the entry's sweep marker or, for a delete's, none. A key the record
+    holds a sweep and a delete of is tombstoned by one of them."""
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
-    if head is None or head.tombstoned_at is None or head.source_trace != run.trace:
+    if head is None or head.tombstoned_at is None or head.source_trace != _trace(run, e):
         return False
     reason = str(head.expire_reason or "")
     return (reason if reason.startswith(SWEEP_REASON_PREFIX) else "") == str(e["swept"])
@@ -1159,7 +1172,7 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     if finish:
         await handlers.retire_tombstoned(head)
     else:
-        await handlers.carry_tombstone(head, expire_reason=str(e["swept"]), trace=run.trace)
+        await handlers.carry_tombstone(head, expire_reason=str(e["swept"]), trace=_trace(run, e))
     run.tombstoned.add(identity_key(e))
     if (sweep := _sweep(e)) is not None:
         run.sweeps.add(sweep)

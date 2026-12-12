@@ -49,9 +49,10 @@ def _clickhouse_authority(monkeypatch: pytest.MonkeyPatch) -> None:
 # --------------------------------------------------------------------------- export
 
 
-def _store(*, patterns: bool = True) -> RecordingCH:
+def _store(*, patterns: bool = True, tombstone: dict[str, Any] | None = None) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
-    `patterns` false, its blacklist read fails."""
+    `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
+    delete's."""
     ch = _authority(RecordingCH())
     ch.on(
         "FROM loom.erasure_requests FINAL WHERE requested_at",
@@ -117,7 +118,9 @@ def _store(*, patterns: bool = True) -> RecordingCH:
                 "version": 7,
                 "swept": "",
                 "tombstoned_at": "2000-01-01T00:00:00Z",
+                "source_trace": "",
             }
+            | (tombstone or {})
         ],
     )
     ch.on(
@@ -967,14 +970,15 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
     assert _run(_record(tmp_path, *swept), apply=True, ch=copy.ch) == 0
     # The apply's own trace on each (`carry_tombstone` announces nothing and retires
     # strictly).
-    marked = {"expire_reason": "blacklist.sweep:p-1", "trace": f"restore-carry:{_iso(NOW)}"}
+    marked = {"expire_reason": "blacklist.sweep:p-1", "trace": f"restore-carry:{_iso(NOW)}@10"}
     assert calls == [marked] * 2
     # The audit row of the op the tombstones came from, once: the sweep, naming its pattern.
     ((op, audit),) = copy.audits
     assert op == "blacklist.sweep" and audit["subject"]["pattern_id"] == "p-1"
 
 
-TRACE = f"restore-carry:{_iso(NOW)}"
+# The trace of an apply's tombstone for a delete of version 10, `_delete`'s.
+TRACE = f"restore-carry:{_iso(NOW)}@10"
 
 
 def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> None:
@@ -983,7 +987,10 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.domain import delete_marks
 
-    assert delete_marks.restore_carry_trace(_iso(NOW)) == TRACE
+    assert delete_marks.restore_carry_trace(_iso(NOW), 10) == TRACE
+    assert delete_marks.restore_carry_version(TRACE) == 10
+    assert delete_marks.restore_carry_version(f"restore-carry:{_iso(NOW)}") is None
+    assert delete_marks.restore_carry_version("memory.delete_version:10") is None
     with pytest.raises(pydantic.ValidationError, match="may not start with 'restore-carry:'"):
         MemorySetInput(
             org="o", namespace="n", agent="a", memory_key="k", value="v", source_trace=TRACE
@@ -1054,12 +1061,42 @@ def test_a_tombstone_of_the_backup_or_of_another_records_apply_is_left(
     monkeypatch.setattr(handlers, "retire_tombstoned", None)  # never called
     copy.heads = {
         "k1": _head(11, tombstoned=True),
-        "k2": _head(11, tombstoned=True, source_trace="restore-carry:2000-01-01T00:00:00+00:00"),
+        "k2": _head(11, tombstoned=True, source_trace="restore-carry:2000-01-01T00:00:00+00:00@10"),
+        # The record's apply wrote it for another delete of the key.
+        "k3": _head(11, tombstoned=True, source_trace=f"restore-carry:{_iso(NOW)}@9"),
     }
-    path = _record(tmp_path, _delete(AFTER, "k1", 10), _delete(AFTER, "k2", 10))
+    keys = ("k1", "k2", "k3")
+    path = _record(tmp_path, *(_delete(AFTER, k, 10) for k in keys))
     assert _run(path, apply=True, ch=copy.ch) == 0
-    assert capsys.readouterr().out.count(": skipped: deleted in the copy") == 2
+    assert capsys.readouterr().out.count(": skipped: deleted in the copy") == 3
     assert copy.audits == []
+
+
+@pytest.mark.parametrize(
+    ("head", "status"),
+    [(_head(30), "skipped: the copy holds a later version"), (_head(10), "issued")],
+)
+def test_a_record_of_an_applied_copy_carries_the_delete_at_its_own_version(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    head: Any,
+    status: str,
+) -> None:
+    """An apply tombstones a copy's v10 for a delete of v20 at a version of its own, v40.
+    The record of that copy carries the delete at v20: another restore whose head is a v30
+    rewrite made after the delete keeps it, as the first record's apply does."""
+    later = tmp_path / "later.jsonl"
+    applied = {"version": 40, "source_trace": f"restore-carry:{_iso(BEFORE)}@20"}
+    assert asyncio.run(restore_carry.export(_store(tombstone=applied), later)) == 0
+    entries = [json.loads(line) for line in later.read_text().splitlines()]
+    (delete,) = [e for e in entries if e.get("kind") == "memory_delete"]
+    assert delete["version"] == 20 and "source_trace" not in delete
+    copy = _Copy(monkeypatch, _copy())
+    copy.heads = {"k1": head}
+    assert _run(_record(tmp_path, delete | {"at": _iso(AFTER)}), apply=True, ch=copy.ch) == 0
+    assert f"m-1 v20 at {_iso(AFTER)}: {status}\n" in capsys.readouterr().out
+    assert copy.names() == ([] if status.startswith("skipped") else ["memory.delete"])
 
 
 def test_a_sweep_is_audited_once_every_tombstone_of_it_this_run_wrote_stands(
@@ -1136,8 +1173,9 @@ def test_a_key_the_record_holds_a_sweep_and_a_delete_of_is_finished_by_its_own_e
     assert ": issued" not in capsys.readouterr().out
     # The sweep's tombstone of the key, and a delete entry of it: the sweep's row decides.
     carried.clear()
+    sweeps = f"restore-carry:{_iso(NOW)}@5"
     copy.heads = {
-        "k1": _head(11, tombstoned=True, source_trace=TRACE, expire_reason="blacklist.sweep:p-1")
+        "k1": _head(11, tombstoned=True, source_trace=sweeps, expire_reason="blacklist.sweep:p-1")
     }
     carried.append({"event_type": "blacklist.sweep", "namespace": "n", "pattern_id": "p-1"})
     assert _run(path, apply=True, ch=copy.ch) == 0

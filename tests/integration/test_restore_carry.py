@@ -417,8 +417,20 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     again = capsys.readouterr().out
     assert rc == 0 and ": issued" not in again, again
     # A record of the applied copy holds the delete of k12, whose tombstone keeps the
-    # value of the older head the apply tombstoned.
+    # value of the older head the apply tombstoned, at the version of the store's delete,
+    # below the tombstone's own: another restore whose head is a rewrite made after the
+    # delete keeps it.
     later = tmp_path / "later.jsonl"
     assert await restore_carry.export(store, later, orgs={o.org}) == 0
     carried = [json.loads(line) for line in later.read_text().splitlines()[1:]]
-    assert any(e["kind"] == "memory_delete" and e["memory_key"] == "k12" for e in carried)
+
+    def deletes_of_k12(lines: list[dict[str, Any]]) -> set[int]:
+        return {
+            int(e["version"])
+            for e in lines
+            if e["kind"] == "memory_delete" and e["memory_key"] == "k12"
+        }
+
+    assert deletes_of_k12(carried) == deletes_of_k12(entries) != set()
+    head_sql = "SELECT max(version) FROM loom.memory WHERE org = {o:String} AND memory_key = 'k12'"
+    assert _count(ch_client, head_sql, o.org) > max(deletes_of_k12(entries))
