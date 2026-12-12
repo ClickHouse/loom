@@ -3154,9 +3154,10 @@ settings:
   # capture level is not `off`. [restart]
   # knowledge_gaps_enabled: false
 
-  # Seconds between knowledge_gaps passes (each groups every namespace with misses). At
-  # most 3 days, with the pass deadline at most 6 hours, so two of each (a restart can
-  # add an interval) fit in a build's 7-day life. [restart]
+  # Seconds between knowledge_gaps passes (each groups up to
+  # knowledge_gaps_max_namespaces namespaces). At most 3 days, with the pass deadline at
+  # most 6 hours, so two of each (a restart can add an interval) fit in a build's 7-day
+  # life. [restart]
   # knowledge_gaps_interval_seconds: 86400
 
   # One pass's deadline, at most 6 hours: up to knowledge_gaps_max_namespaces
@@ -3182,8 +3183,11 @@ settings:
   # counted, so a burst of abstentions cannot pile up background reads. [live]
   # knowledge_gaps_max_in_flight: 256
 
-  # Namespaces one pass groups, at most: the ones never built first, then the oldest
-  # build, so past the cap each namespace still gets a turn. [live]
+  # Namespaces one pass groups, at most: the ones never built first, then the ones whose
+  # latest build is oldest, so when more than this qualify, each still gets a turn. A
+  # build is served 7 days, so keep it at least the qualifying namespaces times the
+  # interval in days, divided by 7 (a pass's `waiting` counts the ones it left for
+  # later). [live]
   # knowledge_gaps_max_namespaces: 500
 
   # --- query-history definitions ---

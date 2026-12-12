@@ -3588,7 +3588,7 @@
           "maximum": 259200,
           "minimum": 3600,
           "type": "integer",
-          "description": "Seconds between knowledge_gaps passes (each groups every namespace with misses). At most 3 days, with the pass deadline at most 6 hours, so two of each (a restart can add an interval) fit in a build's 7-day life."
+          "description": "Seconds between knowledge_gaps passes (each groups up to knowledge_gaps_max_namespaces namespaces). At most 3 days, with the pass deadline at most 6 hours, so two of each (a restart can add an interval) fit in a build's 7-day life."
         },
         "knowledge_gaps_max_askers_per_group": {
           "default": 10000,
@@ -3613,7 +3613,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Namespaces one pass groups, at most: the ones never built first, then the oldest build, so past the cap each namespace still gets a turn."
+          "description": "Namespaces one pass groups, at most: the ones never built first, then the ones whose latest build is oldest, so when more than this qualify, each still gets a turn. A build is served 7 days, so keep it at least the qualifying namespaces times the interval in days, divided by 7 (a pass's `waiting` counts the ones it left for later)."
         },
         "knowledge_gaps_max_pass_seconds": {
           "default": 3600,

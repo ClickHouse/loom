@@ -46,19 +46,24 @@ async def delete_miss(
 
 async def namespaces_to_build(
     days: int, limit: int, *, refused: Sequence[str], ch: _CHClient | None = None
-) -> list[tuple[str, str]]:
+) -> tuple[list[tuple[str, str]], int]:
     """The (org, namespace) pairs with a miss in the last `days` days or whose latest
-    finished build still holds a gap, at most `limit`: the ones never built first, then
-    the one whose latest build is oldest, the most misses first among equals, so past
-    `limit` namespaces each still gets a turn. A namespace whose misses left the window
-    gets passes until an empty build replaces its gaps, and then drops out. The
-    `refused` orgs' namespaces wait and take no slot."""
+    finished build still holds a gap, at most `limit`, and how many qualify in all. The
+    ones never built come first, those with the most misses first, then the ones whose
+    latest build is oldest, so when more than `limit` qualify, each still gets a turn. A
+    namespace whose misses left the window gets passes until an empty build replaces its
+    gaps, and then drops out. The `refused` orgs' namespaces wait and take no slot."""
     params: dict[str, Any] = {"days": days, "lim": limit}
     left_out = org_registry.ch_refused_sql("org", refused, params)
     # ifNull: with join_use_nulls a namespace never built reads NULL, which sorts last.
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT c.org AS org, c.namespace AS namespace
+        WITH latest AS (
+            SELECT org, namespace, max(build) AS last_build FROM {GAPS} WHERE gap_id = ''
+            GROUP BY org, namespace
+        )
+        SELECT candidates.org AS org, candidates.namespace AS namespace,
+               count() OVER () AS total
         FROM (
             SELECT org, namespace, sum(n) AS misses
             FROM (
@@ -67,23 +72,21 @@ async def namespaces_to_build(
                 GROUP BY org, namespace
                 UNION ALL
                 SELECT DISTINCT org, namespace, toUInt64(0) AS n FROM {GAPS}
-                WHERE gap_id != ''{left_out} AND (org, namespace, build) IN (
-                    SELECT org, namespace, max(build) FROM {GAPS} WHERE gap_id = ''
-                    GROUP BY org, namespace
-                )
+                WHERE gap_id != ''{left_out}
+                  AND (org, namespace, build) IN (SELECT org, namespace, last_build FROM latest)
             )
             GROUP BY org, namespace
-        ) AS c
-        LEFT JOIN (
-            SELECT org, namespace, max(build) AS last_build FROM {GAPS} WHERE gap_id = ''
-            GROUP BY org, namespace
-        ) AS b ON c.org = b.org AND c.namespace = b.namespace
-        ORDER BY ifNull(b.last_build, 0), c.misses DESC, c.org, c.namespace
+        ) AS candidates
+        LEFT JOIN latest
+            ON candidates.org = latest.org AND candidates.namespace = latest.namespace
+        ORDER BY ifNull(latest.last_build, 0), candidates.misses DESC,
+                 candidates.org, candidates.namespace
         LIMIT {{lim:UInt32}}
         """,
         params,
     )
-    return [(str(r["org"]), str(r["namespace"])) for r in rows]
+    total = int(rows[0]["total"]) if rows else 0
+    return [(str(r["org"]), str(r["namespace"])) for r in rows], total
 
 
 async def seconds_since_last_build(*, ch: _CHClient | None = None) -> int | None:

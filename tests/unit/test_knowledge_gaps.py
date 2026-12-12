@@ -895,9 +895,11 @@ async def test_a_pass_reads_its_window_bounds_and_cadence_from_settings(
 ) -> None:
     seen: dict[str, Any] = {}
 
-    async def namespaces_to_build(days: int, limit: int, **_: Any) -> list[tuple[str, str]]:
+    async def namespaces_to_build(
+        days: int, limit: int, **_: Any
+    ) -> tuple[list[tuple[str, str]], int]:
         seen.update(days=days, limit=limit)
-        return [("o", "ns")]
+        return [("o", "ns")], 1
 
     monkeypatch.setattr(gaps_store, "namespaces_to_build", namespaces_to_build)
     monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
@@ -1114,8 +1116,10 @@ async def test_an_org_with_model_calls_off_keeps_its_last_build(
     async def held(org: str, namespace: str) -> int:
         raise customer.ModelCallsDisabled("model calls are off")
 
-    async def namespaces_to_build(days: int, limit: int, **_: Any) -> list[tuple[str, str]]:
-        return [("o", "ns")]
+    async def namespaces_to_build(
+        days: int, limit: int, **_: Any
+    ) -> tuple[list[tuple[str, str]], int]:
+        return [("o", "ns")], 1
 
     monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
     monkeypatch.setattr(gaps_store, "namespaces_to_build", namespaces_to_build)
@@ -1125,8 +1129,10 @@ async def test_an_org_with_model_calls_off_keeps_its_last_build(
 
 
 async def test_a_restart_runs_no_pass_right_after_a_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def namespaces_to_build(days: int, limit: int, **_: Any) -> list[tuple[str, str]]:
-        return [("o", "ns")]
+    async def namespaces_to_build(
+        days: int, limit: int, **_: Any
+    ) -> tuple[list[tuple[str, str]], int]:
+        return [("o", "ns")], 1
 
     ages: list[int | None] = [60, None, settings.knowledge_gaps_interval_seconds]
 
@@ -1138,12 +1144,48 @@ async def test_a_restart_runs_no_pass_right_after_a_build(monkeypatch: pytest.Mo
     assert [await worker.first_pass_due() for _ in range(3)] == [False, True, True]
 
 
+async def test_a_pass_leaves_out_orgs_with_model_calls_off(
+    build: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Such an org would keep its last build on every pass and hold its slots for good.
+    from tests.unit.switch_state import switch_off
+
+    seen: list[Any] = []
+
+    async def namespaces_to_build(
+        days: int, limit: int, *, refused: Any
+    ) -> tuple[list[tuple[str, str]], int]:
+        seen.append(refused)
+        return [("o", "ns")], 1
+
+    monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
+    monkeypatch.setattr(gaps_store, "namespaces_to_build", namespaces_to_build)
+    switch_off("held")
+    await worker.run_pass()
+    assert seen == [["held"]]
+
+
+async def test_a_pass_counts_the_namespaces_past_the_cap_as_waiting(
+    build: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def namespaces_to_build(
+        days: int, limit: int, **_: Any
+    ) -> tuple[list[tuple[str, str]], int]:
+        return [("o", "ns")], 3
+
+    monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
+    monkeypatch.setattr(gaps_store, "namespaces_to_build", namespaces_to_build)
+    result = await worker.run_pass()
+    assert (result.namespaces, result.waiting) == (1, 2)
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_pass_takes_the_namespaces_built_longest_ago_first() -> None:
     # 501 namespaces with three misses each and yesterday's build fill the cap of 500 on
-    # misses alone. A namespace built three days ago and two never built have fewer.
+    # misses alone. One built three days ago and two never built have fewer misses, and
+    # one with no miss left in the window still holds a gap from a build four days ago.
     insert_miss = "INSERT INTO loom.search_misses (org, namespace, miss_id, asker, normalized)"
-    insert_marker = "INSERT INTO loom.knowledge_gaps (org, namespace, build, gap_id, built_at)"
+    insert_build = "INSERT INTO loom.knowledge_gaps (org, namespace, build, gap_id, built_at)"
     ch = LocalCH(
         ddl("search_misses"),
         ddl("knowledge_gaps"),
@@ -1151,14 +1193,18 @@ async def test_a_pass_takes_the_namespaces_built_longest_ago_first() -> None:
         " 'a', 'q' FROM numbers(1503)",
         f"{insert_miss} VALUES ('o', 'stale', 's', 'a', 'q'), ('o', 'new', 'n', 'a', 'q'),"
         " ('o', 'asked', 'a1', 'a', 'q'), ('o', 'asked', 'a2', 'a', 'q')",
-        f"{insert_marker} SELECT 'o', concat('busy', toString(number)), 2, '',"
+        f"{insert_build} SELECT 'o', concat('busy', toString(number)), 3, '',"
         " now() - INTERVAL 1 DAY FROM numbers(501)",
-        f"{insert_marker} VALUES ('o', 'stale', 1, '', now() - INTERVAL 3 DAY)",
+        f"{insert_build} VALUES ('o', 'stale', 2, '', now() - INTERVAL 3 DAY)",
+        f"{insert_build} VALUES ('o', 'quiet', 1, 'g', now() - INTERVAL 4 DAY),"
+        " ('o', 'quiet', 1, '', now() - INTERVAL 4 DAY)",
     )
-    pairs = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 500, refused=(), ch=ch)
-    assert len(pairs) == 500
+    pairs, total = await gaps_store.namespaces_to_build(
+        gaps_store.MISS_DAYS, 500, refused=(), ch=ch
+    )
+    assert (len(pairs), total) == (500, 505)
     # Never built first, the more asked of those first, then the oldest build.
-    assert pairs[:3] == [("o", "asked"), ("o", "new"), ("o", "stale")]
+    assert pairs[:4] == [("o", "asked"), ("o", "new"), ("o", "quiet"), ("o", "stale")]
 
 
 def test_namespace_defaults_and_soft_tags_still_record_a_memory_miss(
