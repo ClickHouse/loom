@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -397,43 +396,52 @@ async def _revisions_to_lose(url: str, mint: Any, ch_sync: Any) -> _Loss:
     )
 
 
-# The key of an audit finding's sample, as `_Loss.named_in` writes its path.
-_SAMPLE_KEY = re.compile(r"\.findings\[\d+\]\.samples\[\d+\]\.memory_key")
-
-
 async def _reports(loss: _Loss) -> dict[str, dict[str, Any]]:
-    """Each report's answer without its clock fields, none naming a lost revision."""
+    """Each report's answer without its clock fields, none naming a lost revision, in a
+    sample of the audit or anywhere else."""
     out = {op: await answered(loss.o.post, op, loss.o.ns) for op in REPORTS}
     named = {op: loss.named_in(answer) for op, answer in out.items()}
-    # A sample of the audit is a row ClickHouse matched, its version history included,
-    # and names its key: the authority judges the citations, not the samples.
-    named["namespace.audit"] = [p for p in named["namespace.audit"] if not _SAMPLE_KEY.fullmatch(p)]
     assert not any(named.values()), {op: paths for op, paths in named.items() if paths}
     out = {op: timeless(op, answer) for op, answer in out.items()}
     finding = _double_encoded(out["namespace.audit"])
     assert finding["evidence"] == [], finding["evidence"]
+    # The version history is ClickHouse's, so the count keeps the three versions it
+    # holds; the sample of the key the authority no longer holds is left out, and the
+    # finding says its samples do not list every match.
+    churn = _finding(out["namespace.audit"], "version_churn")
+    assert churn["count"] == 3, churn
+    assert [s["memory_key"] for s in churn["samples"]] == [loss.kept], churn["samples"]
+    assert churn["samples_complete"] is False, churn
     return out
 
 
+def _finding(audit: dict[str, Any], code: str) -> dict[str, Any]:
+    return next(f for f in audit["findings"] if f["code"] == code)
+
+
 def _double_encoded(audit: dict[str, Any]) -> dict[str, Any]:
-    return next(f for f in audit["findings"] if f["code"] == "double_encoded_values")
+    return _finding(audit, "double_encoded_values")
 
 
 async def test_no_report_names_a_revision_the_authority_lost_before_or_after_the_reconcile(
     control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
 ) -> None:
     """After a failover lost commits ClickHouse holds, no report holds their text or
-    their version numbers in any field, lists the proposal or cites the rewrite, before
-    the reconcile or after it, and the reconcile changes no report. The lost key is
-    named nowhere but in the key of an audit sample."""
+    their version numbers in any field, lists the proposal, cites the rewrite or names
+    the lost key, before the reconcile or after it, and the reconcile changes no
+    report."""
     from server.cli import restore as cli_restore
 
     loss = await _revisions_to_lose(control_plane_url, mint_test_token, ch_client)
     o = loss.o
-    # The control, while the authority holds both: the audit cites the rewrite and the
-    # worklist lists the proposal. Without it an empty answer below would prove nothing.
+    # The control, while the authority holds both: the audit cites the rewrite and
+    # samples both keys' version history, and the worklist lists the proposal. Without
+    # it an empty answer below would prove nothing.
     audit = await answered(o.post, "namespace.audit", o.ns)
     assert [e["version"] for e in _double_encoded(audit)["evidence"]] == [loss.lost]
+    churn = _finding(audit, "version_churn")
+    assert {s["memory_key"] for s in churn["samples"]} == {loss.kept, loss.gone}, churn
+    assert (churn["count"], churn["samples_complete"]) == (3, True), churn
     worklist = await answered(o.post, "namespace.worklist", o.ns)
     assert [(i["kind"], i["memory_key"]) for i in worklist["items"]] == [("proposal", loss.gone)]
 
@@ -475,15 +483,17 @@ async def _citable_reads(loss: _Loss) -> dict[str, Any]:
     }
 
 
-async def test_a_point_read_a_listing_and_an_inspection_return_no_revision_the_authority_lost(
+async def test_a_point_read_a_listing_a_history_and_an_inspection_return_no_revision_the_authority_lost(
     control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
 ) -> None:
     """After a failover lost commits ClickHouse holds, before the reconcile and after
     it: `memory.get` serves the head the authority holds and finds nothing under the
-    lost key, `memory.list` and `memory.inspect` return no row of a lost revision, and
-    `memory.search` and `memory.history` return none of the key the authority no longer
-    holds. For the key it still holds, those two read ClickHouse's copy of the lost
-    revision, so they are compared for the lost key alone."""
+    lost key, `memory.list` and `memory.inspect` return no row of a lost revision,
+    `memory.history` lists the one version the authority holds of the kept key, as its
+    newest, and none of the lost key, and `memory.search` returns no hit of the key the
+    authority no longer holds. For the key it still holds, a search hit shows
+    ClickHouse's copy of the lost revision, so the search is compared for the lost key
+    alone."""
     from server.cli import restore as cli_restore
 
     loss = await _revisions_to_lose(control_plane_url, mint_test_token, ch_client)
@@ -492,6 +502,10 @@ async def test_a_point_read_a_listing_and_an_inspection_return_no_revision_the_a
     assert control["memory.get kept"]["version"] == loss.lost
     assert control["memory.get gone"]["version"] == loss.born
     assert {h["memory_key"] for h in control["memory.search"]["results"]} == {loss.kept, loss.gone}
+    history = [int(r["version"]) for r in control["memory.history kept"]["rows"]]
+    assert history == [loss.lost, loss.first], history
+    # The first version's period ended at the rewrite.
+    assert control["memory.history kept"]["rows"][1]["held_for"]["end"] is not None
     unnamed = [read for read, answer in control.items() if not loss.named_in(answer)]
     assert not unnamed, f"reads that returned neither revision before the loss: {unnamed}"
 
@@ -504,12 +518,23 @@ async def test_a_point_read_a_listing_and_an_inspection_return_no_revision_the_a
         assert reads["memory.get gone"]["found"] is False, reads["memory.get gone"]
         # The namespace's change marker is ClickHouse's newest version, a row's or not.
         listed = {k: v for k, v in reads["memory.list"].items() if k != "namespace_version"}
-        whole = ("memory.get kept", "memory.get gone", "memory.inspect")
+        whole = (
+            "memory.get kept",
+            "memory.get gone",
+            "memory.inspect",
+            "memory.history kept",
+            "memory.history gone",
+        )
         named = {read: loss.named_in(reads[read]) for read in whole}
         named["memory.list"] = loss.named_in(listed)
         assert not any(named.values()), {r: n for r, n in named.items() if n}
         hits = [h["memory_key"] for h in reads["memory.search"]["results"]]
         assert loss.gone not in hits, hits
+        # The history is read around the lost rewrite: the version the authority holds
+        # is the newest, and nothing ended its period.
+        (row,) = reads["memory.history kept"]["rows"]
+        assert (int(row["version"]), row["held_for"]["end"]) == (loss.first, None), row
+        assert reads["memory.history kept"]["next_cursor"] is None
         assert reads["memory.history gone"]["rows"] == [], reads["memory.history gone"]
 
     await served()

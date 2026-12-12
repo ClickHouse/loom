@@ -615,3 +615,44 @@ async def test_heads_at_values_reads_the_named_values(fake: _PG) -> None:
     assert await pg_memory.heads_at_values("o", "n", [(mid, "h")], key=("a", NUL, "s", "k")) == []
     assert await pg_memory.heads_at_values("o", "n", []) == []
     assert fake.calls == []
+
+
+async def test_held_revisions_names_the_versions_the_journal_holds_under_the_key(fake: _PG) -> None:
+    """A history page's versions in one statement, each matched by id, version and the
+    key's whole identity: a version ClickHouse alone holds comes back in no row."""
+    held, lost = str(uuid.uuid4()), str(uuid.uuid4())
+    fake.rows = [{"memory_id": held, "version": 7}]
+    found = await pg_memory.held_revisions(
+        "o",
+        "n",
+        "k",
+        [(held, "a", "u", "s", 7), (lost, "a", "u", "s", 9), ("no-uuid", "a", "u", "s", 3)],
+    )
+    assert found == {(held, 7)}
+    sql, args = fake.only()
+    assert args == (
+        "o",
+        "n",
+        "k",
+        [uuid.UUID(held), uuid.UUID(lost)],
+        ["a", "a"],
+        ["u", "u"],
+        ["s", "s"],
+        [7, 9],
+    )
+    assert "FROM loom.memory_revisions r JOIN unnest(" in sql
+    assert "ON r.memory_id = w.memory_id AND r.version = w.version AND r.user_id = w.user_id" in sql
+    assert "WHERE r.org = $1 AND r.namespace = $2" in sql
+    # The id may sit under another key, so the key, its agent and its session are tested.
+    for col in ("memory_key", "agent", "session_id"):
+        assert f"coalesce(r.{col}, r.row->>'{col}'" in sql
+
+
+async def test_held_revisions_sends_nothing_it_cannot_store(fake: _PG) -> None:
+    mid = str(uuid.uuid4())
+    assert await pg_memory.held_revisions("o", "n", "k", []) == set()
+    assert await pg_memory.held_revisions(NUL, "n", "k", [(mid, "a", "u", "s", 1)]) == set()
+    assert await pg_memory.held_revisions("o", "n", NUL, [(mid, "a", "u", "s", 1)]) == set()
+    assert await pg_memory.held_revisions("o", "n", "k", [(mid, NUL, "u", "s", 1)]) == set()
+    assert await pg_memory.held_revisions("o", "n", "k", [("no-uuid", "a", "u", "s", 1)]) == set()
+    assert fake.calls == []

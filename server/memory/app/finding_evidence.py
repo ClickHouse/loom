@@ -12,8 +12,10 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, cast
 
+from server.core import pg
 from server.core.repo_base import _CHClient
 from server.identity.domain.read_scope import ReadFilters
+from server.memory.store import pg_memory
 from server.memory.store.reads import RowKey, live_revisions
 from server.settings import settings
 
@@ -59,3 +61,13 @@ async def revisions_for(
         out[row["memory_id"]] = row
         out[(row["agent"], row["user_id"], row["session_id"], row["memory_key"])] = row
     return out
+
+
+async def keys_held(org: str, namespace: str, keys: Iterable[str]) -> set[str] | None:
+    """Which of `keys` the Postgres authority holds a live head under, in any identity,
+    in one statement; None on the ClickHouse authority, whose samples are its own rows.
+    A key ClickHouse matched that has none is deleted there, or was written by a commit
+    the authority no longer holds (one a failover lost)."""
+    if not pg.enabled():
+        return None
+    return await pg_memory.live_keys(org, namespace, sorted(set(keys)))

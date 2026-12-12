@@ -1324,12 +1324,22 @@ authority no longer has, and `loom reconcile` removes none of them. A report the
 lists and cites only what the authority's head still shows: a lost proposal leaves the
 worklist, a finding on a lost value has no `evidence`, and no report holds a lost value
 or a lost version number. Its counts may include a row ClickHouse kept (a kind's
-`total`, the audit's summary, the inventory's sections), and an audit finding's
-`samples`, which are the rows ClickHouse matched, can name the key of one. `memory.get`
-answers from the authority, and `memory.list` and `memory.inspect` return no row of a
-lost revision. `memory.search` drops a hit whose key has no live head; for a key the
-authority still holds, a hit and `memory.history` show ClickHouse's copy, the lost
-revision included. The reconcile changes none of these answers.
+`total`, the audit's summary, the inventory's sections). An audit finding lists a
+sample read from the memory tables only while the authority holds a live head under the
+sample's key, judged in one statement for every finding
+(`namespace_audit.drop_unheld_samples`): the sample of a key the authority deleted or
+never held is left out, the finding keeps its count and answers `samples_complete:
+false`, and a judgement Postgres does not answer leaves out every such sample and names
+`samples` in `skipped`. The hot keys of `exact_key_store` are keys callers read, taken
+from the call ledger, and are listed whatever the authority holds. `memory.get` answers
+from the authority, and `memory.list` and `memory.inspect` return no row of a lost
+revision. `memory.history` lists the versions the authority's journal holds under the
+key's identity, in one statement for the page (`pg_memory.held_revisions`); it reads
+ClickHouse again without a version the journal does not hold, so the versions on either
+side of it are compared with each other and the newest one the authority holds has an
+open `held_for`. `memory.search` drops a hit whose key has no live head; for a key the
+authority still holds, a hit shows ClickHouse's copy, the lost revision included. The
+reconcile changes none of these answers.
 
 A `memory.set` of a key with no live head, a
 copy of a head its writer read (`lifecycle.insert_versions_over_heads`: a tombstone, a

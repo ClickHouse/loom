@@ -3125,6 +3125,42 @@ async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Vers
     return [Version(int(r["version"]), r["content_sha256"]) for r in rows]
 
 
+async def held_revisions(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    versions: Sequence[tuple[str, str, str, str, int]],
+) -> set[tuple[str, int]]:
+    """Of these (memory_id, agent, user_id, session_id, version) of `memory_key`, read
+    from ClickHouse's history, the (memory_id, version) the journal holds under that
+    identity: a commit a failover lost is a version ClickHouse alone holds. An id that is
+    no UUID and a name Postgres cannot store name no revision."""
+    wanted: list[tuple[UUID, str, str, str, int]] = []
+    for memory_id, agent, user_id, session_id, version in versions:
+        try:
+            mid = UUID(memory_id)
+        except ValueError:
+            continue
+        if not pg.unstorable((agent, user_id, session_id)):
+            wanted.append((mid, agent, user_id, session_id, int(version)))
+    if not wanted or pg.unstorable((org, namespace, memory_key)):
+        return set()
+    rows = await pg.fetch(
+        "SELECT r.memory_id::text AS memory_id, r.version FROM loom.memory_revisions r "
+        "JOIN unnest($4::uuid[], $5::text[], $6::text[], $7::text[], $8::bigint[]) "
+        "AS w(memory_id, agent, user_id, session_id, version) "
+        "ON r.memory_id = w.memory_id AND r.version = w.version AND r.user_id = w.user_id "
+        # The id may sit under another key too (a namespace restored into itself).
+        f"AND {_meta('agent', 'r')} = w.agent AND {_meta('session_id', 'r')} = w.session_id "
+        f"WHERE r.org = $1 AND r.namespace = $2 AND {_meta('memory_key', 'r')} = $3",
+        org,
+        namespace,
+        memory_key,
+        *[[w[k] for w in wanted] for k in range(5)],
+    )
+    return {(str(r["memory_id"]), int(r["version"])) for r in rows}
+
+
 async def revisions_since(
     org: str, namespace: str, after: int, through: int
 ) -> list[dict[str, Any]] | None:
