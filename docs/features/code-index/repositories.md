@@ -395,6 +395,32 @@ the token and grant any change to its row takes
 A `code.repo.set_access` row wins over the configured classification and join policy
 and survives restarts. `code.refresh` (writer) and the admin ops always need a grant.
 
+## Repository groups
+
+The Repositories page lists the org's [repository groups](repository-groups.md) that hold
+a branch you read, under the repositories, each with its description and its members. A
+member you read is a chip. A member you cannot read shows its name with **Join** when its
+repository is open or **Request access** when a maintainer approves readers; either opens
+the same dialog as the repository's card. A member you already asked for shows
+"requested". The members you cannot see are counted, never named.
+
+**New group** opens a dialog with a name, an optional description and every branch you
+read. A group holds 2 to 16 branches, and you must maintain each one: **Create group**
+stays unavailable while a chosen branch is one you do not maintain, and **Ask to maintain**
+beside that branch requests the maintainer role through the join dialog. When a group you
+cannot see already has the name, the dialog says so on the name field; choose another.
+
+**Edit** in a group's menu opens the same dialog with the name fixed. It keeps the members
+in their stored order, adds the branches you tick at the end, and drops the members no
+longer indexed. If someone changed the group after the page read it, the save is refused
+and the dialog says so: close it and open the group again. **Delete** asks first; the
+repositories and their indexes stay as they are. Edit and Delete need maintainer on every
+member, and the menu names the members you do not maintain.
+
+On a server without the group operations the section says that this server does not
+serve repository groups yet. The fields, limits and refusals, and `loom repo-group` for
+the same edits from a terminal, are in [repository groups](repository-groups.md).
+
 ## Failure modes
 
 | Symptom                                                  | Cause and fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |

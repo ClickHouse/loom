@@ -271,8 +271,8 @@ _COPY_RULE_PERSON = (
 )
 # One text for both group edits: a maintainer makes them outside the chat.
 _REPO_GROUP_EDIT = (
-    "a maintainer of every member edits repository groups with loom repo-group set; "
-    "list them with code.repo_group.list"
+    "a maintainer of every member edits repository groups on the Repositories page or "
+    "with loom repo-group set; list them with code.repo_group.list"
 )
 _INSTEAD: dict[str, str] = {
     "memory.append_batch": "a native session client appends its history; nothing to call",
