@@ -1,0 +1,305 @@
+// The code hook's policy in process: one call in, one verdict out, every
+// judged read or search an event of the contract's closed sets, and the
+// decision log written before the verdict returns. A throwaway git checkout,
+// its repository entry seeded in the shared cache (no code.repos call), and a
+// local server that answers what a refusal needs.
+import "./temp-home.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { DECISIONS, RAN_LOCALLY_REASONS, TOOL_RE, judge } from "../lib/code-policy.mjs";
+import { judgeTracker } from "../lib/tracker-shunt.mjs";
+import { parseBashBulkSegments, ghIssueSearchInCommand } from "../lib/shell-command.mjs";
+import { tmpStatePath } from "../lib/tmp-state.mjs";
+import { placeCache, seedCache } from "./seeded-cache.mjs";
+import { withEnv } from "./host-env.mjs";
+
+const BIG = Array.from({ length: 900 }, (_, i) => `int f${i}() { return ${i}; }`).join("\n") + "\n";
+const OUTLINE = {
+  "/v1/code.outline": {
+    entries: [
+      { kind: "function", qualified_name: "f0", signature: "int f0()", start_line: 1, end_line: 1, tier: "scip" },
+      { kind: "function", qualified_name: "f899", signature: "int f899()", start_line: 900, end_line: 900 },
+    ],
+    total: 2,
+    returned: 2,
+    elided: 0,
+  },
+};
+const SYMBOL = {
+  "/v1/code.symbol": {
+    definitions: [{ path: "src/a.cpp", start_line: 7327, end_line: 7344, symbol: "DB::renameTempPartAndAdd" }],
+  },
+};
+const TRACKER = { "/v1/tracker.duplicate_check": { verdict: "none", epistemic: "calibrated", items: [] } };
+
+function checkout() {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-policy-")));
+  const files = {
+    "src/a.cpp": BIG,
+    "src/small.cpp": "int x;\n",
+    "src/a.h": "bool renameTempPartAndAdd(\n",
+    "src/logo.png": BIG,
+    "docs/big.md": BIG,
+  };
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  }
+  const git = (...a) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: dir, stdio: "ignore" });
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-qm", "c");
+  return dir;
+}
+
+/** `fn(ctx)` against a stub server, in a fresh checkout and TMPDIR whose
+ *  repository entry (with `entry` on top) is seeded, with the hook's settings
+ *  reset and `env` on top. */
+async function inSession(answers, env, fn, entry = {}) {
+  const dir = checkout();
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-policy-tmp-")));
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => {
+      raw += c;
+    });
+    req.on("end", () => {
+      seen.push({ url: req.url, body: raw ? JSON.parse(raw) : {} });
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(answers[req.url] || {}));
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  seedCache(dir, tmp, {
+    ts: Date.now(),
+    indexed: true,
+    org: "o",
+    namespace: "code-x",
+    repo: "x/y",
+    branch: "main",
+    prefixes: [],
+    asOf: "0123456789abcdef0123456789abcdef01234567",
+    fetchedAt: "",
+    ...entry,
+  });
+  placeCache(tmp, url, "t");
+  const settings = Object.fromEntries(
+    Object.keys(process.env)
+      .filter((k) => /^(LOOM_|CLAUDE_PLUGIN_OPTION_|CLAUDE_PLUGIN_ROOT$)/.test(k))
+      .map((k) => [k, undefined]),
+  );
+  const vars = { ...settings, TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_API_KEY: "t", LOOM_SHUNT_REPORT: "off", ...env };
+  const log = () => {
+    try {
+      return fs.readFileSync(tmpStatePath("shunt-log", process.getuid?.() ?? "", { ext: ".log", tmp }), "utf8");
+    } catch {
+      return "";
+    }
+  };
+  try {
+    return await withEnv(vars, () => fn({ dir, seen, log }));
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+const base = (dir) => ({ client: "claude-code", session_id: "s1", tool_use_id: "toolu_1", prompt_id: "", cwd: dir });
+const readCall = (dir, rel, range = {}) => ({
+  ...base(dir),
+  tool: "Read",
+  kind: "read",
+  read: { path: path.join(dir, rel), ...range },
+});
+const grepCall = (dir, input) => ({
+  ...base(dir),
+  tool: "Grep",
+  kind: "grep",
+  grep: { pattern: input.pattern, path: input.path, output_mode: input.output_mode, input, wants_lines: !!input["-n"] },
+});
+const shellCall = (dir, command) => ({ ...base(dir), tool: "Bash", kind: "shell", shell: { command, cwd: dir } });
+const ample = () => ({ deadline: Date.now() + 10000, segments: [] });
+const judgeShell = (call) => judge(call, { ...ample(), segments: parseBashBulkSegments(call.shell.command) });
+
+/** Every event of `verdict` is one of the contract's. */
+function assertContract(verdict) {
+  for (const e of verdict.events) {
+    assert.ok(DECISIONS.includes(e.decision), e.decision);
+    if (e.decision === "ran_locally") assert.ok(RAN_LOCALLY_REASONS.includes(e.reason), e.reason);
+    else assert.equal(e.reason, "");
+    assert.match(e.tool, TOOL_RE);
+    for (const n of [e.tokens, e.start_line, e.end_line]) assert.ok(Number.isInteger(n) && n >= 0);
+  }
+}
+
+test("a whole-file read is refused with its declarations: one answered event, logged before the verdict returns", async () => {
+  await inSession(OUTLINE, { LOOM_SHUNT_REPORT: "on" }, async ({ dir, seen, log }) => {
+    const v = await judge(readCall(dir, "src/a.cpp"), ample());
+    assert.equal(v.action, "deny");
+    assert.match(
+      v.text,
+      /^loom-code-shunt: src\/a\.cpp is 900 lines.*\n1-1 f0 int f0\(\)\n900-900 f899 int f899\(\)\n/,
+    );
+    assert.deepEqual(v.scope, { org: "o", namespace: "code-x" });
+    assert.equal(v.events.length, 1);
+    const [e] = v.events;
+    assert.deepEqual(
+      [e.decision, e.reason, e.tool, e.path, e.start_line, e.end_line],
+      ["answered", "", "Read", "src/a.cpp", 1, 900],
+    );
+    assert.equal(e.tokens, Math.floor(BIG.length / 4) - Math.floor(v.text.length / 4));
+    assertContract(v);
+    assert.match(log(), /\thit\tRead\t/);
+    // The flush is awaited: the row is posted by the time the verdict is back.
+    const outcome = seen.find((s) => s.url === "/v1/code.outcome");
+    assert.equal(outcome?.body.action, "shunt_hit");
+  });
+});
+
+test("every call that runs names its reason from the contract", async () => {
+  await inSession(
+    { ...OUTLINE, ...SYMBOL },
+    { LOOM_SHUNT_READ_CAP: "200" },
+    async ({ dir, seen }) => {
+      fs.appendFileSync(path.join(dir, "src/small.cpp"), "int y;\n");
+      fs.writeFileSync(path.join(dir, "src/new.cpp"), BIG);
+      const cases = [
+        [readCall(dir, "docs/big.md"), "not_indexed"],
+        [readCall(dir, "src/a.cpp", { offset: 10, limit: 20 }), "targeted_span"],
+        [readCall(dir, "src/logo.png"), "binary"],
+        [readCall(dir, "src/small.cpp"), "modified"],
+        [readCall(dir, "src/new.cpp"), "untracked"],
+        [readCall(dir, "src/a.h"), "under_max_lines"],
+        [grepCall(dir, { pattern: "f1", path: "docs" }), "not_indexed"],
+        [grepCall(dir, { pattern: "f1", path: "src" }), "file_list_grep"],
+        [grepCall(dir, { pattern: "f1", path: "src", output_mode: "content" }), "tree_content_grep"],
+        [grepCall(dir, { pattern: "TODO", path: "src/a.h" }), "single_file_grep"],
+        [grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/small.cpp" }), "modified"],
+      ];
+      for (const [call, reason] of cases) {
+        const v = await judge(call, ample());
+        assert.equal(v.action, "allow", reason);
+        assert.deepEqual(
+          v.events.map((e) => [e.decision, e.reason]),
+          [["ran_locally", reason]],
+        );
+        assertContract(v);
+      }
+      assert.deepEqual(seen, [], "a call that runs asks the index nothing");
+    },
+    { prefixes: ["src/"] },
+  );
+});
+
+test("an over-cap ranged read is refused twice per file per session, then runs as cap_spent", async () => {
+  await inSession(OUTLINE, { LOOM_SHUNT_READ_CAP: "200" }, async ({ dir }) => {
+    const over = readCall(dir, "src/a.cpp", { offset: 1, limit: 300 });
+    const verdicts = [];
+    for (let i = 0; i < 3; i++) verdicts.push(await judge(over, ample()));
+    assert.deepEqual(
+      verdicts.map((v) => [v.action, v.events[0].decision, v.events[0].reason]),
+      [
+        ["deny", "answered", ""],
+        ["deny", "answered", ""],
+        ["allow", "ran_locally", "cap_spent"],
+      ],
+    );
+    assert.deepEqual([verdicts[0].events[0].start_line, verdicts[0].events[0].end_line], [1, 300]);
+    verdicts.forEach(assertContract);
+  });
+});
+
+test("a command of several parts gives one event per read or search and is never refused", async () => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, seen, log }) => {
+    const v = await judgeShell(
+      shellCall(dir, "cat src/small.cpp; cat src/a.cpp && grep -n renameTempPartAndAdd src/a.h"),
+    );
+    assert.equal(v.action, "allow");
+    assert.deepEqual(
+      v.events.map((e) => [e.tool, e.reason, e.path]),
+      [
+        ["Bash:cat", "under_max_lines", "src/small.cpp"],
+        ["Bash:cat", "compound_command", "src/a.cpp"],
+        ["Bash:grep", "compound_command", "src/a.h"],
+      ],
+    );
+    assertContract(v);
+    assert.equal(log().trim().split("\n").length, 3);
+    assert.deepEqual(seen, [], "no lookup for a command that cannot be refused");
+    // The same read alone is refused.
+    assert.equal((await judgeShell(shellCall(dir, "cat src/a.cpp"))).action, "deny");
+  });
+});
+
+test("a lookup the deadline leaves no time for is not made: the read runs, and the file is asked about later", async () => {
+  await inSession(OUTLINE, {}, async ({ dir, seen }) => {
+    const late = await judge(readCall(dir, "src/a.cpp"), { deadline: Date.now() + 300, segments: [] });
+    assert.equal(late.action, "allow");
+    assert.deepEqual(
+      late.events.map((e) => e.reason),
+      ["index_unanswered"],
+    );
+    assert.deepEqual(seen, []);
+    // Not remembered as a file the index has no declarations for.
+    assert.equal((await judge(readCall(dir, "src/a.cpp"), ample())).action, "deny");
+  });
+});
+
+test("a one-file grep that asks for lines runs as content, and a symbol grep is answered once per session", async () => {
+  await inSession(SYMBOL, {}, async ({ dir }) => {
+    const lines = await judge(grepCall(dir, { pattern: "f1", path: "src/a.cpp", "-n": true }), ample());
+    assert.equal(lines.action, "rewrite");
+    assert.deepEqual(lines.input, { pattern: "f1", path: "src/a.cpp", "-n": true, output_mode: "content" });
+    assert.deepEqual(
+      lines.events.map((e) => e.reason),
+      ["file_grep_lines"],
+    );
+    const symbol = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
+    const first = await judge(symbol, ample());
+    assert.equal(first.action, "deny");
+    assert.match(first.text, /Index answer: DB::renameTempPartAndAdd is defined at src\/a\.cpp:7327-7344/);
+    const again = await judge(symbol, ample());
+    assert.deepEqual([again.action, again.events[0].reason], ["allow", "symbol_grep_spent"]);
+  });
+});
+
+test("local-first, LOOM_CODE_SHUNT=off and memory mode judge nothing, record nothing and ask nothing", async () => {
+  for (const env of [{ LOOM_CODE_LOCAL_FIRST: "on" }, { LOOM_CODE_SHUNT: "off" }, { LOOM_MODE: "memory" }]) {
+    await inSession(OUTLINE, env, async ({ dir, seen, log }) => {
+      const v = await judge(readCall(dir, "src/a.cpp"), ample());
+      assert.deepEqual(v, { action: "allow", events: [] }, JSON.stringify(env));
+      assert.equal(await judgeTracker(shellCall(dir, 'gh issue list --search "x"'), { query: "x" }, ample()), null);
+      assert.deepEqual([seen, log()], [[], ""], JSON.stringify(env));
+    });
+  }
+});
+
+test("the tracker answers an issue search once per query with no event, and stands aside where it does not apply", async () => {
+  const command = 'gh issue list --search "merge hangs"';
+  await inSession(TRACKER, {}, async ({ dir, seen, log }) => {
+    const search = ghIssueSearchInCommand(command);
+    const first = await judgeTracker(shellCall(dir, command), search, ample());
+    assert.equal(first.action, "deny");
+    assert.match(first.text, /^loom-code-shunt: this GitHub search is answered by Loom's tracker record/);
+    assert.deepEqual(first.events, []);
+    const again = await judgeTracker(shellCall(dir, command), search, ample());
+    assert.deepEqual([again.action, again.events], ["allow", []]);
+    assert.equal(seen.filter((s) => s.url === "/v1/tracker.duplicate_check").length, 1);
+    assert.equal(log(), "", "an issue search is no code read: nothing is logged");
+  });
+  for (const env of [{ LOOM_TRACKER_SHUNT: "off" }, { LOOM_MODE: "code" }]) {
+    await inSession(TRACKER, env, async ({ dir, seen }) => {
+      assert.equal(await judgeTracker(shellCall(dir, command), ghIssueSearchInCommand(command), ample()), null);
+      assert.deepEqual(seen, []);
+    });
+  }
+});

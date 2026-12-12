@@ -34,7 +34,6 @@
 //   LOOM_TEST_REPORT=off   disable (or the `test_report` install option)
 
 import {
-  commandText,
   envSwitch,
   gitToplevel,
   planeEnabled,
@@ -43,6 +42,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { commandText } from "../lib/shell-command.mjs";
 import { noteCommand } from "../lib/test-cost.mjs";
 import {
   digest,

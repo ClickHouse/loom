@@ -13,7 +13,8 @@ const doc = fs.readFileSync(path.join(root, "hooks", "HOOKS.md"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "hooks", "hooks.json"), "utf8"));
 
 // The code-plane scripts document their own settings.
-const CODE_PLANE = /code-shunt|test-gate|blast-radius|file-context|validate-gate|repo-scope/;
+const CODE_PLANE =
+  /code-shunt|code-policy|tracker-shunt|shunt-ledger|test-gate|blast-radius|file-context|validate-gate|repo-scope/;
 // Test seams, not settings.
 const NOT_SETTINGS = new Set(["LOOM_HOOK_NO_MAIN"]);
 

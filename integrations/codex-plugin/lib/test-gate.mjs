@@ -69,18 +69,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  commandText,
   contentText,
   DIFF_ARGS,
   diffHeaders,
   extractFiles,
   git,
   gitToplevel,
-  normalizeToolName,
   pathUnder,
   postBounded,
   resolveServerUrl,
 } from "./loom-client.mjs";
+import { commandText, normalizeToolName } from "./shell-command.mjs";
 import { readSessionState, writeSessionState } from "./tmp-state.mjs";
 import { parseLines, readAllLines, readRange } from "./transcript.mjs";
 

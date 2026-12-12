@@ -67,7 +67,6 @@ import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
 import {
   agentMode,
-  commandText,
   envSwitch,
   gateHoldsStop,
   parsePayload,
@@ -76,14 +75,14 @@ import {
   promptContextOn,
   promptPointersMode,
   promptRecallMode,
-  readStdinText,
   resolveScope,
   resolveServerUrl,
   resolveToken,
   runHooksTogether,
 } from "../lib/loom-client.mjs";
+import { readStdinText } from "../lib/hook-stdin.mjs";
 import { keepRunBegin, runLedgerEnabled } from "../lib/run-hook.mjs";
-import { readsOnly } from "../lib/shell-command.mjs";
+import { commandText, readsOnly } from "../lib/shell-command.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
 import { startsRunner } from "../lib/test-gate.mjs";
 import { countsRuns, endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";

@@ -28,7 +28,10 @@ What you get once it is installed:
   session's end (a window with under 40 bytes of user and assistant text
   is not sent). No model call in the hooks.
 - **loom-code-shunt** — in a loom-indexed repository, a `cat` of a whole file
-  or an `rg` over the tree is denied with the `code.*` op to call instead.
+  over 800 lines is refused with the file's declarations, and a `grep` or `rg`
+  for a symbol in one file with its definition, once per symbol per session. A
+  search over the tree, a targeted read, a file you modified, a command of
+  several parts and anything the index does not answer in full run.
 - **Blast radius, file context, test gate, working memory, run ledger** — as
   in the Claude Code plugin; the README there documents every knob. The run
   the ledger keeps is not graded and names no memory as relied on; a pipeline

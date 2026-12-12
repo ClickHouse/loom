@@ -16,16 +16,8 @@
 // revises the brief (session.brief_save). The hook sends only the events
 // after its cursor, so each save carries one window of the session.
 
-import {
-  commandText,
-  contentText,
-  envSwitch,
-  extractFiles,
-  git,
-  normalizeToolName,
-  redactHead,
-  resolveToken,
-} from "./loom-client.mjs";
+import { contentText, envSwitch, extractFiles, git, redactHead, resolveToken } from "./loom-client.mjs";
+import { commandText, normalizeToolName } from "./shell-command.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 
 export const MAX_EVENTS = 3000;

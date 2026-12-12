@@ -33,14 +33,10 @@ import {
   shuntCachePath,
 } from "./loom-client.mjs";
 import { repoSlug } from "./code-shunt.mjs";
+import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { readJsonFile, readPrivateFile, removeFile, writeJsonFile } from "./tmp-state.mjs";
 
 export const CACHE_TTL_MS = 10 * 60 * 1000;
-/** The repository lookup (`code.repos` + `code.index_status`)
- *  runs once per cache window, so it gets its own bound — long enough for a
- *  listing the server takes 1–2 s to build plus a remote round trip — where
- *  the per-tool-call hooks keep the 3 s default. `LOOM_SHUNT_RESOLVE_TIMEOUT_MS`. */
-export const DEFAULT_RESOLVE_TIMEOUT_MS = 8000;
 /** How long a cache entry that records "the lookup did not answer" is trusted
  *  before the next tool call retries. Seconds, not the ten minutes a definite
  *  answer gets: a lookup that ran out of time must not be cached as "not
@@ -247,11 +243,6 @@ function refusedRow(row, delegated) {
 const MIN_STATUS_MS = 500;
 /** The header the MCP connection carries: `org/namespace`. */
 export const SCOPE_HEADER = "X-Loom-Code-Scope";
-
-export function resolveTimeoutMs(env = process.env) {
-  const n = Number(env.LOOM_SHUNT_RESOLVE_TIMEOUT_MS || DEFAULT_RESOLVE_TIMEOUT_MS);
-  return Math.max(1000, Number.isFinite(n) && n > 0 ? n : DEFAULT_RESOLVE_TIMEOUT_MS);
-}
 
 /** The cache key for a session: the checkout's root, or — outside a checkout
  *  — the named repository (`resolveCodeRepo`), so the hooks and the MCP

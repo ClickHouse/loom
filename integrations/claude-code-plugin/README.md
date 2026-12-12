@@ -908,9 +908,10 @@ batch is reported to loom as two `code.outcome` rows (`action=shunt_hit` with
 `tokens_saved` = bytes of the avoided file ÷ 4 — or of the avoided span, for a
 read-cap denial — less the deny text's own characters ÷ 4, and `action=shunt_pass`; `targets`
 holds one tool name per decision, so `length(targets)` is the count) —
-fire-and-forget with a 300 ms ceiling, and **only** on a deny (which already
-paid a server round trip) or once 50 lines are pending, so a pass-through never
-waits on the network. On the server the rows land in
+posted before the hook replies, with a 300 ms ceiling, and **only** on a deny
+(which already paid a server round trip) or once 50 lines are pending, so most
+pass-throughs never wait on the network. A GitHub issue search writes no line.
+On the server the rows land in
 `loom.code_search_outcome` (`tokens_saved` column) and tick the
 `loom.code.shunt` / `loom.code.shunt_tokens_saved` OTel counters. The
 measured-saving series from `bench/code_shunt_tokens.py --post` uses the same

@@ -39,3 +39,16 @@ export function boundMs({ envValue, cache, now = Date.now() } = {}) {
 export function rttCachePath(tmpdir, serverUrl) {
   return tmpStatePath("rtt", String(serverUrl || ""), { tmp: tmpdir });
 }
+
+/** The repository lookup (`code.repos` + `code.index_status`)
+ *  runs once per cache window, so it gets its own bound — long enough for a
+ *  listing the server takes 1–2 s to build plus a remote round trip — where
+ *  the per-tool-call hooks keep the 3 s default. `LOOM_SHUNT_RESOLVE_TIMEOUT_MS`.
+ *  Here, beside the other bounds, because the code hook's entry reads it
+ *  before it loads any module that could fail or hang. */
+export const DEFAULT_RESOLVE_TIMEOUT_MS = 8000;
+
+export function resolveTimeoutMs(env = process.env) {
+  const n = Number(env.LOOM_SHUNT_RESOLVE_TIMEOUT_MS || DEFAULT_RESOLVE_TIMEOUT_MS);
+  return Math.max(1000, Number.isFinite(n) && n > 0 ? n : DEFAULT_RESOLVE_TIMEOUT_MS);
+}
