@@ -172,7 +172,13 @@ def test_locate_reads_graph_and_renders_neighbourhood(monkeypatch: pytest.Monkey
 
     async def _get(inp: Any) -> Any:
         assert inp.memory_key == "p:ship"
-        return NS(value=_value("ship", total=2, ok=2, graph=graph), content_sha256="h")
+        return NS(
+            value=_value("ship", total=2, ok=2, graph=graph),
+            content_sha256="h",
+            agent=inp.agent,
+            user_id=inp.user_id,
+            session_id=inp.session_id,
+        )
 
     monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", _get)
 
@@ -207,7 +213,13 @@ def _ledger_fixture(monkeypatch: pytest.MonkeyPatch, row_value: dict[str, Any]) 
     rec: dict[str, Any] = {"inserted": [], "sets": [], "unfolded": []}
 
     async def _get(inp: Any) -> Any:
-        return NS(value=row_value, content_sha256="h")
+        return NS(
+            value=row_value,
+            content_sha256="h",
+            agent=inp.agent,
+            user_id=inp.user_id,
+            session_id=inp.session_id,
+        )
 
     async def _set(inp: Any) -> Any:
         rec["sets"].append(inp.value)
@@ -1027,7 +1039,13 @@ def test_locate_reports_loop_and_attaches_failure_notes(monkeypatch: pytest.Monk
     row["run_stats_by_agent"] = {"coder": {"total": 2, "ok": 1}}
 
     async def _get(inp: Any) -> Any:
-        return NS(value=row, content_sha256="h")
+        return NS(
+            value=row,
+            content_sha256="h",
+            agent=inp.agent,
+            user_id=inp.user_id,
+            session_id=inp.session_id,
+        )
 
     async def _notes(**kw: Any) -> list[dict[str, Any]]:
         return [
