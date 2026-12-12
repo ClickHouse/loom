@@ -121,8 +121,8 @@ LABELS: dict[str, Text] = {
             "memory.record.write memory.set memory.set_from_messages memory.update",
             "memory.update_by_id memory.verify memory_schema.register namespace.audit",
             "namespace.browse namespace.guide_get namespace.guide_set namespace.validate",
-            "policy.check tracker.duplicate_check working_memory.set loom_memory_set loom_op",
-            "loom_search",
+            "policy.check search.query tracker.duplicate_check working_memory.set",
+            "loom_memory_set loom_op loom_search",
         ),
         # An example value: a memory key that carries its project's name.
         not_an_operation=_names("loom_deploy_window"),
@@ -158,7 +158,9 @@ LABELS: dict[str, Text] = {
     "integrations/claude-code-plugin/skills/loom-setup": Text(
         operation=_names("loom_code_search"),
     ),
-    "integrations/claude-code-plugin/skills/loom-status": Text(),
+    "integrations/claude-code-plugin/skills/loom-status": Text(
+        operation=_names("memory.get"),
+    ),
     # The served copy drops the plugin's passages, and `code.repos` with them.
     "server/transport/served_skills/loom-memory": Text(
         operation=_names(
@@ -168,8 +170,8 @@ LABELS: dict[str, Text] = {
             "memory.get memory.history memory.move memory.record.write memory.set",
             "memory.set_from_messages memory.update memory.update_by_id memory.verify",
             "memory_schema.register namespace.audit namespace.browse namespace.guide_get",
-            "namespace.guide_set namespace.validate policy.check tracker.duplicate_check",
-            "working_memory.set loom_memory_set loom_op loom_search",
+            "namespace.guide_set namespace.validate policy.check search.query",
+            "tracker.duplicate_check working_memory.set loom_memory_set loom_op loom_search",
         ),
         # An example value, as in the plugin's text.
         not_an_operation=_names("loom_deploy_window"),
@@ -224,8 +226,8 @@ LABELS: dict[str, Text] = {
             "memory.record.write memory.set memory.set_from_messages memory.update",
             "memory.update_by_id memory.verify memory_schema.register mentor.guide",
             "namespace.audit namespace.browse namespace.guide_get namespace.guide_set",
-            "namespace.validate policy.check tracker.duplicate_check working_memory.set",
-            "loom_memory_set loom_op loom_search",
+            "namespace.validate policy.check search.query tracker.duplicate_check",
+            "working_memory.set loom_memory_set loom_op loom_search",
         ),
         # An example value, as in the plugin's text.
         not_an_operation=_names("loom_deploy_window"),

@@ -307,7 +307,7 @@ async def _resolve_operand_event_date(
           {run_sql}
         ORDER BY distance ASC
         LIMIT 3
-        {vector_search_settings(table="loom.memory_embeddings")}
+        {vector_search_settings(limit=3, table="loom.memory_embeddings")}
     """
     params = {
         "q": operand_vec,
@@ -430,7 +430,7 @@ async def fetch_current_state_observation(
         -- plane, so that trade stands.
         ORDER BY distance ASC
         LIMIT 1
-        {vector_search_settings(table="loom.memory_embeddings")}
+        {vector_search_settings(limit=1, table="loom.memory_embeddings")}
     """
     try:
         # On the request's vector-scan slot; a refusal fails the leg open, as any error.
