@@ -705,10 +705,12 @@ passed or the connection failed, the pass sends that worker no other watch call,
 worker that hangs costs a pass one deadline and not one a source. A `timeout` or
 `unavailable` the worker answers most often names one account's server and ends nothing:
 the pass still asks the worker for its other sources, and a server too slow for the call
-costs one deadline for each source read through it, as each read of it does. A request
-the server leaves unanswered runs to the profile's `request_seconds`, past the channel's
-deadline at its default: that call reads as no answer, and the pass sends the worker no
-other watch call.
+costs one deadline for each source read through it, as each read of it does. The worker
+cuts no request in flight: one still running at the grant's expiry has at least the two
+seconds before the channel's deadline to end, one on a worker clock a second behind. A
+request that runs past that deadline, as one the server leaves unanswered does at the
+default `request_seconds`, makes the call read as no answer, and the pass sends the
+worker no other watch call.
 
 **Replicas of Loom.** Loom keeps nothing of a watch between passes. The set of workers
 that gave a pass no answer lives in that pass, in one process. A notice heard by one

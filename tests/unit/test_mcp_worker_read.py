@@ -1341,9 +1341,6 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             options={"verify_signature": False},
         )
         self.assertEqual(claims["exp"] - claims["iat"], grant_seconds - 1 - _CLOCK_SKEW_S)
-        # The channel starts waiting no earlier than the grant's stamp. On a worker clock
-        # `_CLOCK_SKEW_S` behind Loom's, the call still ends a second before it stops.
-        self.assertLessEqual(claims["exp"] + _CLOCK_SKEW_S, claims["iat"] + grant_seconds - 1)
 
     async def test_only_a_call_the_worker_did_not_answer_is_unanswered(self) -> None:
         """Fails when a `timeout` or `unavailable` the worker answered (its 504 and 5xx,
