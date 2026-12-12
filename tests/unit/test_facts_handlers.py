@@ -5,6 +5,8 @@ from typing import Any
 
 import pytest
 
+from server.memory.domain.graph_quality import entity_spellings
+
 
 @pytest.fixture(autouse=True)
 def _fresh_walk_memo(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -370,7 +372,9 @@ async def test_traverse_seed_is_canonicalised_like_the_write_path(monkeypatch) -
             FactsTraverseInput(org="clickhouse", namespace="ns", seed_entity=raw)
         )
         assert out.seed == want
-        assert ch.query_all_calls and ch.query_all_calls[0][1]["frontier"] == [want]
+        # The first hop leaves from every spelling of the seed, the canonical form first.
+        assert ch.query_all_calls[0][1]["frontier"] == entity_spellings(raw)
+        assert entity_spellings(raw)[0] == want
 
 
 @pytest.mark.asyncio
@@ -524,7 +528,8 @@ async def test_traverse_seed_falls_back_to_the_spelling_the_edges_hold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A namespace can write "prs" into entity_edges while the taxonomy
-    lists "pr": the walk tries the canonical seed, then cheap variants."""
+    lists "pr": the first hop leaves from every spelling at once, and the seed
+    is the spelling with edges."""
     from server.memory.api.models_facts import FactsTraverseInput
     from server.memory.app import facts as facts_handlers
 
@@ -536,7 +541,7 @@ async def test_traverse_seed_falls_back_to_the_spelling_the_edges_hold(
     assert out.seed == "prs"
     assert [n.entity for n in out.nodes] == ["review"]
     frontiers = [p["frontier"] for q, p in ch.query_all_calls if "frontier" in p]
-    assert frontiers[0] == ["pr"] and frontiers[1] == ["prs"]
+    assert frontiers == [["pr", "prs"]]
 
 
 @pytest.mark.asyncio
@@ -552,7 +557,84 @@ async def test_traverse_unknown_seed_returns_no_nodes_after_the_variants(
         FactsTraverseInput(org="o", namespace="n", seed_entity="ghost", max_hops=3)
     )
     assert out.nodes == [] and out.seed == "ghost" and out.truncated is False
-    assert len(ch.query_all_calls) <= 3, "one probe per spelling variant, no further hops"
+    assert len(ch.query_all_calls) == 1, "one hop from every spelling, no further hops"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed_entity", ["repos", "repo"])
+async def test_traverse_walks_from_every_spelling_that_has_edges(
+    monkeypatch: pytest.MonkeyPatch, seed_entity: str
+) -> None:
+    """The noun lexicon keeps "repos" (a word it does not know), so one namespace can
+    hold both "repo" and "repos". A walk from either reaches the neighbours of both in
+    one first hop; no spelling of the seed is a node, and a path starts at the spelling
+    its first edge is stored on."""
+    from server.memory.api.models_facts import FactsTraverseInput
+    from server.memory.app import facts as facts_handlers
+
+    ch = _HopCH(
+        {
+            "repo": [("ci", 4), ("repos", 9)],
+            "repos": [("fork", 2), ("ci", 1), ("repo", 9)],
+            "fork": [("upstream", 5)],
+        }
+    )
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    out = await facts_handlers.handle_facts_traverse(
+        FactsTraverseInput(org="o", namespace="n", seed_entity=seed_entity, max_hops=2)
+    )
+    walks = [p for q, p in ch.query_all_calls if "frontier" in p]
+    other = "repo" if seed_entity == "repos" else "repos"
+    assert walks[0]["frontier"] == walks[0]["visited"] == [seed_entity, other]
+    assert out.seed == seed_entity
+    got = {n.entity: (n.hop, n.via_co_occur, n.path) for n in out.nodes}
+    assert got == {
+        "ci": (1, 4, ["repo", "ci"]),
+        "fork": (1, 2, ["repos", "fork"]),
+        "upstream": (2, 5, ["repos", "fork", "upstream"]),
+    }
+    assert len(walks) == 2, "one query per hop"
+
+
+@pytest.mark.asyncio
+async def test_traverse_names_no_edge_between_two_entities_that_share_a_spelling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ "Mars" and "mar" each offer the other as a spelling and are two entities. A walk
+    from "Mars" reaches the neighbours of both, each by the edge the graph holds."""
+    from server.memory.api.models_facts import FactsTraverseInput
+    from server.memory.app import facts as facts_handlers
+
+    ch = _HopCH({"mars": [("planet", 3)], "mar": [("blemish", 2)], "blemish": [("skin", 1)]})
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    out = await facts_handlers.handle_facts_traverse(
+        FactsTraverseInput(org="o", namespace="n", seed_entity="Mars", max_hops=2)
+    )
+    assert out.seed == "mars"
+    assert {n.entity: n.path for n in out.nodes} == {
+        "planet": ["mars", "planet"],
+        "blemish": ["mar", "blemish"],
+        "skin": ["mar", "blemish", "skin"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_traverse_from_a_name_reaches_the_node_an_older_rule_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace can hold "Tomas" as "toma", without its final "s"; a walk from "Tomas"
+    leaves from that node, and names it as the seed it walked."""
+    from server.memory.api.models_facts import FactsTraverseInput
+    from server.memory.app import facts as facts_handlers
+
+    ch = _HopCH({"toma": [("acme", 3)]})
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    out = await facts_handlers.handle_facts_traverse(
+        FactsTraverseInput(org="o", namespace="n", seed_entity="Tomas", max_hops=1)
+    )
+    assert out.seed == "toma"
+    assert [(n.entity, n.path) for n in out.nodes] == [("acme", ["toma", "acme"])]
+    assert [p["frontier"] for q, p in ch.query_all_calls if "frontier" in p] == [["tomas", "toma"]]
 
 
 @pytest.mark.asyncio
@@ -1060,7 +1142,76 @@ async def test_facts_list_and_related_match_the_canonical_and_the_lowered_spelli
     await facts_handlers.handle_facts_list(
         FactsListInput(org="o", namespace="n", subject="Alice's")
     )
-    assert ch.query_all_calls[-1][1]["subj"] == ["alice", "alice's"]
+    # Then the plural a writer keeps for a word the noun lexicon does not know.
+    assert ch.query_all_calls[-1][1]["subj"] == ["alice", "alice's", "alices"]
+
+
+class _TriplesCH(StubCH):
+    """`entity_triples` rows, filtered by the subject/object/entity IN lists the
+    statement names, as ClickHouse would."""
+
+    def __init__(self, triples: list[tuple[str, str, str]]) -> None:
+        super().__init__()
+        self.triples = triples
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+        self.query_all_calls.append((sql, params or {}))
+        p = params or {}
+        if "neighbor" in sql:  # facts.related: the other end of each row that names one
+            ent = p["ent"]
+            out = [(o, "object") for s, _, o in self.triples if s in ent]
+            out += [(s, "subject") for s, _, o in self.triples if o in ent]
+            return [{"neighbor": n, "role": role, "co_occur": 1} for n, role in out]
+        rows = []
+        for s, r, o in self.triples:
+            if "subj" in p and s not in p["subj"] or "obj" in p and o not in p["obj"]:
+                continue
+            if "ent" in p and s not in p["ent"] and o not in p["ent"]:
+                continue
+            last = datetime(2026, 1, 1, tzinfo=UTC)
+            rows.append(
+                {"subject": s, "relation": r, "object": o, "co_occur": 1, "last_seen": last}
+            )
+        return rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "stored"),
+    [
+        ("repos", "repo"),  # the lexicon keeps "repos": another write said "repo"
+        ("Repo", "repos"),
+        ("Tomas", "toma"),  # a row can hold the name without its final "s"
+    ],
+)
+async def test_facts_list_finds_a_name_stored_in_another_spelling(
+    monkeypatch: pytest.MonkeyPatch, name: str, stored: str
+) -> None:
+    from server.memory.api.models_facts import FactsListInput, FactsRelatedInput
+    from server.memory.app import facts as facts_handlers
+
+    ch = _TriplesCH([(stored, "use", "ci"), ("ci", "build", stored), ("x", "use", "y")])
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    by = {}
+    for field in ("subject", "object", "entity"):
+        out = await facts_handlers.handle_facts_list(
+            FactsListInput(org="o", namespace="n", **{field: name})
+        )
+        by[field] = [(r.subject, r.object) for r in out.rows]
+    # The row shows the spelling it was stored in.
+    assert by == {
+        "subject": [(stored, "ci")],
+        "object": [("ci", stored)],
+        "entity": [(stored, "ci"), ("ci", stored)],
+    }
+    related = await facts_handlers.handle_facts_related(
+        FactsRelatedInput(org="o", namespace="n", entity=name)
+    )
+    lists = [p.get("subj") or p.get("obj") or p.get("ent") for _, p in ch.query_all_calls]
+    assert all(stored in spellings for spellings in lists)
+    assert len(ch.query_all_calls) == 4, "one statement per call"
+    assert related.entity == lists[0][0]
+    assert [(n.entity, n.role) for n in related.related] == [("ci", "both")]
 
 
 @pytest.mark.asyncio

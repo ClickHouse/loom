@@ -9,26 +9,29 @@ subject, the returned keys and a query digest — never the query text, which is
 the trace log off — so it can stay on by default, and a materialized view keeps that
 metric (distinct keys per actor per hour) current.
 
-Fire-and-forget, never waited (docs/architecture/clickhouse.md#batched-inserts says
-why): observability only, never read by retrieval; a failed write is logged and
-swallowed. Gated by `LOOM_MEMORY_EXPOSURE_LEDGER_ENABLED` (default on).
+The row joins the process's read batch (`read_batch`), which sends the rows of half a
+second in one insert, never waited by the read: observability only, never read by
+retrieval; a lost row is counted and logged. A read that a breadth rule counts writes its
+row before the answer instead (`policy_witness.hold_exposure`). Gated by
+`LOOM_MEMORY_EXPOSURE_LEDGER_ENABLED` (default on).
 """
 
 from __future__ import annotations
 
 import hashlib
-import logging
 from typing import Any
 
 from server.core.ch_writes import encodable_row
 from server.core.datetimes import naive_utc_now
+from server.memory.app import read_batch
+from server.memory.store import exposure_ledger as store
 
-log = logging.getLogger(__name__)
-
-TABLE = "loom.memory_exposures"
 BREADTH_TABLE = "loom.memory_exposure_breadth_hourly"
 
 _SENTINEL = "-"
+
+# The table's rows in the process's read batch, which counts and logs those it loses.
+EXPOSURES = read_batch.register(store.TABLE, store.insert)
 
 
 def query_digest(text: str | None) -> str:
@@ -108,7 +111,7 @@ def record_exposure(
     below_floor: int = 0,
 ) -> dict[str, Any] | None:
     """Append one row for a read that returned `keys`. Returns the row it
-    scheduled (or None when the ledger is off or nothing was returned) so a
+    built (or None when the ledger is off or nothing was returned) so a
     caller can assert on it without a database."""
     if not enabled() or not keys:
         return None
@@ -135,28 +138,14 @@ def record_exposure(
         request_id=request_id_var.get() or "",
     )
 
-    async def _bg() -> None:
-        try:
-            from server.core.ch import get_client
-
-            await get_client().insert(
-                TABLE,
-                [row],
-                settings={"async_insert": 1, "wait_for_async_insert": 0},
-            )
-        except Exception as e:  # noqa: BLE001 — telemetry never fails a read
-            log.warning("exposure-ledger write failed (non-fatal): %s", e)
-
     from server.identity.app.policy_witness import hold_exposure
-    from server.memory.app import after_write
 
-    def _schedule() -> None:
-        # No running loop (sync caller / unit test): built, not written.
-        after_write.schedule(_bg(), name="memory.exposure_ledger")
+    def _queue() -> None:
+        EXPOSURES.enqueue([row])
 
     # A breadth rule counts this row: written (a waited insert) before the answer instead.
-    if not hold_exposure(row, _schedule):
-        _schedule()
+    if not hold_exposure(row, _queue):
+        _queue()
     return row
 
 
