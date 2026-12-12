@@ -1,5 +1,7 @@
 """Contract facts (loom.code_contract_facets): each file's live rows, which the per-file
-key-diff compares a parse with and `tombstone_file` retires with a deleted file."""
+key-diff compares a parse with and `tombstone_file` retires with a deleted file, and the
+paths whose live rows outlived their file, which `loom code backfill --contract-facets`
+retires."""
 
 from __future__ import annotations
 
@@ -44,3 +46,29 @@ class ContractsMixin(CodeRepoBase):
             for r in rows:
                 out.setdefault(str(r["path"]), []).append(r)
         return out
+
+    async def orphan_contract_paths(self, org: str, ns: str, grace_s: int) -> list[str]:
+        """The paths with live contract rows and no live `code_files` row whose newest
+        row is older than `grace_s` seconds, in path order: the rows of a file deleted or
+        renamed while a build that did not retire them served. A file being ingested
+        writes its contract rows before its file row, so its young rows are kept. One
+        statement for the namespace; the live paths are one key range of `code_files`."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path
+            FROM loom.code_contract_facets FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND tombstoned_at IS NULL
+              AND path NOT IN (
+                  SELECT path FROM loom.code_files FINAL
+                  WHERE org = {org:String} AND namespace = {ns:String}
+                    AND tombstoned_at IS NULL
+              )
+            GROUP BY path
+            HAVING max(created_at) < now() - toIntervalSecond({grace_s:UInt32})
+            ORDER BY path
+            SETTINGS use_skip_indexes_if_final_exact_mode = 0
+            """,
+            {"org": org, "ns": ns, "grace_s": grace_s},
+        )
+        return [str(r["path"]) for r in rows]

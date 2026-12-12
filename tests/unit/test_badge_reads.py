@@ -23,7 +23,7 @@ class _FakeConflictsRepo:
         self.backlog_reads = 0
         self.lists = 0
 
-    async def count_review(self, org: str, namespace: str, scope: Any = None) -> tuple[int, int]:
+    async def count_review(self, org: str, namespace: str, **_: Any) -> tuple[int, int]:
         self.counts += 1
         return 4, 2
 
@@ -124,7 +124,7 @@ async def test_an_overtaken_count_does_not_put_its_old_number_back(
     reads = 0
     held_read, release = asyncio.Event(), asyncio.Event()
 
-    async def count_review(org: str, namespace: str, scope: Any = None) -> tuple[int, int]:
+    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int]:
         nonlocal reads
         reads += 1
         seen = pending
@@ -166,7 +166,7 @@ async def test_a_decision_elsewhere_lets_a_fresh_count_replace_the_cached_one(
     reads = 0
     held_read, release = asyncio.Event(), asyncio.Event()
 
-    async def count_review(org: str, namespace: str, scope: Any = None) -> tuple[int, int]:
+    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int]:
         nonlocal reads
         reads += 1
         seen = pending
@@ -232,7 +232,7 @@ async def test_a_read_before_a_decision_caches_nothing_after_the_cap_drops_its_t
     reads = 0
     held_read, release = asyncio.Event(), asyncio.Event()
 
-    async def count_review(org: str, namespace: str, scope: Any = None) -> tuple[int, int]:
+    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int]:
         nonlocal reads
         reads += 1
         seen = pending
@@ -272,7 +272,7 @@ async def test_a_fresh_count_reads_with_sequential_consistency(
 
     modes: list[bool] = []
 
-    async def count_review(org: str, namespace: str, scope: Any = None) -> tuple[int, int]:
+    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int]:
         modes.append(sequential_reads_active())
         return 0, 0
 
@@ -392,7 +392,7 @@ async def test_a_failed_backlog_read_still_answers_the_counts_and_a_decision_rea
 
     backlog_reads = 0
 
-    async def count_review(org: str, namespace: str, scope: Any = None) -> tuple[int, int]:
+    async def count_review(org: str, namespace: str, **_: Any) -> tuple[int, int]:
         return 3, 1
 
     async def count_conflict_backlog(*_: Any, **__: Any) -> dict[str, dict[str, int]]:

@@ -9,7 +9,7 @@ import functools
 import json
 import logging
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
@@ -40,6 +40,7 @@ from server.memory.api.models_bulk import (
 from server.memory.app import (
     after_write,
     blacklist_guard,
+    capture_review,
     graph_write_marks,
     pg_admission,
     scan_ceiling,
@@ -222,11 +223,14 @@ async def _bulk_suite_holds(ch: Any, input: MemoryBulkSetInput, state: _BulkWrit
     }
 
 
-async def _bulk_identity_dupes(ch: Any, input: MemoryBulkSetInput) -> dict[str, tuple[str, str]]:
+async def _bulk_identity_dupes(
+    ch: Any, input: MemoryBulkSetInput, statuses: Sequence[str] = LIVE_STATUSES
+) -> dict[str, tuple[str, str]]:
     """Phase 2: content hash -> (keeper key, keeper memory_id) of the keys under
-    this identity (any session, any key) whose current version is live and holds
-    an entry's exact bytes; a definition is never a keeper. Empty when the scope is not
-    `identity` or the read failed, which is noted (`memory: identity_dedup_unchecked`)."""
+    this identity (any session, any key) whose current version has one of `statuses`
+    (live by default) and holds an entry's exact bytes; a definition is never a keeper.
+    Empty when the scope is not `identity` or the read failed, which is noted
+    (`memory: identity_dedup_unchecked`)."""
     # Identity-scoped exact dedup. The gate above is session-scoped, so the same fact
     # re-observed in a later session, or extracted under a key variant, would land as a new
     # active row (~9% of active rows in real namespaces were exact copies). A key in
@@ -251,7 +255,7 @@ async def _bulk_identity_dupes(ch: Any, input: MemoryBulkSetInput) -> dict[str, 
                 "agent": input.agent,
                 "uid": input.user_id,
                 "shas": _shas,
-                "live": list(LIVE_STATUSES),
+                "live": list(statuses),
             }
             # Under own_session the keeper must be in the caller's session too.
             in_scope = scope_and(request_scope(), params)
@@ -305,6 +309,7 @@ async def _bulk_identity_dupes(ch: Any, input: MemoryBulkSetInput) -> dict[str, 
                         _rows + unpublished,
                         key=lambda r: (hash_text(r["head_sha"]), r["memory_key"], r["session_id"]),
                     ),
+                    statuses,
                 )
             for _r in _rows:
                 if is_definition(_r):
@@ -320,11 +325,14 @@ async def _bulk_identity_dupes(ch: Any, input: MemoryBulkSetInput) -> dict[str, 
 
 
 async def _keepers_on_the_authority(
-    input: MemoryBulkSetInput, rows: list[dict[str, Any]]
+    input: MemoryBulkSetInput,
+    rows: list[dict[str, Any]],
+    statuses: Sequence[str] = LIVE_STATUSES,
 ) -> list[dict[str, Any]]:
     """The keepers found (by ClickHouse, or among the undelivered revisions) whose head
-    on the authority is still live and holds those bytes: an entry is never dropped as a
-    copy of a value rewritten or deleted since, which ClickHouse may not hold yet."""
+    on the authority still has one of `statuses` and holds those bytes: an entry is never
+    dropped as a copy of a value rewritten or deleted since, which ClickHouse may not
+    hold yet."""
     keys = [
         (
             input.org,
@@ -342,7 +350,7 @@ async def _keepers_on_the_authority(
         r | {"memory_id": str(h["memory_id"]), "memory_type": h["memory_type"]}
         for k, r in zip(keys, rows, strict=True)
         if (h := heads.get(k)) is not None
-        and str(h.get("status") or "active") in LIVE_STATUSES
+        and str(h.get("status") or "active") in statuses
         and str(h.get("content_sha256") or "") == hash_text(r["head_sha"])
     ]
 
@@ -1638,13 +1646,27 @@ async def _bulk_set_once(
 async def _bulk_review(
     ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState
 ) -> review_policy.Rules:
-    """Phase 0, once a pass: whether the namespace's review rule decides the batch, and
-    the rule read for it ({} for a batch the rule does not cover: a person's, one to a
+    """Phase 0, once a pass: whether the batch lands as proposals, and the namespace's
+    review rule read for it ({} for a batch the rule does not cover: a person's, one to a
     user's or a session's scope, a strict append, which is never split). With the rule
-    on, `state.review` is set and `state.fact_keys` holds the batch's keys that hold an
-    accepted fact, read once. A failed rule read refuses the batch with 503."""
+    on, or for a capture its writer reviews (`_propose`), `state.review` is set and
+    `state.fact_keys` holds the batch's keys that hold an accepted fact. A failed rule
+    read refuses the batch with 503.
+
+    Under Postgres a moved head or admission starts the batch over with a new state, so
+    each pass reads all of this again: nothing that must happen once belongs here."""
     import server.memory.store as memory_repo
 
+    if input._propose and not state.strict_append:
+        # A capture its writer reviews: session-scoped, so the namespace's rule, which
+        # covers the namespace-wide scope alone (`review_policy.applies`), is not read.
+        state.review = state.capture = True
+        shas = sorted({_content_sha256(entry.value) for entry in input.entries})
+        state.rejected_shas = await capture_review.rejected_before(ch, input, shas)
+        state.fact_keys = await memory_repo.keys_holding_facts(
+            input.org, input.namespace, [entry.memory_key for entry in input.entries], ch=ch
+        )
+        return {}
     covered = review_policy.applies(review_gate.writer(), input.user_id, input.session_id)
     if state.strict_append or not covered:
         return {}
@@ -1672,7 +1694,12 @@ async def _bulk_phases(
     await _bulk_existing_lookup(ch, input, state)
     await _bulk_suite_holds(ch, input, state)
 
-    identity_dupes = {} if strict_append else await _bulk_identity_dupes(ch, input)
+    # A capture its writer reviews also folds into a waiting row of this identity that
+    # holds its bytes, as into a live one: two waiting rows of one text would make a
+    # decide by key and hash ambiguous. No version is written, so the waiting row keeps
+    # its `updated_at`.
+    keepers = (*LIVE_STATUSES, "proposed") if state.capture else LIVE_STATUSES
+    identity_dupes = {} if strict_append else await _bulk_identity_dupes(ch, input, keepers)
 
     _bulk_clock.mark("existing_lookup")
     entity_resolution = {} if strict_append else await _bulk_resolve_entities(ch, input)

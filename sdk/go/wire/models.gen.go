@@ -6358,6 +6358,7 @@ type InstructionsPlanInput struct {
 	MemoryIds          *[]string          `json:"memory_ids,omitempty"`
 	Limit              *int64             `json:"limit,omitempty"`
 	CountOnly          *bool              `json:"count_only,omitempty"`
+	OfferShownAt       *int64             `json:"offer_shown_at,omitempty"`
 	UserID             *string            `json:"user_id,omitempty"`
 }
 
@@ -10794,6 +10795,7 @@ type MemoryProposal struct {
 	GradedSetAside *int64                          `json:"graded_set_aside,omitempty"`
 	UsedCount      *int64                          `json:"used_count,omitempty"`
 	HarmCount      *int64                          `json:"harm_count,omitempty"`
+	SeenCount      *int64                          `json:"seen_count,omitempty"`
 	Ready          *string                         `json:"ready,omitempty"`
 	ConflictWith   *[]string                       `json:"conflict_with,omitempty"`
 	Advice         *string                         `json:"advice,omitempty"`
@@ -11633,6 +11635,7 @@ type MemorySetFromMessagesInput struct {
 	ExtractionInstructions *string                              `json:"extraction_instructions,omitempty"`
 	CoverageSweep          Optional[bool]                       `json:"coverage_sweep,omitempty"`
 	AgentLearnings         Optional[bool]                       `json:"agent_learnings,omitempty"`
+	Proposed               *bool                                `json:"proposed,omitempty"`
 	PipelineSteps          *[]map[string]json.RawMessage        `json:"pipeline_steps,omitempty"`
 	ValidAt                Optional[string]                     `json:"valid_at,omitempty"`
 	Defer                  *bool                                `json:"defer,omitempty"`
@@ -15427,6 +15430,7 @@ type SearchInput struct {
 	Namespace      string           `json:"namespace"`
 	Agent          *string          `json:"agent,omitempty"`
 	Query          string           `json:"query"`
+	Phrase         Optional[string] `json:"phrase,omitempty"`
 	TopK           *int64           `json:"top_k,omitempty"`
 	Tags           *[]string        `json:"tags,omitempty"`
 	KindsFirst     *[]string        `json:"kinds_first,omitempty"`

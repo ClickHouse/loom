@@ -45,6 +45,7 @@ from server.erasure.store.predicates import (
     SHARED_VERSION_BEFORE,
     SUMMARY_CHUNKS_IN,
     UID,
+    session_pred,
 )
 from server.erasure.store.scope_reads import (
     consolidated_slices,
@@ -859,6 +860,29 @@ async def delete_raw_evidence_by_namespace(
             mutation="DELETE",
             mutation_where="org = {org:String} AND namespace = {ns:String}",
             params={"org": org, "ns": namespace},
+            ch=ch,
+        )
+    return total
+
+
+async def delete_raw_evidence_by_session(
+    org: str,
+    namespace: str,
+    session_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Hard-delete one session's raw transcript (evidence rows + queued extraction
+    requests). Returns rows deleted."""
+    where = f"org = {{org:String}} AND {session_pred('session_id')}"
+    total = 0
+    for table in _RAW_EVIDENCE_TABLES:
+        total += await count_then_mutate(
+            table,
+            count_where=where,
+            mutation="DELETE",
+            mutation_where=where,
+            params={"org": org, "ns": namespace, "sid": session_id},
             ch=ch,
         )
     return total

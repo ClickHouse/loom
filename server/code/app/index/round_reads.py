@@ -7,17 +7,18 @@ batches of 25 to 200 files.
 
 `RoundReads` wraps the repository for one round of files: `prefetch` parses the round's
 sources (the parse `ingest_file` would do; it is handed over so no file is parsed
-twice), reads every path's live edges, symbols, declined sites and caller guards in one
-statement each (two for the symbols) and the candidates of every call name in the round
-in another, and then answers the per-file reads from memory. The declined-site table
-leads with `callee_name`, so a per-path read scans the namespace's slice per file; the
-round pays that once. Anything not prefetched delegates to the repository: a name the
-round did not collect (one a header supplied) is read on the miss, a path outside the
-round is read per file, and every other
-attribute is the repository's own. A `code_symbols` insert drops the names it carries
-from the cache, so a later file in the round re-reads a name this round redefined
-(headers before sources); a `code_edges` insert drops its paths. Prefetch failures fail
-open to the per-file reads.
+twice), reads the live rows each path's key-diffs compare with (edges, symbols, declined
+sites, caller guards, facets, and the contract facts of the paths that can state one,
+none in an edges-only round) in batches of 100 paths a statement (two for the symbols),
+then the candidates of every call name in the round in one more, and answers the
+per-file reads from memory. The declined-site table leads with `callee_name`, so a
+per-path read scans the namespace's slice per file; the round pays that once. Anything
+not prefetched delegates to the repository: a name the round did not collect (one a
+header supplied) is read on the miss, a path outside the round is read per file, and
+every other attribute is the repository's own. A `code_symbols` insert drops the names
+it carries from the cache, so a later file in the round re-reads a name this round
+redefined (headers before sources); a `code_edges` insert drops its paths. Prefetch
+failures fail open to the per-file reads.
 
 With `embedding_model` the prefetch also reads the round's chunk index, the chunk index,
 contract rows and file rows of the paths it did not parse (`parse_for_round` gives none
@@ -45,6 +46,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from server.code.domain.contracts import is_contract_path
 from server.code.store.index.symbols import NameCandidates
 
 logger = logging.getLogger("loom.code_index.round_reads")
@@ -354,7 +356,7 @@ class RoundReads:
                 except Exception:  # noqa: BLE001 — the file's own ingest reports it
                     continue
         paths = list(sources)
-        await self._read_live_rows(paths)
+        await self._read_live_rows(paths, edges_only=edges_only)
         if embedding_model:
             await self._prefetch_chunk_rows(
                 paths, embedding_model, edges_only=edges_only, reuse_from=reuse_from
@@ -371,14 +373,25 @@ class RoundReads:
             logger.debug("round reads: name prefetch skipped (%s)", exc)
             self._names, self._read_names, self._known = {}, {}, set()
 
-    async def _read_live_rows(self, paths: list[str]) -> None:
+    async def _read_live_rows(self, paths: list[str], *, edges_only: bool) -> None:
         """The round-wide reads of the live rows each path's key-diffs compare with:
-        edges, symbols, declined sites, caller guards and facets."""
+        edges, symbols, declined sites, caller guards and facets, and the contract facts
+        of the parsed paths that can state one (`is_contract_path`) unless the round is
+        edges-only, whose files reconcile none."""
         self._edges = await self._round_read("live_edges_for_paths", paths, self._tier)
         self._symbols = await self._round_read("live_symbols_for_paths", paths, self._tier)
         self._misses = await self._round_read("live_call_misses_for_paths", paths)
         self._guards = await self._round_read("live_call_guards_for_paths", paths)
         self._facets = await self._round_read("live_facets_for_paths", paths)
+        if edges_only:
+            return
+        contract_paths = [
+            p
+            for p, (pf, _) in self.parsed.items()
+            if pf is not None and is_contract_path(p, pf.lang)
+        ]
+        if contract_paths:
+            self._contracts = await self._round_read("live_contracts_for_paths", contract_paths)
 
     async def _prefetch_chunk_rows(
         self, paths: list[str], model: str, *, edges_only: bool, reuse_from: str

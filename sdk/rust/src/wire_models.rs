@@ -24756,6 +24756,8 @@ pub enum ErasureRequestInputScopeType {
     Namespace,
     #[serde(rename = "namespace_list")]
     NamespaceList,
+    #[serde(rename = "session")]
+    Session,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50345,6 +50347,12 @@ pub struct InstructionsPlanInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub offer_shown_at: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub user_id: Option<String>,
 }
 impl InstructionsPlanInput {
@@ -50361,6 +50369,7 @@ impl InstructionsPlanInput {
             memory_ids: None,
             limit: None,
             count_only: None,
+            offer_shown_at: None,
             user_id: None,
         }
     }
@@ -50405,6 +50414,10 @@ impl InstructionsPlanInput {
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
         self.count_only = Some(count_only);
+        self
+    }
+    pub fn offer_shown_at(mut self, offer_shown_at: impl Into<Integer>) -> Self {
+        self.offer_shown_at = Some(offer_shown_at.into());
         self
     }
     pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
@@ -53666,6 +53679,8 @@ pub struct MemoryProposal {
     pub used_count: Integer,
     #[serde(default = "default_memory_proposal_harm_count")]
     pub harm_count: Integer,
+    #[serde(default = "default_memory_proposal_seen_count")]
+    pub seen_count: Integer,
     #[serde(default = "default_memory_proposal_ready")]
     pub ready: MemoryProposalReady,
     #[serde(default = "default_memory_proposal_conflict_with")]
@@ -57389,6 +57404,12 @@ pub struct MemorySetFromMessagesInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub proposed: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub pipeline_steps: Option<Vec<std::collections::HashMap<String, Value>>>,
     #[serde(
         default,
@@ -57427,6 +57448,7 @@ impl MemorySetFromMessagesInput {
             extraction_instructions: None,
             coverage_sweep: None,
             agent_learnings: None,
+            proposed: None,
             pipeline_steps: None,
             valid_at: None,
             defer: None,
@@ -57547,6 +57569,10 @@ impl MemorySetFromMessagesInput {
     }
     pub fn agent_learnings_null(mut self) -> Self {
         self.agent_learnings = Some(None);
+        self
+    }
+    pub fn proposed(mut self, proposed: bool) -> Self {
+        self.proposed = Some(proposed);
         self
     }
     pub fn pipeline_steps(
@@ -71813,6 +71839,12 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub phrase: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub top_k: Option<Integer>,
@@ -71890,6 +71922,7 @@ impl SearchInput {
             namespace: None,
             agent: None,
             query: query.into(),
+            phrase: None,
             top_k: None,
             tags: None,
             kinds_first: None,
@@ -71914,6 +71947,14 @@ impl SearchInput {
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+    pub fn phrase(mut self, phrase: impl Into<String>) -> Self {
+        self.phrase = Some(Some(phrase.into()));
+        self
+    }
+    pub fn phrase_null(mut self) -> Self {
+        self.phrase = Some(None);
         self
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
@@ -88371,6 +88412,9 @@ fn default_memory_proposal_used_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_proposal_harm_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_proposal_seen_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_proposal_ready() -> MemoryProposalReady {

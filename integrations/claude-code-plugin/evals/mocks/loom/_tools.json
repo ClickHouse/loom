@@ -403,6 +403,10 @@
           "query": {
             "type": "string"
           },
+          "phrase": {
+            "type": "string",
+            "description": "Exact phrase past-session turns must hold (an error string, a flag)."
+          },
           "top_k": {
             "anyOf": [
               {

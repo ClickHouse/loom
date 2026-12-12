@@ -782,7 +782,7 @@ jobs:
       - name: node --test (Cline hooks)
         run: node --test integrations/cline/tests/*.test.mjs
       - name: every hook, helper, shim and adapter script parses
-        run: for f in integrations/{claude-code-plugin,codex-plugin}/{hooks,lib,bin}/*.mjs integrations/cline/*.mjs integrations/grep-shim/bin/* integrations/grep-shim/lib/*.mjs; do node --check "$f"; done
+        run: for f in integrations/{claude-code-plugin,codex-plugin}/{hooks,lib,lib/adapters,bin}/*.mjs integrations/cline/*.mjs integrations/grep-shim/bin/* integrations/grep-shim/lib/*.mjs; do node --check "$f"; done
       - name: the Node launcher and the Cline hooks parse
         run: for f in integrations/{claude-code-plugin,codex-plugin}/bin/loom-node integrations/cline/hooks/*; do sh -n "$f"; done
       # The shim is installed by putting grep-shim/bin on PATH, and Cline runs

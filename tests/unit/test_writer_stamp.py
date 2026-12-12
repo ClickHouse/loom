@@ -131,7 +131,7 @@ async def test_deferred_replay_keeps_owner(monkeypatch) -> None:
 
     seen: list[str] = []
 
-    async def handler(input, *, rule_agent):
+    async def handler(input, *, rule_agent, replayed):
         seen.append(session_owner())
         return MemorySetFromMessagesOutput()
 

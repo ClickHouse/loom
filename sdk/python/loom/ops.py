@@ -12153,7 +12153,7 @@ class ErasureListRow(TypedDict, total=False):
 
 class ErasureRequestInput(TypedDict, total=False):
     org: Required[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session"]]
     scope_value: Required[str]
     requester: Required[str]
     urgency: NotRequired[Literal["normal", "urgent"]]
@@ -12163,7 +12163,7 @@ class ErasureRequestInput(TypedDict, total=False):
 
 class ErasureRequestBody(TypedDict, total=False):
     org: NotRequired[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "session"]]
     scope_value: Required[str]
     requester: Required[str]
     urgency: NotRequired[Literal["normal", "urgent"]]
@@ -20455,6 +20455,7 @@ class MemoryInstructionsPlanInput(TypedDict, total=False):
     memory_ids: NotRequired[list[str]]
     limit: NotRequired[int]
     count_only: NotRequired[bool]
+    offer_shown_at: NotRequired[int]
     user_id: NotRequired[str]
 
 
@@ -20477,6 +20478,7 @@ class MemoryInstructionsPlanBody(TypedDict, total=False):
     memory_ids: NotRequired[list[str]]
     limit: NotRequired[int]
     count_only: NotRequired[bool]
+    offer_shown_at: NotRequired[int]
     user_id: NotRequired[str]
 
 
@@ -21435,6 +21437,7 @@ class MemoryProposal(TypedDict, total=False):
     graded_set_aside: NotRequired[int]
     used_count: NotRequired[int]
     harm_count: NotRequired[int]
+    seen_count: NotRequired[int]
     ready: NotRequired[Literal["", "accept", "reject"]]
     conflict_with: NotRequired[list[str]]
     advice: NotRequired[Literal["", "accept", "reject"]]
@@ -22473,6 +22476,7 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     extraction_instructions: NotRequired[str]
     coverage_sweep: NotRequired[Optional[bool]]
     agent_learnings: NotRequired[Optional[bool]]
+    proposed: NotRequired[bool]
     pipeline_steps: NotRequired[list[dict[str, Any]]]
     valid_at: NotRequired[Optional[str]]
     defer: NotRequired[bool]
@@ -22515,6 +22519,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     extraction_instructions: NotRequired[str]
     coverage_sweep: NotRequired[Optional[bool]]
     agent_learnings: NotRequired[Optional[bool]]
+    proposed: NotRequired[bool]
     pipeline_steps: NotRequired[list[dict[str, Any]]]
     valid_at: NotRequired[Optional[str]]
     defer: NotRequired[bool]
@@ -26418,6 +26423,7 @@ class SearchQueryInput(TypedDict, total=False):
     namespace: Required[str]
     agent: NotRequired[str]
     query: Required[str]
+    phrase: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
@@ -26441,6 +26447,7 @@ class SearchQueryBody(TypedDict, total=False):
     namespace: NotRequired[str]
     agent: NotRequired[str]
     query: Required[str]
+    phrase: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]

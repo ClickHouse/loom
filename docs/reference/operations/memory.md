@@ -1423,6 +1423,7 @@ Plan the rules from Loom for one instruction file of a repository.
 | `memory_ids` | `list[str]` | *(computed)* | Memories to add even when nobody else said them (full ids or their first 12 hex digits); each one refused is listed in `refused`. |
 | `limit` | `int` | `5` | The most ranked rules to add, best first; every named memory is added on top. |
 | `count_only` | `bool` | `False` | Only count the rules a plan would add (scanned.addable), with no edit. |
+| `offer_shown_at` | `int` | `0` | Epoch seconds of the session-start offer the plugin last printed for this repository; 0 for none, and from CI and MCP clients. |
 | `user_id` | `str` | `'-'` | Identity-tuple convention; a token pinned to one user plans that user's memories. |
 
 | Output field | Type | Meaning |
@@ -2569,6 +2570,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `extraction_instructions` | `str` | `''` | Per-request extraction-prompt suffix for workload-specific tuning. |
 | `coverage_sweep` | `bool \| None` | `None` | The coverage sweep (turn- and sentence-level second reading) per call — None = the namespace, then the density gates. |
 | `agent_learnings` | `bool \| None` | `None` | None follows memory_extract_agent_learnings (default off); false skips filing the assistant's rules for this call, and true while the setting is off is named in ignored_args. |
+| `proposed` | `bool` | `False` | Store each extracted fact as waiting for review: served only once its writer keeps it. |
 | `pipeline_steps` | `list[dict[str, Any]]` | *(computed)* | Per-call workflow override. |
 | `valid_at` | `datetime \| None` | `None` | Fallback valid_at for facts the extractor gave no start, or one on a later day than their end; not taken by a fact that ended on or before it. |
 | `defer` | `bool` | `False` | Capture now, extract later. |
@@ -2576,8 +2578,8 @@ Run LLM extraction on `messages` and write the extracted facts.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `written` | `list[_BulkSetResult]` | Key and version of each extracted fact written; empty on a deferred call. |
-| `refused` | `list[_RefusedFact]` | The extracted facts the write refused (a blacklisted or unchecked value, a pinned or locked key, a pinned row close by, a value its writer deleted, a key a required regression suite covers, or a key that holds a fact where the namespace… |
-| `proposed` | `list[str]` | The keys among `written` stored as a proposal, in order: where the namespace requires independent review, a new fact from a writer who is not a person is served once an admin accepts it. |
+| `refused` | `list[_RefusedFact]` | The extracted facts the write refused (a blacklisted or unchecked value, a pinned or locked key, a pinned row close by, a value its writer deleted, a key a required regression suite covers, a key that holds a fact where the namespace… |
+| `proposed` | `list[str]` | The keys among `written` stored as a proposal, in order: where the namespace requires independent review, a new fact from a writer who is not a person is served once an admin accepts it; with `proposed` in a namespace that is the caller's… |
 | `tokens_in` | `int` | Prompt tokens of the extraction LLM calls. |
 | `tokens_out` | `int` | Completion tokens of the extraction LLM calls. |
 | `llm_provider` | `str` | The LLM provider that ran the extraction; '' when deferred. |
@@ -2591,7 +2593,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `premise_facts` | `int` | The user's facts read from the assistant's premises ("since you enjoy X…"), added to the batch (at most 50 a window). |
 | `learning_candidates` | `int` | Rules the assistant stated about itself that wrote to the learnings queue: a new candidate or this session's support of one (a session restating a rule it already backs counts 0). |
 | `adopted` | `int` | Stored undecided memories this capture's user turns decided: each a new version of that memory (an adoption, memory.history shows both), not a new row. |
-| `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, and `agent_learnings=true` while the deployment setting memory_extract_agent_learnings is off. |
+| `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, `agent_learnings=true` while the deployment setting memory_extract_agent_learnings is off, and `proposed` in a namespace that is not the caller's own. |
 | `segmenter` | `str` | Which planner cut them: whole \| size. |
 | `cached_tokens_in` | `int` | Subset of tokens_in the provider served from its prompt cache (billed at a discount). |
 | `ontology_warnings` | `list[str]` | Extracted entity types / relation verbs outside the namespace's ontology (loom.namespace_ontology). |

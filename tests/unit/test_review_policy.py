@@ -842,11 +842,17 @@ def test_the_import_names_a_reason_for_every_refused_verdict() -> None:
     first entry a bulk write refuses with it."""
     from typing import get_args
 
-    from server.memory.api.models_bulk import REFUSED, REVIEW_REQUIRED, _BulkSetResult
+    from server.memory.api.models_bulk import (
+        REFUSED,
+        REJECTED_BEFORE,
+        REVIEW_REQUIRED,
+        _BulkSetResult,
+    )
     from server.memory.app import memory_import
     from server.memory.domain.memory_import import Reason
 
-    assert set(memory_import._CHECK_OF) == set(REFUSED)
+    # rejected_before refuses only a session capture held for review, which no import is.
+    assert set(memory_import._CHECK_OF) == set(REFUSED) - {REJECTED_BEFORE}
     assert set(memory_import._CHECK_OF.values()) <= set(get_args(Reason))
     skipped = _BulkSetResult(memory_key="k", version=0, conflict_verdict=REVIEW_REQUIRED)
     assert memory_import._entry_outcome("k", skipped, None) == ("refused", "review_required", "")

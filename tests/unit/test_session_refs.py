@@ -8,12 +8,17 @@ from datetime import UTC, datetime
 
 import pytest
 
+from server.knowledge.app import session_search
+from server.knowledge.app.conversations import _wire_hit
 from server.knowledge.domain.session_refs import (
     CONVERSATIONS_HEADER,
     HISTORY_CUE_WORDS,
+    MINE_NOTE,
+    MORE_TURNS,
     NO_SESSION,
     PER_SESSION,
     RRF_K,
+    TOKEN_NOTE,
     SessionHit,
     by_label,
     cap_per_session,
@@ -22,8 +27,10 @@ from server.knowledge.domain.session_refs import (
     format_ref,
     parse_ref,
     phrase_pattern,
+    reach_note,
     rrf,
     turn_line,
+    turn_line_from_wire,
 )
 
 
@@ -149,6 +156,18 @@ def test_a_turn_line_names_what_differs_from_the_usual() -> None:
     assert "\n-" not in line and "</memory>" not in line
 
 
+def test_a_wire_hit_prints_the_line_its_hit_prints() -> None:
+    # Fails when loom_search's line (built from conversation.search's answer) differs from
+    # the pack's (built from the hit), which would give the agent two formats.
+    hits = [
+        _hit("a", 2),
+        _hit("a", 3, said="assistant", by="bob", namespace="team", title='The "retry" ]x'),
+    ]
+    for hit in hits:
+        wire = _wire_hit(hit, home="ns").model_dump()
+        assert turn_line_from_wire(wire, home="ns") == turn_line(hit, home="ns")
+
+
 def test_fit_lines_keeps_whole_lines_within_the_budget() -> None:
     assert fit_lines("H", ["aaaa", "bbbb"], 11) == ("H\naaaa\nbbbb", 2)
     assert fit_lines("H", ["aaaa", "bbbb"], 10) == ("H\naaaa", 1)
@@ -162,6 +181,27 @@ def test_the_header_names_a_call_an_agent_can_copy() -> None:
         "arguments": {"ref": "session:ID#N", "window": 3},
     }
     assert "<" not in CONVERSATIONS_HEADER and ">" not in CONVERSATIONS_HEADER
+
+
+def test_the_more_turns_line_names_a_call_an_agent_can_copy() -> None:
+    assert MORE_TURNS.startswith("More turns: loom_op ")
+    assert json.loads(MORE_TURNS.split("loom_op ", 1)[1]) == {
+        "op": "conversation.search",
+        "arguments": {"query": "<words>", "phrase": "<exact text>", "since": "YYYY-MM-DD"},
+    }
+
+
+def test_reach_note_names_only_the_notes_about_the_writer_list() -> None:
+    assert reach_note(MINE_NOTE.format(ns="team")) and reach_note(TOKEN_NOTE.format(ns="alice"))
+    others = (
+        session_search.SEMANTIC_NOTE,
+        session_search.NOTHING_KEPT_WORKER_OFF_NOTE,
+        session_search.NOTHING_KEPT_NOTE,
+        session_search.NO_MATCH_NOTE,
+    )
+    for note in others:
+        assert not reach_note(note.format(ns="team")), note
+    assert not reach_note("")
 
 
 # The plugin's history cue (HISTORY_CUE_RE), as its prompt hook matches it.

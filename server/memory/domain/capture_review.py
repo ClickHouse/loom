@@ -15,6 +15,13 @@ from server.memory.domain.proposal_review import row_field
 # Holds no `{` or `}`: concatenate it into a statement, never bind it as a parameter.
 CAPTURE_SQL = "(source_class = 'extracted' AND session_id != '-')"
 
+# The rejection reasons the expiry rule writes on a capture left waiting: past its time
+# (`expired`) or past the writer's cap (`backlog`). Neither is the writer's decision, so
+# a text dropped for either is proposed again when a later session says it.
+EXPIRED = "expired"
+BACKLOG = "backlog"
+NOT_DECIDED_REASONS = (EXPIRED, BACKLOG)
+
 
 def is_capture(row: Any) -> bool:
     """The Python twin of `CAPTURE_SQL`, for a row object or a mapping."""

@@ -247,7 +247,9 @@ async def test_replay_runs_under_the_stored_scope_and_unbinds_after(
     seen: list[Any] = []
     before = customer.attribution()
 
-    async def _handler(input, *, rule_agent):
+    async def _handler(input, *, rule_agent, replayed):
+        # A replay has no token: it never settles capture review again.
+        assert replayed is True
         seen.append((request_scope(), customer.attribution(), writer_actor(), rule_agent))
         return MemorySetFromMessagesOutput()
 
@@ -293,7 +295,7 @@ async def test_a_deferred_write_replays_under_its_tokens_capture_origin(
     assert q.CAPTURE_ORIGIN_KEY not in queue.rebuild_input({"payload": payload}).model_dump()
     seen: list[str] = []
 
-    async def _handler(input, *, rule_agent):
+    async def _handler(input, *, rule_agent, replayed):
         seen.append(capture_origin())
         return MemorySetFromMessagesOutput()
 
@@ -1801,7 +1803,7 @@ async def _replay(monkeypatch: pytest.MonkeyPatch, handler: Any, *, run_id: str 
     import server.memory.app.extract.handler as mx
     from server.memory.api.models_bulk import MemorySetFromMessagesOutput
 
-    async def stub(input: Any, *, rule_agent: str) -> MemorySetFromMessagesOutput:
+    async def stub(input: Any, *, rule_agent: str, replayed: bool) -> MemorySetFromMessagesOutput:
         assert input.run_id == run_id
         return MemorySetFromMessagesOutput(written=await handler())
 

@@ -304,7 +304,7 @@ match. See [search and ask](./memory/search-and-ask.md#memoryrecall).
   delete also finishes rows of the thread whose own agent no longer holds a live message
   for the turn: one it deleted or compacted (earlier builds left some), or one the
   retention TTL expired. For a
-  person's or a namespace's data everywhere, use
+  person's, a namespace's or one session's data everywhere, use
   [`erasure.request`](./memory/retention-and-erasure.md).
 
 Tombstoned turns are filtered from every read but `erasure.export`, which returns them
@@ -313,7 +313,8 @@ operator set a table TTL (`LOOM_RETENTION_CONVERSATIONS_DAYS`, 0 = keep forever)
 TTL covers `loom.conversations` only: a turn's embedding row, which keeps up to 2,048
 characters of its text, has no TTL. Once its message has expired, a whole-thread
 delete in its thread passes it to a live copy of the turn or tombstones it; an erasure
-request tombstones it, and removes it only on a `namespace_list` erasure with `purge`.
+request tombstones it, and removes it on a `session` erasure or a `namespace_list`
+erasure with `purge`.
 `erasure.export` does not return embedding rows, so the excerpt of a turn the TTL
 expired is erased with the subject but is not in their export.
 

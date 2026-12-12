@@ -1,12 +1,15 @@
-"""Capture review: whether a namespace is the caller's own, and whose captures (session
+"""Capture review: whether a namespace is the caller's own, whose captures (session
 memories waiting for review, `server.memory.domain.capture_review`) the `mine` listing
-holds there.
+holds there and who else sees them, and which texts a writer dropped in review before.
 
-In a namespace that is the caller's own a writer keeps, drops and reopens the captures
-it wrote (`proposals.decider_for`, rule (c)). Every path of capture review asks `own`,
-never `namespace_is_own` directly, so they agree for the life of one cache entry."""
+A capture sent with `proposed` in a namespace that is the caller's own waits for its
+writer's review (`extract.handler`), and there a writer keeps, drops and reopens the
+captures it wrote (`proposals.decider_for`, rule (c)). Every path of capture review asks
+`own`, never `namespace_is_own` directly, so they agree for the life of one cache entry."""
 
 from __future__ import annotations
+
+from typing import Any
 
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -17,29 +20,62 @@ _OWN: TtlCache[tuple[str, str, str, str], bool] = TtlCache(
 )
 
 
-async def own(org: str, namespace: str) -> bool:
-    """Whether `namespace` is the bound caller's own (`namespace_is_own`). A True is kept
-    for grant_cache_ttl_seconds, the staleness a grant already has; a False, a failed read
-    included, is read again on the next call, so a passing failure never sticks.
-
-    The entry is the credential's (its id and subject), not the subject's: a default
+def credential() -> tuple[str, str]:
+    """The bound caller's credential, which `own` is decided for: its token id and
+    subject, or '' and the single user with no token. Not the subject alone: a default
     `loom mint-token --subject ana` token and a `--user-token` share a subject, and only
     the second acts as ana."""
     from server.auth import context
     from server.auth.single_user import single_user_person
-    from server.identity.app.namespace import namespace_is_own
 
     auth = context.current_auth()
     if auth is None:
-        key = (org, namespace, "", single_user_person())
-    else:
-        key = (org, namespace, auth.token_id, auth.subject or "")
+        return "", single_user_person()
+    return auth.token_id, auth.subject or ""
+
+
+async def own(org: str, namespace: str) -> bool:
+    """Whether `namespace` is the bound caller's own (`namespace_is_own`), per
+    `credential()`. A True is kept for grant_cache_ttl_seconds, the staleness a grant
+    already has; a False, a failed read included, is read again on the next call, so a
+    passing failure never sticks."""
+    from server.auth import context
+    from server.identity.app.namespace import namespace_is_own
+
+    key = (org, namespace, *credential())
     if _OWN.get(key):
         return True
-    if not await namespace_is_own(org, namespace, auth):
+    if not await namespace_is_own(org, namespace, context.current_auth()):
         return False
     _OWN.put(key, True)
     return True
+
+
+async def visible_to(org: str, namespace: str) -> str | None:
+    """Whose captures a listing or a count of the namespace's proposals shows the bound
+    caller besides every other proposal: None (all of them) where the namespace is the
+    caller's own; else the caller's actor, so a capture waits unseen for its own writer
+    ('' for a caller that writes as no one, who sees none)."""
+    from server.memory.app.provenance import deciding_actor
+
+    return None if await own(org, namespace) else deciding_actor()
+
+
+async def rejected_before(ch: Any, input: Any, shas: list[str]) -> set[str]:
+    """The hashes of `shas` the writing actor dropped in review before in the batch's
+    namespace (`proposals.rejected_by`): such a text is not proposed again. Fail-open: an
+    unread history proposes the text again, which its writer can drop again."""
+    from server.memory.app.provenance import writer_actor
+    from server.memory.store import proposals as proposals_repo
+    from server.observability import degradations
+
+    try:
+        return await proposals_repo.rejected_by(
+            ch, input.org, input.namespace, writer_actor(), shas
+        )
+    except Exception as e:  # noqa: BLE001 — a history read never blocks a capture
+        degradations.partial("memory", "rejected_before_unchecked", e)
+        return set()
 
 
 async def captures_of(org: str, namespace: str, me: str) -> str:
