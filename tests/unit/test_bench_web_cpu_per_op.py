@@ -7,7 +7,9 @@ import asyncio
 import json
 import os
 import random
+import signal
 import socket
+import subprocess
 import time
 import types
 from collections import Counter
@@ -71,22 +73,21 @@ def test_cpu_a_request_that_grows_with_the_processes_fails_the_exponent() -> Non
     # Capacity is processes / CPU a request: CPU growing as processes^0.1 gives 0.9.
     growing = cpu.scaling_exponent({p: 34.0 * p**0.1 for p in cpu.PROCESSES})
     assert growing == pytest.approx(0.9)
-    assert cpu.failures(INSIDE, growing) == ["throughput exponent 0.9000 is below 0.95"]
+    assert cpu.failures(INSIDE, growing) == ["CPU exponent 0.9000 is below 0.95"]
     flat = cpu.scaling_exponent({p: 34.0 for p in cpu.PROCESSES})
     assert flat == pytest.approx(1.0) and cpu.failures(INSIDE, flat) == []
 
 
-def test_the_verdict_reads_raw_figures_and_only_the_report_is_rounded(
+def test_the_verdict_reads_raw_figures_and_the_report_rounds_them_as_the_failures_do(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     async def measured(_self: cpu.Run) -> dict[str, Any]:
-        p99 = {**INSIDE, "get": 12.0004}
-        cpu_ms = {1: 34.0, 2: 34.0 * 2**0.0504, 4: 34.0 * 4**0.0504}
+        # A get 0.00004 ms over its budget fails, though four places show it at the budget.
+        p99 = {**INSIDE, "get": 12.00004}
+        cpu_ms = {1: 34.0, 2: 34.0 * 2**0.05042, 4: 34.0 * 4**0.05042}
         return {
             "per_op": {op: {"main_cpu_ms_p99": ms, "codes": {"200": 3}} for op, ms in p99.items()},
-            "throughput": {
-                p: {"cpu_ms_per_request": ms, "codes": {"200": 9}} for p, ms in cpu_ms.items()
-            },
+            "mix": {p: {"cpu_ms_per_request": ms, "codes": {"200": 9}} for p, ms in cpu_ms.items()},
         }
 
     monkeypatch.setattr(cpu.Run, "main", measured)
@@ -94,17 +95,18 @@ def test_the_verdict_reads_raw_figures_and_only_the_report_is_rounded(
     out = tmp_path / "report.json"
     assert cpu.main(["--out", str(out)]) == 1
     report = json.loads(out.read_text())
-    assert report["per_op"]["get"]["main_cpu_ms_p99"] == 12.0 and report["exponent"] == 0.95
+    assert report["per_op"]["get"]["main_cpu_ms_p99"] == 12.0
+    assert report["exponent"] == 0.9496
     assert report["failures"] == [
-        "get: main-thread CPU p99 12.0004 ms is over its 12 ms",
-        "throughput exponent 0.9496 is below 0.95",
+        "get: main-thread CPU p99 12.0000 ms is over its 12 ms",
+        "CPU exponent 0.9496 is below 0.95",
     ]
 
 
 def test_a_measured_call_not_answered_200_is_named() -> None:
     report = {
         "per_op": {"get": {"codes": {"200": 300}}, "search": {"codes": {"200": 298, "429": 2}}},
-        "throughput": {1: {"codes": {"200": 40}}, 4: {"codes": {"200": 90, "ReadTimeout": 1}}},
+        "mix": {1: {"codes": {"200": 40}}, 4: {"codes": {"200": 90, "ReadTimeout": 1}}},
     }
     assert cpu.unanswered(report) == ["search: 429 x2", "mix at 4: ReadTimeout x1"]
 
@@ -118,7 +120,7 @@ def test_a_measured_call_not_answered_200_is_named() -> None:
         ["--rate", "0"],
         ["--seconds", "-1"],
         ["--rate", "nan"],
-        ["--rate", "0.1", "--seconds", "2"],
+        ["--rate", "0.4", "--seconds", "30"],
     ],
 )
 def test_arguments_that_measure_nothing_are_refused(argv: list[str]) -> None:
@@ -163,15 +165,25 @@ def test_each_calls_main_thread_cpu_runs_to_the_next_send_less_the_idle_rate(
     assert result["codes"] == {"200": 3} and result["calls"] == 3
 
 
-def test_the_mix_reports_cpu_a_request_over_the_whole_run(monkeypatch: pytest.MonkeyPatch) -> None:
+def _op_of(request: httpx.Request) -> str:
+    name = {"/v1/memory.get": "get", "/v1/memory.search": "search"}.get(request.url.path)
+    new = json.loads(request.content).get("memory_key", "").startswith("new/")
+    return name or ("set_new" if new else "set_rev")
+
+
+def test_the_mix_reports_cpu_a_request_over_whole_decks(monkeypatch: pytest.MonkeyPatch) -> None:
     readings = _Readings(idle_proc=0.5, idle_main=0.0)
     monkeypatch.setattr(cpu, "proc_cpu_s", readings.proc_cpu_s)
+    sent: Counter[str] = Counter()
 
     def answer(request: httpx.Request) -> httpx.Response:
+        sent[_op_of(request)] += 1
         readings.cost(25.0, other_ms=5.0)
         return httpx.Response(200, json={})
 
-    run = _run("--rate", "20", "--seconds", "0.25")
+    # 30 requests a process round to one deck; cards an earlier count left are not dealt.
+    run = _run("--rate", "100", "--seconds", "0.3")
+    run.calls.deck = ["search"] * 5
     transport = httpx.MockTransport(answer)
     monkeypatch.setattr(
         run,
@@ -182,15 +194,17 @@ def test_the_mix_reports_cpu_a_request_over_the_whole_run(monkeypatch: pytest.Mo
     monkeypatch.setattr(server, "pids", lambda: [1, 2])
     started = time.perf_counter()
     try:
-        result = asyncio.run(run.throughput(server, (0.5, 0.0)))
+        result = asyncio.run(run.mix(server, (0.5, 0.0)))
     finally:
         server.stop()
     took = time.perf_counter() - started
-    # 40 a second at two processes for 0.25 s: ten requests, the last sent at 0.225 s.
-    assert result["codes"] == {"200": 10}
+    # 200 a second at two processes: two decks, the last request sent at 0.245 s.
+    assert sent == {"get": 20, "search": 20, "set_new": 6, "set_rev": 4}
+    assert result["codes"] == {"200": 50}
     assert result["cpu_ms_per_request"] == pytest.approx(30.0, abs=0.5)
     assert result["capacity_per_s"] == pytest.approx(2000 / 30.0, rel=0.01)
-    assert 10 / took <= result["answered_per_s"] <= 10 / 0.225
+    assert 50 / took <= result["answered_per_s"] <= 50 / 0.245
+    assert 0 < result["latency_ms_p50"] <= result["latency_ms_p99"] < 1000 * took
 
 
 # ---- the servers ----------------------------------------------------------------------
@@ -205,6 +219,59 @@ def test_a_server_does_not_start_on_a_port_that_already_accepts() -> None:
             server.start()
         server.stop()
     assert server.proc is None
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_stop_ends_the_group_after_its_leader_has_exited(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The leader exits at once and leaves one process that ignores SIGTERM, so the stop has
+    # to signal the group without its leader and then kill it.
+    monkeypatch.setattr(cpu, "STOP_TIMEOUT_S", 0.5)
+    server = cpu.Server(0, 1, "off")
+    server.proc = subprocess.Popen(
+        ["sh", "-c", "trap '' TERM; sleep 60 & exit 0"], start_new_session=True
+    )
+    pgid = server.proc.pid
+    server.proc.wait()
+    os.killpg(pgid, 0)
+    server.stop()
+    # The killed process is gone once its new parent has reaped it.
+    deadline = time.monotonic() + 5
+    while _group_alive(pgid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    with pytest.raises(ProcessLookupError):
+        os.killpg(pgid, 0)
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
+def test_sigterm_and_sighup_run_the_blocks_that_stop_the_servers(
+    monkeypatch: pytest.MonkeyPatch, sig: signal.Signals
+) -> None:
+    stopped: list[int] = []
+
+    async def interrupted(_self: cpu.Run) -> dict[str, Any]:
+        try:
+            signal.raise_signal(sig)
+            await asyncio.sleep(5)
+        finally:
+            stopped.append(sig)
+        return {}
+
+    monkeypatch.setattr(cpu.Run, "main", interrupted)
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        with pytest.raises(SystemExit) as exited:
+            cpu.main([])
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+    assert exited.value.code == 128 + sig and stopped == [sig]
 
 
 def _waiting_server(
@@ -327,12 +394,10 @@ def test_every_call_names_the_whole_scope() -> None:
 def test_every_25_calls_of_the_mix_hold_its_exact_shares() -> None:
     calls = cpu.Calls("org1", ["ns-a"], seed_keys=5, rng=random.Random(3))
     for _ in range(3):
-        dealt = Counter()
+        dealt: Counter[str] = Counter()
         for _ in range(25):
             path, body = calls.mixed()
-            key = body.get("memory_key", "")
-            name = {"/v1/memory.get": "get", "/v1/memory.search": "search"}.get(path)
-            dealt[name or ("set_new" if key.startswith("new/") else "set_rev")] += 1
+            dealt[_op_of(httpx.Request("POST", f"http://loom{path}", json=body))] += 1
         assert dealt == {"get": 10, "search": 10, "set_new": 3, "set_rev": 2}
 
 

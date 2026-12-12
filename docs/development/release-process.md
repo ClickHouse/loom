@@ -124,9 +124,11 @@ final's run reads it there.
 
 2. Run the [web CPU check](../benchmarks/running.md#web-cpu-a-call) on the target's build,
    on stores of your own with the fake providers: once on ClickHouse alone, then under the
-   Postgres authority. An exit 1 (a main-thread CPU p99 over its budget, or a throughput
-   exponent under 0.95) is a regression to fix on the target first; an exit 2 is no verdict:
-   run it again once the cause it prints is gone.
+   Postgres authority. An exit 1 (a main-thread CPU p99 over its budget, or a CPU exponent
+   under 0.95) is a regression to fix on the target first; an exit 2 is no verdict: run it
+   again once the cause it prints is gone. The harness measures the web tier of its own
+   checkout, so the step applies to a target that has `bench/web_cpu_per_op.py`, such as a
+   major or minor from `main`; a patch on a release line without it skips the step.
 
 3. On `prep/release-X.Y.Z` from `origin/main`, run `.venv/bin/python scripts/release/prepare.py bump X.Y.Z`, and open a
    pull request with its changes and the [release notes](#release-notes) section, written from

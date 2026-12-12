@@ -761,24 +761,29 @@ closes a second after its answer. The p99 of each op must stay inside its budget
 | `memory.set` that revises a key | 60 ms               |
 
 Then it sends a mix at 1, 2 and 4 web processes: get 0.4, search 0.4 and set 0.2, 0.6 of the
-sets on a new key, dealt from shuffled decks of 25 in those exact shares, so each count
-sends the same ops and its CPU a request does not move with which ones came up. Each count
-runs for 30 seconds (`--seconds`), open loop at 9 requests a second a process (`--rate`),
-which holds a process about a third busy, and reads the web processes' CPU a request
-(utime+stime from `/proc/<pid>/stat`, less their idle rate). A count's capacity is its
-processes over its CPU a request, and the throughput exponent, the least-squares slope of
-ln(capacity) over ln(processes), must be at least 0.95: processes that add to each other's
-CPU a request, contending for something they share, pull it below 1. The exponent reads CPU,
-not answers a second, so neither the stores' latency nor the run's length moves it.
+sets on a new key, dealt from shuffled decks of 25 in those exact shares. Each count sends
+whole decks, open loop at 9 requests a second a process (`--rate`), which holds a process
+about a third busy, for about 30 seconds (`--seconds`; 11 decks a process at the defaults),
+so its ops hold the exact shares and its CPU a request does not move with which ones came
+up. It reads the web processes' CPU a request (utime+stime from `/proc/<pid>/stat`, less
+their idle rate). A count's capacity is its processes over its CPU a request, and the CPU
+exponent, the least-squares slope of ln(capacity) over ln(processes), must be at least 0.95:
+processes that add to each other's CPU a request, contending for something they share, pull
+it below 1. The exponent reads CPU, not answers a second, so neither the stores' latency nor
+the run's length moves it. A wait that uses no CPU, such as one on a lock the processes
+share, does not move it either, and the check does not judge such a wait. It shows in the
+mix's latency p50 and p99 at each count, which the report holds unjudged: they also move
+with the stores' latency at four times the rate and with the host's load.
 
-It exits 1 when a p99 passes its budget or the exponent is below 0.95, and 2 when a server
-did not start or a measured call was not answered 200, since a rate-limited or failed call
-makes the run no verdict. A run whose arguments would measure nothing is refused with 2. The
-verdict reads the figures before the JSON report rounds them to three places. The report
-also holds the storage authority, embedder and LLM provider the servers name on
-`/v1/health`, CPU a call over all the web processes, latency, answers a second at each
-count, the build commit and the host's 1-minute load at the end of each measure. Set aside a
-measure whose load reached the host's cores: it measures the host. The run writes into fresh
+It exits 1 when a p99 passes its budget or the CPU exponent is below 0.95, and 2 when a
+server did not start or a measured call was not answered 200, since a rate-limited or failed
+call makes the run no verdict. Arguments that would measure nothing, or round to no whole
+deck a process, are refused with 2. The verdict reads the figures before the JSON report
+rounds them to four places, as the failure lines print them. The report also holds the
+storage authority, embedder and LLM provider the servers name on `/v1/health`, CPU a call
+over all the web processes, each op's latency, answers a second at each count, the build
+commit and the host's 1-minute load at the end of each measure. Set aside a measure whose
+load reached the host's cores: it measures the host. The run writes into fresh
 `cpu-<run>-<n>` namespaces of `--org` and leaves the rows, so point it at stores of your
 own. With `LOOM_AUTH_REQUIRED=true`, `--token` (default `LOOM_API_KEY`) must be a writer on
 `--org`'s namespaces, minted without `--traffic-class bench`: the bench class's half-size

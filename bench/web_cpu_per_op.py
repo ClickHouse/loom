@@ -114,10 +114,17 @@ def descendants(pid: int, proc: Path = Path("/proc")) -> list[int]:
 def scaling_exponent(cpu_ms_per_request: dict[int, float]) -> float:
     """Least-squares slope of ln(capacity) over ln(processes), a count's capacity being
     processes / CPU a request: 1 when the processes add nothing to each other's CPU a
-    request, below 1 when they do."""
+    request, below 1 when they do. A wait that uses no CPU, such as one on a lock the
+    processes share, does not move it."""
     xs = [math.log(p) for p in cpu_ms_per_request]
     ys = [math.log(p / ms) for p, ms in cpu_ms_per_request.items()]
     return statistics.linear_regression(xs, ys).slope
+
+
+def decks(rate: float, seconds: float) -> int:
+    """Whole decks of the mix a process sends at `rate` over about `seconds`, the nearest
+    number."""
+    return round(rate * seconds / len(MIX_DECK))
 
 
 def failures(p99_ms: dict[str, float], exponent: float) -> list[str]:
@@ -128,7 +135,7 @@ def failures(p99_ms: dict[str, float], exponent: float) -> list[str]:
         if ms > BUDGETS_MS[op]
     ]
     if exponent < MIN_EXPONENT:
-        out.append(f"throughput exponent {exponent:.4f} is below {MIN_EXPONENT}")
+        out.append(f"CPU exponent {exponent:.4f} is below {MIN_EXPONENT}")
     return out
 
 
@@ -173,21 +180,30 @@ class Calls:
 
     def mixed(self) -> Request:
         """The mix's next call, dealt from shuffled decks of MIX_DECK. Ops cost 8 to 60 ms,
-        so drawing each at random would move CPU a request between process counts by
-        which ops came up."""
+        so drawing each at random would move CPU a request between process counts by which
+        ops came up."""
         if not self.deck:
             self.deck = self.rng.sample(MIX_DECK, len(MIX_DECK))
         return self.op(self.deck.pop())
 
 
-async def _send(client: httpx.AsyncClient, request: Request, codes: Counter[str]) -> None:
-    """Count the answer by status, a refusal with its Loom error code when it has one."""
+async def _send(
+    client: httpx.AsyncClient,
+    request: Request,
+    codes: Counter[str],
+    latency_ms: list[float] | None = None,
+) -> None:
+    """Count the answer by status, a refusal with its Loom error code when it has one, and
+    add its latency to `latency_ms` when given one."""
     path, body = request
+    sent = time.perf_counter()
     try:
         r = await client.post(path, json=body)
     except httpx.HTTPError as e:
         codes[type(e).__name__] += 1
         return
+    if latency_ms is not None:
+        latency_ms.append(1000 * (time.perf_counter() - sent))
     error = _error_code(r) if r.status_code != 200 else ""
     codes[f"{r.status_code}:{error}" if error else str(r.status_code)] += 1
 
@@ -377,8 +393,7 @@ class Run:
         cpu0, t0 = proc_cpu_s(pids), time.perf_counter()
         for _ in range(self.args.calls):
             marks.append((thread_cpu_s(main_pid), time.perf_counter()))
-            await _send(client, self.calls.op(name), codes)
-            latency_ms.append((time.perf_counter() - marks[-1][1]) * 1000)
+            await _send(client, self.calls.op(name), codes, latency_ms)
         await asyncio.sleep(TAIL_S)
         marks.append((thread_cpu_s(main_pid), time.perf_counter()))
         used = busy_s(cpu0, proc_cpu_s(pids), idle[0], marks[-1][1] - t0)
@@ -397,19 +412,23 @@ class Run:
             "host_load_1m": os.getloadavg()[0],
         }
 
-    async def throughput(self, server: Server, idle: tuple[float, float]) -> dict[str, Any]:
-        """The mix at `--rate` requests a second a process for `--seconds`, open loop, and
-        the web processes' CPU a request under it."""
+    async def mix(self, server: Server, idle: tuple[float, float]) -> dict[str, Any]:
+        """The mix at `--rate` requests a second a process for about `--seconds`, open loop,
+        in whole decks, and the web processes' CPU a request under it."""
         codes: Counter[str] = Counter()
+        latency_ms: list[float] = []
         pids = server.pids()
         rate = self.args.rate * server.processes
+        total = decks(self.args.rate, self.args.seconds) * len(MIX_DECK) * server.processes
+        # Cards left from an earlier count would move this one's shares.
+        self.calls.deck = []
         async with self.client(server.url, keep_alive=False) as c:
             cpu0, t0 = proc_cpu_s(pids), time.perf_counter()
             not_sent, _ = await open_loop(
-                round(rate * self.args.seconds),
+                total,
                 rate,
                 MAX_IN_FLIGHT,
-                lambda _i: _send(c, self.calls.mixed(), codes),
+                lambda _i: _send(c, self.calls.mixed(), codes, latency_ms),
             )
             wall = time.perf_counter() - t0
         used = busy_s(cpu0, proc_cpu_s(pids), idle[0], wall)
@@ -423,6 +442,8 @@ class Run:
             "answered_per_s": answered / wall,
             "cpu_ms_per_request": cpu_ms,
             "capacity_per_s": 1000 * server.processes / cpu_ms if cpu_ms > 0 else 0.0,
+            "latency_ms_p50": percentile(latency_ms, 0.5),
+            "latency_ms_p99": percentile(latency_ms, 0.99),
             "codes": dict(codes),
             "host_load_1m": os.getloadavg()[0],
         }
@@ -448,7 +469,7 @@ class Run:
                             c, name, pids, server.main_pid, idle
                         )
             _progress(f"the mix at {processes} web process(es)")
-            report["throughput"][processes] = await self.throughput(server, idle)
+            report["mix"][processes] = await self.mix(server, idle)
         finally:
             server.stop()
 
@@ -471,7 +492,7 @@ class Run:
                 "cores": os.cpu_count(),
                 "idle_cores": {},
                 "per_op": {},
-                "throughput": {},
+                "mix": {},
             }
             for processes in PROCESSES:
                 await self.at(processes, report)
@@ -482,7 +503,7 @@ class Run:
 
 def unanswered(report: dict[str, Any]) -> list[str]:
     """The measured calls not answered 200, by op or process count."""
-    measured = {**report["per_op"], **{f"mix at {p}": r for p, r in report["throughput"].items()}}
+    measured = {**report["per_op"], **{f"mix at {p}": r for p, r in report["mix"].items()}}
     return [
         f"{name}: {code} x{n}"
         for name, r in measured.items()
@@ -492,9 +513,10 @@ def unanswered(report: dict[str, Any]) -> list[str]:
 
 
 def _rounded(value: Any) -> Any:
-    """`value` with every float in it rounded to 3 places, for the report."""
+    """`value` with every float in it rounded to 4 places, as the failure lines print them,
+    for the report."""
     if isinstance(value, float):
-        return round(value, 3)
+        return round(value, 4)
     if isinstance(value, dict):
         return {k: _rounded(v) for k, v in value.items()}
     if isinstance(value, list):
@@ -548,12 +570,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--rate", type=_positive, default=9.0, help="the mix's requests a second a process"
     )
-    p.add_argument("--seconds", type=_positive, default=30.0, help="length of each throughput run")
+    p.add_argument(
+        "--seconds", type=_positive, default=30.0, help="length of the mix at each process count"
+    )
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--out", default="", help="also write the report here")
     args = p.parse_args(argv)
-    if round(args.rate * args.seconds) < 1:
-        p.error("--rate times --seconds sends no request at one process")
+    if decks(args.rate, args.seconds) < 1:
+        p.error(f"--rate times --seconds rounds to no whole deck ({len(MIX_DECK)} requests)")
     return args
 
 
@@ -568,7 +592,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     report["unanswered"] = unanswered(report)
     if not report["unanswered"]:
-        cpu_ms = {p: r["cpu_ms_per_request"] for p, r in report["throughput"].items()}
+        cpu_ms = {p: r["cpu_ms_per_request"] for p, r in report["mix"].items()}
         report["exponent"] = scaling_exponent(cpu_ms)
         p99 = {op: r["main_cpu_ms_p99"] for op, r in report["per_op"].items()}
         report["failures"] = failures(p99, report["exponent"])
