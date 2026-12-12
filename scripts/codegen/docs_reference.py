@@ -481,7 +481,9 @@ def _flags(node: dict) -> str:
         opts = a.get("option_strings") or []
         if a.get("action") in ("_HelpAction", "_SubParsersAction", "_VersionAction"):
             continue
-        names.append(f"`{opts[-1]}`" if opts else f"`<{a.get('metavar') or a['dest']}>`")
+        # The last spelling, the long one; a BooleanOptionalAction switch by its `--x`.
+        flag = (opts[0] if a.get("action") == "BooleanOptionalAction" else opts[-1]) if opts else ""
+        names.append(f"`{flag}`" if flag else f"`<{a.get('metavar') or a['dest']}>`")
     return ", ".join(names)
 
 
@@ -596,7 +598,10 @@ def _error_class_text(code: str, status: int) -> str:
     answer = "yes" if retryable else "no"
     # server.core.errors.handler_failure_detail: a handler's 5xx on an op that is not idempotent.
     if retryable and status >= 500:
-        answer = "yes for an idempotent op, no for another op once it ran"
+        answer = (
+            "yes for an idempotent op, no for another op once it ran unless the error says"
+            " the call stored nothing"
+        )
     if code in UNVERIFIED_CODES:
         # Where MCP answers the same either way is said once, in the envelope section.
         answer += (

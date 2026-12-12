@@ -83,6 +83,7 @@ from server.memory.store.entities import (
     find_unentitied_keys,
     find_unentitied_memories,
     heal_divergent_entities,
+    held_entity_spellings,
     read_unentitied_rows,
 )
 from server.memory.store.history import (
@@ -324,6 +325,7 @@ __all__ = [
     "get_many_by_keys",
     "heads_by_ids",
     "heal_divergent_entities",
+    "held_entity_spellings",
     "Identity",
     "identity_key",
     "IdentityKey",

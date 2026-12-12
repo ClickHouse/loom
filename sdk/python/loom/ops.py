@@ -2122,7 +2122,7 @@ OPS: dict[str, OpSpec] = {
         "ConversationSetLoggingBody",
         "ConversationSetLoggingOutput",
         True,
-        "admin",
+        "writer",
         "experimental",
         200,
         True,
@@ -19613,6 +19613,7 @@ class MemoryForFileOutput(TypedDict, total=False):
     truncated: NotRequired[bool]
     printed: NotRequired[list["MemoryForFilePrintedRow"]]
     stale_dropped: NotRequired[int]
+    in_instruction_file_dropped: NotRequired[int]
     namespaces_skipped: NotRequired[list[str]]
 
 
@@ -23883,7 +23884,7 @@ class TaxonomyCommunity(TypedDict, total=False):
 
 
 class NamespaceTuneInput(TypedDict, total=False):
-    "Draft changes to a namespace's extraction rules, categories and guide from what"
+    "Draft changes to a namespace's rules, categories, guide, ontology and document"
 
     org: Required[str]
     namespace: Required[str]
@@ -23891,10 +23892,12 @@ class NamespaceTuneInput(TypedDict, total=False):
     sample_limit: NotRequired[int]
     min_rows: NotRequired[int]
     max_category_proposals: NotRequired[int]
+    max_ontology_proposals: NotRequired[int]
+    draft_entity_types: NotRequired[bool]
 
 
 class NamespaceTuneBody(TypedDict, total=False):
-    "Draft changes to a namespace's extraction rules, categories and guide from what"
+    "Draft changes to a namespace's rules, categories, guide, ontology and document"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -23902,6 +23905,8 @@ class NamespaceTuneBody(TypedDict, total=False):
     sample_limit: NotRequired[int]
     min_rows: NotRequired[int]
     max_category_proposals: NotRequired[int]
+    max_ontology_proposals: NotRequired[int]
+    draft_entity_types: NotRequired[bool]
 
 
 class NamespaceTuneOutput(TypedDict, total=False):
@@ -23925,6 +23930,7 @@ class TuneProposal(TypedDict, total=False):
             "extraction_instructions.request",
             "namespace.category",
             "namespace.guide",
+            "namespace.ontology",
             "settings.knowledge_chunking",
             "settings.document_extractors_json",
         ]
@@ -23942,6 +23948,7 @@ class TuneProposal(TypedDict, total=False):
     historical: Required[str]
     apply: Required["TuneApply"]
     apply_also: NotRequired[list["TuneApply"]]
+    reject: NotRequired[Optional["TuneApply"]]
     preview: NotRequired[Optional["ChunkingPreview"]]
     limits: NotRequired[str]
     refs: NotRequired[list[str]]
@@ -24009,6 +24016,7 @@ class TuneApplyProposal(TypedDict, total=False):
             "extraction_instructions.request",
             "namespace.category",
             "namespace.guide",
+            "namespace.ontology",
             "settings.knowledge_chunking",
             "settings.document_extractors_json",
         ]
@@ -24044,6 +24052,7 @@ class TuneApplyResult(TypedDict, total=False):
             "extraction_instructions.request",
             "namespace.category",
             "namespace.guide",
+            "namespace.ontology",
             "settings.knowledge_chunking",
             "settings.document_extractors_json",
         ]

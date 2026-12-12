@@ -144,8 +144,8 @@ async def _sync_namespaces(
     input: InstructionsSyncInput,
 ) -> tuple[list[str] | None, list[str], list[str]]:
     """(written, refused, skipped): the named namespaces as `resolve_namespaces` reaches them
-    at WRITER; without names, those the token writes, or None past
-    `MAX_DEFAULT_NAMESPACES`."""
+    at WRITER; without names, those the token writes but the soft-deleted ones (a call that
+    names none never lands in one), or None past `MAX_DEFAULT_NAMESPACES`."""
     if input.namespaces:
         return await resolve_namespaces(
             input.org,
@@ -156,10 +156,12 @@ async def _sync_namespaces(
             op=_SYNC,
         )
     from server.auth.context import resolve_my_namespaces
+    from server.identity.app import namespace_kinds
 
+    deleted = await namespace_kinds.deleted(input.org)
     written: list[str] = []
     for ns in await resolve_my_namespaces(input.org):
-        if await _reaches(input.org, ns, Role.WRITER):
+        if ns not in deleted and await _reaches(input.org, ns, Role.WRITER):
             written.append(ns)
             if len(written) > MAX_DEFAULT_NAMESPACES:
                 return None, [], []
