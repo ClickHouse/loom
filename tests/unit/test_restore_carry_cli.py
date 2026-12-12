@@ -99,11 +99,11 @@ def _store(*, patterns: bool = True) -> RecordingCH:
         "sha": "c" * 64,
         "head_sha": "c" * 64,
         "head_served": '"the head"',
+        # The store's `memory.redact` call that marked the version ended after it.
+        "ended": 1,
+        "ended_at": "2000-01-01 00:00:03.000",
     }
     ch.on("redacted_at IS NOT NULL", [redacted])
-    # The store's `memory.redact` call of m-0 ended after it marked the version.
-    ends = [datetime(1999, 1, 1), datetime(2000, 1, 1, 0, 0, 3)]
-    ch.on("FROM loom.audit_log", [{"mid": "m-0", "ends": ends}])
     ch.on(
         "FROM loom.memory_versions",
         [
@@ -403,7 +403,8 @@ class _Copy:
             return 0
 
         def unfinished(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            return [{"erasure_id": r["id"], "status": "in_progress", **r} for r in self.open]
+            row = {"status": "in_progress", "live": 1}
+            return [{"erasure_id": r["id"], **row, **r} for r in self.open]
 
         async def find_history_target(org: str, memory_id: str, version: int, **_: Any) -> Any:
             return SimpleNamespace(memory_id=memory_id, namespace="n", redacted_at=None)
@@ -977,8 +978,16 @@ def test_an_erasure_the_copy_holds_unfinished_and_the_record_lacks_is_named(
             0,
             "skipped: the copy does not hold the version",
         ),
-        # A redaction an earlier entry ran scrubbed this version as one of its copies.
-        ([{"redacted_at": None}], False, True, False, 0, "skipped: redacted in the copy"),
+        # A redaction an earlier entry ran scrubbed this version as one of its copies: its
+        # row ends it.
+        (
+            [{"redacted_at": None}],
+            False,
+            True,
+            False,
+            0,
+            "skipped: scrubbed with an earlier entry's redaction",
+        ),
         ([{"redacted_at": None}], False, True, True, 0, "issued"),
         ([{"redacted_at": None}], True, True, True, 0, "issued"),
         # The store's head serves the version's text: the copy's head keeps it, and the
@@ -1022,7 +1031,8 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
     def ended(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         # A redacted version an apply's redaction ended: its audit row says so.
         mid, last = _redaction(AFTER)["memory_id"], NOW + timedelta(minutes=1)
-        return [{"mid": mid, "last": last}] if held and held[0]["redacted_at"] else []
+        row = {"mid": mid, "version": 4, "last": last}
+        return [row] if held and held[0]["redacted_at"] else []
 
     ch = RecordingCH().on("FROM loom.memory FINAL", heads).on("FROM loom.audit_log", ended)
     copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
@@ -1068,6 +1078,9 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
         }
         (audit,) = [a for op, a in copy.audits if op == "memory.redact"]
         assert audit["subject"]["redacted_by"] == "human:erin" and audit["namespace"] == "n"
+    elif status.startswith("skipped: scrubbed with"):
+        (audit,) = [a for op, a in copy.audits if op == "memory.redact"]
+        assert calls == [] and audit["subject"]["version"] == 4
     else:
         assert calls == [] and copy.audits == []
 
@@ -1282,7 +1295,8 @@ def test_a_version_stored_with_no_hash_keeps_its_head_by_the_hash_of_its_value(
 def test_a_point_past_the_erasure_window_names_the_erasures_it_cannot_carry(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Their refusals are carried, their deletes are not."""
+    """Their refusals are carried, their deletes are not: each is named by the line of
+    the record that holds its scope, never the user id, and the apply exits 3."""
     copy = _Copy(monkeypatch, _copy())
     old = NOW - timedelta(days=95)
     user = _refusal(AFTER) | {"scope_kind": "user_id", "scope_value": "u7"}
@@ -1293,11 +1307,13 @@ def test_a_point_past_the_erasure_window_names_the_erasures_it_cannot_carry(
     rc = asyncio.run(
         restore_carry.apply_record(path, old, apply=False, ch=copy.ch, past_window=True)
     )
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "an erasure of o user_id u7 is not carried" in out
-    assert "an erasure of o namespace n9 is not carried" in out
-    assert " u1 " not in out and " u0 " not in out
+    assert rc == 3
+    captured = capsys.readouterr()
+    assert f"an erasure of the user_id of o at line 2 of {path} is not carried" in captured.out
+    assert f"an erasure of the namespace of o at line 3 of {path} is not carried" in captured.out
+    assert "u7" not in captured.out and "n9" not in captured.out
+    assert " u1 " not in captured.out and " u0 " not in captured.out
+    assert "2 erasures are not carried" in captured.err
 
 
 def test_a_skipped_erasure_the_ledger_ttl_may_have_dropped_is_not_required(
@@ -1398,8 +1414,9 @@ def test_a_redaction_that_may_have_stopped_before_its_derived_rows_runs_again(
         mark = redacted_at.replace(tzinfo=None)
         return [{"mid": m, "version": v, "redacted_at": mark} for m, v in params["pairs"]]
 
+    _clock(monkeypatch, lambda: NOW + timedelta(hours=1))
     last = redacted_at + timedelta(minutes=1)
-    done = [{"mid": entry["memory_id"], "last": last}] if ended else []
+    done = [{"mid": entry["memory_id"], "version": 4, "last": last}] if ended else []
     ch = RecordingCH().on("FROM loom.audit_log", done).on("FROM loom.memory FINAL", [])
     copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
     import server.memory.store as memory_repo
@@ -1418,26 +1435,177 @@ def test_a_redaction_that_may_have_stopped_before_its_derived_rows_runs_again(
     assert read.params == {"org": "o", "exported": NOW.replace(tzinfo=None)}
 
 
-def test_a_version_an_applys_call_scrubbed_as_a_copy_is_ended_with_it(
+def _clock(monkeypatch: pytest.MonkeyPatch, now: Any) -> None:
+    """The apply's clock reads `now()`: a version an earlier apply marked after the export
+    is marked before this apply began."""
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            return now()
+
+    monkeypatch.setattr(restore_carry, "datetime", _Clock)
+
+
+class _Marks:
+    """A copy's redaction marks and the apply's `memory.redact` rows, kept across applies,
+    on a clock each apply moves on: a call marks the versions `scrubs` names with it at the
+    clock's second, and one named in `failing` raises once it marked them."""
+
+    def __init__(self, *versions: tuple[str, int]) -> None:
+        self.now = NOW + timedelta(hours=1)
+        self.marks: dict[tuple[str, int], datetime | None] = dict.fromkeys(versions)
+        self.scrubs: dict[tuple[str, int], list[tuple[str, int]]] = {}
+        self.failing: set[tuple[str, int]] = set()
+        self.calls: list[tuple[str, int]] = []
+        self.rows: list[dict[str, Any]] = []
+
+    def copy(self, monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
+        """The copy's reads and issuers, these marks and rows."""
+        import server.memory.store as memory_repo
+        from server.memory.app import curation
+        from server.observability import audit
+
+        ch = RecordingCH().on("FROM loom.audit_log", self.ended).on("FROM loom.memory FINAL", [])
+        _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", self.versions)))
+
+        async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
+            if (at := (memory_id, version)) not in self.marks:
+                return None
+            return SimpleNamespace(memory_id=memory_id, redacted_at=self.marks[at])
+
+        async def redact(org: str, target: Any, version: int, **kwargs: Any) -> Any:
+            named = (kwargs["memory_id"], version)
+            self.calls.append(named)
+            self.now += timedelta(seconds=1)
+            for at in [named, *self.scrubs.get(named, [])]:
+                if at == named or self.marks.get(at) is None:
+                    self.marks[at] = self.now.replace(tzinfo=None)
+            if named in self.failing:
+                self.failing.discard(named)
+                raise RuntimeError("the shared copies were not scrubbed")
+            return SimpleNamespace(redacted=True, refused_head=False)
+
+        async def emit(op: str, **kwargs: Any) -> str:
+            subject = kwargs["subject"]
+            ts = self.now + timedelta(milliseconds=1)
+            self.rows.append({"mid": subject["memory_id"], "version": subject["version"], "ts": ts})
+            return ""
+
+        _clock(monkeypatch, lambda: self.now)
+        monkeypatch.setattr(memory_repo, "find_history_target", find)
+        monkeypatch.setattr(curation, "redact_version", redact)
+        monkeypatch.setattr(audit, "emit_strict", emit)
+        return ch
+
+    def versions(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"mid": m, "version": v, "redacted_at": self.marks[(m, v)]}
+            for m, v in params["pairs"]
+            if (m, v) in self.marks
+        ]
+
+    def ended(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        last: dict[tuple[str, int], datetime] = {}
+        for r in self.rows:
+            at = (r["mid"], r["version"])
+            last[at] = max(last.get(at, r["ts"]), r["ts"])
+        return [{"mid": m, "version": v, "last": t} for (m, v), t in last.items()]
+
+    def apply(self, path: Path, ch: RecordingCH) -> int:
+        self.now += timedelta(minutes=10)
+        return _run(path, apply=True, ch=ch)
+
+
+_PROFILE = "00000000-0000-0000-0000-0000000000f1"
+
+
+@pytest.mark.parametrize("batch", [500, 1])
+@pytest.mark.parametrize(
+    "scrubbed", [(_redaction(AFTER)["memory_id"], 5), (_PROFILE, 9)], ids=["copy", "profile"]
+)
+def test_a_version_an_earlier_entrys_call_marked_is_ended_with_its_own_row(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    batch: int,
+    scrubbed: tuple[str, int],
+) -> None:
+    """An apply's redaction of v4 marks a copy of its text on the key, or a profile
+    version built from its memory, which the record holds as its own entry: the apply
+    writes that version's row once it finds it marked, read in the same batch or a later
+    one, and a second apply leaves both."""
+    monkeypatch.setattr(restore_carry, "_BATCH", batch)
+    named = _redaction(AFTER)
+    marks = _Marks((named["memory_id"], 4), scrubbed)
+    marks.scrubs[(named["memory_id"], 4)] = [scrubbed]
+    ch = marks.copy(monkeypatch)
+    other = named | {"memory_id": scrubbed[0], "version": scrubbed[1]}
+    path = _record(tmp_path, named, other)
+    assert marks.apply(path, ch) == 0
+    out = capsys.readouterr().out
+    assert f"v4 at {_iso(AFTER)}: issued\n" in out
+    assert f"v{scrubbed[1]} at {_iso(AFTER)}: skipped: scrubbed with an earlier entry's" in out
+    assert marks.calls == [(named["memory_id"], 4)]
+    assert {(r["mid"], r["version"]) for r in marks.rows} == {(named["memory_id"], 4), scrubbed}
+    assert marks.apply(path, ch) == 0
+    assert marks.calls == [(named["memory_id"], 4)]
+    assert capsys.readouterr().out.count(": skipped: redacted in the copy") == 2
+
+
+def test_a_redaction_that_failed_is_run_again_though_a_later_version_of_its_memory_ended(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """An apply's redaction of v4 scrubbed v5, a copy of its text, and ended: a second
-    apply reads v5 marked after the export with an apply's row of its memory after the
-    mark, and leaves it."""
-    marked = NOW + timedelta(minutes=1)
+    """A version's row ends that version alone: the shared copies, decision records and
+    announcements of a call are its version's. v4's call marks it and fails before them,
+    v6's ends; a second apply runs v4 again, and leaves v6."""
+    mid = _redaction(AFTER)["memory_id"]
+    marks = _Marks((mid, 4), (mid, 6))
+    marks.failing = {(mid, 4)}
+    ch = marks.copy(monkeypatch)
+    path = _record(tmp_path, _redaction(AFTER), _redaction(AFTER) | {"version": 6})
+    assert marks.apply(path, ch) == 1
+    out = capsys.readouterr().out
+    assert f"v4 at {_iso(AFTER)}: failed: RuntimeError" in out
+    assert f"v6 at {_iso(AFTER)}: issued\n" in out
+    assert marks.apply(path, ch) == 0
+    assert marks.calls == [(mid, 4), (mid, 6), (mid, 4)]
+    out = capsys.readouterr().out
+    assert f"v4 at {_iso(AFTER)}: issued\n" in out
+    assert f"v6 at {_iso(AFTER)}: skipped: redacted in the copy\n" in out
 
+
+@pytest.mark.parametrize(
+    ("sha", "mark", "listed"),
+    [
+        # A placeholder hash is every text's: no copy is told by it.
+        ("0", None, "would issue"),
+        # A version scrubbed again is reached by its own call.
+        ("c" * 64, BEFORE, "would issue"),
+        ("c" * 64, None, "skipped: redacted in the copy"),
+    ],
+)
+def test_a_dry_run_lists_a_copy_only_by_a_real_hash_and_not_one_scrubbed_again(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    sha: str,
+    mark: datetime | None,
+    listed: str,
+) -> None:
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        mark = marked.replace(tzinfo=None)
-        return [{"mid": m, "version": v, "redacted_at": mark} for m, v in params["pairs"]]
+        at = {4: None, 5: mark.replace(tzinfo=None) if mark else None}
+        return [{"mid": m, "version": v, "redacted_at": at[v]} for m, v in params["pairs"]]
 
-    named = _redaction(AFTER)
-    last = [{"mid": named["memory_id"], "last": marked + timedelta(seconds=2)}]
-    ch = RecordingCH().on("FROM loom.audit_log", last).on("FROM loom.memory FINAL", [])
-    copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
-    path = _record(tmp_path, named, named | {"version": 5})
-    assert _run(path, apply=True, ch=copy.ch) == 0
-    assert copy.names() == []
-    assert capsys.readouterr().out.count(": skipped: redacted in the copy") == 2
+    ch = RecordingCH().on("FROM loom.memory FINAL", []).on("AND (memory_id, version) IN", versions)
+    copy = _Copy(monkeypatch, _copy(ch))
+    named = _redaction(AFTER) | {"sha": sha}
+    # v5's store redaction ended after the backup started: its scrub may have stopped.
+    later = named | {"version": 5, "ended_at": _iso(AFTER)}
+    assert _run(_record(tmp_path, named, later), apply=False, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    assert f"v4 at {_iso(AFTER)}: would issue" in out
+    assert f"v5 at {_iso(AFTER)}: {listed}\n" in out
 
 
 def test_a_redaction_that_ended_after_the_point_by_the_stores_audit_runs_again(
@@ -1518,6 +1686,7 @@ def test_a_second_apply_leaves_the_redactions_an_apply_ended_in_every_org(
 ) -> None:
     """The apply's audit rows are read for each org of a batch, and each org's versions
     are matched to its own."""
+    _clock(monkeypatch, lambda: NOW + timedelta(hours=1))
     marked = NOW + timedelta(minutes=1)
 
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1528,7 +1697,7 @@ def test_a_second_apply_leaves_the_redactions_an_apply_ended_in_every_org(
     ids = {"o": _redaction(AFTER)["memory_id"], "p": other}
 
     def ended(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"mid": ids[params["org"]], "last": marked + timedelta(seconds=2)}]
+        return [{"mid": ids[params["org"]], "version": 4, "last": marked + timedelta(seconds=2)}]
 
     ch = RecordingCH().on("FROM loom.audit_log", ended).on("FROM loom.memory FINAL", [])
     copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
@@ -1553,3 +1722,106 @@ def test_a_version_that_became_the_copys_head_since_it_was_read_fails(
     monkeypatch.setattr(curation, "redact_version", refused)
     assert _run(_record(tmp_path, _redaction(AFTER)), apply=True, ch=copy.ch) == 1
     assert "failed: the version is the copy's head since it was read" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- the SQL
+
+
+_M, _N, _P = (f"00000000-0000-0000-0000-00000000c0{i}" for i in ("01", "02", "03"))
+
+
+def _version_row(ns: str, key: str, mid: str, version: int, sha: str, **cols: Any) -> str:
+    named = {"org": "o", "namespace": ns, "agent": "a", "user_id": "u", "session_id": "-"}
+    row = named | {"memory_key": key, "memory_type": "semantic", "memory_id": mid}
+    row |= {"version": version, "value": json.dumps(f"text {sha[0]}"), "content_sha256": sha}
+    return json.dumps(row | cols)
+
+
+def _insert(table: str, row: str) -> str:
+    cols = ", ".join(json.loads(row))
+    return f"INSERT INTO loom.{table} ({cols}) SELECT {cols} FROM format(JSONEachRow, $${row}$$)"
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_the_redactions_read_names_the_head_of_their_key_and_the_call_that_ended_them() -> None:
+    """On clickhouse-local, against the tables as schema.sql has them.
+
+    M's first version, redacted, is on ns1/k, whose head copies its text. Namespaces
+    restored from ns1 hold M under their k too, rewritten since: the head is the key's,
+    not another key's of the memory. N's v10 was redacted with its copy v11 under one
+    mark, by the call whose row names v10; a no-op call's row names N's live head, one
+    from before the mark names v10, and v13 holds a later mark no row ends. P, a profile
+    version a redaction of another memory marked, has no row of its own."""
+    from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+    from server.memory.store.sql import SERVED_VALUE
+    from tests.unit import clickhouse_local
+
+    s, t = "a" * 64, "b" * 64
+    mark = "2026-01-01 00:00:00"
+    redacted = {"redacted_at": mark, "redaction_reason": "leak|human:erin"}
+    restored = [f"ns{i}" for i in range(2, 6)]
+    later = {"redacted_at": "2026-01-01 00:10:00", "redaction_reason": "leak|human:erin"}
+    versions = [
+        _version_row("ns1", "k", _M, 1, s, **redacted),
+        _version_row("ns1", "k", _M, 2, s),
+        *(_version_row(ns, "k", _M, 3 + i, t) for i, ns in enumerate(restored)),
+        _version_row("ns1", "k2", _N, 10, s, **redacted),
+        _version_row("ns1", "k2", _N, 11, s, **redacted),
+        _version_row("ns1", "k2", _N, 13, s, **later),
+        _version_row("ns1", "k2", _N, 14, t),
+        _version_row("ns1", "profile", _P, 20, t, **redacted),
+    ]
+    heads = [
+        *(_version_row(ns, "k", _M, 3 + i, t) for i, ns in enumerate(restored)),
+        _version_row("ns1", "k", _M, 2, s),
+        _version_row("ns1", "k2", _N, 14, t),
+    ]
+
+    def audit(ts: str, mid: str, version: int) -> str:
+        subject = json.dumps({"memory_id": mid, "version": version})
+        row = {"ts": ts, "event_type": "memory.redact", "org": "o", "namespace": "ns1"}
+        return json.dumps(row | {"actor": "x", "subject": subject, "request_id": ""})
+
+    rows = [
+        audit("2026-01-01 00:00:03.000", _M.upper(), 1),
+        audit("2026-01-01 00:00:05.000", _N, 10),
+        audit("2026-01-01 00:00:02.000", _N, 14),
+        audit("2025-12-31 23:59:00.000", _N, 10),
+    ]
+    setup = [clickhouse_local.ddl(t) for t in ("memory", "memory_versions", "audit_log")]
+    setup += [_insert("memory_versions", r) for r in versions]
+    setup += [_insert("memory", r) for r in heads]
+    setup += [_insert("audit_log", r) for r in rows]
+    sql = restore_carry._REDACTIONS.format(served=SERVED_VALUE, ends=restore_carry._REDACTION_ENDS)
+    params = {"org": "o", "anonymized": ANONYMIZED_REASON}
+    # Each version joins one head, its key's, before a row of it is kept.
+    joined = clickhouse_local.run(setup, sql.replace(" LIMIT 1 BY memory_id, version", ""), params)
+    assert [r["head_sha"] for r in joined if int(r["version"]) == 1] == [s]
+    got = clickhouse_local.run(setup, sql, params)
+    by = {int(r["version"]): r for r in got}
+    assert sorted(by) == [1, 10, 11, 13, 20]
+    assert (by[1]["head_sha"], json.loads(by[1]["head_served"])) == (s, "text a")
+    assert (by[1]["ended"], by[1]["ended_at"]) == (1, "2026-01-01 00:00:03.000")
+    assert by[10]["head_sha"] == t
+    for v in (10, 11):
+        assert (by[v]["ended"], by[v]["ended_at"]) == (1, "2026-01-01 00:00:05.000")
+    assert (by[13]["ended"], by[13]["ended_at"]) == (0, "1970-01-01 00:00:00.000")
+    assert (by[20]["ended"], by[20]["head_sha"], by[20]["head_served"]) == (0, "", "")
+
+    # An apply's own rows, by version, the memory id as ClickHouse spells it.
+    carried = json.dumps({"memory_id": _N.upper(), "version": 11, "restore_carry": True})
+    other = json.dumps({"memory_id": _N, "version": 10})
+    applied = [
+        json.dumps({"ts": f"2026-01-02 00:00:0{i}.000", "event_type": "memory.redact"} | row)
+        for i, row in enumerate(
+            {"org": "o", "namespace": "ns1", "actor": "x", "subject": subject, "request_id": ""}
+            for subject in (carried, carried, other)
+        )
+    ]
+    setup = [clickhouse_local.ddl("audit_log")] + [_insert("audit_log", r) for r in applied]
+    params = {"org": "o", "exported": datetime(2026, 1, 1, 12)}
+    got = clickhouse_local.run(setup, restore_carry._REDACTED_BY_APPLY, params)
+    assert got == [{"mid": _N, "version": 11, "last": "2026-01-02 00:00:01.000"}]

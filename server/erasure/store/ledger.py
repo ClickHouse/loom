@@ -31,7 +31,7 @@ from server.erasure.store.rows import (
 # (`unfinished_since`, `unfinished_reaching`) do not apply it: a stale unfinished row keeps
 # fencing, which fails closed. `open_namespace_erasures` does, as the recovery worker's
 # `still_open` does: a saga that will never resume again must not refuse source adds.
-LIVE_LEDGER_DAYS = 89
+LIVE_LEDGER_DAYS = 89  # not a setting: a day under the table's TTL
 LIVE_LEDGER = f"requested_at > now() - INTERVAL {LIVE_LEDGER_DAYS} DAY"
 
 # A saga that will still run: queued, in progress, or failed and awaiting the recovery

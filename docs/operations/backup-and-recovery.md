@@ -574,28 +574,36 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   apply refuses a file of another deployment, one cut off or unread, a point later than
   the export, and a run while a worker reported a pass within two lease terms (a minute
   by default). A point older than the erasures the file holds is refused too;
-  `--past-erasure-window` carries every other kind. The apply names the user or namespace
-  of each erasure whose refusals the file holds from the point on and which it does not
-  carry, one requested before the file's window: its deletes are not carried. Once the
-  apply exits 0, start the server with its workers off (`LOOM_BACKGROUND_WORKERS=off`) on
-  an address no client is configured for, send `erasure.request` for each one named, stop
-  it, and start the deployment as usual. A copy taken before its deployment recorded an
-  id records none, or another once a start records one: check it is this deployment's and
-  pass `--other-deployment`.
+  `--past-erasure-window` carries every other kind. The apply names each erasure whose
+  refusals the file holds from the point on and which it does not carry, one requested
+  before the file's window, by the line of the file that holds its user or namespace: its
+  deletes are not carried. It then exits 3 once nothing failed: start the server with its
+  workers off (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for,
+  send `erasure.request` for the user or namespace of each line named, stop it, and start
+  the deployment as usual. A copy taken before its deployment recorded an id records none,
+  or another once a start records one: check it is this deployment's and pass
+  `--other-deployment`.
 
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
 after its unlock, which the restore lost), scrubs again a version the copy holds
 unredacted, or holds scrubbed by a redaction that may not have reached its derived rows
-(one that ended after the backup started, by the store's audit row, or a failed apply's)
-and no apply's has ended since, in place when it is the copy's head (the write that
+and no apply has ended since, in place when it is the copy's head (the write that
 replaced it was lost with the restore) unless the store's head still serves its text,
-which a redaction leaves, writes each refusal fingerprint the copy does not hold, adds a
+which a redaction leaves. A redaction may have stopped when its call ended after the
+backup started, by the store's audit row of the version or of the version on its key
+whose call gave it the same mark, else by its time; or when a failed apply's call marked
+it. The apply also writes each refusal fingerprint the copy does not hold, adds a
 pattern the copy does not hold under its own id and author, and revokes a grant the copy
 holds live. The erasure runs past the steps the copy's ledger shows done before the
 point, and leaves out the external backends and a pre-copy of `loom authority migrate`,
 which the restore did not bring back. An erasure the copy holds unfinished and the file
-does not carry is named: a carried delete in its scope fails until it ends.
+does not carry is named, as a carried delete in its scope fails until it ends, with what
+finishes it: the recovery worker a queued or running one, with the deployment started on
+an address no client is configured for; `loom erasure-re-verify --resume --id <id>` a
+failed one; and for one requested more than 89 days before, no command, and the
+ledger's TTL drops it 90 days after its request. Stop the deployment and run the apply
+again then.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off
@@ -604,12 +612,14 @@ again with `grants.create`, stop it, and run the apply again. The apply writes a
 row with `restore_carry: true` for what it issues: one `memory.delete` row for each key
 it tombstones, a clear's and a version delete's included, one `blacklist.sweep` row for
 each namespace a pattern's sweep reached, and the row of `memory.redact`,
-`blacklist.add`, `erasure.request` or `grants.revoke` for each of those. It prints one
-line per entry from twice the write limit before the point, and one for each earlier
-entry it issues or that fails, with a count of the rest; a pattern is named by its id,
-never its text. It exits 1 when one failed, after running the rest; run again, it issues
-only what the copy still lacks. The erasure's receipt, from `erasure.status` of the same
-id, is then a census of the restored copy.
+`blacklist.add`, `erasure.request` or `grants.revoke` for each of those. A version an
+earlier entry's redaction marked, a copy on its key or a profile version built from its
+memory, gets its own `memory.redact` row too. It prints one line per entry from twice
+the write limit before the point, and one for each earlier entry it issues or that fails,
+with a count of the rest; a pattern is named by its id, never its text. It exits 1 when
+one failed, after running the rest; run again, it issues only what the copy still lacks.
+The erasure's receipt, from `erasure.status` of the same id, is then a census of the
+restored copy.
 
 The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
 removals, copy rules and webhooks removed since, token revocations, signing keys or bots,

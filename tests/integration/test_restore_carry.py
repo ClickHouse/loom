@@ -3,7 +3,8 @@ across the restore by `loom restore-carry`.
 
 The drill writes, deletes one memory and takes the backup's point, writes once more, and
 copies one org's rows of every table the carried removals live in (the backup). After the
-copy it deletes, clears, refuses a pattern, erases a user and revokes a grant. The export
+copy it deletes, clears, redacts, refuses a pattern, erases a user and revokes a grant.
+One redacted memory's id is held by a namespace restored from its own too. The export
 records those removals; the copy is put back in place of the org's rows (the restore),
 which brings every removed value back; the apply issues the removals again. Both commands
 run in this process, the apply with its worker check off (the server under test is up,
@@ -93,6 +94,16 @@ class _Org:
         body = {"agent": agent, "user_id": user, "memory_key": key}
         return bool((await self.call("memory.get", body))["found"])
 
+    async def restore_into(self, source: str, target: str) -> None:
+        """`target` restored from `source`'s snapshot: it keeps the memory ids."""
+        async with httpx.AsyncClient(base_url=self.url, timeout=60) as c:
+            body = {"org": self.org, "namespace": source}
+            snapshot = await c.post("/v1/namespace.snapshot", json=body, headers=self.headers)
+            assert snapshot.status_code == 200, snapshot.text
+            body = {"org": self.org, "target_namespace": target, "payload": snapshot.json()}
+            restored = await c.post("/v1/namespace.restore", json=body, headers=self.headers)
+            assert restored.status_code == 200 and restored.json()["restored"], restored.text
+
     async def found_by_search(self, query: str) -> set[tuple[str, str]]:
         body = {"agent": "*", "user_id": "*", "query": query, "top_k": 20}
         hits = (await self.call("memory.search", body))["results"]
@@ -156,6 +167,19 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     # head still serves: an unpin copies it forward, and a redaction leaves the live head.
     k9 = {"agent": "a", "user_id": "u2", "memory_key": "k9"}
     pinned = await o.call("memory.pin", {**k9, "value": "a pinned note the unpin keeps"})
+    # k10's first version has a copy of its text, v2, under its head: one redaction marks
+    # both, and the record holds each.
+    k10 = {"agent": "a", "user_id": "u2", "memory_key": "k10"}
+    copied = await o.call("memory.pin", {**k10, "value": "a note the unpin copies forward"})
+    assert (await o.call("memory.unpin", k10))["unpinned"]
+    await o.call("memory.set", {**k10, "value": "k10 rewritten"})
+    # The copy's head of k11 in a second namespace serves a version redacted after the
+    # backup whose text the store's head still serves, as k9's; a namespace restored from
+    # that one holds the memory id under its own k11, rewritten since.
+    source, restored = f"{o.ns}-src", f"{o.ns}-copy"
+    k11 = {"namespace": source, "agent": "a", "user_id": "u4", "memory_key": "k11"}
+    shared = await o.call("memory.pin", {**k11, "value": "a pinned note two namespaces hold"})
+    await o.restore_into(source, restored)
     k6 = {"agent": "a", "user_id": "u2", "memory_key": "k6"}
     assert (await o.call("memory.lock", {**k6, "mode": "no_delete", "reason": "hold"}))["locked"]
     await o.call("grants.create", {"subject": "carol", "role": "writer"})
@@ -184,6 +208,12 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     kept = {"memory_id": pinned["memory_id"], "version": str(pinned["version"]), "reason": "r"}
     assert (await o.call("memory.redact", kept))["redacted"]
     assert "the unpin keeps" in json.dumps(await o.call("memory.get", k9))
+    first_copy = {"memory_id": copied["memory_id"], "version": str(copied["version"])}
+    assert (await o.call("memory.redact", first_copy | {"reason": "r"}))["redacted"]
+    assert (await o.call("memory.unpin", k11))["unpinned"]
+    key = {"memory_id": shared["memory_id"], "version": str(shared["version"]), "reason": "r"}
+    assert (await o.call("memory.redact", key))["redacted"]
+    await o.call("memory.pin", {**k11, "namespace": restored, "value": "k11 rewritten there"})
     clear = {"agent": "b", "user_id": "u2", "confirm_subject": "u2"}
     assert (await o.call("memory.clear", clear))["total"] >= 1
     pattern = {"pattern": _PATTERN, "reason": "carried", "sweep": True}
@@ -208,9 +238,18 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     # Only this org's entries: the store is shared with other tests' erasures.
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
-    kinds = [json.loads(line)["kind"] for line in record.read_text().splitlines()[1:]]
+    entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
+    kinds = [e["kind"] for e in entries]
     assert {"refusal", "memory_delete", "blacklist", "erasure", "grant_revoke"} <= set(kinds)
     assert _DELETED not in record.read_text()
+    redactions = {(e["memory_id"], e["version"]): e for e in entries if e["kind"] == "redaction"}
+    # The head of k11's own key serves the version's text, not the restored namespace's.
+    assert redactions[(shared["memory_id"], int(shared["version"]))]["head_keeps"] == 1
+    # k10's copy holds the mark of the call that named v1, which its audit row ended.
+    ten = sorted(v for m, v in redactions if m == copied["memory_id"])
+    assert len(ten) == 2, redactions
+    ends = [redactions[(copied["memory_id"], v)]["ended_at"] for v in ten]
+    assert ends[0] and ends[0] == ends[1], ends
 
     # The restore: the org's rows as the backup held them, every removed value back.
     for t, rows in backup.items():
@@ -235,6 +274,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     # The dry run says what the apply does: k9's copy keeps the text the store serves.
     by_id = {line.split(" at ")[0].split()[-2]: line for line in dry.splitlines() if " v" in line}
     assert by_id[pinned["memory_id"]].endswith("whose text the store's head still serves"), dry
+    assert by_id[shared["memory_id"]].endswith("whose text the store's head still serves"), dry
     assert await o.served("u2", "k1") and await o.served("u2", "k3", agent="b")
 
     applied = datetime.now(UTC).replace(microsecond=0)
@@ -272,6 +312,16 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     # k9's copy keeps the text the store's head serves.
     assert "the unpin keeps" in json.dumps(await o.call("memory.get", k9))
     assert lines[pinned["memory_id"]].endswith("whose text the store's head still serves"), out
+    # And so does k11's, though the namespace restored from its own rewrote the memory.
+    assert "two namespaces hold" in json.dumps(await o.call("memory.get", k11))
+    assert lines[shared["memory_id"]].endswith("whose text the store's head still serves"), out
+    # k10's redaction scrubs its copy in the same call: the copy's own row ends it.
+    first, then = (f"{copied['memory_id']} v{v} at" for v in ten)
+    assert any(first in line and line.endswith(": issued") for line in out.splitlines()), out
+    assert any(
+        then in line and line.endswith(": skipped: scrubbed with an earlier entry's redaction")
+        for line in out.splitlines()
+    ), out
 
     async def head_unsearched() -> bool:
         return ("u2", "k8") not in await o.found_by_search("first head")
