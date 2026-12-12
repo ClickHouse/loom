@@ -1,23 +1,29 @@
 // Whether Codex runs the plugin's hooks. Codex runs a plugin hook only once
 // the person trusts it (`/hooks`), and a plugin update may need that again;
-// an untrusted prompt hook means a `loom:` switch is never applied. Each
+// an untrusted prompt hook means a `loom:` switch is never applied, and an
+// untrusted tool hold lets the agent call Loom tools off the record. Each
 // Codex hook touches one marker file per script and event
 // (lib/durable-state.mjs, kind `hooks`), and the status check compares the
 // markers of the scripts one event starts together: one that has not run
 // since its neighbours did is not trusted. A script wired at two events has
 // a marker for each, so a session that has not ended yet warns of nothing.
+// The tool hold runs only before a Loom tool call, so a PostToolUse hook
+// that sees one marks it, and the hold is compared with that mark.
 
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { durablePath } from "./durable-state.mjs";
+import { isLoomTool } from "./mentor-hint.mjs";
 import { touchPrivateFile, writePrivateFile } from "./tmp-state.mjs";
 
 const TOUCH_EVERY_MS = 10 * 60 * 1000;
 const RECENT_MS = 7 * 24 * 3600 * 1000;
 const SKEW_MS = 60 * 60 * 1000;
 const CODEX_SCRIPT_RE = /hooks\/([\w-]+\.mjs)" (\w+) codex/;
+// The marker of a Loom tool call that ran, kept as a script's at PostToolUse.
+const LOOM_CALL = "loom-tool-call";
 
 const markerPath = (script, event, env) => durablePath("hooks", `codex-${script}-${event}`, { env });
 
@@ -39,6 +45,12 @@ export function noteHookRan(script, event, client, { env = process.env, now = Da
   }
 }
 
+/** Under Codex, mark that a Loom tool ran: `event` is PostToolUse and
+ *  `toolName` names a Loom tool. */
+export function noteToolRan(event, toolName, client, opts) {
+  if (event === "PostToolUse" && isLoomTool(toolName)) noteHookRan(LOOM_CALL, event, client, opts);
+}
+
 const ranAt = (script, event, env) => {
   try {
     return fs.statSync(markerPath(script, event, env)).mtimeMs;
@@ -47,11 +59,18 @@ const ranAt = (script, event, env) => {
   }
 };
 
+const scriptsOf = (groups) =>
+  groups
+    .flatMap((g) => g.hooks || [])
+    .map((h) => CODEX_SCRIPT_RE.exec(String(h.command || ""))?.[1])
+    .filter(Boolean);
+
 /**
  * The status check's `hooks` row under Codex, from its hooks.json (`wiring`):
  * WARN naming the scripts that have not run since the others of their event
- * did, or that no Loom hook ran at all; PASS when every one has; null when
- * the markers are too old to tell or this is not Codex.
+ * did, or the tool hold when a Loom tool ran since it last did, or that no
+ * Loom hook ran at all; PASS when every one has; null when the markers are
+ * too old to tell or this is not Codex.
  */
 export function untrustedHooks({
   client,
@@ -64,22 +83,24 @@ export function untrustedHooks({
   const late = new Set();
   let any = false;
   let recent = false;
-  for (const [event, groups] of Object.entries(wiring.hooks)) {
-    const scripts = groups
-      .filter((g) => !g.matcher || g.matcher === "*")
-      .flatMap((g) => g.hooks || [])
-      .map((h) => CODEX_SCRIPT_RE.exec(String(h.command || ""))?.[1])
-      .filter(Boolean);
-    const times = scripts.map((s) => ranAt(s, event, env));
-    const newest = Math.max(...times.filter((t) => t !== null));
-    if (!Number.isFinite(newest)) continue;
+  // `scripts` of `event` should have run by `since`, when that is known and recent.
+  const check = (scripts, event, since) => {
+    if (!Number.isFinite(since)) return;
     any = true;
-    if (now - newest > RECENT_MS) continue;
+    if (now - since > RECENT_MS) return;
     recent = true;
-    scripts.forEach((s, i) => {
-      if (times[i] === null || times[i] < newest - SKEW_MS) late.add(s.replace(/\.mjs$/, ""));
-    });
+    for (const s of scripts) {
+      const at = ranAt(s, event, env);
+      if (at === null || at < since - SKEW_MS) late.add(s.replace(/\.mjs$/, ""));
+    }
+  };
+  for (const [event, groups] of Object.entries(wiring.hooks)) {
+    const scripts = scriptsOf(groups.filter((g) => !g.matcher || g.matcher === "*"));
+    check(scripts, event, Math.max(...scripts.map((s) => ranAt(s, event, env) ?? -Infinity)));
   }
+  // A group whose matcher names the Loom tools runs only before a Loom tool call.
+  const holds = scriptsOf((wiring.hooks.PreToolUse || []).filter((g) => /loom/.test(g.matcher || "")));
+  check(holds, "PreToolUse", ranAt(LOOM_CALL, "PostToolUse", env));
   if (!any) {
     return codexRoot
       ? { grade: "WARN", detail: "no Loom hook has run under Codex on this machine; trust them in /hooks" }

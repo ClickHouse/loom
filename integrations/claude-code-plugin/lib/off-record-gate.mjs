@@ -14,11 +14,10 @@ import { offView } from "./session-switches.mjs";
 export const OFF_GOAL = "(off the record)";
 
 /** Gate this process's sends when `payload`'s session is off the record:
- *  a job the launcher stamped off, or the record (read toward off). */
+ *  a job the launcher stamped off, or the record (both read by `offView`). */
 export function armSendGate(payload, env = process.env) {
-  if (payload?.loom_off_record === true || (payload?.session_id && offView(payload, { env }).off)) {
-    env.LOOM_GATE_OFF = "1";
-  } else delete env.LOOM_GATE_OFF;
+  if (offView(payload, { env }).off) env.LOOM_GATE_OFF = "1";
+  else delete env.LOOM_GATE_OFF;
 }
 
 /** Whether `op` with `body` is the ledger mark an off session may send. */

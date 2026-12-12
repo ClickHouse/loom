@@ -24,7 +24,7 @@ import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { readRunState, writeRunBegun } from "../lib/run-hook.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
-import { JOURNAL_MAX_CHARS, appendTurn } from "../lib/turn-journal.mjs";
+import { JOURNAL_MAX_CHARS, appendTurn, journalPath } from "../lib/turn-journal.mjs";
 import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
 import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
@@ -1890,6 +1890,45 @@ test("a nothing-changed switch with rest gives the model its person line", async
     assert.equal(answer.systemMessage, noop);
     assert.ok(answer.hookSpecificOutput.additionalContext.startsWith(noop));
     await quiet(box);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("an off prompt's copy replayed after the session is back on journals nothing of it", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const off = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url, dyingCopy(box)),
+      payload("UserPromptSubmit", box, { prompt: "loom: off-record\nOFF-PROMPT" }),
+    );
+    assert.equal(off.code, 0, off.stderr);
+    const job = path.join(
+      box.tmp,
+      fs.readdirSync(box.tmp).find((n) => /^loom-record-UserPromptSubmit-/.test(n)),
+    );
+    const on = await runLauncher(
+      ["UserPromptSubmit"],
+      env(box, loom.url),
+      payload("UserPromptSubmit", box, { prompt: "loom: on-record" }),
+    );
+    assert.equal(on.code, 0, on.stderr);
+    const replay = await runLauncher(["UserPromptSubmit", "-", job], env(box, loom.url));
+    assert.equal(replay.code, 0, replay.stderr);
+    await arrived(loom, ["run.begin"]);
+    await quiet(box);
+    onlyMarks(loom);
+    let journal = "";
+    try {
+      journal = fs.readFileSync(journalPath(SESSION, box.tmp), "utf8");
+    } catch {
+      /* nothing journaled */
+    }
+    assert.equal(journal.includes("OFF-PROMPT"), false, journal);
   } finally {
     await loom.close();
     await removeSandbox(box);

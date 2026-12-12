@@ -168,6 +168,8 @@ export const OFF_RECORD_KEEP_MS = 90 * 24 * 60 * 60 * 1000;
 const STATE_FILE_RE =
   /^loom-(?!shunt-log-|mcp-project-|offhold-)(?:[a-z0-9-]+-[0-9a-f]{12}(?:\.[a-z]+)?|(?:recalled|code-trace)-[\w-]+\.json)$/;
 const OFFHOLD_FILE_RE = /^loom-offhold-[0-9a-f]{12}\.json$/;
+// An offhold's temporary file, left by a process that stopped before its rename.
+const OFFHOLD_TMP_RE = /^loom-offhold-[0-9a-f]{12}\.json\.\d+\.[0-9a-f]{6}\.tmp$/;
 
 /** Remove this user's state files in `tmp` untouched for `maxAgeMs`: a session's
  *  journal and cursors outlive it, since SessionEnd hooks run in parallel and none
@@ -186,7 +188,7 @@ export function sweepStaleStateFiles({ tmp = os.tmpdir(), maxAgeMs = STALE_STATE
       if (sweepOffhold(path.join(tmp, name), { uid, now })) removed += 1;
       continue;
     }
-    if (!STATE_FILE_RE.test(name)) continue;
+    if (!STATE_FILE_RE.test(name) && !OFFHOLD_TMP_RE.test(name)) continue;
     const file = path.join(tmp, name);
     try {
       const st = fs.lstatSync(file);

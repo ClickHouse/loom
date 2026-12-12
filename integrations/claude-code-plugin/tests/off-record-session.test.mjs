@@ -134,8 +134,8 @@ test("every hook of both plugins sends only the ledger mark while off", async ()
   assert.equal(cc.promptContext, "", "no recall or pointers while off");
   const codex = await runSession({ seed: offFromStart, codex: true, owned: false });
   onlyTheMark(codex.requests, "codex");
-  // Codex holds its Loom tools as Claude Code does: no prompt tells the agent.
-  assert.equal(codex.promptContext.includes(A_OFF), false, codex.promptContext);
+  // Codex runs the tool hold only once it is trusted, so every prompt tells the agent too.
+  assert.ok(codex.promptContext.includes(A_OFF), codex.promptContext);
 });
 
 test("an off session sends only the ledger mark with LOOM_SESSION_END_WAIT on", async () => {
@@ -286,7 +286,7 @@ test("clear carries off and sends nothing; a session that was on starts as usual
   assert.ok(published);
   const out = await startHook(dir, loom.url, { session_id: "after", source: "clear" }, ["codex"]);
   assert.match(out, /still off the record after \/clear/);
-  assert.match(out, /do not call Loom tools/);
+  assert.match(out, /Loom: off the record\. Do not call Loom tools/);
   assert.deepEqual(loom.requests, [], "an off start sends nothing");
   const rec = readDurable(durablePath("sessions", "after", { env }));
   assert.equal(rec.value.off, true);
