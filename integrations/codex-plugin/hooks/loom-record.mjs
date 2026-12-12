@@ -92,7 +92,7 @@ import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
 /** The scripts each event records with, in the order they start. At
  *  SessionEnd loom-run reads the recalled-key stash before
  *  loom-session-memory removes it, and loom-working-memory writes the note
- *  only where the transcript ends in an open turn, which no Stop wrote. */
+ *  only of a session that ended inside a turn just then, which no Stop wrote. */
 export const RECORDERS = {
   UserPromptSubmit: ["loom-run", "loom-namespace-health"],
   PostToolUse: ["loom-capture"],

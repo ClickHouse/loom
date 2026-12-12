@@ -1480,39 +1480,44 @@ const result = (uuid, id, content) => ({
   uuid,
   message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content }] },
 });
-const jsonl = (rows) => rows.map((row) => JSON.stringify(row)).join("\n") + "\n";
+/** JSONL of `rows`, the prompt, tool result and reply rows written at `at`. */
+const jsonl = (rows, at = new Date()) =>
+  rows.map((row) => JSON.stringify(row.message ? { ...row, timestamp: at.toISOString() } : row)).join("\n") + "\n";
 /** Rows the client writes after a turn's last message row. */
 const BOOKKEEPING = [{ type: "last-prompt" }, { type: "cost-state" }];
 
 /** The transcript of a session that ended inside its turn, as a turn limit
  *  or a signal leaves one: an edit, a test run of over a minute, then words,
  *  a call and its result, with no reply after it. */
-function cutTranscript(box) {
+function cutTranscript(box, at) {
   fs.writeFileSync(
     box.transcript,
-    jsonl([
-      { type: "user", uuid: "u1", message: { role: "user", content: "fix add_totals, then make safe_divide raise" } },
-      said(
-        "a1",
-        [{ type: "tool_use", id: "t1", name: "Edit", input: { file_path: path.join(box.cwd, "calc.py") } }],
-        "tool_use",
-      ),
-      result("u2", "t1", "edited"),
-      said(
-        "a2",
-        [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "python -m pytest tests -q" } }],
-        "tool_use",
-      ),
-      result("u3", "t2", "..\n===== 2 passed in 62.27s (0:01:02) =====\n"),
-      said(
-        "a3",
-        [{ type: "text", text: "add_totals is fixed. Next: safe_divide must raise ValueError on a zero divisor." }],
-        "tool_use",
-      ),
-      said("a4", [{ type: "tool_use", id: "t3", name: "Grep", input: { pattern: "safe_divide" } }], "tool_use"),
-      result("u4", "t3", "calc.py:9:def safe_divide(a, b):"),
-      ...BOOKKEEPING,
-    ]),
+    jsonl(
+      [
+        { type: "user", uuid: "u1", message: { role: "user", content: "fix add_totals, then make safe_divide raise" } },
+        said(
+          "a1",
+          [{ type: "tool_use", id: "t1", name: "Edit", input: { file_path: path.join(box.cwd, "calc.py") } }],
+          "tool_use",
+        ),
+        result("u2", "t1", "edited"),
+        said(
+          "a2",
+          [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "python -m pytest tests -q" } }],
+          "tool_use",
+        ),
+        result("u3", "t2", "..\n===== 2 passed in 62.27s (0:01:02) =====\n"),
+        said(
+          "a3",
+          [{ type: "text", text: "add_totals is fixed. Next: safe_divide must raise ValueError on a zero divisor." }],
+          "tool_use",
+        ),
+        said("a4", [{ type: "tool_use", id: "t3", name: "Grep", input: { pattern: "safe_divide" } }], "tool_use"),
+        result("u4", "t3", "calc.py:9:def safe_divide(a, b):"),
+        ...BOOKKEEPING,
+      ],
+      at,
+    ),
   );
 }
 
@@ -1590,6 +1595,29 @@ test("a session closed after another's Stop leaves that session's note", async (
     assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
     assert.equal(loom.notes.length, 2);
     assert.match(loom.notes.at(-1), /\ngoal: bump the lockfile\n/);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a session left inside a turn and closed long after leaves a newer session's note", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  // Interrupted an hour ago and left open: no Stop wrote a note for it.
+  cutTranscript(box, new Date(Date.now() - 3600 * 1000));
+  const newer = path.join(box.dir, "newer.jsonl");
+  finishedTranscript(newer, "bump the lockfile");
+  try {
+    await runFor("Stop", box, loom.url, "record-session-newer", newer);
+    assert.ok(await until(() => loom.notes.length === 1));
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    await runHook("SessionEnd", box, loom.url);
+    await arrived(loom, ["memory.set_from_messages"]);
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    assert.equal(loom.notes.length, 1);
+    assert.match(loom.notes[0], /\ngoal: bump the lockfile\n/);
   } finally {
     await loom.close();
     await removeSandbox(box);

@@ -1,11 +1,12 @@
 // Helpers for capturing and restoring session briefs.
 //
 // The working-memory note says where the last session stopped:
-// its first prompt, the tree, the files it edited, its last reply. What the
-// next session needs to carry the work on is what the note cannot hold: why
-// the current approach was chosen, what was tried and dropped, what is still
-// open, what comes next. That lives in the transcript — every prompt, reply,
-// tool call and tool result — which is exactly what compaction throws away.
+// its first prompt, the tree, the files it edited, its last check, its last
+// reply. What the next session needs to carry the work on is what the note
+// cannot hold: why the current approach was chosen, what was tried and
+// dropped, what is still open, what comes next. That lives in the
+// transcript — every prompt, reply, tool call and tool result — which is
+// exactly what compaction throws away.
 //
 // This module turns a transcript (Claude Code JSONL, or a Codex rollout) into
 // typed events, one per thing that happened: a user ask, a reply, an edit, a
@@ -84,8 +85,10 @@ export function outputPointers(text) {
 
 // Keep only recognizable runner summaries. Full shell output can contain unrelated data.
 // A run of a minute or more ends its time with the clock form: `in 62.27s (0:01:02)`.
+// Each runner's failing line is taken with its passing one, so a later failure
+// is not hidden behind an earlier pass.
 const CHECK_SUMMARY =
-  /^(?:(?:Tests\s+)?(?:\d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|errors?)(?:, \d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?))*|no tests ran)(?: \(\d+\))?(?: in [\d.]+s(?: \(\d+:\d\d:\d\d\))?)?|All checks passed[.!]?|Success: no issues found in \d+ source files?)$/i;
+  /^(?:(?:Tests\s+)?(?:\d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|errors?)(?:(?:,| \|) \d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?))*|no tests ran)(?: \(\d+\))?(?: in [\d.]+s(?: \(\d+:\d\d:\d\d\))?)?|All checks passed[.!]?|Found \d+ errors?\.|Success: no issues found in \d+ source files?|Found \d+ errors? in \d+ files? \(checked \d+ source files?\))$/i;
 const VERIFICATION = "verification: ";
 
 function recordVerification(call, text, ts, ref, out) {

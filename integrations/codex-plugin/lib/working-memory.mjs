@@ -8,8 +8,8 @@
 // what the session set out to do, which files it has touched, what the
 // working tree looks like, the last check it ran and what the agent last
 // said. A session that ends inside a turn (a turn limit, a signal) has no
-// Stop for that turn, so SessionEnd writes the note when the transcript
-// ends in an open turn (`endsInOpenTurn`), and only then. It is the "where
+// Stop for that turn, so SessionEnd writes the note when the session ended
+// inside a turn just then (`endedInsideTurn`), and only then. It is the "where
 // was I" note a person keeps on a sticky; `context.pack` puts it first in
 // the primer that SessionStart injects, and Claude Code fires SessionStart
 // again after a compaction, so the note survives the context drop it was
@@ -68,35 +68,51 @@ export function firstUserPrompt(objs) {
 }
 
 /** Whether a main-thread row is a prompt, a tool result or a reply: what a
- *  turn is made of. Rows of every other type are the client's bookkeeping,
- *  and a user row may be one the client injected, a compaction's summary or
- *  a local command's echo. */
+ *  turn is made of. Rows of every other type are the client's bookkeeping. A
+ *  user row is the client's own when it is flagged as injected or as a
+ *  compaction's summary, or when its text opens with a tag: a local command
+ *  with or without arguments, its output, a shell line typed at the prompt
+ *  (lib/session-brief.mjs passes these over too). An assistant row flagged
+ *  `isApiErrorMessage` is the client's report of a request that failed, not
+ *  a reply: no Stop follows it, and the row before it says where the turn
+ *  stood. */
 function isTurnRow(o) {
   if (!o || o.isSidechain || !o.message) return false;
-  if (o.type === "assistant") return true;
+  if (o.type === "assistant") return !o.isApiErrorMessage;
   if (o.type !== "user" || o.isMeta || o.isCompactSummary) return false;
   const content = o.message.content;
   if (Array.isArray(content) && content.some((b) => b && b.type === "tool_result")) return true;
   const text = contentText(content).trim();
-  return !!text && !isLocalCommandEcho(text);
+  return !!text && !text.startsWith("<");
 }
 
-/** Whether Claude Code transcript objects end inside a turn: the last prompt,
- *  tool result or reply row of the main thread is not a finished reply. The
- *  client writes one assistant row a content block, each with its message's
- *  `stop_reason`, and a finished reply is one with text and no tool call
- *  whose message did not stop for one (`end_turn` after a turn that ended;
- *  `tool_use` on the text before a call). Open, then: a tool call, a tool
- *  result (where a turn limit or a signal leaves the transcript), a prompt
- *  with no reply after it, a reply with no text. False when there is no such
- *  row: no transcript, or one in another shape. */
-export function endsInOpenTurn(objs) {
+/** How long before a SessionEnd the last row of an open turn may have been
+ *  written for the session to have ended inside that turn. A turn limit or a
+ *  signal ends a session seconds after the row, or within the ten minutes a
+ *  shell command or a model request may run by default; a session left open
+ *  on an interrupted turn and closed later is past it, and by then a newer
+ *  session may have written the project's note. */
+export const OPEN_TURN_WINDOW_MS = 15 * 60 * 1000;
+
+/** Whether the session of these Claude Code transcript objects ended inside
+ *  a turn just before `now`: the last prompt, tool result or reply row of
+ *  the main thread is not a finished reply, and its `timestamp` is within
+ *  OPEN_TURN_WINDOW_MS (a row with none that parses is not). The client
+ *  writes one assistant row a content block, each with its message's
+ *  `stop_reason`. A reply is finished when its message stopped with
+ *  `end_turn`, whatever the row holds, or when the row has text and no tool
+ *  call and the message did not stop for one. Open, then: a tool call, the
+ *  text before one (`tool_use`), a tool result (where a turn limit or a
+ *  signal leaves the transcript), a prompt with no reply after it. False
+ *  when there is no such row: no transcript, or one in another shape. */
+export function endedInsideTurn(objs, now = Date.now()) {
   const last = (objs || []).findLast(isTurnRow);
-  if (!last) return false;
+  if (!last || !(now - Date.parse(last.timestamp) <= OPEN_TURN_WINDOW_MS)) return false;
   if (last.type === "user") return true;
-  const content = last.message.content;
+  const { content, stop_reason: stop } = last.message;
+  if (stop === "end_turn") return false;
   const blocks = Array.isArray(content) ? content : [{ type: "text", text: content }];
-  if (last.message.stop_reason === "tool_use" || blocks.some((b) => b && b.type === "tool_use")) return true;
+  if (stop === "tool_use" || blocks.some((b) => b && b.type === "tool_use")) return true;
   return !blocks.some((b) => b && b.type === "text" && String(b.text || "").trim());
 }
 

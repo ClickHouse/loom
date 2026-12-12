@@ -3,8 +3,9 @@
 //
 //   Stop        → write the note after each assistant turn (deduped)
 //   PreCompact  → write it right before the context window is dropped
-//   SessionEnd  → write it when the transcript ends in an open turn (a turn
-//                 limit, a signal), which had no Stop; nothing otherwise
+//   SessionEnd  → write it when the session ended inside a turn just now (a
+//                 turn limit, a signal, a failed request), which had no
+//                 Stop; nothing otherwise
 //
 // One `working_memory.set` per project (block `session:<project>`, agent
 // scope): the goal (first prompt), the working tree (`git status --short
@@ -41,7 +42,7 @@ import { firstUser, lastAssistant, readJournal } from "../lib/turn-journal.mjs";
 import {
   buildSessionState,
   editedFiles,
-  endsInOpenTurn,
+  endedInsideTurn,
   firstUserPrompt,
   parseGitStatus,
   scratchpadAppendBody,
@@ -80,12 +81,13 @@ async function main() {
     scheduleExit(0);
     return;
   }
-  // At SessionEnd the note is for a turn no Stop saw the end of. A session
-  // whose last turn finished has the note its Stop wrote, and one that is
-  // closed later, or resumed and closed, must not put its own over a newer
-  // session's. Asked first: such a session costs a read of the transcript's
-  // tail and no git call. With no transcript in this shape nothing is written.
-  if (event === "SessionEnd" && !(transcript && endsInOpenTurn(parseLines(readTail(transcript))))) {
+  // At SessionEnd the note is for a turn no Stop saw the end of, left a
+  // moment ago. A session whose last turn finished has the note its Stop
+  // wrote, and one closed long after its last row, finished or not, must not
+  // put its own over a newer session's. Asked first: such a session costs a
+  // read of the transcript's tail and no git call. With no transcript in
+  // this shape nothing is written.
+  if (event === "SessionEnd" && !(transcript && endedInsideTurn(parseLines(readTail(transcript))))) {
     scheduleExit(0);
     return;
   }

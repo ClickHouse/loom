@@ -310,8 +310,30 @@ test("the last check is the session's last recognised run, passed or failed", ()
       `pytest -k x — ${summary}`,
     );
   }
+  // A check that passed and then failed shows the failure, in each runner's own words.
+  for (const [command, passed, failedLine] of [
+    ["ruff check .", "All checks passed!", "Found 3 errors."],
+    [
+      "mypy server",
+      "Success: no issues found in 12 source files",
+      "Found 2 errors in 1 file (checked 12 source files)",
+    ],
+    ["npx vitest run", " Tests  4 passed (4)", " Tests  1 failed | 3 passed (4)"],
+  ]) {
+    const twice = runs([command, `${passed}\n`], [command, `src/a.ts: wrong\n${failedLine}\n`, true]);
+    // A summary is kept on one line with single spaces.
+    assert.equal(lastCheck(twice), `${command} — ${failedLine.trim().replace(/\s+/g, " ")}`);
+  }
+  assert.equal(
+    lastCheck(runs(["ruff check .", "Found 1 error.\n[*] 1 fixable with the `--fix` option.\n", true])),
+    "ruff check . — Found 1 error.",
+  );
   // Only a line that is a summary from its first word to its last.
   assert.equal(lastCheck(runs(["make", "the build hit 1 error in 0.52s of work\nno tests ran here\n"])), "");
+  assert.equal(
+    lastCheck(runs(["make", "Found 3 errors. See the log\nI found 2 errors in 1 file (checked 12 source files)\n"])),
+    "",
+  );
   // A result older than the last edit does not describe the tree any more.
   const stale = runs(["pytest -q", "2 passed in 0.19s\n"], "src/calc.py");
   assert.equal(lastCheck(stale), "pytest -q — 2 passed in 0.19s (files were edited after it)");
