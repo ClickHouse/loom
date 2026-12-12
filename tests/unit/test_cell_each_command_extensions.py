@@ -34,6 +34,29 @@ import pytest
             True,
         ),
         (
+            [
+                "ratelimit",
+                "set",
+                "--namespace",
+                "work",
+                "--op-class",
+                "memory",
+                "--capacity",
+                "1",
+                "--rate",
+                "0.5",
+            ],
+            "ratelimit_namespace_set",
+            {
+                "namespace": "work",
+                "op_class": "memory",
+                "capacity": 1.0,
+                "rate": 0.5,
+                "clear": False,
+            },
+            True,
+        ),
+        (
             ["ratelimit", "reset", "--namespace", "work", "--op-class", "memory"],
             "ratelimit_namespace_set",
             {

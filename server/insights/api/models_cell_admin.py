@@ -187,7 +187,7 @@ class CellSubjectRevokeInput(CellActionInput):
 class CellRatelimitNamespaceSetInput(CellActionInput):
     namespace: Name
     op_class: ShortName
-    # Built into a RatelimitSetInput: the same one-token floor.
+    # Built into a RatelimitSetInput: the same one-token minimum.
     capacity: Annotated[float, Field(ge=1, allow_inf_nan=False)] | None = None
     rate: Nonnegative | None = None
     clear: bool = False

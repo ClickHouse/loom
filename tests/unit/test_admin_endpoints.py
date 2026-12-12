@@ -654,10 +654,11 @@ def test_ratelimit_set_writes_the_override_through_and_applies_it_here(
     process applies it at once."""
     from server.core.ratelimit import Limit, get_limiter
 
-    body = {"namespace": "ns-x", "op_class": "memory", "capacity": 3, "rate": 1}
+    # The smallest capacity taken: the one token a call costs.
+    body = {"namespace": "ns-x", "op_class": "memory", "capacity": 1, "rate": 1}
     assert client.post("/v1/admin/ratelimit.set", json=body).status_code == 200
-    assert persisted == [("ratelimit.namespace", ("ns-x", "memory"), {"capacity": 3, "rate": 1})]
-    assert get_limiter()._ns_overrides[("ns-x", "memory")] == Limit(3, 1)
+    assert persisted == [("ratelimit.namespace", ("ns-x", "memory"), {"capacity": 1, "rate": 1})]
+    assert get_limiter()._ns_overrides[("ns-x", "memory")] == Limit(1, 1)
     clear = {"namespace": "ns-x", "op_class": "memory", "clear": True}
     assert client.post("/v1/admin/ratelimit.set", json=clear).status_code == 200
     assert persisted[-1] == ("ratelimit.namespace", ("ns-x", "memory"), None)

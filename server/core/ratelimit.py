@@ -525,8 +525,8 @@ class Limiter:
         # an attempt, on the limiter's clock. This process's own record under both
         # backends, rebuilt from traffic: it sizes a share and admits nothing by itself.
         self._group_seen: dict[tuple[str, ...], dict[str, float]] = {}
-        # Unusable override rows already warned about, said once per row.
-        self._unusable_warned: set[tuple[str, tuple[str, ...], str]] = set()
+        # Override rows already warned about (skipped or raised), said once per row.
+        self._warned_rows: set[tuple[str, tuple[str, ...], str]] = set()
         # Host-shared table. Resolved lazily from settings on
         # first use and re-resolved when the governing settings change, so a
         # test that flips them gets the backend it asked for.
@@ -588,21 +588,29 @@ class Limiter:
         limit changed."""
         from server.core import runtime_overrides as ro
 
+        def warn_once(kind: str, k: tuple[str, ...], v: Any, note: str) -> None:
+            row = (kind, k, repr(v))
+            if row not in self._warned_rows:
+                self._warned_rows.add(row)
+                log.warning("rate limiter: override %s %s (%r): %s", kind, k, v, note)
+
         def limits(kind: str) -> dict[tuple[str, str], Limit]:
             out: dict[tuple[str, str], Limit] = {}
             for k, v in snapshot.get(kind, {}).items():
                 try:
                     lim = Limit(float(v["capacity"]), float(v["rate"]))
-                    # A call costs one token: a smaller bucket would refuse them all.
-                    if len(k) == 2 and lim.capacity >= 1 and lim.rate >= 0:
-                        out[(k[0], k[1])] = lim
-                        continue
+                    usable = len(k) == 2 and lim.capacity > 0 and lim.rate >= 0
                 except (KeyError, TypeError, ValueError):
-                    pass
-                row = (kind, k, repr(v))
-                if row not in self._unusable_warned:
-                    self._unusable_warned.add(row)
-                    log.warning("rate limiter: override %s %s unusable (%r); skipped", kind, k, v)
+                    usable = False
+                if not usable:
+                    warn_once(kind, k, v, "unusable; skipped")
+                    continue
+                if lim.capacity < 1:
+                    # A call costs one token, so a smaller bucket would refuse every call.
+                    # A row stored before the API refused one keeps throttling at one.
+                    warn_once(kind, k, v, "capacity below the one token a call costs; raised to 1")
+                    lim = Limit(1.0, lim.rate)
+                out[(k[0], k[1])] = lim
             return out
 
         ns, org = limits(ro.RATELIMIT_NAMESPACE), limits(ro.RATELIMIT_ORG)

@@ -176,7 +176,11 @@ def test_an_unusable_row_is_skipped_and_the_rest_adopted() -> None:
             }
         }
     )
-    assert lim._ns_overrides == {("ns", "memory"): Limit(2.0, 1.0)}
+    # Below the one token a call costs, a capacity is raised to it, not dropped.
+    assert lim._ns_overrides == {
+        ("ns", "memory"): Limit(2.0, 1.0),
+        ("half", "memory"): Limit(1.0, 1.0),
+    }
 
 
 def test_a_read_that_began_before_this_processs_write_keeps_the_write() -> None:

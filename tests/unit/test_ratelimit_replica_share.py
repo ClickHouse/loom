@@ -61,11 +61,17 @@ def test_a_skill_delete_divides_its_capacity_too(
 
 
 @pytest.mark.parametrize("replicas", [1, 2])
-def test_a_stored_override_below_one_token_is_skipped(settings_override, replicas: int) -> None:
-    """A call costs one token, so a bucket that holds less refuses every call."""
+def test_a_stored_override_below_one_token_keeps_throttling_at_one(
+    settings_override, replicas: int
+) -> None:
+    """A call costs one token: a stored row below it holds one, so it admits a call and
+    still throttles the namespace, here after a tighter row replaced a looser one."""
     settings_override(replica_count=replicas, web_workers=1, ratelimit_shared="off")
     lim = Limiter(clock=ManualClock())
-    lim.adopt({ro.RATELIMIT_NAMESPACE: {("ns", "memory"): {"capacity": 0.5, "rate": 1}}})
-    decision = lim.check("ns", "memory.set", org="o")
-    assert decision.allowed
-    assert decision.limit == DEFAULT_LIMITS["memory"].capacity
+    for capacity in (2, 0.5):
+        row = {"capacity": capacity, "rate": 0.01}
+        lim.adopt({ro.RATELIMIT_NAMESPACE: {("ns", "memory"): row}})
+    first = lim.check("ns", "memory.set", org="o")
+    assert first.allowed
+    assert first.limit == 1
+    assert not lim.check("ns", "memory.set", org="o").allowed
