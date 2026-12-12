@@ -154,3 +154,8 @@ async def test_a_full_backfill_at_another_commit_retires_the_files_it_lacks(
         "src/keep.py": second,
         "tools/tool.py": first,
     }
+    # the retirement's paged read sees the same live rows, in order of path, a page at a time
+    assert await repo.live_paths_page(ORG, ns, "", 1) == ["src/keep.py"]
+    assert await repo.live_paths_page(ORG, ns, "src/keep.py", 1) == ["tools/tool.py"]
+    assert await repo.live_paths_page(ORG, ns, "tools/tool.py", 1) == []
+    assert await repo.live_paths_page(ORG, ns, "", 10) == ["src/keep.py", "tools/tool.py"]
