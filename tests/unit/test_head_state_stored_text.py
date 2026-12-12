@@ -81,3 +81,35 @@ def test_a_text_nested_past_the_parser_is_compared_as_its_text() -> None:
     beside its JSON column, raises through the comparison."""
     deep = "[" * 100_000 + "]" * 100_000
     assert rows.compared_value(_projected(deep, '{"a":1}')) == json.dumps(deep)
+
+
+def _nested(depth: int) -> str:
+    """An object nested `depth` deep, as the comparison dumps it, whose innermost object
+    holds two members."""
+    return '{"a":' * (depth - 1) + '{"a":1,"b":2}' + "}" * (depth - 1)
+
+
+def _parses(text: str) -> bool:
+    try:
+        rows.parse_memory_value(text)
+    except RecursionError:
+        return False
+    return True
+
+
+def test_a_text_nested_to_the_parser_s_depth_is_compared_without_raising() -> None:
+    """Fails when the dump of the parsed text is outside the handler: sorting the members
+    of an object compares its keys one call deeper than the parser went, so the deepest
+    text the parser accepts raises from the dump."""
+    accepted, refused = 1, 100_000
+    assert _parses(_nested(accepted)) and not _parses(_nested(refused))
+    while refused - accepted > 1:
+        depth = (accepted + refused) // 2
+        if _parses(_nested(depth)):
+            accepted = depth
+        else:
+            refused = depth
+    for depth in range(accepted - 4, accepted + 5):
+        text = _nested(depth)
+        # The dump of the text's object is the text; past the depth, the text as a string.
+        assert rows.compared_value(_projected(text, '{"a":1}')) in (text, json.dumps(text))

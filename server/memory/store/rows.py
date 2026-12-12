@@ -278,12 +278,18 @@ def compared_value(row: MemoryRow) -> str:
     where it drops a null or empty-object member, serves a whole float as an integer or
     nests a dotted key, so one head read both ways would compare as two. A row with no
     text (a preview page, a row built from a parsed value) is compared by its `value`."""
+    if not row.value_text:
+        return _dumped(row.value)
     try:
-        value = parse_memory_value(row.value_text) if row.value_text else row.value
+        return _dumped(parse_memory_value(row.value_text))
     except RecursionError:
         # A restore keeps any text beside its JSON column: one nested past the parser's
-        # depth is compared as the text itself.
-        value = row.value_text
+        # depth is compared as the text itself. So is one nested to that depth: sorting
+        # an object's members compares its keys one call deeper than the parser went.
+        return _dumped(row.value_text)
+
+
+def _dumped(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
