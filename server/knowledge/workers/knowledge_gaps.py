@@ -158,9 +158,8 @@ async def build_namespace(org: str, namespace: str) -> int | None:
         try:
             vectors = await _embed(org, namespace, [g.head for g in groups])
         except ModelCallDeferred:
-            # A wait the gateway asked for passes in seconds, as an unread identity does:
-            # neither is a turn, so the namespace keeps its front slot, as with an unread
-            # consent.
+            # A gateway wait passes in seconds, so it is not a turn: the namespace keeps its
+            # front slot. An unread identity is left uncaught for the same reason.
             raise
         except (customer.ModelCallsDisabled, ModelCallRefused):
             # Model calls off, or the gateway refusing the call's identity, holds past a
