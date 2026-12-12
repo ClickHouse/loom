@@ -140,8 +140,29 @@ refuses remote or unknown identity evidence and live/uncountable queries. A
 changed container namespace or Kubernetes API object is insufficient. An operator
 assertion does not override these checks. Run it from a process in the stopped
 process's recorded PID namespace, such as the container that still runs. Once
-`docker compose up -d` or `docker run` recreated that container, or the host
-rebooted, the command cannot verify the process and its row still blocks provider
+`docker kill` stopped that container, or `docker compose up -d --force-recreate` or
+`docker run` removed or replaced it, run it as root from the host's initial PID
+namespace before the host reboots, which proves that no process of the old container
+is left:
+
+```bash
+cat > retire-from-host.yaml <<'EOF'
+services:
+  loom:
+    pid: host
+    user: "0"
+    cap_add: [SYS_PTRACE]
+    security_opt: [apparmor=unconfined]
+EOF
+docker compose -f compose.yaml -f retire-from-host.yaml run --rm --no-deps \
+  --entrypoint loom loom participant retire --participant <participant_id>
+```
+
+`docker compose run` has no `--pid` or `--security-opt` flag, so the override sets them
+for this one-off container only; the running `loom` service is not changed. Pass the same
+`-f` files the stack starts with, then `retire-from-host.yaml` last.
+
+After a reboot the command cannot verify the process and its row still blocks provider
 reconfiguration; see
 [where a stopped participant can be retired](../architecture/provider-reconfiguration.md#where-a-stopped-participant-can-be-retired).
 For an inaccessible host holding unknown legacy identities, positively terminate

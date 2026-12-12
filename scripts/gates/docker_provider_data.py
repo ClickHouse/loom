@@ -539,6 +539,40 @@ async def diagnostic(client, transition: str) -> None:
     print("Provider reset diagnostic: " + json.dumps(row, sort_keys=True))
 
 
+async def orphans(client: "_CHClient", container: str) -> list[dict]:
+    """The unretired participants whose process ran in `container`, read from outside it."""
+    from server.insights.store.provider_participants import participants
+
+    assert re.fullmatch(r"[0-9a-f]{64}", container), "Expected a full Docker container id"
+    return [
+        {"participant_id": str(row["participant_id"]), "expired": bool(row["expired"])}
+        for row in await participants(ch=client)
+        if str(row["host_proof"]).split("|")[2:3] == [container]
+    ]
+
+
+async def census_retired(client: "_CHClient", captured: list[str]) -> None:
+    """Each row retired with its unchanged certificate and the host's census beside it."""
+    assert 1 <= len(captured) <= 16
+    rows = await client.query_all(
+        "SELECT participant_id, state, host_proof, exit_evidence "
+        "FROM loom._provider_participants FINAL WHERE participant_id IN {ids:Array(UUID)}",
+        {"ids": captured},
+    )
+    assert len(rows) == len(captured), "A replaced container's participant row is missing"
+    boot_id = Path("/proc/sys/kernel/random/boot_id")
+    boot = (await asyncio.to_thread(boot_id.read_text, encoding="ascii")).strip()
+    for row in rows:
+        proof = str(row["host_proof"]).split("|")
+        assert row["state"] == "retired", "A replaced container's participant is not retired"
+        assert provider_process.has_certificate(row["host_proof"]), "Retirement certificate"
+        census = str(row["exit_evidence"]).split("|")
+        assert census[:3] == [provider_process.CENSUS, boot, proof[3]], (
+            "Retirement does not carry the host's census of the old PID namespace"
+        )
+        assert census[3].isdecimal() and int(census[3]) > 0, "The census read no process"
+
+
 async def main() -> None:
     client = get_client()
     await client.connect()
@@ -551,6 +585,10 @@ async def main() -> None:
             print(json.dumps(await workers(client)))
         elif sys.argv[1] == "crash-worker":
             await crash_worker(client)
+        elif sys.argv[1] == "orphans":
+            print(json.dumps(await orphans(client, sys.argv[2])))
+        elif sys.argv[1] == "census-retired":
+            await census_retired(client, json.loads(sys.argv[2]))
         elif sys.argv[1] == "retired":
             captured = json.loads(sys.argv[2])
             accepted = await retired(client, _captured(captured))

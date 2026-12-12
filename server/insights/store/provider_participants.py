@@ -162,18 +162,22 @@ async def record_retirement(proof: RetirementProof, *, ch: _CHClient | None = No
     """The sole retired-row writer, passed evidence from the guarded lifecycle."""
     if not isinstance(proof, RetirementProof) or not has_certificate(proof.host_proof):
         raise ValueError("Retirement requires verified process evidence")
+    row = {
+        "participant_id": proof.participant,
+        "transition_id": UUID(int=0),
+        "state": "retired",
+        "version": max(time_ns(), proof.after + 1, proof.version or 0),
+        "stale_after_s": 0,
+        "host_proof": proof.host_proof,
+    }
+    if not proof.evidence:
+        # Every other retirement writes the row it always wrote, so a schema without
+        # migration 202 still takes it.
+        await (ch or _default_client()).insert(TABLE, [row])
+        return
+    # The census is the whole proof of this retirement: never insert the row without it.
     await (ch or _default_client()).insert(
-        TABLE,
-        [
-            {
-                "participant_id": proof.participant,
-                "transition_id": UUID(int=0),
-                "state": "retired",
-                "version": max(time_ns(), proof.after + 1, proof.version or 0),
-                "stale_after_s": 0,
-                "host_proof": proof.host_proof,
-            }
-        ],
+        TABLE, [{**row, "exit_evidence": proof.evidence}], required_columns={"exit_evidence"}
     )
 
 

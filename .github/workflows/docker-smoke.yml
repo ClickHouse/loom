@@ -298,3 +298,48 @@ jobs:
             -v "$RUNNER_TEMP/pylib:/pylib:ro" -e PYTHONPATH=/pylib -e PYTHONDONTWRITEBYTECODE=1 \
             -e LOOM_ENV_FILE= -e LOOM_TEST_REQUIRE_OWNER_CHECK=1 --entrypoint python loom:sandbox-ci \
             -m pytest -q -p no:cacheprovider tests/unit/test_scip_checkout_fetch_ref.py
+
+  census-drill:
+    # Retiring a killed and replaced container's participants takes a
+    # container run as root in the Docker host's PID namespace, with CAP_SYS_PTRACE
+    # and no AppArmor profile. On a runner that container could read the job's
+    # processes and their Actions credentials, so the drill runs in a disposable
+    # KVM guest with no network device, which gets this checkout and the built image
+    # on a disk and nothing else; the runner reads only its serial console.
+    name: Host-census retirement in a disposable guest
+    needs: clickhouse
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The image, its saved copy on the guest's disk and the guest's own Docker
+      # storage do not fit beside the toolchains a hosted runner carries.
+      - name: Make room for the guest
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the production image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: loom:census-drill
+          platforms: linux/amd64
+          cache-from: type=gha,scope=docker-smoke-amd64
+      - name: Install the virtual machine tools and open /dev/kvm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Pause, kill and replace a container, and retire it from the guest's host census
+        env:
+          CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+        run: |
+          bash scripts/gates/docker_census_drill_vm.sh loom:census-drill "$CLICKHOUSE_IMAGE" \
+            "$RUNNER_TEMP/census-drill"

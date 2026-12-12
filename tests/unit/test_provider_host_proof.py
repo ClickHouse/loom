@@ -71,6 +71,7 @@ def test_a_changed_container_pid_namespace_does_not_prove_the_old_process_stoppe
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(pp, "_container", lambda: "c" * 64)
+    monkeypatch.setattr(pp, "_host_pidns", lambda proc="/proc": None)  # not on the host
     assert not pp.proves_stopped(_with(container="c" * 64, pidns="1"))
 
 
@@ -80,6 +81,7 @@ def test_another_container_with_this_host_name_is_never_proven_stopped(
 ) -> None:
     """Host networking, or two containers of one pod, share a host name and boot:
     a pid namespace of another container proves nothing about its processes."""
+    monkeypatch.setattr(pp, "_host_pidns", lambda proc="/proc": None)  # not on the host
     monkeypatch.setattr(pp, "_container", lambda: "c" * 64)
     assert not pp.proves_stopped(_with(container=theirs, pidns="1"))
     monkeypatch.setattr(pp, "_container", lambda: "")
