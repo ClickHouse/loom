@@ -104,8 +104,9 @@ def _spell_as_written(value: Any, text: str, encoded: str) -> Any:
     another spelling, and `SERVED_VALUE` serves the string as the text holds it. A text
     the JSON type does not parse to an object (a string, unparsed text, a repeated key or
     path) leaves the column as it is, which is what `SERVED_VALUE` serves for it. A column
-    that is not the object of the text, as a restore can store one, gives the text's
-    object, the one `SERVED_VALUE` casts."""
+    that is not the object of the text, as a restore can store one, gives the text as
+    `json.loads` reads it: the object `SERVED_VALUE` casts, with the null members, empty
+    objects, whole floats and dotted keys the cast drops, renders as integers or nests."""
     try:
         written = json.loads(text, object_pairs_hook=_no_repeated_key)
     except (ValueError, RecursionError):
@@ -168,7 +169,8 @@ def _leaves(value: Any) -> Iterator[tuple[tuple[Any, ...], Any, Any, Any]]:
     """Each leaf of a parsed JSON value: its path, the object or array that holds it, its
     place there, and the leaf. A key is split at its dots, as the JSON type names a path,
     so `{"a.b": "x"}` and the `{"a":{"b":"x"}}` the column renders name one path. A null
-    is no leaf: the JSON type keeps no null member."""
+    is no leaf: the JSON type keeps no null member. An empty object or array holds no
+    leaf, so two values that differ only by one have the same leaves."""
     pending: list[tuple[tuple[Any, ...], Any, Any, Any]] = [((), None, None, value)]
     while pending:
         path, holder, place, part = pending.pop()

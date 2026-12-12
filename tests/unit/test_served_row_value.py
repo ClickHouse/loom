@@ -228,6 +228,33 @@ def test_what_the_column_renders_otherwise_is_still_the_object_of_its_text(
     assert _canonical(served_row_value({"value": text, "value_json": column})) == _canonical(served)
 
 
+@pytest.mark.parametrize(
+    ("text", "column", "read", "served"),
+    [
+        (
+            '{"limit": 9000, "note": null, "meta": {}, "score": 1.0, "a.b": "x"}',
+            '{"limit":30}',
+            {"limit": 9000, "note": None, "meta": {}, "score": 1.0, "a.b": "x"},
+            {"limit": 9000, "score": 1, "a": {"b": "x"}},
+        ),
+        ('{"a": 1, "tags": []}', '{"a":1}', {"a": 1}, {"a": 1, "tags": []}),
+    ],
+    ids=["members the JSON type drops or nests", "an empty array the column lacks"],
+)
+def test_a_column_that_holds_another_object_is_read_within_two_limits(
+    text: str, column: str, read: Any, served: Any
+) -> None:
+    """The reading of a row whose `value_json` is not the object of its `value`, which
+    only a restore of a payload that names the two apart stores, where it is not the
+    `served` object `SERVED_VALUE` returns for the row. Fails when either limit moves: the
+    text's object keeps a null member, an empty object, a whole float and a dotted key,
+    which the cast drops, renders as an integer or nests; and an empty array is no leaf,
+    so a column that differs from its text only by one reads as the column."""
+    got = served_row_value({"value": text, "value_json": column})
+    assert _canonical(got) == _canonical(read)
+    assert _canonical(got) != _canonical(served)
+
+
 def test_a_text_nested_past_what_the_parser_reads_serves_the_column() -> None:
     """Fails when a text the parser refuses for its depth raises through the helper: a
     restore's row carries any text beside its column, and the refusal check reads it."""
