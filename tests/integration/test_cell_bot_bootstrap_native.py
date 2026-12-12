@@ -83,6 +83,7 @@ async def _fixed_records(ch, conn):
             "SELECT * FROM loom._migrations ORDER BY filename, applied_at, applied_by, checksum"
         ),
         "ch_authority": await ch.query_all("SELECT * FROM loom.storage_authority"),
+        "ch_term_df": await ch.query_all("SELECT * FROM loom.code_term_df LIMIT 2"),
         "pg_migrations": [
             dict(row)
             for row in await conn.fetch("SELECT * FROM loom.pg_migrations ORDER BY filename")
@@ -148,7 +149,8 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
 
     conn = None
     previous_deployment = cell.deployment_id()
-    fixed_ch = {"loom._migrations", "loom.storage_authority"}
+    initial_ch = {"loom._migrations", "loom.code_term_df"}
+    fixed_ch = initial_ch | {"loom.storage_authority"}
     fixed_pg = {"loom.pg_migrations", "loom.authority"}
     keys = tmp_path / "native-bootstrap"
     keys.mkdir(mode=0o700)
@@ -196,14 +198,26 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         pg.expect_deployment(None)
         await ch.connect()
         conn = await asyncpg.connect(dsn)
+        # The term refresh writes a watermark even when both source tables are empty.
+        await ch.execute("SYSTEM REFRESH VIEW loom.code_term_df_refresh")
+        await ch.execute("SYSTEM WAIT VIEW loom.code_term_df_refresh")
         before_ch, before_pg = await _catalog(ch, conn)
-        _only_counts(before_ch, {"loom._migrations"})
+        _only_counts(before_ch, initial_ch)
+        assert before_ch["loom.code_term_df"] == 1
         _only_counts(before_pg, {"loom.pg_migrations"})
         assert before_pg["loom.pg_migrations"] > 0
         # This is the ordinary initializer, not hand-inserted authority or cell state.
         await boot.require_storage_authority(ch)
         fixed = await _fixed_records(ch, conn)
         assert len(fixed["ch_authority"]) == len(fixed["pg_authority"]) == 1
+        (watermark,) = fixed["ch_term_df"]
+        assert (watermark["org"], watermark["namespace"], watermark["df"], watermark["avgdl"]) == (
+            "",
+            "",
+            0,
+            0.0,
+        )
+        assert watermark["term"].isascii() and watermark["term"].isdecimal()
         authority = {
             key: fixed["ch_authority"][0][key] for key in ("authority", "epoch", "deployment_id")
         }
