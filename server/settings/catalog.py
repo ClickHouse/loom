@@ -1769,8 +1769,9 @@ class CodeSettings(BaseModel):
     # Dependents re-extracted at once; the batch is bound by ClickHouse read
     # throughput, so more is not faster.
     code_ingest_dependents_concurrency: int = Field(default=4, ge=1, le=64)
-    # Size cap of the dependents re-extraction overflow queue; paths past it are dropped
-    # and counted.
+    # Size cap of the dependents re-extraction overflow queue. A commit drops the paths
+    # past it and counts them; a build from a base queues what has room, and the branch
+    # takes the full build for the rest.
     code_ingest_dependents_pending_max: int = 5000
     # Closure repair: a bare function name the commit added with exactly ONE
     # live definition repo-wide binds its `unresolved` sites at 0.6 without

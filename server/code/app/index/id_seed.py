@@ -64,8 +64,10 @@ async def refresh(repo: Any) -> None:
     A namespace whose cursor is `finish` is the seed's own build publishing: its cursor goes
     and its seed stays. The map is built aside and swapped in, with the loaded flag, as the
     last step, after every awaited write has finished. A read or a write that fails logs a
-    warning and leaves the state as it was: the seeds already loaded stand, and a process
-    that has loaded none is still unknown."""
+    warning and leaves the in-memory state as it was: the seeds already loaded stand, and
+    a process that has loaded none is still unknown. A write that already landed stays:
+    `clear` writes the cursor first, so a failure after it leaves the cursor cleared and
+    the seed row armed until the next refresh."""
     from server.code.app.index.seed import CURSOR_KEY as SEED_CURSOR_KEY
     from server.code.app.index.seed import FINISH, clear
 

@@ -1416,7 +1416,7 @@
         "code_ingest_dependents_pending_max": {
           "default": 5000,
           "type": "integer",
-          "description": "Size cap of the dependents re-extraction overflow queue; paths past it are dropped and counted."
+          "description": "Size cap of the dependents re-extraction overflow queue. A commit drops the paths past it and counts them; a build from a base queues what has room, and the branch takes the full build for the rest."
         },
         "code_ingest_enabled": {
           "default": true,
