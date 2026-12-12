@@ -124,17 +124,22 @@ class CommitCache:
         """The stored payload, else `build()`'s, as a fresh object parsed from its canonical
         JSON on either path, so a built answer has the shape a stored one has. Concurrent
         misses of one entry in this process share one build, which a caller's cancellation
-        does not stop; a failed build raises in each of them, and the next call builds
-        again. The build is stored only when it noted no degradation and called no
-        `degradations.unkeepable()` (as a build whose graph stamp moved does), and each
-        caller's response lists its notes."""
+        does not stop, and a call that arrives while it runs joins it without a read; a
+        failed build raises in each of them, and the next call builds again. The build is
+        stored only when it noted no degradation and called no `degradations.unkeepable()`
+        (as a build whose graph stamp moved does), and each caller's response lists its
+        notes."""
         flight = (org, ns, self.key(parts), commit)
-        if (hit := await self._lookup(flight)) is not None:
-            return hit
         if (task := _RUNNING.get(flight)) is None:
-            task = asyncio.create_task(self._build(flight, build), name=f"code.commit.{self.kind}")
-            _RUNNING[flight] = task
-            task.add_done_callback(partial(_finished, flight))
+            if (hit := await self._lookup(flight)) is not None:
+                return hit
+            # The lookup awaited, so another caller may have started the build meanwhile.
+            if (task := _RUNNING.get(flight)) is None:
+                task = asyncio.create_task(
+                    self._build(flight, build), name=f"code.commit.{self.kind}"
+                )
+                _RUNNING[flight] = task
+                task.add_done_callback(partial(_finished, flight))
         text, noted = await asyncio.shield(task)
         degradations.restore(noted)
         built: dict[str, Any] = json.loads(text)

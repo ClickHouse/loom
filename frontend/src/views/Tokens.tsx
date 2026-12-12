@@ -1402,8 +1402,8 @@ function ClientConnect({ client, token, mcpUrl }: { client: ClientId; token: str
           {client === "codex" && (
             <>
               <div className="text-xs text-text-muted leading-relaxed">
-                Then append these tables to <code>~/.codex/config.toml</code>: <code>codex mcp add</code> sets no output
-                limit, and without one Codex cuts a long Loom reply.
+                Then append each of these tables that <code>~/.codex/config.toml</code> lacks:{" "}
+                <code>codex mcp add</code> sets no output limit, and without one Codex cuts a long Loom reply.
               </div>
               <CodeBlock
                 text={codexToolTables().trimStart()}

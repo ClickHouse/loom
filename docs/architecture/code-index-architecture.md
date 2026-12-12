@@ -853,7 +853,8 @@ work again, on any replica.
   its string and a tuple as a list on both paths.
 - **Failure.** A failed read or write of the table costs one rebuild, never the request.
   Concurrent misses of one entry in a process share one build (`get_or_build`), which a
-  caller's cancellation does not stop. A build that noted a degradation, or called
+  caller's cancellation does not stop, and a call that arrives while it runs joins it
+  without reading either level. A build that noted a degradation, or called
   `degradations.unkeepable()` because the index moved under it, is served with its notes
   to every caller that waited for it and is not stored.
 - **Graph stamp.** Graph rows change while `git_head` stays put: a compiler tier lands, or
@@ -861,7 +862,8 @@ work again, on any replica.
   (`server/code/domain/index/graph_stamp.py`) digests the index state rows the graph
   answers to: `git_head`, each compiler tier's watermark and the `name_table` row, each
   with its value, detail and time. A payload derived from graph rows puts the stamp in its
-  key and is stored only when the stamp read after the build is the same.
+  key, reads it again after the build and calls `degradations.unkeepable()` when it moved,
+  so the payload is served and not stored.
   `state_generation` would be correct too, but it moves on every ingest pass, so a cache
   keyed by it would rarely hit.
 - **Stable head.** `at_stable_head` (`server/code/app/stable_head.py`) builds at the

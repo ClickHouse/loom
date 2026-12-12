@@ -218,6 +218,7 @@ async def test_concurrent_misses_of_one_entry_share_one_build(store):
         *(cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build) for _ in range(10))
     )
     assert runs == 1
+    assert len(store.reads) < 10, "a caller that arrives during the build joins it unread"
     assert got == [{"rows": [1]}] * 10
     assert len({id(g) for g in got}) == 10, "each caller gets its own copy"
     assert len(store.inserts) == 1

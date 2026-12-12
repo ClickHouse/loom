@@ -18,8 +18,9 @@ STAMP_KEYS: tuple[str, ...] = ("git_head", *WATERMARK_KEYS, NAME_TABLE_KEY)
 
 def graph_stamp(state: IndexState) -> str:
     """A digest of the STAMP_KEYS rows of `state` (`CodeRepo.all_state`), each with its
-    value, detail and update time. A caller puts it in a cache key and stores the payload
-    only when the stamp read again after the build is unchanged."""
+    value, detail and update time. A caller puts it in the CommitCache `parts`, reads it
+    again after the build, and calls `degradations.unkeepable()` when it moved, so
+    `get_or_build` serves the payload without storing it."""
     rows = [
         (
             key,

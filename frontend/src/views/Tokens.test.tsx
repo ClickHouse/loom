@@ -632,8 +632,8 @@ describe("the token form", () => {
     const tables = screen.getByText(/^\[mcp_servers\.loom\.tools\.loom_code_read\]/);
     expect(tables.textContent).toBe(codexToolTables().trimStart());
     expect(command.compareDocumentPosition(tables) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByText(/^Then append these tables to/)).toHaveTextContent(
-      "Then append these tables to ~/.codex/config.toml: codex mcp add sets no output limit",
+    expect(screen.getByText(/^Then append each of these tables that/)).toHaveTextContent(
+      "Then append each of these tables that ~/.codex/config.toml lacks: codex mcp add sets no output limit, and without one Codex cuts a long Loom reply.",
     );
   });
 
