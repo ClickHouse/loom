@@ -10,8 +10,7 @@ part with the masked links in it: a read by pair then answers a deleted link, an
 later delete that matches only masked links rewrites nothing. The mutation reads what
 the lightweight delete reads under `lightweight_mutation_projection_mode = 'rebuild'`:
 every column of each part that holds a matching link. Each statement waits for every
-replica (`mutations_sync = 2`), as the lightweight delete did: its caller reads or
-writes the links next."""
+replica (`mutations_sync = 2`): its caller reads or writes the links next."""
 
 from __future__ import annotations
 

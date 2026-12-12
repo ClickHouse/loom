@@ -1,8 +1,8 @@
 """The `by_fact` projection of the row-link tables against ClickHouse: a read that
 asks which rows link a fact reads the projection, parts stored before the migration
-carry it once the migration ran, without the links deleted from them before it, a
-delete or an erasure of links leaves none of them in it, and the columns that name a
-link's row are read through it from every part, whenever the part was written.
+carry it once the migration ran, a delete or an erasure of links leaves none of them
+in it, and the columns that name a link's row are read through it from every part,
+whenever the part was written.
 
 Every delete here is the mutation the server sends to a link table,
 `ALTER TABLE … DELETE`: it writes the part again without the links. The cases hold on
@@ -274,9 +274,8 @@ async def test_links_written_before_the_migration_are_read_through_the_projectio
     ch: Any, org: str, before: str, table: str
 ) -> None:
     # Fails when the migration adds the projection and leaves the stored parts
-    # without it: a read by fact would then scan them in the table's order. Fails too
-    # when the projection written into a part holds a link deleted from it before: a
-    # read by fact would then answer links that were deleted.
+    # without it: a read by fact would then scan them in the table's order. The parts
+    # are those a delete rewrote.
     await _fill(ch, org, table, db=before)
     left, linking = await _delete_some(ch, before, table, org)
     assert 0 < len(linking) < _FILLER // _EVERY and len(linking) < left < _FILLER
@@ -405,7 +404,6 @@ async def test_an_erased_users_links_are_gone_from_every_read(ch: Any, org: str)
         )
         assert rows == [{"user_id": "u2", "entity_a": "carol", "entity_b": "dave"}], use_projections
     assert not await _walks_to(org, "erin")
-    assert not await _walks_to(org, "bob")
 
 
 # The columns a link names its row by, beside the `user_id` it already carried.

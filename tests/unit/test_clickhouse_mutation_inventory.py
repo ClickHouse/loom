@@ -14,8 +14,22 @@ _MUTATION_RE = re.compile(
     r"(?P<operation>UPDATE|DELETE|DROP\s+PARTITION)\b",
     re.MULTILINE,
 )
-_LIGHTWEIGHT_DELETE_RE = re.compile(r"DELETE\s+FROM\s+loom\.(?P<table>[A-Za-z_]+)\b")
+_LIGHTWEIGHT_DELETE_RE = re.compile(
+    r"DELETE\s+FROM\s+(?:loom\.(?P<table>[A-Za-z_]+)\b|\{(?P<name>\w+)\})"
+)
+_TABLE_NAME_RE = re.compile(r'^(?P<name>\w+) = "loom\.(?P<table>\w+)"$', re.MULTILINE)
 _PROJECTION_RE = re.compile(r"^\s+PROJECTION \w+$", re.MULTILINE)
+
+
+def _lightweight_delete_tables(text: str) -> set[str]:
+    """The table of each `DELETE FROM` in a module's text: named in the statement, or
+    through a constant the module assigns a `loom.<table>` string. A name the module
+    assigns no such string (a parameter, another module's constant) reads as `""`."""
+    named = {match["name"]: match["table"] for match in _TABLE_NAME_RE.finditer(text)}
+    return {
+        match["table"] or named.get(match["name"], "")
+        for match in _LIGHTWEIGHT_DELETE_RE.finditer(text)
+    }
 
 
 # Every statically visible ALTER UPDATE/DELETE/DROP PARTITION in server/*.py must be
@@ -103,8 +117,10 @@ _EXPECTED_MUTATIONS = Counter(
         # abandons a failure no retry can repair, one carries a failed replay's closes.
         ("server/memory/app/projection_failures.py", "memory_projection_failures", "UPDATE"): 3,
         # A row's edge links, by link and by the values of rows with the entities each
-        # keeps, after the write's response. The table carries the `by_fact` projection,
-        # so the delete is a mutation and not a lightweight delete
+        # keeps: after the write's response, in the sensitivity sweep and in the replay
+        # of an owed drop, where `ops.projection_failures.retry` waits for it in its
+        # request. The table carries the `by_fact` projection, so the delete is a
+        # mutation and not a lightweight delete
         # (test_no_lightweight_delete_names_a_table_that_carries_a_projection).
         ("server/memory/store/edge_row_links.py", "entity_edge_rows", "DELETE"): 2,
         # skill.delete removes text an administrator asked to remove; not waited on.
@@ -138,16 +154,32 @@ def test_no_lightweight_delete_names_a_table_that_carries_a_projection() -> None
     # 26.4 builds the projection of a masked part with the masked rows in it: a read
     # ClickHouse answers from the projection then returns deleted rows. Fails when a
     # statement under server/ sends `DELETE FROM` to a table whose dump declares a
-    # projection, or when an erasure may purge one with a lightweight delete: such a
-    # table is deleted from with `ALTER TABLE … DELETE`, which rewrites the part and
-    # its projection without the rows.
+    # projection, named in the statement or through a constant of the same module, or
+    # when `LIGHTWEIGHT_PURGE_TABLES` names one; a table passed in by a caller or named
+    # by another module's constant is not seen. Such a table is deleted from with
+    # `ALTER TABLE … DELETE`, which rewrites the part and its projection without the
+    # rows.
     projected = {table for table in tables() if _PROJECTION_RE.search(ddl(table))}
     assert {"entity_edge_rows", "entity_triple_rows"} <= projected
     lightweight = {
-        (path.as_posix(), match.group("table"))
+        (path.as_posix(), table)
         for path in Path("server").rglob("*.py")
-        for match in _LIGHTWEIGHT_DELETE_RE.finditer(path.read_text())
+        for table in _lightweight_delete_tables(path.read_text())
     }
     assert lightweight, "the scan found no lightweight delete"
     assert sorted(hit for hit in lightweight if hit[1] in projected) == []
     assert sorted(projected & {t.removeprefix("loom.") for t in LIGHTWEIGHT_PURGE_TABLES}) == []
+
+
+def test_the_scan_reads_a_table_named_through_a_module_constant() -> None:
+    # Most store modules name their table in a constant. Fails when the scan sees only
+    # a table written in the statement: a projection added to such a table would pass.
+    module = (
+        'TABLE = "loom.entity_edge_rows"\n\n\n'
+        "async def drop(ch):\n"
+        '    await ch.execute(f"DELETE FROM {TABLE} WHERE org = {{org:String}}")\n'
+        '    await ch.execute("DELETE FROM loom.skills WHERE org = {org:String}")\n'
+    )
+    assert _lightweight_delete_tables(module) == {"entity_edge_rows", "skills"}
+    # A table the module does not name is read as no table.
+    assert _lightweight_delete_tables('f"DELETE FROM {table} WHERE {where}"') == {""}

@@ -969,14 +969,14 @@ holds a matching link again without it and builds that part's `by_fact` projecti
 the links left, so a read by fact answers no deleted link on any supported ClickHouse
 release. Loom sends no lightweight `DELETE FROM` to a table that carries a projection
 (`tests/unit/test_clickhouse_mutation_inventory.py`). A lightweight delete keeps the
-link in its part behind a mask. ClickHouse 26.4 and 26.7 build the projection of a
+link in its part behind a mask. ClickHouse 26.4 to 26.7 build the projection of a
 masked part with the masked links in it, and a later delete that matches only masked
 links of a part does not write the part again; 26.8 to 26.11 leave them out. The
 mutation reads what the lightweight delete reads under the table's
 `lightweight_mutation_projection_mode = 'rebuild'`, every column of each part that
 holds a matching link: on one part of 1,000,000 links, either statement read 1,000,000
 rows to delete the 4,500 links of 100 rows. A link that a lightweight delete removed on
-ClickHouse 26.4 or 26.7 stays in the projection until its part is written again: by a
+ClickHouse 26.4 to 26.7 stays in the projection until its part is written again: by a
 merge, by a delete that matches a stored link of the part, or by
 `OPTIMIZE TABLE loom.entity_edge_rows FINAL`.
 
