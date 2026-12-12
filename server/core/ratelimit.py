@@ -593,7 +593,8 @@ class Limiter:
             for k, v in snapshot.get(kind, {}).items():
                 try:
                     lim = Limit(float(v["capacity"]), float(v["rate"]))
-                    if len(k) == 2 and lim.capacity > 0 and lim.rate >= 0:
+                    # A call costs one token: a smaller bucket would refuse them all.
+                    if len(k) == 2 and lim.capacity >= 1 and lim.rate >= 0:
                         out[(k[0], k[1])] = lim
                         continue
                 except (KeyError, TypeError, ValueError):

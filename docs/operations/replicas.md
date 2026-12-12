@@ -87,21 +87,24 @@ The configured rates are deployment-wide. Each replica's bucket refills at the c
 rate divided by the hosts with a live `loom.instances` row, so adding or removing a
 replica resizes every bucket within a heartbeat. `LOOM_REPLICA_COUNT` is the floor of
 that count, and the count while the rows cannot be read. Web workers of one host share
-one bucket table ([deployment](deployment.md)).
+one bucket table ([deployment](deployment.md)). With `LOOM_RATELIMIT_SHARED=off`, or a
+table that cannot be opened (`/v1/health` names the backend and its reason), each web
+process keeps its own copy of every bucket, refilling at the rate divided by the replica
+count times `LOOM_WEB_WORKERS`.
 
 Each replica's bucket keeps the configured capacity. A load balancer deals requests to
 replicas at random, so one caller's requests reach a replica in uneven gaps, and a
 capacity divided by the replica count would refuse a namespace that stays inside its
 limit: at fifty replicas, about a quarter of the memory ops a namespace sends at its
 limit. The sustained rate still holds across the replicas; a caller can spend each
-replica's capacity once, at most the replica count times the configured burst, before
-the divided rate bounds it. The per-tenant in-flight cap bounds how many of those calls
-run at once, not how many run.
+copy's capacity once before the divided rate bounds it, at most the replica count times
+the configured burst, and times `LOOM_WEB_WORKERS` too with per-process buckets. The
+per-tenant in-flight cap bounds how many of those calls run at once, not how many run.
 
 `skill.delete` divides its capacity too, never under one token. Each call queues a
 rewrite of the one table that holds every org's skills and answers before the rewrite
-runs, so a burst of the replica count times the configured one would pile up rewrites
-until ClickHouse delays, then refuses, every org's next one.
+runs, so a burst of every copy's configured one would pile up rewrites until ClickHouse
+delays, then refuses, every org's next one.
 
 ## Code repositories
 

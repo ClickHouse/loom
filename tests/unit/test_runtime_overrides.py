@@ -172,6 +172,7 @@ def test_an_unusable_row_is_skipped_and_the_rest_adopted() -> None:
                 ("ns", "memory"): {"capacity": 2, "rate": 1},
                 ("bad", "memory"): "3x",
                 ("zero", "memory"): {"capacity": 0, "rate": 1},
+                ("half", "memory"): {"capacity": 0.5, "rate": 1},
             }
         }
     )

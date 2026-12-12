@@ -6,18 +6,23 @@ import random
 
 import pytest
 
+from server.core import runtime_overrides as ro
 from server.core.ratelimit import DEFAULT_LIMITS, Limit, Limiter, TokenBucket
 from tests.unit.clock_fake import ManualClock
 
 
-def test_each_replica_keeps_the_capacity_and_divides_the_rate(settings_override) -> None:
-    settings_override(replica_count=50, web_workers=1, ratelimit_shared="off")
+@pytest.mark.parametrize(("replicas", "workers"), [(50, 1), (4, 2)])
+def test_each_replica_keeps_the_capacity_and_divides_the_rate(
+    settings_override, replicas: int, workers: int
+) -> None:
+    """With per-process buckets every web process holds a full-capacity copy."""
+    settings_override(replica_count=replicas, web_workers=workers, ratelimit_shared="off")
     lim = Limiter(clock=ManualClock())
     for op_class in ("memory", "memory.read"):
         base = DEFAULT_LIMITS[op_class]
         limit = lim._ns_limit_for("ns", op_class)
         assert limit.capacity == base.capacity
-        assert limit.rate == base.rate / 50
+        assert limit.rate == base.rate / (replicas * workers)
 
 
 def test_a_namespace_at_its_limit_is_admitted_across_randomly_dealt_replicas(
@@ -53,3 +58,14 @@ def test_a_skill_delete_divides_its_capacity_too(
     assert lim._org_limit_for("o", "skill.delete").capacity == max(1, 30 / replicas)
     lim.set_namespace_limit("ns", "skill.delete", Limit(capacity=20, rate=1))
     assert lim._ns_buckets[("o", "ns", "skill.delete")].capacity == max(1, 20 / replicas)
+
+
+@pytest.mark.parametrize("replicas", [1, 2])
+def test_a_stored_override_below_one_token_is_skipped(settings_override, replicas: int) -> None:
+    """A call costs one token, so a bucket that holds less refuses every call."""
+    settings_override(replica_count=replicas, web_workers=1, ratelimit_shared="off")
+    lim = Limiter(clock=ManualClock())
+    lim.adopt({ro.RATELIMIT_NAMESPACE: {("ns", "memory"): {"capacity": 0.5, "rate": 1}}})
+    decision = lim.check("ns", "memory.set", org="o")
+    assert decision.allowed
+    assert decision.limit == DEFAULT_LIMITS["memory"].capacity

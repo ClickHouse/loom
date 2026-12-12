@@ -757,7 +757,11 @@ def test_an_invalid_value_is_refused_before_it_is_stored(client: TestClient) -> 
     """A stored override binds every process and outlives restarts."""
     r = client.post("/v1/admin/budget.set", json={"op": "memory.set", "budget_ms": -5})
     assert r.status_code == 422
-    for bad in ({"capacity": 0, "rate": 1}, {"capacity": 5, "rate": -1}):
+    for bad in (
+        {"capacity": 0, "rate": 1},
+        {"capacity": 0.5, "rate": 1},
+        {"capacity": 5, "rate": -1},
+    ):
         body = {"namespace": "ns", "op_class": "memory", **bad}
         assert client.post("/v1/admin/ratelimit.set", json=body).status_code == 422
     assert persisted == []
