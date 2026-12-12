@@ -339,7 +339,7 @@ server/memory/app/embedder_calibration.py::calibrate_embedder::2                
 server/memory/app/embedder_calibration.py::get_namespace_calibration_stored_key::1     logged_only_nonanswer  # the code_calibration worker's key check
 server/memory/app/embedder_calibration.py::publish_calibration::1                      write
 server/memory/app/embedder_calibration.py::refresh_shared::1                           logged_only_nonanswer
-server/memory/app/entity_communities.py::run_entity_communities::1                     logged_only_nonanswer
+server/memory/app/entity_communities.py::_compute_namespace::1                         logged_only_nonanswer
 server/memory/app/entity_resolution.py::resolve_entities_for_write::1                  write
 server/memory/app/entity_resolution.py::resolve_entities_for_write::2                  write
 server/memory/app/event_coverage_gaps.py::refresh::1                                   logged_only_nonanswer  # the registry refresh timer's coverage-gap snapshot keeps its last reading
@@ -406,8 +406,11 @@ server/memory/app/pg_delivery.py::_publish_namespace::1                         
 server/memory/app/pg_delivery.py::_publish_namespace::2                                write
 server/memory/app/pg_delivery.py::_retire_old_vectors::1                               write
 server/memory/app/pg_delivery.py::deliver_namespace::1                                 write
+server/memory/app/pipeline.py::_adopt_one::1                                           write
+server/memory/app/pipeline.py::_adoption_landed::1                                     write
 server/memory/app/pipeline.py::_conflict_policy::1                                     settings
 server/memory/app/pipeline.py::_reinforce_restated::1                                  write
+server/memory/app/pipeline.py::_review_rule_holds::1                                   fail_closed
 server/memory/app/pipeline.py::_step_fetch_namespace_categories::1                     write
 server/memory/app/precedents.py::fast_reuse::1                                         cache_fallback
 server/memory/app/precedents.py::reuse::1                                              cache_fallback

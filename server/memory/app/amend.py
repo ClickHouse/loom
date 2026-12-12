@@ -8,9 +8,10 @@ time field answers as before. Both stamps fall in one microsecond
 (`rows.amend_versions`): no record time holds the correction without the copy.
 
 A read of the past (`server.memory.domain.past_time.decide`) takes the correction as
-deciding only inside its span. When the span ends after the head's world start, the copy
-states its start at the span's end: the head's text holds from where the correction
-stops, and the version below still answers for the dates before the span.
+deciding only inside its span. When the span ends after the head's world start, or the
+head has none, the copy states its start at the span's end: the head's text holds from
+where the correction stops, and the version below still answers for the dates before
+the span.
 
 The checks are a revision's (ownership, lock, expiry, hash precondition, size, refused
 value, and the insert's own review and refusal checks), so the call writes nothing
@@ -153,11 +154,12 @@ async def _correction_row(
 def _head_copy(head: MemoryRow, *, version: int, end: datetime) -> tuple[dict[str, Any], bool]:
     """(The head re-emitted above the correction, whether its stated start moved). Every
     column is the head's, its `actor` and `source_class` included: its text is
-    unchanged. A span that ends after the head's world start moves the copy's stated
-    start to the span's end."""
+    unchanged. A span that ends after the head's world start, or on a head that held
+    from an unknown time, moves the copy's stated start to the span's end."""
     import server.memory.store as memory_repo
 
-    moved = as_aware_utc(end) > world_start(head)[0]
+    start = world_start(head)[0]
+    moved = start is None or as_aware_utc(end) > start
     overrides = {"valid_at": end} if moved else {}
     return memory_repo.build_memory_version_row(head, version=version, **overrides), moved
 

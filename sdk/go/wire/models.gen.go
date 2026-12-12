@@ -6220,6 +6220,37 @@ type InstanceTransferListInput = TransferListInput
 // InstanceTransferListOutput is the response from instance.transfer.list.
 type InstanceTransferListOutput = TransferListOutput
 
+// InstructionEdit is a model used by Loom operations.
+type InstructionEdit struct {
+	Op     string    `json:"op"`
+	Line   int64     `json:"line"`
+	Lines  *[]string `json:"lines,omitempty"`
+	Marker *string   `json:"marker,omitempty"`
+}
+
+// InstructionFile is a model used by Loom operations.
+type InstructionFile struct {
+	Path string `json:"path"`
+	Text string `json:"text"`
+}
+
+// InstructionLine is a model used by Loom operations.
+type InstructionLine struct {
+	MemoryID     string  `json:"memory_id"`
+	Marker       string  `json:"marker"`
+	Key          string  `json:"key"`
+	Namespace    string  `json:"namespace"`
+	OwnNamespace *bool   `json:"own_namespace,omitempty"`
+	ServedDays   *int64  `json:"served_days,omitempty"`
+	Text         *string `json:"text,omitempty"`
+	Path         *string `json:"path,omitempty"`
+	Line         *int64  `json:"line,omitempty"`
+	LineText     *string `json:"line_text,omitempty"`
+	Reason       *string `json:"reason,omitempty"`
+	Applied      *bool   `json:"applied,omitempty"`
+	AlsoIn       *string `json:"also_in,omitempty"`
+}
+
 // InstructionMarker is a model used by Loom operations.
 type InstructionMarker struct {
 	Marker   string    `json:"marker"`
@@ -6236,6 +6267,73 @@ type InstructionRef struct {
 	State           string  `json:"state"`
 	Current         bool    `json:"current"`
 	RewriteDeclined *bool   `json:"rewrite_declined,omitempty"`
+}
+
+// InstructionRefusal is a model used by Loom operations.
+type InstructionRefusal struct {
+	MemoryID string  `json:"memory_id"`
+	Reason   string  `json:"reason"`
+	Detail   *string `json:"detail,omitempty"`
+}
+
+// InstructionsPlanInput is a model used by Loom operations.
+type InstructionsPlanInput struct {
+	Org                string             `json:"org"`
+	Namespaces         *[]string          `json:"namespaces,omitempty"`
+	OptionalNamespaces *[]string          `json:"optional_namespaces,omitempty"`
+	IncludeTakenUp     *bool              `json:"include_taken_up,omitempty"`
+	Repo               string             `json:"repo"`
+	Files              *[]InstructionFile `json:"files,omitempty"`
+	TargetPath         *string            `json:"target_path,omitempty"`
+	Client             *string            `json:"client,omitempty"`
+	MemoryIds          *[]string          `json:"memory_ids,omitempty"`
+	Limit              *int64             `json:"limit,omitempty"`
+	CountOnly          *bool              `json:"count_only,omitempty"`
+	UserID             *string            `json:"user_id,omitempty"`
+}
+
+// InstructionsPlanOutput is a model used by Loom operations.
+type InstructionsPlanOutput struct {
+	IgnoredArgs      *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                 `json:"mirrored,omitempty"`
+	Degraded         *[]string             `json:"degraded,omitempty"`
+	Repo             string                `json:"repo"`
+	TargetPath       string                `json:"target_path"`
+	BaseSHA256       string                `json:"base_sha256"`
+	Edits            *[]InstructionEdit    `json:"edits,omitempty"`
+	NewText          Optional[string]      `json:"new_text,omitempty"`
+	Diff             *string               `json:"diff,omitempty"`
+	Added            *[]InstructionLine    `json:"added,omitempty"`
+	Updated          *[]InstructionLine    `json:"updated,omitempty"`
+	Removed          *[]InstructionLine    `json:"removed,omitempty"`
+	AlreadyStated    *[]InstructionLine    `json:"already_stated,omitempty"`
+	Close            *[]InstructionLine    `json:"close,omitempty"`
+	Refused          *[]InstructionRefusal `json:"refused,omitempty"`
+	Reason           *string               `json:"reason,omitempty"`
+	RefusedNamespace *string               `json:"refused_namespace,omitempty"`
+	Scanned          *InstructionsScanned  `json:"scanned,omitempty"`
+	Unavailable      *[]string             `json:"unavailable,omitempty"`
+	Notes            *[]string             `json:"notes,omitempty"`
+	LinesAfter       *int64                `json:"lines_after,omitempty"`
+}
+
+// InstructionsScanned is a model used by Loom operations.
+type InstructionsScanned struct {
+	Namespaces      *[]string `json:"namespaces,omitempty"`
+	RepoTagged      *int64    `json:"repo_tagged,omitempty"`
+	Eligible        *int64    `json:"eligible,omitempty"`
+	Marked          *int64    `json:"marked,omitempty"`
+	AlreadyStated   *int64    `json:"already_stated,omitempty"`
+	Declined        *int64    `json:"declined,omitempty"`
+	SaidByAssistant *int64    `json:"said_by_assistant,omitempty"`
+	Undecided       *int64    `json:"undecided,omitempty"`
+	Other           *int64    `json:"other,omitempty"`
+	WaitingReview   *int64    `json:"waiting_review,omitempty"`
+	Addable         *int64    `json:"addable,omitempty"`
+	MoreReady       *int64    `json:"more_ready,omitempty"`
+	LookedAt        *int64    `json:"looked_at,omitempty"`
+	Truncated       *bool     `json:"truncated,omitempty"`
 }
 
 // InstructionsSyncInput is a model used by Loom operations.
@@ -10192,6 +10290,12 @@ type MemoryInspectOutput struct {
 	Skipped     *[]string          `json:"skipped,omitempty"`
 }
 
+// MemoryInstructionsPlanInput is the request to memory.instructions_plan.
+type MemoryInstructionsPlanInput = InstructionsPlanInput
+
+// MemoryInstructionsPlanOutput is the response from memory.instructions_plan.
+type MemoryInstructionsPlanOutput = InstructionsPlanOutput
+
 // MemoryInstructionsSyncInput is the request to memory.instructions_sync.
 type MemoryInstructionsSyncInput = InstructionsSyncInput
 
@@ -10622,6 +10726,7 @@ type MemoryProposal struct {
 	Source         Optional[ProposalSource]        `json:"source,omitempty"`
 	SameTextKeys   *[]string                       `json:"same_text_keys,omitempty"`
 	SameTextTotal  *int64                          `json:"same_text_total,omitempty"`
+	KeptTags       *[]string                       `json:"kept_tags,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
@@ -10667,6 +10772,7 @@ type MemoryProposalsInput struct {
 	Order      *string   `json:"order,omitempty"`
 	Cursor     *string   `json:"cursor,omitempty"`
 	CountOnly  *bool     `json:"count_only,omitempty"`
+	Mine       *bool     `json:"mine,omitempty"`
 }
 
 // MemoryProposalsOutput is the response from memory.proposals.
@@ -11470,6 +11576,7 @@ type MemorySetFromMessagesOutput struct {
 	AboutOther            *int64              `json:"about_other,omitempty"`
 	PremiseFacts          *int64              `json:"premise_facts,omitempty"`
 	LearningCandidates    *int64              `json:"learning_candidates,omitempty"`
+	Adopted               *int64              `json:"adopted,omitempty"`
 	Segmenter             *string             `json:"segmenter,omitempty"`
 	CachedTokensIn        *int64              `json:"cached_tokens_in,omitempty"`
 	OntologyWarnings      *[]string           `json:"ontology_warnings,omitempty"`
