@@ -48,6 +48,10 @@ class WorkflowState:
     # {name, description, summary}. The extractor sees these so emitted
     # tags anchor to the registered taxonomy instead of inventing synonyms.
     namespace_categories: list[dict[str, str]] = field(default_factory=list)
+    # The namespace's accepted entity types, (name, description) in name order, and its
+    # accepted verbs: the extraction prompt offers them, the write keeps only those types.
+    namespace_entity_types: list[tuple[str, str]] = field(default_factory=list)
+    namespace_verbs: list[str] = field(default_factory=list)
 
     # Populated by llm_extract step
     extracted_facts: list[dict[str, Any]] = field(default_factory=list)

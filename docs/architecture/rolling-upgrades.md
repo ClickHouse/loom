@@ -257,11 +257,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `windows 1.0`). N-1 keeps folding a new such mention into its look-alike until it stops
     serving; N splits a stored fold the next time a write names that mention.
 14. **An erasure N-1 runs misses the tables N adds.** N-1's saga and its census do not
-    know `entity_triple_rows` and `entity_edge_rows`, so an erasure it runs during the
-    rollout leaves their rows in its scope and still records the saga `completed`. Once
-    N-1 stops serving, re-verify the erasures completed since the rollout began:
+    know `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows`, so an erasure
+    it runs during the rollout leaves their rows in its scope and still records the saga
+    `completed`. Once N-1 stops serving, re-verify the erasures completed since the
+    rollout began:
     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes, in each
-    one's scope, the rows of those two tables whose memory has no live row and no row
+    one's scope, the rows of those three tables whose memory has no live row and no row
     written since the saga's census (orphan row links). Of the saga's steps it runs two
     again: `read_receipts.delete`, bounded to the receipts that landed after the saga's
     census ([read receipts](read-receipts.md#erasure)), and `shared_versions.delete`,
@@ -3084,10 +3085,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      searched target and of each transaction that holds a direct ClickHouse write, and
      after any other direct write. N-1 raises none, so while N-1 serves, a write it
      cleared or wrote directly leaves no stamp. N's search reads the stamps of every
-     namespace it reads in its barrier's statement, and N keeps setting and reading the
-     KeeperMap write key, and keeps the re-reads that catch such a write, until N-1 no
-     longer serves: N+1 stops reading the key, and N+2 drops it under rule 8. A rollback
-     needs no step: N-1 ignores the table and reads its own key.
+     namespace it reads in its barrier's statement. Under the Postgres authority N keeps
+     setting and reading the KeeperMap write key and keeps the fresh-hit re-read, which
+     catch such a write, until N-1 no longer serves: N+1 stops setting and reading the
+     key and drops that re-read; it keeps the empty-pool retry, which also catches
+     replica lag past the window. A ClickHouse-only deployment raises no stamp and keeps
+     the key, its table (`loom.namespace_write_keys`), the fresh-hit re-read and the
+     empty-pool retry: they are a search's only read-your-writes check across replicas. A
+     rollback needs no step: N-1 ignores the stamp table and reads its own key.
      `tests/unit/test_write_stamps.py` checks when N raises it and
      `tests/unit/test_search_barrier.py` how a search reads it; the mixed-version gate
      does not check this rule.
@@ -3685,7 +3690,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      an add succeeds on an N-1 replica and is refused on an N one. N-1 leaves the row
      soft-deleted, so a name taken back on an N-1 replica stays out of `namespace.browse`
      and `namespace.list`, and a restricted one out of every sign-in's claim but its
-     admins' (rule 206), and no pass
+     admins' (rule 208), and no pass
      of either build brings it back later. After the rollout or a rollback its admin
      registers it with `namespace.register` and `active: true`. A restricted name an N-1
      replica took back as standard then keeps a standard entry or source under its
@@ -3855,16 +3860,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      stores such a string as a string and serves an object from the row's stored text,
      so N serves as written a row whose text holds the value as written, whichever build
      stored it, and N-1 serves as written a row whose value N stored. A version written
-     without a new value (a lock, a verification, a delete) copies the column's rendering
-     into its column and the value its build serves into its text. One that N writes over
-     a row N-1 stored keeps the strings of the text as written, so N serves the row as
+     without a new value (a lock, a verification, a touch, a delete, a restore) copies
+     the column's rendering into its column. Into its text N copies the row's text byte
+     for byte, and N-1 copies the value it serves: the object as ClickHouse renders it,
+     compact, with its keys in order, a whole float as an integer and no null member.
+     One that N writes over a row N-1 stored keeps the text, so N serves the row as
      written, and N-1 and the reads of the column keep ClickHouse's spelling for it until
      `memory.set` stores its value again. One that N-1 writes parses the column with the
      inference on again, so N-1 serves the row in ClickHouse's spelling from then on,
      also a row whose value N stored; over a row whose column holds such a string as a
-     date it writes that spelling into the text as well. The written strings of that row
-     are then only in the `loom.memory_versions` row of the write, and N serves the row
-     in ClickHouse's spelling, as N-1 does, until `memory.set` stores its value again.
+     date it writes that spelling into the text as well. The text the writer stored is
+     then only in the `loom.memory_versions` row of the write: N-1 writes its rendering
+     into every version it carries until it is replaced, no pass rewrites such a row, and
+     N serves it from the text N-1 wrote, in ClickHouse's spelling where that text holds
+     it, until `memory.set` stores its value again.
      For a row N-1
      stored that holds such a string in another spelling than ClickHouse renders, and
      whose text holds it as written, the two builds serve different values and a
@@ -3880,8 +3889,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      column: `memory.search` and `context.pack` return it once a `memory.set` of its key
      on N stores it again. A rollback changes no data: N-1 serves as written the rows
      whose value N stored and renders its own as before.
-     `tests/integration/test_structured_value_strings.py` checks N's reading, and the
-     mixed-version gate does not check this rule
+     `tests/integration/test_structured_value_strings.py` checks N's reading,
+     `tests/integration/test_carried_version_stored_text.py` the text a version of N
+     carries, and the mixed-version gate does not check this rule
      ([the `loom.memory` row](../concepts/memory.md#the-loommemory-row)).
 
 201. **A full C++ delta's `full` feature** (written by
@@ -3972,7 +3982,36 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      decided row and no label on an undecided one. A rollback changes no data
      ([stage and speaker](../features/memory/extraction.md#stage-and-speaker)).
 
-206. **A soft-deleted namespace reaches only a call that names it** (no migration): N's
+206. **Entity types** (`loom.entity_type_rows`, migration `195_entity_type_rows.sql`): N
+     types an entity only in a namespace whose ontology accepts entity types, and N-1
+     neither writes nor reads these rows. N's reads count a type row only while its
+     memory row holds the value that gave it (live, not deleted, not expired, not
+     `high`), so a delete, a revision, a retirement, an expiry or a `high` relabel that
+     N-1 writes stops the row's vote at once; rule 14 covers an erasure N-1 runs.
+     A rollback to N-1 after types exist leaves them in place, and an erasure N-1
+     completes then leaves the type rows in its scope, which hold entity names from the
+     erased memories: once N serves again, run
+     `loom erasure-re-verify --completed-since <rollback start> --resume`.
+     `tests/unit/test_entity_type_rows_sql.py` checks the read, and the mixed-version
+     gate does not check this rule.
+
+207. **A redaction clears the rejection reason** (no migration): N's `memory.redact`
+     sets `rejection_reason` to empty on every version row it scrubs, in `loom.memory`
+     and `loom.memory_versions` and, under the Postgres memory authority, in the heads
+     and the revision journal. N-1 scrubs the same rows and leaves the reason, which can
+     quote the redacted value. So a redaction an N-1 replica serves during the rollout,
+     and every redaction made before the upgrade, keeps the stored reason until the
+     redaction is made again on N: a repeat of `memory.redact` on the same
+     `(memory_id, version)` scrubs the named version again, and each later copy or
+     profile version it reaches that is redacted and still stores a reason; that version
+     takes the repeat's time and reason. `memory.history` returns no reason for a
+     redacted version on either build. N-1 needs nothing for a reason N cleared: empty
+     is the column's default. After a rollback N-1 leaves the reasons of the redactions
+     it serves. `tests/integration/test_redact_clears_rejection_reason.py` checks the
+     scrub and the repeat, and the mixed-version gate does not check this rule
+     ([scrubbing history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
+
+208. **A soft-deleted namespace reaches only a call that names it** (no migration): N's
      sign-in (a password, OIDC, the OAuth authorize form or the device grant) also names a
      soft-deleted restricted namespace where the person holds a live direct `admin` grant,
      which N-1 never names. Both builds honour the claim, and the restricted gate both run
