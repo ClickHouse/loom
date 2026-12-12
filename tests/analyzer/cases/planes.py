@@ -1934,6 +1934,9 @@ async def _graph_readers_support(ch: RecordingCH, c: dict[str, Any]) -> None:
         await ch.query_all(named, params={**params, **walked})
     pairs = graph_reads.community_pairs_sql(supported=True)
     await ch.query_all(pairs, params={**params, "min_co": 1, "lim": 100})
+    # the count of the pairs that read held, asked when it returns no row
+    counted = graph_reads.community_pairs_sql(counted=True)
+    await ch.query_all(counted, params={**params, "min_co": 1, "lim": 100})
     await ch.query_all(graph_reads.export_pairs_sql(live_only=True, supported=True), params=params)
     await ch.query_all(
         graph_reads.export_relations_sql(live_only=True, supported=True), params=params

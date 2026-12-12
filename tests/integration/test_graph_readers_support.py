@@ -454,15 +454,16 @@ async def _opt_in(ch: Any, org: str) -> None:
     )
 
 
-async def _communities(ch: Any, org: str) -> set[str]:
-    """The entities of the namespace's latest communities pass, after one more pass."""
+async def _communities(ch: Any, org: str, **config: Any) -> set[str]:
+    """The entities of the namespace's latest communities pass, after one more pass
+    under `config`."""
     from server.memory.app.entity_communities import (
         EntityCommunitiesConfig,
         run_entity_communities,
     )
 
     result = await run_entity_communities(
-        EntityCommunitiesConfig(org_filter=org, namespace_filter=NS, walked_days=0), ch
+        EntityCommunitiesConfig(org_filter=org, namespace_filter=NS, walked_days=0, **config), ch
     )
     assert result.failed == []
     rows = await ch.query_all(
@@ -522,6 +523,42 @@ async def test_a_community_loses_an_entity_no_live_row_names_at_the_next_pass(
     assert await _outline_communities(org) == ["alice"]
 
 
+async def test_a_pass_whose_read_was_cut_removes_no_community(
+    org, ch, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a pass that found no live pair among the strongest it read removes the
+    # namespace's communities: a weaker pair past the cut can still be named by a live
+    # row, and the pass has not tested it.
+    from datetime import timedelta
+
+    from server.memory.app import entity_communities
+
+    await _opt_in(ch, org)
+    for i in range(3):  # three pairs observed twice: the strongest of the namespace
+        await _set(org, f"gone{i}", f"Aa{i} met Ab{i}", [f"aa{i}", f"ab{i}"])
+        await _set(org, f"gone{i}", f"Aa{i} met Ab{i} again", [f"aa{i}", f"ab{i}"])
+    await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
+    # A pass that reads two pairs and one more: the two strongest are partitioned.
+    assert await _communities(ch, org, max_edges_per_namespace=2) == {"aa0", "ab0", "aa1", "ab1"}
+
+    # The three strongest pairs lose their rows. The read is cut at them and finds
+    # none a live row names: it has not shown that the namespace holds none.
+    for i in range(3):
+        await _delete(org, f"gone{i}")
+    first = entity_communities.naive_utc_now()
+    monkeypatch.setattr(entity_communities, "naive_utc_now", lambda: first + timedelta(seconds=1))
+    assert await _communities(ch, org, max_edges_per_namespace=2) == {"aa0", "ab0", "aa1", "ab1"}
+
+    # A pass that reads every pair of the namespace finds the one a live row names.
+    monkeypatch.setattr(entity_communities, "naive_utc_now", lambda: first + timedelta(seconds=2))
+    assert await _communities(ch, org) == {"alice", "bob"}
+
+    # With no live pair in a read that held every pair, the communities are removed.
+    await _delete(org, "pairing")
+    monkeypatch.setattr(entity_communities, "naive_utc_now", lambda: first + timedelta(seconds=3))
+    assert await _communities(ch, org) == set()
+
+
 async def _exported(ch: Any, org: str, *, live_only: bool = True) -> dict[str, Any]:
     from server.memory.app.entity_export import export_entity_graph
 
@@ -566,14 +603,47 @@ async def test_the_live_export_holds_no_fact_of_a_deleted_row(org, ch) -> None:
     assert "every stored fact" in stored["note"]
 
 
-async def _related(org: str, key: str) -> dict[str, list[str]]:
+async def _related(org: str, key: str, *, namespace: str = NS) -> dict[str, list[str]]:
+    """The memories a default `memory.backlinks` of `key` lists as sharing its entities,
+    in the order listed, each with the entities shared."""
     from server.memory.api.models_temporal import MemoryBacklinksInput
     from server.memory.app.curation import handle_memory_backlinks
 
     out = await handle_memory_backlinks(
-        MemoryBacklinksInput(org=org, namespace=NS, agent="bot", memory_key=key)
+        MemoryBacklinksInput(org=org, namespace=namespace, agent="bot", memory_key=key)
     )
-    return {r.memory_key: r.shared_entities for r in out.related}
+    return {r.memory_key: sorted(r.shared_entities) for r in out.related}
+
+
+async def _named(
+    ch: Any, org: str, names: dict[str, list[tuple[str, str]]], *, namespace: str = NS
+) -> None:
+    """A live row under each key of `names`, linked by row and by key name to the pairs
+    listed for it, each link observed once."""
+    import uuid
+
+    from server.core.datetimes import naive_utc_now
+
+    now = naive_utc_now()
+    scope = {"org": org, "namespace": namespace}
+    row = scope | {"agent": "bot", "user_id": "-", "session_id": "-"}
+    rows, links = [], []
+    for at, (key, pairs) in enumerate(names.items()):
+        ids = {"memory_key": key, "memory_id": str(uuid.uuid4()), "content_sha256": f"{at:064x}"}
+        stored = {"memory_type": "semantic", "value": '"x"', "version": 1, "tombstoned_at": None}
+        rows.append(row | ids | stored)
+        links += [ids | {"entity_a": a, "entity_b": b} for a, b in pairs]
+    pair = ("entity_a", "entity_b")
+    await ch.insert("loom.memory", rows)
+    await ch.insert("loom.entity_edge_rows", [row | link for link in links])
+    await ch.insert(
+        "loom.entity_edge_memories",
+        [scope | {k: link[k] for k in (*pair, "memory_key")} | {"seen_at": now} for link in links],
+    )
+    await ch.insert(
+        "loom.entity_edges",
+        [scope | {k: link[k] for k in pair} | {"co_occur": 1, "last_seen": now} for link in links],
+    )
 
 
 async def test_backlinks_do_not_follow_a_deleted_rows_link(org) -> None:
@@ -597,6 +667,69 @@ async def test_backlinks_do_not_follow_a_deleted_rows_link(org) -> None:
     await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
     await _delete(org, "pairing")
     assert await _related(org, "pairing") == {}
+
+
+async def test_backlinks_rank_every_memory_that_holds_a_popular_pair(org, ch) -> None:
+    # Fails when the keys of a pair are cut before the memories are ranked: a memory
+    # that shares two entities falls off the list of a pair more memories hold than
+    # the cut keeps, and is listed after the ones that share one, or not at all.
+    crowd = {f"crowd/{i:03d}": [("bob", "zoe")] for i in range(205)}
+    both = [("alice", "bob"), ("alice", "zoe"), ("bob", "zoe")]
+    await _named(ch, org, {"asked": [("alice", "bob")], **crowd, "zz-both": both})
+
+    related = await _related(org, "asked")
+    assert list(related) == ["zz-both", *list(crowd)[:19]]
+    assert related["zz-both"] == ["alice", "bob"]
+    assert related["crowd/000"] == ["bob"]
+
+
+async def test_backlinks_follow_no_pair_of_a_hub(
+    org, ch, swept, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the read tests the pairs of an entity most memories name: a default
+    # call of a memory that names such an entity would read the links and the rows of
+    # a large share of the namespace.
+    from server.core.ch import query_tag
+    from server.memory.app import graph_support
+    from tests.integration.test_graph_walk_support import _rows_read
+
+    query_all = ch.query_all
+    tag = {"now": ""}
+
+    async def tagged(sql: str, params: Any = None, **kwargs: Any) -> Any:
+        """The statement of the related memories under the tag of the call."""
+        if "loom.entity_edge_memories" not in sql:
+            return await query_all(sql, params, **kwargs)
+        with query_tag(tag["now"]):
+            return await query_all(sql, params, **kwargs)
+
+    monkeypatch.setattr(ch, "query_all", tagged)
+    sizes = {"small": 4_000, "large": 40_000}
+    read: dict[str, int] = {}
+    for namespace, spokes in sizes.items():
+        # `alice` is named with one entity each by `spokes` memories; `bob` by two.
+        hub = {f"spoke/{i:05d}": [("alice", f"spoke{i:05d}")] for i in range(spokes)}
+        mine = {"asked": [("alice", "bob")], "pairing": [("bob", "cara")]}
+        await _named(ch, org, mine | hub, namespace=namespace)
+
+        swept["cursor"] = Cursor(1, keyed=1).text()
+        graph_support.forget()
+        tag["now"] = f"backlinks tested {namespace} {org}"
+        assert await _related(org, "asked", namespace=namespace) == {"pairing": ["bob"]}
+        read[f"tested {namespace}"] = await _rows_read(ch, tag["now"])
+
+        # Read without the test, the memories that share the hub are listed too.
+        swept["cursor"] = Cursor(0, org, namespace).text()
+        graph_support.forget()
+        tag["now"] = f"backlinks stored {namespace} {org}"
+        stored = await _related(org, "asked", namespace=namespace)
+        assert list(stored) == ["pairing", *list(hub)[:19]]
+        read[f"stored {namespace}"] = await _rows_read(ch, tag["now"])
+    # The tested read finds the links of the asked key by name, which reads each link
+    # of the namespace by name once. A read that follows the hub reads each of its
+    # pairs by name again, its link by row and its row: five rows a pair.
+    grown = read["tested large"] - read["tested small"]
+    assert grown < 2 * (sizes["large"] - sizes["small"]), read
 
 
 async def test_a_namespace_the_backfill_has_not_reached_is_read_as_before(org, ch, swept) -> None:

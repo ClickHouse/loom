@@ -161,17 +161,28 @@ async def test_worker_pass_partitions_off_the_event_loop() -> None:
 
 
 class _PassCH(_StubCH):
-    """A stub whose `held` namespaces hold a row of an earlier pass, and that keeps the
-    statements sent with `execute`."""
+    """A stub whose `held` namespaces hold a row of an earlier pass, whose `stored`
+    namespaces hold that many pairs before any test, and that keeps the statements sent
+    with `execute`."""
 
-    def __init__(self, namespaces: list[str], edges: dict[str, Any], held: set[str]) -> None:
+    def __init__(
+        self,
+        namespaces: list[str],
+        edges: dict[str, Any],
+        held: set[str],
+        stored: dict[str, int] | None = None,
+    ) -> None:
         super().__init__([{"org": "o", "namespace": ns} for ns in namespaces], edges)
         self.held = held
+        self.stored = stored or {}
         self.executed: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(self, sql, params=None):
         if "FROM loom.entity_communities" in sql:
             return [{"held": 1}] if params["ns"] in self.held else []
+        if "count() AS pairs" in sql:
+            self.queries.append((sql, params or {}))
+            return [{"pairs": min(self.stored.get(params["ns"], 0), params["lim"])}]
         return await super().query_all(sql, params)
 
     async def execute(self, sql, params=None):
@@ -182,19 +193,27 @@ class _PassCH(_StubCH):
 async def test_a_tested_namespace_with_no_pair_loses_the_pass_before_it(monkeypatch) -> None:
     # Fails when a tested read that finds no pair leaves the rows of the pass before
     # it, whose entities no live row names; when the pass removes the rows of a
-    # namespace it read without the test; or when it sends a delete to a namespace
-    # that holds no row.
+    # namespace it read without the test, or of one whose read was cut at the
+    # strongest pairs, which has not tested the weaker ones; or when it sends a delete
+    # to a namespace that holds no row.
     async def applies(org: str, namespace: str) -> bool:
         return namespace != "unswept"
 
     monkeypatch.setattr(ec.graph_support, "applies", applies)
     ch = _PassCH(
-        ["gone", "never", "unswept", "live"],
+        ["cut", "gone", "never", "unswept", "live"],
         {"live": [{"entity_a": "a", "entity_b": "b", "w": 1, "candidates": 1}]},
-        held={"gone", "unswept", "live"},
+        held={"cut", "gone", "unswept", "live"},
+        # `gone` holds as many pairs as a pass keeps, `cut` one more.
+        stored={"cut": 6, "gone": 5},
     )
-    res = await run_entity_communities(EntityCommunitiesConfig(walked_days=0), ch=ch)
+    res = await run_entity_communities(
+        EntityCommunitiesConfig(max_edges_per_namespace=5, walked_days=0), ch=ch
+    )
     assert res.retired == ["o/gone"] and res.failed == []
+    # Only a tested namespace that holds a pass is counted, with the bounds of its read.
+    counted = [params for sql, params in ch.queries if "count() AS pairs" in sql]
+    assert [(params["ns"], params["lim"]) for params in counted] == [("cut", 6), ("gone", 6)]
     assert ch.executed == [
         (
             "DELETE FROM loom.entity_communities"

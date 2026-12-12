@@ -1065,14 +1065,22 @@ until `graph_support.applies` answers for it:
   test.
 - The communities pass (`community_pairs_sql`) tests the strongest pairs it reads. A
   pass with no row replaces none, so where the tested read finds no pair the pass
-  removes the namespace's rows from `loom.entity_communities` with a lightweight
-  delete (`retire_passes`), and the entities of its last pass leave with it.
+  counts the pairs that read held (the same statement, `counted`). A read that held
+  every pair of the namespace has shown that no live row names one: the pass removes
+  the namespace's rows from `loom.entity_communities` with a lightweight delete
+  (`retire_passes`), and the entities of its last pass leave with it. A read that was
+  cut tested the strongest pairs only, so the pass removes nothing.
 - `loom entity-export` (`export_pairs_sql`, `export_relations_sql`) tests every fact of
   the namespace. With `--all` it exports the stored rows and its description says so.
 - `memory.backlinks` (`sharing_memories_sql`) lists the keys of the rows that hold a
   pair naming an entity of the memory. The memory's own entities are those of the
   pairs a live row under its key holds (`held_own`, which the fragment reports for
-  one key whatever the cut of a pair's keys), read in the same statement.
+  one key whatever the cut of a pair's keys), read in the same statement. The read
+  follows no entity over the hub degree the expansion drops a seed at
+  (`graph_reads.HUB_DEGREE`), so the pairs it tests do not grow with the namespace.
+  Each pair it reaches has an end under that degree and so no more keys than it:
+  the keys of a pair are cut there, which drops none, and every key is counted
+  before the listing is cut to `limit`.
 
 `tests/unit/test_graph_read_inventory.py` finds every statement under `server/` that
 selects from `loom.entity_triples` or `loom.entity_edges`. It fails when one neither

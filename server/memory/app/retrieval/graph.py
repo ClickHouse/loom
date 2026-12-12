@@ -11,7 +11,7 @@ from typing import Any
 from server.memory.app import graph_support
 from server.memory.domain.graph_paths import extend_paths
 from server.memory.domain.graph_quality import canonical_entity_text
-from server.memory.store.graph_reads import expansion_hop_sql, triple_match_sql
+from server.memory.store.graph_reads import HUB_DEGREE, expansion_hop_sql, triple_match_sql
 from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
@@ -40,7 +40,7 @@ async def fetch_graph_neighbors(
     min_co_occur: int = 1,
     max_neighbors: int = 50,
     hops: int = 1,
-    hub_skip_degree: int = 500,
+    hub_skip_degree: int = HUB_DEGREE,
     accessible_namespaces: list[str] | None = None,
     query_date: str | None = None,
     exclude_expired: bool = True,

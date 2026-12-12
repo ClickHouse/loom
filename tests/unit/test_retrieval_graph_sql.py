@@ -114,14 +114,32 @@ def test_the_supported_sharing_read_tests_the_asked_memory_too() -> None:
     # rows hold than the cut can leave it out of.
     sql = _norm(sharing_memories_sql(supported=True))
     reached = sql.split("AS reached_rows")[0]
-    assert "other.memory_key != {k:String}" not in reached
+    assert "memory_key != {k:String}" not in reached
     holds = "h.holds AND h.content_sha256 = l.content_sha256"
     assert f"max({holds} AND l.memory_key = {{k:String}}) AS held_own" in sql
     assert (
-        "FROM backed WHERE held AND entity_a IN ("
-        " SELECT arrayJoin([entity_a, entity_b]) FROM backed WHERE held_own) )"
+        "AND entity_a IN ( SELECT arrayJoin([entity_a, entity_b]) FROM backed WHERE held_own) )"
         " WHERE memory_key != {k:String}"
     ) in sql
     # The form before the sweep reads both sides by key name, as it did.
     before = _norm(sharing_memories_sql())
     assert "backed" not in before and "AND other.memory_key != {k:String} AND" in before
+
+
+def test_the_supported_sharing_read_follows_no_hub_and_ranks_every_key() -> None:
+    # Fails when the read reaches the pairs of an entity over the hub degree, which are
+    # a large share of the namespace's; when a hub is shared through a pair of the
+    # asked memory; or when the keys of a pair are cut below what a pair that is
+    # reached can hold, so that the cut and not the count ranks the memories.
+    from server.memory.store.graph_reads import HUB_DEGREE
+
+    sql = _norm(sharing_memories_sql(supported=True))
+    followed = "(SELECT entity FROM ends WHERE NOT hub)"
+    assert f"GROUP BY entity HAVING sum(degree) > {HUB_DEGREE}) AS hub" in sql
+    reached = sql.split("AS ends_rows")[1].split("AS reached_rows")[0]
+    assert f"AND entity_a IN {followed} UNION ALL" in reached
+    assert f"SELECT entity_a, entity_b FROM own WHERE entity_b IN {followed}" in reached
+    assert f"FROM backed WHERE held AND entity_a IN {followed} AND entity_a IN (" in sql
+    assert f", 1, {HUB_DEGREE}) AS held_keys" in sql
+    # The links of the asked key are read by name once.
+    assert sql.count("memory_key = {k:String}") == 2  # the read of `own` and `held_own`

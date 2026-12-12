@@ -382,7 +382,7 @@ a relation counts only while a live row states it in its current value.
 | `memory.outline` hubs            | The same.                                                                                                                                                                                           |
 | `entity_communities` worker      | A pass builds its communities from the pairs live rows name. An entity no such pair holds is in no community of the next pass. When no pair is left, that pass removes the namespace's communities. |
 | `loom entity-export`             | The export holds the facts a live row states. With `--all` it holds every stored fact that was not retired, and its description says so.                                                            |
-| `memory.backlinks`               | An entity is shared with another memory only while a live row under each of the two keys names it in a pair. A deleted memory lists none.                                                           |
+| `memory.backlinks`               | An entity is shared with another memory only while a live row under each of the two keys names it in a pair. A deleted memory lists none. An entity whose total degree is over 500 is not followed. |
 
 A graph-mode search whose expansion finds no such pair, or whose triples match no such relation, answers from its
 other legs. An expansion over several namespaces tests each pair in the namespace that stores it. A link an agent or
@@ -396,7 +396,11 @@ An entity is tested on its four strongest pairs. One that has more pairs, none o
 every pair tested in a second read of that entity alone, counted in `loom.memory.graph.support_rereads`
 ([telemetry](observability/telemetry.md#retrieval-quality)).
 The communities pass tests the strongest pairs it reads: `LOOM_ENTITY_COMMUNITIES_MAX_EDGES` of them and one more.
+It removes a namespace's communities only when that read held every pair of the namespace and found none a live
+row names.
 The export tests every fact of the namespace.
+`memory.backlinks` counts, for every memory that holds a pair of one of the asked memory's entities, how many of
+those entities it shares, and lists the memories that share most first.
 
 Each of these reads a namespace as before until the `graph_relink` worker's sweep has gone past it
 ([above](#factstraverse)).
@@ -486,6 +490,16 @@ every walk makes one partial pass a walk: the streak never reaches three, so the
   hold it as a hub. The `degree` beside a top entity of `namespace.summary` or a hub of `memory.outline` is that
   count too: the entity is listed because a live row names one of its pairs, and its number can include pairs no
   live row names.
+- **Backlinks follow no hub.** Under the test, `memory.backlinks` shares no entity whose total degree is over
+  500, the degree at which a graph-mode search drops a query entity: an entity that common does not say which
+  memories belong together. A memory that shares only such an entity with the asked one is not listed, and one
+  that shares it beside another entity is ranked by the others. In a namespace the `graph_relink` worker's sweep
+  has not gone past, the read follows every entity. Both forms find the asked memory's own links by its key
+  name, which reads the namespace's links by key name.
+- **A communities pass tests the strongest pairs only.** In a namespace with more pairs than
+  `LOOM_ENTITY_COMMUNITIES_MAX_EDGES`, a weaker pair a live row names is in no community while the strongest
+  pairs fill the read. Where no live row names one of those strongest pairs, the pass writes nothing and
+  removes nothing: the namespace keeps the communities of its last pass.
 - **An erasure reads a pair's owner by key name.** A user's erasure removes the graph links of the keys that user
   holds and of the summaries built from that user's memories. Where another user's memory under the same key name
   names a pair and no other key name links it, the pair is removed with them: no walk reaches it until a new value

@@ -210,12 +210,19 @@ def read_once_sql(*relations: tuple[str, str, Sequence[str]]) -> str:
 
 
 def support_sql(
-    reached: str, columns: Sequence[str], *, fact: Fact = PAIRS, past: bool = False
+    reached: str,
+    columns: Sequence[str],
+    *,
+    fact: Fact = PAIRS,
+    past: bool = False,
+    first: Sequence[tuple[str, str, Sequence[str]]] = (),
 ) -> str:
     """The `WITH` clause of a read that tests support: `reached` (the rows of the
     SELECT `reached`, which returns `columns`, among them the ones `fact.reached`
     reads), the `links` of its facts and the facts `backed`, each read once. `past`,
-    for relations: a link of a redacted version backs nothing (`redacted`)."""
+    for relations: a link of a redacted version backs nothing (`redacted`). `first`:
+    the (name, select, columns) of what the read gathers once before `reached`, for
+    its SELECT and the statement to read."""
     unredacted = past and fact.unredacted
     named = fact.links.fact
     backed = (
@@ -225,6 +232,7 @@ def support_sql(
         *(("held_own",) if fact.own else ()),
     )
     return read_once_sql(
+        *first,
         ("reached", reached, columns),
         ("links", _links_sql(fact), (*named, *_LINK_KEY)),
         *([("redacted", _REDACTED_SQL, _LINK_KEY)] if unredacted else []),

@@ -262,7 +262,7 @@ def named_statements() -> tuple[str, str]:
     return hop(windowed=True), hop(windowed=False)
 
 
-def community_pairs_sql(*, supported: bool = False) -> str:
+def community_pairs_sql(*, supported: bool = False, counted: bool = False) -> str:
     """The namespace's strongest current pairs for the communities pass: at most
     `{lim:UInt32}`, by the summed `co_occur` (at least `{min_co:UInt32}`), then by name,
     so the cut inside a weight band is the same every pass.
@@ -270,7 +270,11 @@ def community_pairs_sql(*, supported: bool = False) -> str:
     `supported`: of those pairs, the ones a live row names in its current value; each
     row also has `candidates`, how many pairs were tested, so the pass can tell that
     the namespace holds more than it read. The pairs tested are bounded by `lim`, as
-    the pairs read are."""
+    the pairs read are.
+
+    `counted`: one row, `pairs`, how many pairs the read holds before any test. A
+    tested read that returns no row carries no `candidates`: this says whether it held
+    every pair of the namespace or was cut at `lim`."""
     strongest = """
         SELECT entity_a, entity_b, sum(co_occur) AS w
         FROM loom.entity_edges
@@ -282,6 +286,8 @@ def community_pairs_sql(*, supported: bool = False) -> str:
         ORDER BY w DESC, entity_a, entity_b
         LIMIT {lim:UInt32}
         """
+    if counted:
+        return f"SELECT count() AS pairs FROM ({strongest})"
     if not supported:
         return strongest
     return f"""{support_sql(strongest, ["entity_a", "entity_b", "w"], fact=STORED_PAIRS)}
@@ -349,56 +355,97 @@ def export_relations_sql(*, live_only: bool, supported: bool = False) -> str:
         WHERE {followed_sql(past=False, fact=RELATIONS)}{order}"""
 
 
-# The most keys of the rows behind one pair `sharing_memories_sql` reads: the largest
-# `limit` of `memory.backlinks` and the memory itself.
-_SHARING_KEYS = 201  # not a setting: follows the wire model's bound
-_HELD_PAIRS = replace(STORED_PAIRS, sources=True, source_keys=_SHARING_KEYS, own="{k:String}")
+# The total degree past which an entity is a hub to a read that follows an entity's
+# pairs to what else names it: an entity that common does not say which memories belong
+# together, and its pairs can be a large share of the namespace's. The expansion of a
+# search drops a seed past it, and `sharing_memories_sql` an entity.
+HUB_DEGREE = 500
 
-# The pairs memory keys are linked to that name, as their first entity, an entity the
-# memory `{k}` is linked to; `others` leaves out the links of `{k}` itself.
-_SHARED_PAIRS = """
-        SELECT {columns}
-        FROM loom.entity_edge_memories AS other
-        WHERE other.org = {{org:String}} AND other.namespace = {{ns:String}}{others}
-          AND other.entity_a IN (
-            SELECT entity_a FROM loom.entity_edge_memories
+# The most keys of the rows behind one pair `sharing_memories_sql` reads. It cuts none:
+# each pair that read reaches has an end that is no hub, a key holds a pair by an
+# observation of it, and an entity's degree counts every observation of its pairs.
+_HELD_PAIRS = replace(STORED_PAIRS, sources=True, source_keys=HUB_DEGREE, own="{k:String}")
+
+# The pairs the key name of the memory `{k}` is linked to.
+_OWN_PAIRS = """
+        SELECT DISTINCT entity_a, entity_b
+        FROM loom.entity_edge_memories
+        WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {k:String}"""
+
+# The entities of those pairs, each with whether it is a hub, from `loom.entity_degree`
+# by its sort key.
+_OWN_ENTITIES = f"""
+        SELECT entity, entity IN (
+            SELECT entity
+            FROM loom.entity_degree
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_key = {{k:String}}
-            UNION ALL
-            SELECT entity_b FROM loom.entity_edge_memories
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_key = {{k:String}})"""
+              AND entity IN (SELECT arrayJoin([entity_a, entity_b]) FROM own)
+            GROUP BY entity
+            HAVING sum(degree) > {HUB_DEGREE}) AS hub
+        FROM (SELECT DISTINCT arrayJoin([entity_a, entity_b]) AS entity FROM own)"""
+
+# The entities of `{k}` whose pairs the read follows.
+_FOLLOWED = "SELECT entity FROM ends WHERE NOT hub"
 
 
 def sharing_memories_sql(*, supported: bool = False) -> str:
     """The memories that share an entity with the memory `{k:String}`: one row a memory
     key with up to four of the shared entities, the keys sharing most first, at most
-    `{lim:UInt32}`.
+    `{lim:UInt32}`. An entity is shared with a memory that names it first in a pair.
 
     The first form reads both sides by the pairs a key name is linked to. `supported`:
     an entity is shared only while a live row under `{k}` names it in a pair of its
-    current value (`held_own` of `graph_support`'s `backed`), and a key is returned
-    only for a pair a live row under it names so (`held_keys`, at most `_SHARING_KEYS`
-    a pair). A memory that was deleted, or revised away from the entity, is not listed
-    and lists none."""
+    current value (`held_own` of `graph_support`'s `backed`), and a key is counted only
+    for a pair a live row under it names so (`held_keys`). Every such key is ranked
+    before the cut to `lim`. A memory that was deleted, or revised away from the entity,
+    is not listed and lists none.
+
+    The tested form follows no pair of a hub (`HUB_DEGREE`), so it tests the pairs of
+    the other entities of `{k}` and the pairs of `{k}` itself that hold one of them,
+    and no more as the namespace grows: a memory that shares only a hub is not listed.
+    It reads the links of `{k}` by key name once (`own`), which scans the namespace's
+    links by name as the first form does."""
     if not supported:
-        shared = _SHARED_PAIRS.format(
-            columns="other.memory_key AS memory_key, other.entity_a AS ent",
-            others="\n          AND other.memory_key != {k:String}",
-        )
-        return f"""
-        SELECT memory_key, groupUniqArray(4)(ent) AS shared FROM ({shared}
-        ) GROUP BY memory_key ORDER BY length(shared) DESC, memory_key LIMIT {{lim:UInt32}}
+        return """
+        SELECT memory_key, groupUniqArray(4)(ent) AS shared FROM (
+        SELECT other.memory_key AS memory_key, other.entity_a AS ent
+        FROM loom.entity_edge_memories AS other
+        WHERE other.org = {org:String} AND other.namespace = {ns:String}
+          AND other.memory_key != {k:String}
+          AND other.entity_a IN (
+            SELECT entity_a FROM loom.entity_edge_memories
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND memory_key = {k:String}
+            UNION ALL
+            SELECT entity_b FROM loom.entity_edge_memories
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND memory_key = {k:String})
+        ) GROUP BY memory_key ORDER BY length(shared) DESC, memory_key LIMIT {lim:UInt32}
         """
-    # The pairs of `{k}` are reached with the others': the test of `{k}` reads them.
-    pairs = _SHARED_PAIRS.format(
-        columns="DISTINCT other.entity_a AS entity_a, other.entity_b AS entity_b", others=""
-    )
-    return f"""{support_sql(pairs, ["entity_a", "entity_b"], fact=_HELD_PAIRS)}
+    # The pairs a followed entity is first in, and the pairs of `{k}` one is second in:
+    # the test of `{k}` reads those, and each has an end that is no hub.
+    pairs = f"""
+        SELECT DISTINCT entity_a, entity_b
+        FROM (
+            SELECT entity_a, entity_b
+            FROM loom.entity_edge_memories
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND entity_a IN ({_FOLLOWED})
+            UNION ALL
+            SELECT entity_a, entity_b FROM own
+            WHERE entity_b IN ({_FOLLOWED})
+        )"""
+    read_first = [
+        ("own", _OWN_PAIRS, ["entity_a", "entity_b"]),
+        ("ends", _OWN_ENTITIES, ["entity", "hub"]),
+    ]
+    tested = support_sql(pairs, ["entity_a", "entity_b"], fact=_HELD_PAIRS, first=read_first)
+    return f"""{tested}
         SELECT memory_key, groupUniqArray(4)(ent) AS shared FROM (
             SELECT arrayJoin(held_keys) AS memory_key, entity_a AS ent
             FROM backed
             WHERE held
+              AND entity_a IN ({_FOLLOWED})
               AND entity_a IN (
                 SELECT arrayJoin([entity_a, entity_b]) FROM backed WHERE held_own)
         )
