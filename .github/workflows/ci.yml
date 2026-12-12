@@ -1494,6 +1494,7 @@ jobs:
           tests/integration/test_memory_import.py
           tests/integration/test_cross_principal_leakage.py
           tests/integration/test_memory_get.py
+          tests/integration/test_structured_value_strings.py
           tests/integration/test_served_reads.py
           tests/integration/test_read_receipts.py
           tests/integration/test_stewardship.py

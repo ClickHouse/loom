@@ -1030,7 +1030,7 @@ def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_relink_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
     """A walk or a path over pairs reads the relink worker's cursor to learn whether
-    the first sweep has gone past its namespace (`server/memory/app/graph_support.py`),
+    a sweep that keys links has gone past its namespace (`server/memory/app/graph_support.py`),
     and fails when the read does. The unit fakes hold no status row, so here no sweep
     has gone past any namespace and the read follows every open pair, unless a test is
     marked `relink_cursor` and answers the read."""

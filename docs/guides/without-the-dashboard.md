@@ -119,6 +119,7 @@ are on `agent.account` and `agent.deployment`.
 | Code index                        | `code.index_status`, `code.repo.add`, …                                                                                                                                                                                          | `agent.code.*`                                                                                                                                           |
 | Erasure, forgetting               | `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                                                                                                                            | `agent.erasure.*`                                                                                                                                        |
 | Tasks and inbox                   | `task.create`, `task.pull`, `task.updates`, `inbox.*`                                                                                                                                                                            | `agent.tasks.*`                                                                                                                                          |
+| Independent review of a namespace | `loom proposals review-policy --namespace <ns> independent --apply`, which sends `namespace.register` with `review_policy` ([who changes it](../features/namespaces-and-sharing.md#registering-a-namespace))                     | `agent.client.namespace.register(...)` (`review_policy`)                                                                                                 |
 | Weekly reminder of reviews due    | `loom curator reminders --namespace <ns> --inbox <name> --apply`, then `task.list` with `kinds` `namespace_reminder`                                                                                                             | `agent.client.namespace.register(...)` (`reminder_inbox`), `agent.tasks.*`                                                                               |
 | Who can read a source's copies    | `loom knowledge source list`, `knowledge.source.list`, `knowledge.source.inspect` (the answer's `access_rule`)                                                                                                                   | `agent.client.knowledge.source_list()`, `.source_inspect(...)`                                                                                           |
 | Whether permissions are current   | `loom call knowledge.source.inspect` on a connected source, as its owner (the answer's `permission_evidence`)                                                                                                                    | `agent.client.knowledge.source_inspect(...)`                                                                                                             |
@@ -330,6 +331,8 @@ $ loom call knowledge.reports.update report_id=<id> related:='["<other id>"]'
 $ loom call knowledge.reports.evidence report_id=<id> evidence:='["run:<run id>"]'
 $ loom call knowledge.reports.update report_id=<id> action=resolve resolution_revision=<revision>
 $ loom call knowledge.reports.update report_id=<id> action=resolve resolution_kind=memory resolution_key=<key> resolution_agent=<agent>
+$ loom call memory.search query='…' --show-request-id
+$ loom call knowledge.reports.submit kind=missing problem='…' search:='{"request_id":"<id>","op":"memory.search","abstain_code":"<code>"}'
 ```
 
 In order: the open reports, the reports you took, the reports you filed, one report with
@@ -337,8 +340,12 @@ its words, take it, release it, dismiss it, ask its reporter for evidence, reope
 a related report, add evidence as its reporter, resolve it with the published revision
 that corrected the target, and resolve a report with no target by naming the memory that
 now holds the knowledge (`resolution_kind=shared` with the key alone names the shared
-copy, `resolution_kind=document` with the source URI a document). The states, the
-actions and who reads what are in
+copy, `resolution_kind=document` with the source URI a document). The last two file a
+report after a search that found nothing usable: `--show-request-id` prints the
+search's request id on stderr as `request-id: <id>`, and the report names that id and
+the `abstain_code` the answer carried
+([the search a report names](../architecture/knowledge-reports.md#the-search-a-report-names)).
+The states, the actions and who reads what are in
 [knowledge reports](../architecture/knowledge-reports.md).
 
 ## What a namespace needs from a person

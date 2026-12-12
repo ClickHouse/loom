@@ -52,6 +52,7 @@ PAGE_SEGMENTS = frozenset(
         "skills",
         "spaces",
         "tasks",
+        "worker-connect",
     }
 )
 

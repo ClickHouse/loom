@@ -198,7 +198,16 @@ const row = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   joined_at: null,
   is_new: false,
 });
-const writer: WhoAmI = { authenticated: true, subject: "ada", org: "dev", roles: ["USER"], namespaces: ["team"] };
+// A person, as the server's whoami names one: the guide editor asks a caller who is not a
+// person for the namespace's row first.
+const writer: WhoAmI = {
+  authenticated: true,
+  subject: "ada",
+  org: "dev",
+  roles: ["USER"],
+  namespaces: ["team"],
+  is_service_account: false,
+};
 
 beforeEach(() => {
   resetInsights();

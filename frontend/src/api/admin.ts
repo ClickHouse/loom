@@ -281,6 +281,10 @@ export interface NamespaceInfo {
   /** Whether the curator's scheduled pass reads the namespace: `off` when never set, else
    *  the stored word, which can be a mode a newer server stored. */
   curator_mode?: string | null;
+  /** Whether new shared memory from a writer who is not a person waits for one: `off` when
+   *  never set, else the stored word, which reads as on and can be one a newer server
+   *  stored. A server that does not serve the rule sends no field. */
+  review_policy?: string | null;
   daily_cost_cap_usd?: number;
   daily_user_cost_cap_usd?: number;
   budget_alert_inbox?: string;
@@ -354,6 +358,8 @@ export interface NamespaceRegisterFields {
   proposal_policy?: ProposalPolicy;
   /** Omit to keep the stored mode. */
   curator_mode?: CuratorMode;
+  /** Omit to keep the stored rule. */
+  review_policy?: "off" | "independent";
 }
 
 type RegisterResult = { registered: boolean; namespace: string; updated_at: string; visibility?: string };
@@ -408,6 +414,9 @@ export async function registerNamespace(
   }
   if (opts.curator_mode !== undefined) {
     body["curator_mode"] = opts.curator_mode;
+  }
+  if (opts.review_policy !== undefined) {
+    body["review_policy"] = opts.review_policy;
   }
   return post("/v1/namespace.register", body);
 }
@@ -1081,6 +1090,8 @@ export interface MemoryHistoryEntry {
   pinned?: boolean;
   // State a version can change with the value unchanged.
   status?: string;
+  /** The stored reason of a rejected version; null where none is stored or its text is not served. */
+  rejection_reason?: string | null;
   conflict_with?: string[];
   tags?: string[];
   verified_at?: string | null;

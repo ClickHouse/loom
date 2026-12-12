@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import {
   RECORDING_TTL_MS,
+  namespaceStateFrom,
+  readNamespaceState,
   readRecording,
   recordingCachePath,
   recordingFromAppends,
@@ -53,6 +55,32 @@ test("the cache is per server + org + namespace and expires", () => {
   assert.equal(fs.existsSync(recordingCachePath("https://a", "acme", "ns3", dir)), false);
   fs.writeFileSync(recordingCachePath("https://a", "acme", "ns4", dir), "{nope");
   assert.equal(readRecording("https://a", "acme", "ns4", { now, tmp: dir }), null);
+});
+
+test("the namespace state from namespace.get, and its cache only when it holds the ownership", () => {
+  assert.deepEqual(
+    namespaceStateFrom({ found: true, conversation_logging_enabled: true, own: true, own_with_personal_token: false }),
+    { on: true, own: true, ownKnown: true, ownWithPersonalToken: false },
+  );
+  assert.equal(namespaceStateFrom({ found: false }), null);
+  assert.equal(namespaceStateFrom(null), null);
+  const dir = tmp();
+  const now = 1_000_000;
+  const state = { own: false, ownKnown: true, ownWithPersonalToken: true, now, tmp: dir };
+  writeRecording("https://a", "acme", "ns1", false, state);
+  assert.deepEqual(readNamespaceState("https://a", "acme", "ns1", { now: now + 1000, tmp: dir }), {
+    on: false,
+    own: false,
+    ownKnown: true,
+    ownWithPersonalToken: true,
+  });
+  // The boolean reader is unchanged for the conversation hook.
+  assert.equal(readRecording("https://a", "acme", "ns1", { now: now + 1000, tmp: dir }), false);
+  assert.equal(readNamespaceState("https://a", "acme", "ns1", { now: now + RECORDING_TTL_MS + 1, tmp: dir }), null);
+  // The flusher's entry (the switch alone) and an older server's (no `own`) are asked again.
+  writeRecording("https://a", "acme", "ns2", true, { now, tmp: dir });
+  assert.equal(readNamespaceState("https://a", "acme", "ns2", { now: now + 1000, tmp: dir }), null);
+  assert.equal(readRecording("https://a", "acme", "ns2", { now: now + 1000, tmp: dir }), true);
 });
 
 test("the primer states the switch instead of claiming automatic logging", () => {

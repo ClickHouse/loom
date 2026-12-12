@@ -79,8 +79,10 @@ def served_row_value(row: Mapping[str, Any]) -> Any:
     encoded = row.get("value_json") or "{}"
     if isinstance(encoded, dict):
         encoded = json.dumps(encoded)
-    # Matches the authoritative SERVED_VALUE projection: the native JSON column holds
-    # objects, while strings and other scalar values live in the text column.
+    # The native JSON column holds objects, while strings and other scalar values live
+    # in the text column. The SERVED_VALUE projection parses an object from the row's
+    # text instead: the same object, but for a row stored with ClickHouse's date
+    # inference on, whose column holds a string that reads as a date in another spelling.
     raw = str(encoded) if len(str(encoded)) > 2 else row.get("value")
     if not raw:
         return None

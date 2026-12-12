@@ -155,7 +155,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    (`bootstrap.finish_first_index`, by the `seeded` its caller states), so a crash cannot leave the
    watermark published with the seed still armed; `seed_from` stays as the record of the base. An
    add asks the fleet nothing, but the copy does: it runs only while every live replica carries
-   migration 191 (`seed.SEED_GATE_MIGRATION`, `machines.fleet_at`), the first build that refuses a
+   migration 193 (`seed.SEED_GATE_MIGRATION`, `machines.fleet_at`), the first build that refuses a
    read of a namespace being seeded (`gates.refuse_unpublished`). A build without it never sees
    copied rows, because none are copied while it serves; where the fleet is below the migration the
    branch takes the full build, and where it is at it the branch seeds from the base the view
@@ -2190,6 +2190,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `UNKNOWN_ARGUMENT` for the three names; the mixed-version gate does not check this
      rule.
 
+     The same holds for **the search a report with no target names** (`search` on
+     `knowledge.reports.submit` and `knowledge.reports.get`; migration
+     `192_knowledge_report_search.sql` adds the `search` column): an N-1 write of a
+     report that holds a search (a take, a link, added evidence) would store the next
+     version without it. So while any live replica, in every deployment sharing the
+     database, has a schema version below 192, or no heartbeat has been read, N answers
+     a submit that sends `search` with 503 and `retry_after_s` 30, before it reads the
+     read record; a submit with no `search` and a repeat of a filed report are not held
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)). N-1 has no field for
+     the search: it files the report without it and names `search` in `ignored_args`,
+     and a repeat that reaches N returns that report with no search, since a search is
+     stored only with the first filing. After a rollback N-1's `knowledge.reports.get`
+     serves a report without its search, and an N-1 write of that report stores the
+     version without the column, so the search is gone once N serves again.
+     `test_an_older_replica_blocks_a_search_reference` in
+     `tests/unit/test_knowledge_reports.py` checks the gate and that N-1 answers no
+     `UNKNOWN_ARGUMENT` for the name; the mixed-version gate does not check this rule.
+
 122. **Corrections** (`loom.corrections`, migration `150_corrections.sql`): N-1 has no
      op, no reader and no erasure step for the table. So while any live replica, in every
      deployment sharing the database, has a schema version below 150, or no heartbeat has
@@ -2278,7 +2296,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 126. **Row links for what a key link holds** (`loom.entity_triple_rows`,
      `loom.entity_edge_rows`; no migration): N runs the `graph_relink` worker, which
      N-1 does not have. A pass visits the namespaces that hold key links
-     (`loom.entity_triple_memories`, `loom.entity_edge_memories`) in order and writes,
+     (`loom.entity_triple_memories`, `loom.entity_edge_memories`) or row links in
+     order. It first gives each row link written without its row's sort key that key
+     (rule 199). It then writes,
      by inserts only, a row link for each fact a row's memory key names and no link of
      the row does: at the row's current value when the row holds the fact now, by the
      judgement both builds apply to a row with no link of its own, and at the empty
@@ -2304,7 +2324,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      first reads, for the links that take a row's text, the rows whose head was
      written since the sweep before it began. The gauge
      `loom.integrity.graph_facts_unlinked` is the number of facts the last pass
-     found unlinked, and reads 0 once a pass finds none. The worker's place is its
+     found unlinked plus the row links it keyed, and reads 0 once a pass finds
+     neither. The worker's place is its
      cursor on its `loom.worker_status` row, so the process that holds the worker
      lease next resumes it. After a rollback the links stay and N-1 reads them as
      above. `tests/integration/test_graph_relink.py` checks each kind of link, that a
@@ -3692,20 +3713,17 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      reads public rows only. `tests/unit/test_take_back_registers_again.py` checks N's
      side, and the mixed-version gate does not check this rule.
 
-195. **A walk over pairs reads row links** (`loom.entity_edge_rows`,
-     `loom.entity_edge_memories`, `loom.memory_versions`, `loom.memory`; no migration):
-     N's `facts.traverse` without `labeled` or `relations`, and its `facts.path` over
-     pairs, follow a pair only while a live row links it at the value the row holds now,
-     in a namespace the `graph_relink` worker's first sweep has gone past (rule 126).
-     N-1 follows every open pair, so the two builds can answer one walk differently
-     until N-1 stops serving. A pair an N-1 revision leaves linked at the replaced value
-     (rule 126) is not followed by N until the worker's next sweep links it at the
-     current value. N finds the rows of the links through the key links, which N-1
-     writes with every pair as N does, and the `by_key` projection of rule 180; a part
-     of `loom.memory_versions` that does not hold the projection yet is read through the
-     key's skip index, with the same answer. The change adds no column and no stored
-     shape; the graph write marks N records for memory writes are rows N-1 already
-     reads. N-1 records no mark for a memory write, so a walk N remembered can serve the
+195. **A walk over pairs reads row links** (`loom.entity_edge_rows`, `loom.memory`; no
+     migration): N's `facts.traverse` without `labeled` or `relations`, and its
+     `facts.path` over pairs, follow a pair only while a live row links it at the value
+     the row holds now, in a namespace a sweep of the `graph_relink` worker that keys
+     links has gone past (rules 126 and 198). N-1 follows every open pair, so the two
+     builds can answer one walk differently until N-1 stops serving. A pair an N-1
+     revision leaves linked at the replaced value (rule 126) is not followed by N until
+     the worker's next sweep links it at the current value. N finds the row of a link by
+     the sort key the link carries (rule 199). The graph write marks N records for
+     memory writes are rows N-1 already reads. N-1 records no mark for a memory write,
+     so a walk N remembered can serve the
      pairs of a row N-1 retired with no graph insert, or leave out the pairs of an
      expired row N-1 made live again, until the walk's lifetime ends
      (`LOOM_MEMORY_FACTS_TRAVERSE_TTL_S`). After a rollback N-1 follows every open pair
@@ -3746,7 +3764,6 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      serves. `tests/unit/test_definition_disputes.py` checks N's reading, and the
      mixed-version gate does not check this rule
      ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
-
 198. **An empty user or session is the default one** (no migration): N reads `user_id: ""`
      or `session_id: ""` as `'-'` on every op that writes or addresses a memory by the
      identity its request names: the ops built on the shared identity model (`memory.set`,
@@ -3774,10 +3791,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      names none, outside the assistant toolset), so both reach such a row on both builds.
      Under an empty session alone `memory.get`, `memory.delete` and `memory.unpin` still
      reach the row, since they look the key up under any agent and session of the same
-     user, and so do `procedure.locate` and `procedure.record_run`, which read their
-     procedure through `memory.get`; `procedure.evolve` and `procedure.revise` read it the
-     same way and answer `INTERNAL_ERROR`, since their write looks under `'-'`, and the
-     other ops do not reach it. An observation stored under an empty user or session is not
+     user, and so do `procedure.locate`, `procedure.record_run`, `procedure.evolve` and
+     `procedure.revise`, which read their procedure through `memory.get`; an evolve or a
+     revision writes the row it read, which stays under the empty session, and the other
+     ops do not reach it. An observation stored under an empty user or session is not
      marked ready by an `observe.crystallize` that sends `""`; the extraction worker
      distills it only where a buffer threshold is set (`LOOM_OBSERVE_EXTRACT_BUFFER_CHARS`,
      off by default), once its session holds `LOOM_OBSERVE_EXTRACT_BUFFER_MIN_OBSERVATIONS`
@@ -3786,13 +3803,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      such a row on both builds, and `memory.changes` and `memory.clear` match a `user_id`
      as sent on both, so an empty one there names the rows stored under the empty string. A
      correction plan N-1 stored with `""` in a target keeps it. N serves the item with
-     `readers: user` and publishes none of it. An `add` item, and an item that changes a
+     `readers: user` and publishes it only when it is a `procedure` item whose row is
+     stored under an empty session alone. An `add` item, and an item that changes a
      row stored under an empty user, make an accept through N store the plan `stale`
      (`target_changed`, or `target_not_found` for a `procedure` item), since the item was
-     checked as one user's row and N would write it under `'-'`. An item that changes a row
-     stored under an empty session alone is not published either: N finds the row, and the
-     item's write, which looks under `'-'`, fails, so a `revise` item is recorded `refused`
-     (`PRECONDITION_FAILED`) and a `procedure` item ends the accept with `INTERNAL_ERROR`.
+     checked as one user's row and N would write it under `'-'`. N finds a row stored
+     under an empty session alone. A `revise` item of it is not published either: its
+     write, which looks under `'-'`, fails and is recorded `refused`
+     (`PRECONDITION_FAILED`). A `procedure` item is published: its revision writes the row
+     it read, which stays under the empty session.
      The same `close` sent again through N answers 409 `state` where its request sent the
      `""`, in an `add` or a `procedure` target; a plan whose every `""` came from a row a
      `revise` names is answered as stored. The next attempt is checked under `'-'`, so a
@@ -3800,10 +3819,104 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      (`PRECONDITION_FAILED`).
      After a rollback N-1 addresses the empty string again, and a row N stored for such a
      request is read by a request that leaves the field out.
-     `tests/unit/test_update_identity_sentinels.py` and
-     `tests/unit/test_correction_plan.py` check N's side,
+     `tests/unit/test_update_identity_sentinels.py`, `tests/unit/test_correction_plan.py`
+     and `tests/unit/test_procedure_found_identity.py` check N's side,
      `tests/integration/test_identity_sentinels.py` checks the rows stored under the empty
      string, and the mixed-version gate does not check this rule.
+199. **A row link names its row's key** (migration `191_graph_link_row_key.sql`, the
+     columns `agent`, `session_id` and `memory_key` of `loom.entity_edge_rows` and
+     `loom.entity_triple_rows`, default ''). N writes the sort key of a link's memory
+     row on every link. Its walk over pairs (rule 195) reads the links of the pairs it
+     reached through the `by_fact` projection (rule 124), then the rows those links name
+     from `loom.memory` by that key. The columns are added as metadata: no part is
+     rewritten, and the projection, which selects every column, serves them from the
+     parts written before the migration and after it. No migration materializes a
+     column or a projection on these tables, which would leave the projection of the
+     older parts without the columns. N-1 names its columns on each insert and leaves
+     the three out, so a link it writes, like a link stored before the migration, reads
+     with an empty key. A link with an empty key names no row and supports no pair. The
+     first two legs of the `graph_relink` worker read each link table a slice of 20,000
+     stored links at a time and write each link whose newest copy has no key again with
+     its row's key. Both tables are ReplacingMergeTree with no version column and the
+     key is outside their sort key, so the keyed copy replaces the stored one at a
+     merge. A link whose row is gone or is stored under another user, and a pair link
+     of a `high` row to a pair the row does not name, is left without a key, and the
+     worker logs how many a pass left. The worker's cursor carries an eighth element,
+     the sweeps finished since sweeps key links. N-1 runs the worker too: it resumes
+     from the first seven elements of N's cursor and stores a cursor without the
+     eighth, which N reads as the start of a sweep that has keyed nothing, so N sweeps
+     every namespace for its keys once it holds the worker lease. A namespace reads by
+     rule 195 once such a sweep has gone past it; until then N follows every open pair
+     there, also where rule 195 applied before the upgrade. An N-1 whose own sweep had
+     passed the namespace keeps testing support by its own reads, so the two builds can
+     answer one walk differently until N's sweep passes it. N reads the furthest of the
+     worker's eight newest status rows, so a row a cancelled pass wrote late moves no
+     namespace back. A link N-1 writes again while both builds serve is stored without a
+     key beside the keyed copy: the link supports its pair while a stored copy carries
+     the key, and supports nothing from the merge that keeps the copy without one until
+     the worker's next sweep keys it. A sweep begins `LOOM_GRAPH_RELINK_INTERVAL_S`
+     seconds (default 3600) after the one before it ended; set it to 60 while both
+     builds serve. After a rollback N-1 names no key column in a read or an insert: the
+     columns stay, the links keep their keys, and N-1 opens its gate from the first
+     seven elements of the cursor and tests support by its own reads.
+     `tests/integration/test_graph_link_projection.py` checks that the key is read
+     through the projection from a part written before the migration, with the key and
+     without it, also after a merge and after a delete;
+     `tests/integration/test_graph_relink.py` checks what the worker keys and leaves;
+     the mixed-version gate checks that a link either build writes is in the projection
+     with an empty key or its row's key.
+
+200. **An object value's strings are served as written** (no migration; the two date
+     inference settings of the ClickHouse client and the read of an object from its
+     stored text): nothing is gated. N-1 sends its statements with ClickHouse's date
+     inference on, so the `value_json` column of a row it writes holds a string that
+     reads as a date or a time as a `Date` or a `DateTime`, and N-1 serves an object
+     from that column: `2024-1-1` as `2024-01-01`, `2025-02-30` as `2025-03-02`. N
+     stores such a string as a string and serves an object from the row's stored text,
+     so N serves as written a row whose text holds the value as written, whichever build
+     stored it, and N-1 serves as written a row whose value N stored. A version written
+     without a new value (a lock, a verification, a delete) copies the column's rendering
+     into its column and the value its build serves into its text. One that N writes over
+     a row N-1 stored keeps the strings of the text as written, so N serves the row as
+     written, and N-1 and the reads of the column keep ClickHouse's spelling for it until
+     `memory.set` stores its value again. One that N-1 writes parses the column with the
+     inference on again, so N-1 serves the row in ClickHouse's spelling from then on,
+     also a row whose value N stored; over a row whose column holds such a string as a
+     date it writes that spelling into the text as well. The written strings of that row
+     are then only in the `loom.memory_versions` row of the write, and N serves the row
+     in ClickHouse's spelling, as N-1 does, until `memory.set` stores its value again.
+     For a row N-1
+     stored that holds such a string in another spelling than ClickHouse renders, and
+     whose text holds it as written, the two builds serve different values and a
+     different `content_sha256`: a hash read from one build fails `if_match_sha256` on a
+     replica of the other with a 409 that names the hash that replica compares, and the
+     call sent again with that hash passes there. Both builds serve alike a row with no
+     such string. The SQL views `sql_v1_memories` and `sql_v1_memory_history`, the
+     `value_json` field of `namespace.snapshot` and a read of a row whose text is no
+     object (an import keeps an object beside a string value) read the column under
+     either build: they render such a string of a row N-1 stored in ClickHouse's
+     spelling. Such a row holds no embedding row under either build, since the embeddings
+     insert admits a row only when the hash it stored is the hash of the object in its
+     column: `memory.search` and `context.pack` return it once a `memory.set` of its key
+     on N stores it again. A rollback changes no data: N-1 serves as written the rows
+     whose value N stored and renders its own as before.
+     `tests/integration/test_structured_value_strings.py` checks N's reading, and the
+     mixed-version gate does not check this rule
+     ([the `loom.memory` row](../concepts/memory.md#the-loommemory-row)).
+
+199. **A full C++ delta's `full` feature** (written by
+     `scripts/scip_harness/scip_to_delta.py` on a C++ conversion with `--full` or without
+     `--changed-files`; no migration): N's apply sets `scip_ctor_calls` to `0` for a
+     `clang`-tier delta that carries `full` without `ctor_calls`, which withdraws the
+     claim an earlier full run recorded, and records `1` from a `clang`-tier delta only
+     (N-1 records it from a delta of any tier). N-1's apply reads `ctor_calls` only, so a
+     full run it applies leaves a recorded claim as it is, as before; a claim that should
+     go stays until N applies the next full run. Both builds count only `1` as a claim, so
+     N-1 reads N's `0` as no claim. N reads the claim's row again before an answer relies
+     on a claim its probe cached, so its next answer reads a withdrawal; an N-1 replica
+     keeps a claim it cached for up to an hour. A delta written by N-1's converter carries
+     no `full`, and N leaves the claim as it is. `tests/unit/test_code_ctor_call_edges.py`
+     checks N's side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

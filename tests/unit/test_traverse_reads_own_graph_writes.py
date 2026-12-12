@@ -469,7 +469,7 @@ async def test_an_unread_relink_cursor_fails_the_walk_and_the_path_and_remembers
         async def query_all(self, *_: Any, **__: Any) -> list[Any]:
             raise AssertionError("the graph was read")
 
-    monkeypatch.setattr(status_store, "read_resume_cursor", unread)
+    monkeypatch.setattr(status_store, "read_resume_cursors", unread)
     monkeypatch.setattr(facts_handler, "get_client", _NoStatement)
     path = FactsPathInput(org="o", namespace="n", entity_a="alice", entity_b="bob")
     for _ in range(2):  # the second call reads the cursor again

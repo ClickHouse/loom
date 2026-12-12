@@ -1032,6 +1032,7 @@ def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> N
         ("proposal", 1),
         (ANSWER, 0),
         (DRAFT, 0),
+        (CORRECTION, 0),
     ]
 
 
@@ -1326,11 +1327,12 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "viewer",
     )
     assert out["items"] == []
-    # A viewer reads every kind but the two an admin lists and the one a writer lists.
+    # A viewer reads every kind but the two an admin lists and the two a writer lists.
     assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
         (REPORT, "role"),
         (ANSWER, "role"),
         (DRAFT, "role"),
+        (CORRECTION, "role"),
     ]
     # The list's order: by state, so the item with no review comes before the late one.
     first, second = out["entries"]

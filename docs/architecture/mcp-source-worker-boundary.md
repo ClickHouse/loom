@@ -584,6 +584,91 @@ and `timeout` may be retried, and `unsupported` is a server whose replies the wo
 could not read within its limits, a mapped read tool that is missing or changed, or a
 reply Loom does not accept.
 
+## Change notices
+
+A server can say that a resource changed sooner than a source's interval passes. The
+source worker is the only party that holds a session with the upstream server, so it is
+the one that subscribes. `POST /v1/watch` is the worker's half: one call names the
+resources of one source to watch and collects the ids the server named since the
+source's last call. A notice is a hint to read a resource early. It retires no copy,
+confirms no access and proves no change or deletion history; the interval refresh stays
+the guarantee.
+
+**What the grant binds.** The account binding of a [listing](#listing-and-search)
+grant (the worker, the organization, the namespace, the requester, the connection and
+its generation, the profile digest), the source id, its selection generation, a lease
+of 1 to 3,600 seconds and the SHA-256 of the request body's bytes. The connection's
+record must name the same worker, organization, owner, connection, generation and
+profile digest, as for a read. The worker cannot check the source id or the selection
+generation: they are Loom's keys, and the worker only keeps what it remembers apart by
+them. The lease is how long the worker goes on watching for the source, not the grant's
+life, which is at most 30 seconds. A read, listing or capabilities grant is `denied` on
+this route and this grant on every other.
+
+**What crosses the boundary.** Towards the worker: the grant and a JSON array of 1 to
+240 distinct ids, each 1 to 2,048 bytes with no control character, in at most 524,288
+bytes. A body past a bound, of another shape or with another digest is `invalid` and
+changes nothing that is watched or remembered. Towards the upstream, on one session a
+connection: `initialize`, `resources/subscribe` for each id not yet subscribed,
+`resources/unsubscribe` for each id no source holds any longer, and a `ping` every 30
+seconds. The worker's transport refuses any other request, so a watch reads no resource
+and calls no tool. An id that is not a resource address a read would send is not
+subscribed, and a profile that reads through a mapped tool is not watched at all: a
+subscription names a resource address, and such a profile's ids are not addresses.
+Towards Loom:
+
+| Key            | Meaning                                                                                                        |
+| -------------- | -------------------------------------------------------------------------------------------------------------- |
+| `watching`     | Whether the worker watches the source. When `false` the other three are `false` or empty.                      |
+| `resumed`      | Whether this worker process was already watching the source, under this selection generation, before the call. |
+| `changed`      | The ids of the body, in its order, that the server named since the source's last answered call.                |
+| `list_changed` | Whether the server said its resource list changed since the source's last answered call.                       |
+
+The worker forgets `changed` and `list_changed` once it has answered them. An address
+the server names counts only when it equals an id of a source, compared as the protocol
+library parses a notified address; a sub-resource's address, and one no source holds, is
+dropped. One source's call never returns another source's notices, on the same
+connection or another.
+
+**Replicas.** Sessions and what they remember are memory of one worker process. Each
+replica opens its own session for a connection it is asked to watch, so a server sees at
+most `watch_sessions` sessions a replica, and a notice reaches only the replica that
+holds the session. `resumed` is `false` for a call that starts the watch on the replica
+that answers it: the source's first call there, the first after its lease passed, after
+another selection generation, after the session ended or after a restart. That call
+could have heard nothing, so an empty `changed` beside `resumed: false` is no hint, and
+no answer means that nothing changed. An id a body adds is watched from that call on,
+whatever `resumed` says.
+
+**When the worker does not watch.** `watching` is `false`, with no session left open,
+when `read_limits.watch_sessions` is 0, when the profile reads through a mapped tool,
+when the server advertises no subscriptions, and when the server names no session or
+refuses the notification stream. The worker remembers the last two for the profile for
+an hour and asks no server of it again meanwhile.
+
+**When a session ends.** With everything it remembered: when no source is left, each
+ending when its lease passes; when the connection's record is revoked, replaced or
+expired, at the next keep-alive at the latest; when a call arrives under another
+connection generation; when the worker's revoke route names the connection, before the
+revocation reads the credential; when the server refuses the notification stream; on any
+failure of the session or a spent request or wire budget; an hour after it opened; and
+when the worker stops. The next call for the connection opens a new session and answers
+`resumed: false`. A call whose request fails on a session an earlier call opened starts
+over on a session opened with the credential the call itself resolved, so a token the
+connection has since replaced answers no `reconnect`; a failure on the call's own
+session is the call's answer.
+
+**Capacity.** A call holds one read slot of the worker while it runs, and the session it
+leaves open holds none. The worker keeps at most `watch_sessions` sessions (32 by
+default, 256 at most), 8 sources a session and 240 ids a source; past the first two a
+call is `overloaded` and changes nothing. A call past its deadline answers `timeout`
+between two upstream requests or before its answer, keeps what it subscribed and what
+its source remembers, and the source's next call subscribes the rest. The watch statuses
+are those of a [live read](#live-read-statuses).
+
+**Rolling upgrade.** A worker build or a proxy configuration without the route answers
+`404`, and no stored value changes meaning.
+
 ## Account enrollment
 
 An authenticated owner selects an externally provisioned connection. Loom issues a short
@@ -713,6 +798,19 @@ profile that is not provisioned read alike.
   to `<the deployment's public address>/worker-connect/callback`, a dashboard address.
   The page there posts what the authorization server returned to the finish route with
   the person's token. Neither route nor that address opens a trace span.
+- **The dashboard page.** The dashboard takes `state`, `code` and `error` out of the
+  address in its first effect, before any request of its own leaves, and leaves the bare
+  path there. It keeps the values in memory for that page load alone, in no browser
+  store, cookie or history state, and posts them once: `{state, error}` when the address
+  held an `error`, else `{state, code}`. An address with no `state`, with neither a
+  `code` nor an `error`, or with a `state` or a `code` past the route's bounds is not
+  posted. For `connected`, `declined` and `unavailable` the page is replaced with the
+  Library of the answered collection, its Sources section open, where the result is
+  said once; `expired`, an answer with no collection and a failed request end on the
+  page. The values go with the page: a person whose sign-in loads the dashboard again
+  starts the connection again. The dashboard's own scripts and styles are requested
+  before any script runs, so the referrer of those requests carries the address, as the
+  authorization server sent it, to the dashboard's own origin.
 
 `POST /v1/worker-connect/finish` takes the caller's bearer token, the cookie and
 `{state, code}`, or `{state, error}` for a declined consent. Any other body answers 400
@@ -1032,7 +1130,15 @@ is not complete, and "No resource matches." for an empty page; `--json` prints t
 answer. The ids are what `--resource` takes. `worker-disconnect --namespace
 <ns> --worker-id <id> --profile-digest <digest>` prints one sentence for its `credential`
 word instead, one more when sources that read through the account keep stored copies,
-and also exits 1 for `pending`, so a script runs it again. `loom knowledge source live
+and also exits 1 for `pending`, so a script runs it again. `worker-connect --namespace
+<ns>` reads one page of `knowledge.source.worker_accounts`, with the paging flags
+`worker-accounts` takes, and calls nothing else: a connection is started in the browser
+that will finish it, where the start sets its cookie. It prints a line for each profile
+of the page whose `authorization` is `person`: the worker id, the profile digest,
+`connected` or `not connected`, and the `connect_url`, joined to the server URL when
+the answer's address is relative, tab-separated. Standard error says "No profile on
+this page lets a person connect their own account." for a page with none, and `more:
+--after-json <cursor>` when another page follows. `loom knowledge source live
 --name <source> --resource <id>` calls `knowledge.source.live` and prints the document in
 words: its status, title and link, an empty line and the text; `--json` prints the
 answer. It writes nothing to disk.

@@ -16,14 +16,20 @@ shows the dispute as allowed, and a fresh run is served the same revision of the
 published definition before and after the allow. `reopen`: an edit of the second
 definition makes the allow count for nothing, and the name reads suspected again.
 
-With `--transport mcp` each of the three stages also reads the dispute over MCP and
-compares the answer with the HTTP one. The module imports the standard library and the
-SDK only, and takes everything else from the run it is given.
+Each of the three stages ends with the reader's two searches of the question,
+`memory.search` and `search.query`: the hit of the published definition says the
+definition is disputed and carries the second one, says so no longer after the allow,
+and says so again after the edit. The definition Loom withholds is on no hit.
+
+With `--transport mcp` each of the three stages also reads the dispute and searches the
+question over MCP, and compares each answer with the HTTP one. The module imports the
+standard library and the SDK only, and takes everything else from the run it is given.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -33,6 +39,7 @@ CASE_FOLDER = Path(__file__).resolve().parent / "knowledge_factory_fixture" / "d
 # file is first: a run keeps what `load_case` returns under that name in its fixture.
 FIXTURE_FILES = ("dispute/case.json", "dispute/expected.json")
 DISPUTES, RESOLVE = "memory.definitions.disputes", "conflicts.resolve"
+SEARCH, ACROSS = "memory.search", "search.query"
 # Every op the case's stages call beside the ones every case sends, with the request
 # fields they send beside the identity. Preflight asks the deployment for each, so a
 # build without the two hash fields of an allow ends the run before any write.
@@ -51,7 +58,7 @@ NEEDS: dict[str, list[str]] = {
     "memory.promote": ["memory_key", "approved_sha256", "rationale"],
     "memory.definitions.list": [],
     "memory.lineage": ["memory_key", "scope"],
-    "memory.search": [
+    SEARCH: [
         "query",
         "namespace_scope",
         "search_mode",
@@ -61,6 +68,7 @@ NEEDS: dict[str, list[str]] = {
         "scope",
         "min_body_chars",
     ],
+    ACROSS: ["query", "namespace_scope", "recipe", "bodies"],
     "run.begin": ["goal"],
     "run.complete": ["run_id", "status", "outcome", "memories_used"],
     "run.reliance": ["run_id"],
@@ -97,6 +105,19 @@ COMPARED = ("disputes", "compared", "skipped", "capped", "unread_names")
 UNMOVED = ("disputes", "compared", "capped", "unread_names")
 NOTE = "the allow changes no served text"
 LATE = "not_visible_in_time"
+# The reader's search across sources beside its question: this namespace only, the
+# recipe that calls no model, and the whole value of a governed hit.
+ACROSS_FIELDS: dict[str, Any] = {"namespace_scope": "this", "recipe": "fast", "bodies": "unit"}
+# What a hit's guidance reads of its definition's dispute, and the step of a disputed one.
+UNRESOLVED, NONE, CLARIFY = "unresolved", "none", "clarify_dispute"
+# What an entry prints for a value a hit does not hold.
+NOT_RECORDED = "not_recorded"
+# What the HTTP and the MCP hit are compared on: what the text of an MCP search carries.
+AGREED = ("next_step", "dispute", "state")
+# In the text of an MCP search: the step on a hit's line, and the lead of an item printed
+# under a definition's line, with the dispute and the state that lead stands for.
+USE = re.compile(r"\[use: ([a-z_]+)\]")
+LEADS = {"DISPUTED with": (UNRESOLVED, "suspected"), "BOTH APPLY with": (NONE, "allowed")}
 
 
 class CaseError(ValueError):
@@ -263,6 +284,192 @@ def names(case: dict[str, Any], got: dict[str, Any]) -> list[str]:
     return [case["name"]] if only(got).get("state") == "suspected" else []
 
 
+# ---- the search hit of the published definition ------------------------------------------
+
+
+def hit_of(section: Any, key: str) -> dict[str, Any]:
+    """The first result under `key` of a search's memory results; empty without one."""
+    results = section.get("results") if isinstance(section, dict) else None
+    return next((dict(hit) for hit in results or [] if hit.get("memory_key") == key), {})
+
+
+def guidance_of(hit: dict[str, Any]) -> dict[str, Any]:
+    """The use guidance of a hit; empty for a hit that carries none."""
+    held = hit.get("use_guidance")
+    return dict(held) if isinstance(held, dict) else {}
+
+
+def others_of(guidance: dict[str, Any]) -> list[dict[str, Any]]:
+    """The other claims the dispute object of a hit's guidance lists."""
+    return [dict(other) for other in (guidance.get("definition_dispute") or {}).get("others") or []]
+
+
+def read_of(guidance: dict[str, Any]) -> dict[str, Any]:
+    """What a stage's entry prints of a hit's guidance: the step, the dispute, the
+    state of the dispute object and each other claim it lists. A value the hit does
+    not hold reads `not_recorded`."""
+    others = [
+        {
+            "memory_key": other.get("memory_key", NOT_RECORDED),
+            "version": str(other.get("version", NOT_RECORDED)),
+            "sha256": other.get("content_sha256", NOT_RECORDED),
+            "applies_to": other.get("applies_to", NOT_RECORDED),
+        }
+        for other in others_of(guidance)
+    ]
+    state = (guidance.get("definition_dispute") or {}).get("state", NOT_RECORDED)
+    held = {name: guidance.get(name, NOT_RECORDED) for name in AGREED[:2]}
+    return {**held, "state": state, "others": others}
+
+
+def text_read(text: str, key: str) -> dict[str, str]:
+    """The step, the dispute and the state of the definition `key` as the text of an
+    MCP search prints them: the step from `[use: <step>]` on the definition's line, the
+    other two from the lead (`LEADS`) of an item printed under that line, or of the
+    line itself when the other claim is a hit of its own. What the text does not print
+    reads `not_recorded`."""
+    read = dict.fromkeys(AGREED, NOT_RECORDED)
+    lines = text.splitlines()
+    at = next((number for number, line in enumerate(lines) if f"[{key}]" in line), None)
+    if at is None:
+        return read
+    step = USE.search(lines[at])
+    if step:
+        read["next_step"] = step.group(1)
+    indent = len(lines[at]) - len(lines[at].lstrip())
+    held = [lines[at]]
+    for line in lines[at + 1 :]:
+        # The items of a hit are indented under its line: the next hit's line is not.
+        if len(line) - len(line.lstrip()) <= indent:
+            break
+        held.append(line)
+    for lead, (dispute, state) in LEADS.items():
+        if any(f" {lead} " in line for line in held):
+            read.update(dispute=dispute, state=state)
+    return read
+
+
+def heeded(run: Any, op: str, got: dict[str, Any]) -> dict[str, Any]:
+    """The answer of a search whose every field the server read. One that names a field
+    the search sent in `ignored_args` stops the stage `unavailable`: the server did not
+    make the search the case asks for."""
+    ignored = sorted(set(got.get("ignored_args") or []) & set(NEEDS[op]))
+    if ignored:
+        raise run.Stop("unavailable", f"{op}: the server ignored {', '.join(ignored)}")
+    return got
+
+
+async def searched(run: Any, case: dict[str, Any], want: str) -> dict[str, Any]:
+    """The reader's two HTTP searches of the case's question: `memory.search` with the
+    run's search fields and `search.query` with `ACROSS_FIELDS`. A hit's dispute is
+    derived on each request under a short deadline and reads `unknown` when it was
+    late, so both searches are repeated within the visibility wait until the hit of the
+    published definition reads the dispute `want` in each. Returns the last two
+    answers by op, the guidance of the hit in each, and why the first hit cannot read
+    `want`: `not_visible_in_time` for no hit, `unknown` for a dispute that stayed
+    unknown, `not_recorded` for a hit without the dispute object, else ''. Nothing is
+    filled from the dispute read."""
+    key, question = case["claims"]["published"]["key"], case["question"]
+
+    async def read() -> dict[str, Any]:
+        first = heeded(run, SEARCH, (await run.search(question)).data)
+        answer = await run.send(READER, ACROSS, query=question, **ACROSS_FIELDS)
+        second = heeded(run, ACROSS, run.accepted(answer, f"{ACROSS} as {READER}"))
+        return {SEARCH: first, ACROSS: second}
+
+    def hits(got: dict[str, Any]) -> list[dict[str, Any]]:
+        return [hit_of(got[SEARCH], key), hit_of(got[ACROSS].get("memory"), key)]
+
+    def marked(got: dict[str, Any]) -> bool:
+        return all(guidance_of(hit).get("dispute") == want for hit in hits(got))
+
+    got = await run.shown(read, marked)
+    first, second = hits(got)
+    guidance = guidance_of(first)
+    why = ""
+    if not first:
+        why = LATE
+    elif guidance.get("dispute") == "unknown":
+        why = "unknown"
+    elif not guidance.get("definition_dispute"):
+        why = NOT_RECORDED
+    return {"answers": got, "guidance": [guidance, guidance_of(second)], "why": why}
+
+
+async def hit_over_mcp(
+    run: Any, case: dict[str, Any], http: dict[str, Any], absent: tuple[str, ...]
+) -> dict[str, Any] | None:
+    """With `--transport mcp`: the reader's search of the question through the
+    `loom_search` tool, in one new session, against `http`, what the HTTP `search.query`
+    hit reads. The step, the dispute and the state are read from the definition's hit
+    in the structured content, and from the text where that hit carries no guidance. A
+    late mark reads `unknown` here too, so the search is repeated within the visibility
+    wait until the three equal the HTTP hit's. With `absent`, the parts of the withheld
+    definition, the whole tool result must hold none of them. A tool result with the
+    error flag stops the stage. Returns what was read and from which of the two; None
+    without the flag, when nothing is sent."""
+    if run.mcp_session is None:
+        return None
+    key, question = case["claims"]["published"]["key"], case["question"]
+    want = {name: http[name] for name in AGREED}
+    session = await run.mcp_session(READER, run.stage)
+
+    async def read() -> dict[str, Any]:
+        answer = await session.search(query=question, **ACROSS_FIELDS)
+        got = heeded(run, ACROSS, session.accepted(answer, ACROSS))
+        guidance = guidance_of(hit_of(got.get("memory"), key))
+        seen = read_of(guidance) if guidance else text_read(session.text, key)
+        held = {name: seen[name] for name in AGREED}
+        whole = json.dumps(got) + session.text
+        return {**held, "read": "structured" if guidance else "text", "whole": whole}
+
+    def same(got: dict[str, Any]) -> bool:
+        return {name: got[name] for name in AGREED} == want
+
+    try:
+        got = await run.shown(read, same)
+    finally:
+        await session.close()
+    whole = got.pop("whole")
+    run.check(f"{run.stage}_hit_agrees_over_mcp", same(got))
+    if absent:
+        run.check("withheld_claim_in_no_mcp_result", not any(part in whole for part in absent))
+    return dict(got)
+
+
+async def on_hit(
+    run: Any,
+    case: dict[str, Any],
+    named: str,
+    want: str,
+    state: str,
+    carried: Any,
+    absent: tuple[str, ...] = (),
+) -> None:
+    """The state of the name on the reader's search hit of the published definition,
+    once the dispute read shows that state. The `memory.search` hit reads the dispute
+    `want`, the step `clarify_dispute` for an unresolved dispute alone, and a dispute
+    object with `state` and one other claim for which `carried` holds; the check is
+    named for the stage and `named`. The `search.query` hit carries the same guidance,
+    and with `--transport mcp` the MCP search reads the same step, dispute and state.
+    With `absent`, the parts of the withheld definition, neither whole answer holds
+    one of them. The stage's entry gains `hit`."""
+    found = await searched(run, case, want)
+    first, second = found["guidance"]
+    read, others = read_of(first), others_of(first)
+    step = (read["next_step"] == CLARIFY) == (want == UNRESOLVED)
+    reads = (read["dispute"], read["state"]) == (want, state) and step
+    reads = reads and len(others) == 1 and bool(carried(others[0]))
+    run.check(f"{run.stage}_hit_reads_{named}", reads, found["why"])
+    run.check(f"{run.stage}_hit_agrees_on_both_http_reads", bool(first) and first == second)
+    if absent:
+        whole = json.dumps(found["answers"])
+        nowhere = not any(part in whole for part in absent)
+        run.check("withheld_claim_in_no_hit_and_no_guidance", nowhere)
+    over = await hit_over_mcp(run, case, read_of(second), absent)
+    run.entry()["hit"] = {"http": read, **({"mcp": over} if over else {})}
+
+
 # ---- the stages --------------------------------------------------------------------------
 
 
@@ -354,7 +561,8 @@ async def withheld(run: Any, case: dict[str, Any], before: dict[str, Any]) -> di
     """A third definition of the name, written by the reviewer with the label `high`,
     which the dispute read withholds: against the reader's answer `before`, the answer
     after the write counts one more row as skipped, holds the same disputes and other
-    counts, and holds nothing of the row. Returns the answer after and the two counts."""
+    counts, and holds nothing of the row. Returns the answer after, the two counts, and
+    the parts of the row no answer to the reader may hold: its key, hash and words."""
     claim = case["claims"]["withheld"]
     row = await written(run, REVIEWER, claim, sensitivity=claim["sensitivity"])
     after, late = await shown(
@@ -367,19 +575,20 @@ async def withheld(run: Any, case: dict[str, Any], before: dict[str, Any]) -> di
     run.check("withheld_claim_counted_once_as_skipped", rose == 1, other)
     sha256 = str(row.get("content_sha256") or "")
     text = json.dumps(after)
-    absent = bool(sha256) and not any(
-        part in text for part in (claim["key"], sha256, claim["value"]["body"])
-    )
+    parts = (claim["key"], sha256, claim["value"]["body"])
+    absent = bool(sha256) and not any(part in text for part in parts)
     run.check("withheld_claim_absent_from_the_answer", absent, "" if sha256 else "no hash read")
     counts = {"skipped_before": before.get("skipped"), "skipped_after": after.get("skipped")}
-    return {"after": after, "withheld": {**counts, "in_answer": not absent}}
+    return {"after": after, "parts": parts, "withheld": {**counts, "in_answer": not absent}}
 
 
 async def dispute(run: Any) -> None:
     """The reader reads the name as one suspected dispute of the two definitions, each
     claim as the row `memory.get` serves, and the other name as alternatives. A retry
     and an edit of the second definition select no winner, the curator's allow records
-    nothing, and a definition the read withholds changes one count."""
+    nothing, and a definition the read withholds changes one count. The reader's search
+    hit of the published definition then reads unresolved and carries the second
+    definition as the dispute read lists it, and no search answer holds the withheld one."""
     case = run.fixture[FIXTURE_FILES[0]]
     name, other = case["name"], case["alternatives"]
 
@@ -432,6 +641,17 @@ async def dispute(run: Any) -> None:
         alternatives=[other["name"]] if apart(found) else [],
         compared=after.get("compared"),
         withheld=read["withheld"],
+    )
+    second = held.get(case["claims"]["second"]["key"], {})
+    fields = ("memory_key", "version", "content_sha256", "applies_to")
+    await on_hit(
+        run,
+        case,
+        "unresolved_with_the_other_claim",
+        UNRESOLVED,
+        "suspected",
+        lambda claim: all(claim.get(field) == second.get(field) for field in fields),
+        read["parts"],
     )
     run.say(f"{name}: {only(after).get('state')}; {other['name']}: {only(found).get('state')}")
 
@@ -494,7 +714,9 @@ async def resolution(run: Any) -> None:
     """A fresh run is served the published definition. The reviewer then allows the two
     definitions: the reader's dispute read shows the name as allowed, with one current
     exception that names both keys and the reviewer, over the two texts the allow named.
-    A second fresh run is served the same revision: the allow changes no memory."""
+    A second fresh run is served the same revision: the allow changes no memory. The
+    reader's search hit then reads no dispute, and its dispute object reads allowed
+    with a claim whose hash the allow named."""
     case = run.fixture[FIXTURE_FILES[0]]
     name, (first, second) = case["name"], pair(case)
     before = await fresh_run(run, "before_allow", case)
@@ -530,6 +752,14 @@ async def resolution(run: Any) -> None:
         served=revisions,
         note=NOTE,
     )
+    await on_hit(
+        run,
+        case,
+        "no_dispute_and_carries_the_allowed_claim",
+        NONE,
+        "allowed",
+        lambda claim: claim.get("content_sha256") in sent.values(),
+    )
     run.say(f"{name}: {only(got).get('state')}")
 
 
@@ -537,7 +767,8 @@ async def reopen(run: Any) -> None:
     """The curator edits the second definition again, naming the hash it read. The
     reader's dispute read shows the name as suspected, with both definitions and the
     exception no longer current: the second definition holds a text the allow did not
-    name, and the published one the text it did."""
+    name, and the published one the text it did. The reader's search hit reads
+    unresolved again and carries the edited text's hash."""
     case = run.fixture[FIXTURE_FILES[0]]
     name, (first, second) = case["name"], pair(case)
     allowed = run.entry(RESOLUTION)["exception"]
@@ -545,7 +776,8 @@ async def reopen(run: Any) -> None:
     claim = case["claims"]["second"]
     row = await run.definition(CURATOR, key=second)
     value = {**claim["value"], "body": case["later_wordings"][-1]}
-    await written(run, CURATOR, claim, value, if_match_sha256=row.get("content_sha256"))
+    hashed = {"if_match_sha256": row.get("content_sha256")}
+    edited = (await written(run, CURATOR, claim, value, **hashed)).get("content_sha256")
 
     def again(got: dict[str, Any]) -> bool:
         return only(got).get("state") == "suspected" and both(got, case)
@@ -561,5 +793,15 @@ async def reopen(run: Any) -> None:
     await over_mcp(run, name, got, "reopened")
     run.entry().update(
         state=only(got).get("state"), suspected=names(case, got), exception={"current": current}
+    )
+    # The hash of the edited text as its writer read it: neither hash the allow named.
+    unnamed = edited not in (None, "", *sent.values())
+    await on_hit(
+        run,
+        case,
+        "unresolved_with_the_edited_claim",
+        UNRESOLVED,
+        "suspected",
+        lambda claim: unnamed and claim.get("content_sha256") == edited,
     )
     run.say(f"{name}: {only(got).get('state')}")

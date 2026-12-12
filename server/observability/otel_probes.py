@@ -185,7 +185,8 @@ SELECT
     (SELECT count() FROM system.mutations
      WHERE database = {loom_db:String} AND NOT is_done) AS mutations_pending,
     -- A level that drains: the facts the last relink pass found with no link at their
-    -- row's current value, which that pass linked. The pass after reads 0.
+    -- row's current value, which that pass linked, and the links it found without their
+    -- row's sort key, which it keyed. The pass after reads 0.
     (SELECT argMax(items_planned, version) FROM loom.worker_status
      WHERE worker = 'graph_relink' AND status IN ('ok', 'idle', 'partial'))
         AS graph_facts_unlinked

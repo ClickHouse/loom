@@ -5,10 +5,12 @@ the key across the namespace, a startup context.pack reads every user's rows, an
 run.begin mints an id of its own. A named value still narrows, except a context.pack's
 session: it names the session that reads, and narrows the pack's memories only under
 `read_scope: own_session`. An empty `user_id` addresses "-", not a row stored under
-the empty string."""
+the empty string. A `procedure.revise` or `procedure.evolve` that names no session
+writes the procedure it read, under the agent and session that hold it."""
 
 from __future__ import annotations
 
+import json
 import sys
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -42,6 +44,20 @@ _PROCEDURE = {
     "situation": "A deploy went wrong and must be rolled back.",
     "steps": ["Find the last good release.", "Deploy it."],
 }
+# The procedure's steps and one more, as the graph a revision proposes.
+_LONGER = [*_PROCEDURE["steps"], "Check the health page."]
+_REVISED = {
+    "nodes": [{"id": f"n{i}", "text": text} for i, text in enumerate(_LONGER, 1)],
+    "edges": [{"src": f"n{i}", "dst": f"n{i + 1}"} for i in range(1, len(_LONGER))],
+}
+# The live rows of one key: the tuple each is stored under, its version and the
+# revision its procedure serves.
+_LIVE_AT_KEY = (
+    "SELECT agent, user_id, session_id, version, JSONExtractInt(value, 'revision')"
+    " FROM loom.memory FINAL WHERE tombstoned_at IS NULL AND org = {org:String}"
+    " AND namespace = {ns:String} AND memory_key = {key:String}"
+    " ORDER BY agent, user_id, session_id"
+)
 
 
 async def _post(c: httpx.AsyncClient, op: str, /, **body: Any) -> dict[str, Any]:
@@ -252,6 +268,65 @@ async def test_a_procedure_added_with_an_empty_user_is_matched_with_one(
     assert [(m["memory_key"], m["name"]) for m in matches] == [
         (added["memory_key"], _PROCEDURE["name"])
     ], matches
+
+
+@pytest.mark.asyncio
+async def test_a_revise_and_an_evolve_that_name_no_session_write_the_procedure_they_read(
+    control_plane_url: str, mint_test_token, ch_client: Any
+) -> None:
+    """Fails when a revision or an evolve by another agent that names no session answers
+    500, or stores a second row under "-": each reads the procedure `procedure.add`
+    stored under a named session, as `memory.get` finds it, and writes that row."""
+    ns = f"pr-{uuid.uuid4().hex[:6]}"
+    held = {"org": ORG, "namespace": ns, "agent": "w"}
+    asked = {**held, "agent": "r"}
+    async with _client(control_plane_url, mint_test_token(org=ORG)) as c:
+        op = partial(_post, c)
+        added = await op("procedure.add", **held, session_id="s1", **_PROCEDURE)
+        key = {"memory_key": added["memory_key"]}
+        revised = await op("procedure.revise", **asked, **key, graph=_REVISED)
+        evolved = await op("procedure.evolve", **asked, **key)
+
+    assert (revised["revision"], revised["steps"]) == (2, _LONGER), revised
+    assert revised["version"] > added["version"], (added, revised)
+    assert (evolved["revision"], evolved["version"] > revised["version"]) == (2, True), evolved
+    at_key = {"org": ORG, "ns": ns, "key": added["memory_key"]}
+    live = ch_client.query(_LIVE_AT_KEY, parameters=at_key).result_rows
+    assert live == [("w", "-", "s1", evolved["version"], 2)]
+
+
+@pytest.mark.asyncio
+async def test_a_revise_and_an_evolve_write_a_procedure_stored_under_an_empty_session(
+    control_plane_url: str, mint_test_token, ch_client: Any
+) -> None:
+    """Fails when a revision or an evolve of a procedure stored under an empty session
+    answers 500, or stores a second row under "-". `procedure.add` stores no empty
+    session, so the row is a copy of one it stored, inserted straight into the store."""
+    ns, seed = f"pe-{uuid.uuid4().hex[:6]}", f"ps-{uuid.uuid4().hex[:6]}"
+    held = {"org": ORG, "namespace": ns, "agent": "w"}
+    at = datetime.now(UTC) - timedelta(minutes=5)
+    async with _client(control_plane_url, mint_test_token(org=ORG)) as c:
+        op = partial(_post, c)
+        added = await op("procedure.add", **{**held, "namespace": seed}, **_PROCEDURE)
+        key = {"memory_key": added["memory_key"]}
+        body = await op("memory.get", **{**held, "namespace": seed}, **key)
+        stored = insert_version(
+            ch_client,
+            held,
+            key["memory_key"],
+            json.dumps(body["value"]),
+            at,
+            session_id="",
+            memory_type="procedural",
+        )
+        revised = await op("procedure.revise", **held, **key, session_id="", graph=_REVISED)
+        evolved = await op("procedure.evolve", **held, **key)
+
+    assert (revised["revision"], revised["version"] > stored) == (2, True), revised
+    assert (evolved["revision"], evolved["version"] > revised["version"]) == (2, True), evolved
+    at_key = {"org": ORG, "ns": ns, "key": added["memory_key"]}
+    live = ch_client.query(_LIVE_AT_KEY, parameters=at_key).result_rows
+    assert live == [("w", "-", "", evolved["version"], 2)]
 
 
 @pytest.mark.asyncio

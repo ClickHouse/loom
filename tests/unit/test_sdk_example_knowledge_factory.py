@@ -239,10 +239,10 @@ async def test_the_default_stages_read_the_same_with_and_without_an_opt_in_stage
 
 
 EXTENSIONS = {
-    "skills": "skill_stage",
+    "skills": "--stage skill",
     "stewardship": "--stage stewardship",
     "source_schema_check": "registered_database_source",
-    "required_suite": "required_suite_stage",
+    "required_suite": "--stage required-suite",
     "audience": "--case two-source",
     "disputes": "--case dispute",
     "use_guidance": "use_guidance_stage",

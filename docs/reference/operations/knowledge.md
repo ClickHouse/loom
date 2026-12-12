@@ -820,6 +820,7 @@ Report that a memory claim or a document passage is incorrect or outdated, or th
 | `suggested_correction` | `str` | `''` |  |
 | `evidence` | `list[str]` | *(computed)* | References only, never copied text: gap:<id>, reflection:<id>, run:<id> or schema_check:<result id>. |
 | `related` | `list[str]` | *(computed)* | Other report ids about the same problem. |
+| `search` | `KnowledgeReportSearch \| None` | `None` | For a report with no target: the search that found nothing usable, as you report it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

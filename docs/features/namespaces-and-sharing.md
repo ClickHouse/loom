@@ -24,7 +24,7 @@ That owner may complete the registration while nobody else holds a live grant on
 Re-registering is a partial update: an omitted field keeps its stored value. `tags` is replaced whole. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit
 `null` returns to the server default. The namespace's **Settings** in the [dashboard](dashboard.md) set
-`proposal_policy`, `coverage_sweep` and `curator_mode` too.
+`proposal_policy`, `coverage_sweep`, `curator_mode` and `review_policy` too.
 
 `review_policy` is `off` (the default) or `independent`, under which new shared memory from a service account or a
 pipeline is refused ([the review rule](memory/writing.md#the-review-rule)). `namespace.get`, `namespace.list` and the
@@ -39,11 +39,16 @@ that changes it is checked after the admin check:
   `retry_after_s: 30`; send it again after the rollout.
 
 The change is committed before the call answers and leaves an audit row `namespace.review_policy` that names the
-person and the two values. From the command line:
+person and the two values.
+
+The namespace's **Settings** in the [dashboard](dashboard.md) set the rule under **Independent review**, and say there
+who it covers and why a caller cannot change it. From the command line, `loom proposals review-policy` prints the
+stored rule, or with `off` or `independent` the `namespace.register` row that sets it (the stored owner and tags, and
+the rule), and sends that row with `--apply` ([CLI reference](../reference/cli.md#commands)):
 
 ```bash
-loom call namespace.register namespace=<ns> owner_email=<stored owner> review_policy=independent
-loom call namespace.get namespace=<ns>
+loom proposals review-policy --namespace <ns>
+loom proposals review-policy --namespace <ns> independent --apply
 ```
 
 | Field                                                           | What it controls                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |

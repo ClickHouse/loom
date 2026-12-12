@@ -32,7 +32,7 @@ import dataclasses
 import functools
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from typing import Any, Protocol
 
@@ -372,6 +372,26 @@ def _reset_for_tests() -> None:
     _sender, _unrecorded, _raised, _dropped, _failed = None, 0, 0, 0, 0
 
 
+def _caller_subject() -> str:
+    """The subject of the request's token, '' with authentication off: the `actor` a
+    receipt names, and the caller a request match (`recorded`) is made for."""
+    from server.auth.context import current_auth
+
+    return str(getattr(current_auth(), "subject", "") or "")
+
+
+async def recorded(
+    org: str, namespace: str, request_id: str, items: Sequence[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The `(kind, key)` pairs among `items` that the read record holds now in the
+    namespace, written within the last day under `request_id` for the caller's own
+    subject: another caller's request id matches nothing. With read receipts off it
+    reads nothing and matches nothing. A failed read raises."""
+    if not settings.read_receipts_enabled or not items:
+        return set()
+    return await store.request_items(org, namespace, request_id, _caller_subject(), items)
+
+
 def _request_reader(input: Any) -> store.Reader:
     """Who read, from the request: the token's subject and id, the agent the read counts
     as, the user and session it read as (`_read_as`), the run, the op the caller invoked
@@ -383,7 +403,7 @@ def _request_reader(input: Any) -> store.Reader:
 
     auth = current_auth()
     named_to_transport = request_identity()
-    subject = str(getattr(auth, "subject", "") or "")
+    subject = _caller_subject()
     user_id, session_id = _read_as(input, subject, named_to_transport)
     # The caller names the run, agent, user and session, and JSON can carry a lone
     # surrogate: an insert cannot encode one, and fails with every row it carries.

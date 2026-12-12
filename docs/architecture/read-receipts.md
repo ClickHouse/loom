@@ -421,6 +421,34 @@ readers uses. A receipt with no content hash is not counted. While
 when it is previewed or run, and its unattended run is recorded `refused`,
 `usage_unavailable`: stored receipts alone would undercount.
 
+A [knowledge report](knowledge-reports.md#the-search-a-report-names) that names a search
+and its hits reads the table once, as it is filed (`recorded` in
+`server/memory/app/read_receipts.py`, `request_items` in
+`server/memory/store/read_receipts.py`). One statement asks which of the hits, at most
+20 `(kind, item_key)` pairs, have a receipt of the last day in the report's namespace
+under the reference's `request_id` and, as `actor`, the subject of the token that files
+the report. Each pair with the day is a range of the sort key, so the statement reads
+the receipts of those items in that day and no others; `LIMIT 1 BY kind, item_key`
+answers one row a pair. The report marks the pairs found. The match has limits the
+report states by serving the mark as a hint:
+
+- It compares no version: a receipt holds the version of the row the answer's text came
+  from ([the version and the hash](#the-version-and-the-hash)), which can differ from the
+  one the search served.
+- A receipt is written after the answer, so a report filed before the receipt lands
+  finds none, and the report is not matched again.
+- A request id is the caller's to choose, so the match also holds the token's subject:
+  another caller's receipts under the same id match nothing. Two reads one caller made
+  under one request id are not told apart.
+- A hit of another namespace has its receipt in that namespace, which the statement does
+  not read.
+- A passage hit is recorded under its parent row's key, so a passage sent by its own key
+  is not marked.
+- A search that read a mirrored source writes no receipt, so none of its hits is marked.
+- With authentication off every caller has the empty subject, so a receipt any caller
+  left under the request id marks the hit.
+- With `read_receipts_enabled` off the statement does not run and nothing is marked.
+
 Which runs were served a revision, by its hash:
 
 ```sql

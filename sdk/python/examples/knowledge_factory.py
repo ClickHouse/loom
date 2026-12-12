@@ -13,8 +13,8 @@ run is served the published definition and passes on other numbers.
 `run --case NAME` runs another case than this loop: `run --help` lists each case with
 its stages, and docs/guides/knowledge-factory-cases.md describes them. `run --transport
 mcp` also repeats the fresh run over MCP, by operation name, with the reporter's token,
-and in the case `dispute` reads the dispute over MCP. `run --stage NAME` adds an opt-in
-stage of the case after its own stages, and may be repeated.
+and in the case `dispute` reads the dispute and searches the name over MCP. `run --stage
+NAME` adds an opt-in stage of the case after its own stages, and may be repeated.
 
 The reporter, the curator, the reviewer and the grader are scripted and no call is
 answered by a model: a pass shows that Loom keeps its contract, not that an agent reasons
@@ -223,12 +223,13 @@ STAGES = (
 # The transports `run --transport` takes. Every case runs over HTTP; with `mcp` the
 # default loop also runs the stage of the file beside the entry that holds the MCP
 # client, after `evidence`: the fresh run repeated over MCP. The case `dispute` also
-# reads its dispute over MCP in three of its stages.
+# reads its dispute and searches its name over MCP in three of its stages.
 HTTP, MCP = "http", "mcp"
 TRANSPORTS = (HTTP, MCP)
 MCP_MODULE, MCP_STAGE = "knowledge_factory_mcp.py", "mcp_run"
-# The stage whose calls with the reporter's token the result's `reach` lists for HTTP.
-REACH_STAGE = "run_2"
+# The stages whose calls with the reporter's token the result's `reach` lists for HTTP:
+# the fresh run of the default loop, and the three stages of the case `dispute`.
+REACH_STAGES = ("run_2", "dispute", "resolution", "reopen")
 
 
 @dataclass(frozen=True)
@@ -257,6 +258,17 @@ CASES: dict[str, Case] = {
                 "assign a steward to the corrected definition and record a dated review"
                 " of its text",
                 "knowledge_factory_stage_stewardship.py",
+            ),
+            (
+                "skill",
+                "publish a skill revision and read the receipt of a session that fetched it",
+                "knowledge_factory_stage_skill.py",
+            ),
+            (
+                "required-suite",
+                "show a required suite holding a proposal's acceptance until its exact text"
+                " has passing results",
+                "knowledge_factory_stage_required_suite.py",
             ),
         ),
     ),
@@ -313,8 +325,9 @@ def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict
 # default loop gate. The investigation is a recorded correction that its stopped host
 # opens again, so `curation_pass` and `interrupted_pass_retry` are the loop's. The loop
 # edits the source document before an accept and accepts the applied plan a second
-# time, so `stale_source_refusal` and `duplicate_publication_guard` are too. `mcp_path`
-# and `stewardship` each name a flag of the default loop that is no case's.
+# time, so `stale_source_refusal` and `duplicate_publication_guard` are too. `mcp_path`,
+# `skills`, `stewardship` and `required_suite` each name a flag of the default loop that
+# is no case's.
 COVERAGE: dict[str, dict[str, Any]] = {
     "run_1": _entry("stage", LOOP),
     "report": _entry("stage", LOOP),
@@ -333,10 +346,10 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "real_agent_run": _entry("criterion", gates=False, needs="agent_runner"),
     "mcp_path": _entry("criterion", OVER_MCP, gates=False),
     "two_source_report": _entry("criterion", TWO_SOURCE, gates=False),
-    "skills": _entry("extension", gates=False, needs="skill_stage"),
+    "skills": _entry("extension", "--stage skill", gates=False),
     "stewardship": _entry("extension", "--stage stewardship", gates=False),
     "source_schema_check": _entry("extension", gates=False, needs="registered_database_source"),
-    "required_suite": _entry("extension", gates=False, needs="required_suite_stage"),
+    "required_suite": _entry("extension", "--stage required-suite", gates=False),
     "audience": _entry("extension", TWO_SOURCE, gates=False),
     "disputes": _entry("extension", DISPUTE, gates=False),
     "use_guidance": _entry("extension", gates=False, needs="use_guidance_stage"),
@@ -899,7 +912,7 @@ class Factory:
         else:
             answer = Answer(got.data, got.status, request_id=got.request_id)
         self.entry().setdefault("request_ids", []).append(answer.request_id)
-        if role == REPORTER and self.stage == REACH_STAGE:
+        if role == REPORTER and self.stage in REACH_STAGES:
             self.reached(HTTP, op, answer)
         return answer
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,11 +23,14 @@ from fastapi import HTTPException
 
 import server.memory.app.handlers as mem_handlers
 import server.memory.app.move as mv
-from server.core.hashing import sha256_value, sha256_value_json
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.core.errors import LoomServerError
+from server.core.hashing import served_content_sha256, sha256_value, sha256_value_json
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryGetInput, MemorySetOutput
 from server.memory.api.models_move import MemoryMoveInput
+from server.memory.app import conflicts as cf
+from server.memory.app import set_commit
 from server.memory.app import write as write_mod
 from server.memory.store import (
     EMBEDDING_PERSISTED_COLS,
@@ -42,6 +46,7 @@ _FROM = "alert_3f9c1a2b"
 _TO = "replica_lag_after_merge_storm"
 _SRC_ID = "11111111-1111-1111-1111-111111111111"
 _DEST_ID = "22222222-2222-2222-2222-222222222222"
+_THIRD_ID = "33333333-3333-3333-3333-333333333333"
 _OLD_VALUE = {"alert": "ReplicaLag", "host": "ch-3", "minutes": 42}
 _NEW_VALUE = "Replica lag follows a merge storm on the shared tier; lower the merge pool."
 
@@ -357,19 +362,216 @@ def test_keep_redirect_false_takes_the_delete_path_and_writes_no_redirect(
     assert h.ch.inserts == []  # Internal retirement (stubbed) owns the source's rows.
 
 
-def test_a_merge_that_wrote_nothing_still_redirects_to_the_live_destination_row(
+# ------------------------------------------- the destination write and its peers
+
+
+async def _merge_answer(monkeypatch: pytest.MonkeyPatch, inp: Any, into: MemoryRow) -> Any:
+    """What `memory.set` answers when its check merges the write into `into`: the real
+    `_set_merge`, with the read of the row and its reinforcement stubbed."""
+
+    async def _get_by_id(*_: Any, **__: Any) -> MemoryRow:
+        return into
+
+    async def _reinforce(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(memory_repo, "get_by_id", _get_by_id)
+    monkeypatch.setattr(cf, "auto_reinforce_peer", _reinforce)
+    monkeypatch.setattr(set_commit, "record_drop", lambda *_, **__: None)
+    w = SimpleNamespace(input=inp, retyped_from="", version=778, new_sha="n" * 64)
+    verdict = SimpleNamespace(existing_memory_id=str(into.memory_id), merge_scope="")
+    return await set_commit._set_merge(w, None, None, verdict, [])
+
+
+def _merging_into(monkeypatch: pytest.MonkeyPatch, h: _Harness, into: MemoryRow) -> None:
+    """The destination write merges into `into` and writes nothing."""
+
+    async def _set(inp: Any) -> Any:
+        h.set_inputs.append(inp)
+        return await _merge_answer(monkeypatch, inp, into)
+
+    monkeypatch.setattr(write_mod, "handle_memory_set", _set)
+
+
+class _PeersCH(_CH):
+    """The peer statements over the source row alone, as ClickHouse answers them: a
+    vector is left out when the statement excludes its key."""
+
+    def __init__(self, source: MemoryRow) -> None:
+        super().__init__()
+        self.source = source
+        self.peer_statements: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        peer = {k: getattr(self.source, k) for k in ("agent", "user_id", "session_id")}
+        peer["memory_key"] = self.source.memory_key
+        if "cosineDistance" in sql:
+            self.peer_statements.append((sql, dict(params)))
+            excluded = {params["self_key"]}
+            if "{renamed_key:String}" in sql:
+                excluded.add(params["renamed_key"])
+            return [] if self.source.memory_key in excluded else [{**peer, "dist": 0.0}]
+        if "{ids:Array(Tuple" in sql:
+            row = {
+                **peer,
+                "memory_id": self.source.memory_id,
+                "value": json.dumps(self.source.value),
+                "pinned": False,
+                "run_id": "-",
+                "valid_at": None,
+            }
+            return [row] if tuple(peer.values()) in [tuple(i) for i in params["ids"]] else []
+        return await super().query_all(sql, params)
+
+
+def _checked_destination_write(
+    monkeypatch: pytest.MonkeyPatch, h: _Harness, source: MemoryRow, events: list[str]
+) -> _PeersCH:
+    """The destination write runs the real duplicate check over a namespace that holds
+    the source row: merged, it answers as `memory.set` does and writes nothing."""
+    peers = _PeersCH(source)
+    monkeypatch.setattr(cf, "get_client", lambda: peers)
+
+    async def _set(inp: Any) -> Any:
+        h.set_inputs.append(inp)
+        verdict = await cf.check_on_commit(
+            org=inp.org,
+            namespace=inp.namespace,
+            agent=inp.agent,
+            memory_type=inp.memory_type,
+            memory_key=inp.memory_key,
+            new_value=json.dumps(inp.value),
+            new_embedding=[1.0, 0.0],
+            new_user_id=inp.user_id,
+            resolved_threshold=0.9,
+            resolved_duplicate_threshold=0.97,
+            resolved_policy=cf.DEFAULT_CONFLICT_POLICY,
+            allowlisted_keys={},
+        )
+        if verdict.verdict == "merge":
+            return await _merge_answer(monkeypatch, inp, source)
+        events.append("destination written")
+        return h.set_out
+
+    monkeypatch.setattr(write_mod, "handle_memory_set", _set)
+    return peers
+
+
+def test_a_plain_move_is_not_merged_into_the_row_it_renames(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    h = _Harness(
-        monkeypatch,
-        source=_source(),
-        set_out=MemorySetOutput(version=0, memory_id="", noop=True, conflict_verdict="merge"),
+    """A move that keeps the value restates the source. Judged against the source, the
+    destination write merges into it, writes nothing and answers the source's id, and
+    the source is then retired into itself."""
+    source = _source()
+    h = _Harness(monkeypatch, source=source)
+    events: list[str] = []
+    peers = _checked_destination_write(monkeypatch, h, source, events)
+
+    out = _move(_inp())
+
+    assert events == ["destination written"]
+    assert out.memory_id == _DEST_ID and out.redirected is True
+    red = _redirect_row(h.ch)
+    assert (red["memory_id"], red["status"], red["duplicate_of"]) == (
+        _SRC_ID,
+        "duplicate",
+        _DEST_ID,
     )
+    # The exclusion is the statement's own: the renamed key beside the write's key.
+    (sql, params), *_ = peers.peer_statements
+    assert "memory_key != {self_key:String}" in sql
+    assert "memory_key != {renamed_key:String}" in sql
+    assert (params["self_key"], params["renamed_key"]) == (_TO, _FROM)
+
+
+def test_without_a_redirect_the_new_row_is_written_before_the_source_is_tombstoned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _source()
+    h = _Harness(monkeypatch, source=source)
+    events: list[str] = []
+    _checked_destination_write(monkeypatch, h, source, events)
+
+    async def _tombstone(row: MemoryRow) -> None:
+        events.append(f"tombstoned {row.memory_key}")
+
+    monkeypatch.setattr(mv, "_tombstone_source", _tombstone)
+    out = _move(_inp(keep_redirect=False))
+
+    assert events == ["destination written", f"tombstoned {_FROM}"]
+    assert out.memory_id == _DEST_ID and out.redirected is False
+
+
+def test_only_a_moves_destination_write_excludes_a_second_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outside a move the same write is a restatement of the row: it merges."""
+    source = _source()
+    h = _Harness(monkeypatch, source=source)
+    peers = _checked_destination_write(monkeypatch, h, source, [])
+    out = asyncio.run(write_mod.handle_memory_set(mv._destination_input(_inp(), source)))
+    assert (out.conflict_verdict, out.memory_id, out.noop) == ("merge", _SRC_ID, True)
+    (sql, params), *_ = peers.peer_statements
+    assert "renamed_key" not in sql and "renamed_key" not in params
+
+
+@pytest.mark.parametrize("keep_redirect", [True, False])
+def test_a_destination_write_that_answers_the_source_itself_fails_before_the_source_is_touched(
+    monkeypatch: pytest.MonkeyPatch, keep_redirect: bool
+) -> None:
+    """Whatever path merges the write into the source, the source is never redirected to
+    itself (hidden from every read) or tombstoned for a row that was not written."""
+    source = _source()
+    h = _Harness(monkeypatch, source=source)
+    _merging_into(monkeypatch, h, source)
+
+    with pytest.raises(LoomServerError) as ei:
+        _move(_inp(keep_redirect=keep_redirect))
+
+    assert ei.value.status_code == 500 and ei.value.code == "INTERNAL_ERROR"
+    assert _FROM in ei.value.message and _TO in ei.value.message
+    assert len(h.set_inputs) == 1
+    assert h.ch.inserts == [] and h.delete_inputs == []
+
+
+def test_a_destination_write_merged_into_a_third_row_redirects_the_source_to_that_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The value is already stored under another key: nothing is written, the merge
+    names that row and the old key redirects to it."""
+    h = _Harness(monkeypatch, source=_source())
+    third = _source(memory_id=_THIRD_ID, memory_key="replica_lag_runbook", value=_NEW_VALUE)
+    _merging_into(monkeypatch, h, third)
+
+    out = _move(_inp(value=_NEW_VALUE))
+
+    assert (out.memory_id, out.version, out.redirected) == (_THIRD_ID, 778, True)
+    assert out.content_sha256 == served_content_sha256(_NEW_VALUE)
+    assert _redirect_row(h.ch)["duplicate_of"] == _THIRD_ID
+    assert [k for _, k in h.get_by_key_calls] == [_FROM]
+
+
+def test_a_merge_that_names_no_row_redirects_to_the_live_row_under_the_new_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A merge into a row outside the caller's read scope names no id. The source is
+    redirected to the live row under the new key, or the move is refused untouched."""
+    h = _Harness(monkeypatch, source=_source())
+    third = _source(memory_id=_THIRD_ID, memory_key="replica_lag_runbook", user_id="someone")
+    _merging_into(monkeypatch, h, third)
+    own_user = ReadFilters(scope="own_user", user_id="another", session_id=None)
+    monkeypatch.setattr(set_commit, "request_scope", lambda: own_user)
+
+    e = _refusal(_inp())
+    assert e.status_code == 409 and e.detail["code"] == "DESTINATION_NOT_WRITTEN"
+    assert h.ch.inserts == []
+
     h.by_key[_TO] = _source(memory_id=_DEST_ID, memory_key=_TO, value=_NEW_VALUE)
     out = _move(_inp())
     assert out.memory_id == _DEST_ID
     assert _redirect_row(h.ch)["duplicate_of"] == _DEST_ID
-    assert [k for _, k in h.get_by_key_calls] == [_FROM, _TO]
+    assert [k for _, k in h.get_by_key_calls] == [_FROM, _TO, _FROM, _TO]
 
 
 # ------------------------------------------------------------- the refusals

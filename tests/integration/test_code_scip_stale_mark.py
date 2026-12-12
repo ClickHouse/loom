@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -137,6 +138,30 @@ async def test_a_skipped_document_is_stale_until_a_delta_applies_it(ch_client: A
     )
     assert await repo.scip_stale_paths(org, ns, paths) == set()
     assert await repo.scip_stale_marks(org, ns, "clang") == set()
+
+
+@pytest.mark.asyncio
+async def test_a_withdrawn_claim_reaches_a_reader_that_cached_it(ch_client: Any) -> None:
+    """A reader's probe caches the recorded claim; another repository applies a full C++
+    delta that withholds it and lists no skipped file. The reader's next read, with no
+    cache cleared, finds the claim withdrawn; the next clean full run restores it."""
+    org, ns = unique_org("scip-ctor-withdrawn"), "code-ctor-withdrawn"
+    writer = await _repo(ch_client, org, ns, [OTHER])
+    reader = CodeRepo()
+    assert (await _ctor_edge_coverage(reader, org, ns))[0] is True
+    before = int(time.time())
+    await apply_delta(writer, org, ns, ScipDelta(commit="b" * 40, features=["full"]), tier="clang")
+    row = (await reader.all_state(org, ns))["scip_ctor_calls"]
+    assert row["value"] == "0"
+    detail = json.loads(row["detail"])
+    assert detail.keys() == {"commit", "at"} and detail["commit"] == "b" * 40
+    assert before <= detail["at"] <= int(time.time())
+    since = datetime.fromtimestamp(before, UTC).replace(tzinfo=None)
+    assert since <= row["updated_at"] <= datetime.now(UTC).replace(tzinfo=None)
+    assert (await _ctor_edge_coverage(reader, org, ns))[0] is False
+    clean = ScipDelta(commit="c" * 40, features=["ctor_calls", "full"])
+    await apply_delta(writer, org, ns, clean, tier="clang")
+    assert (await _ctor_edge_coverage(reader, org, ns))[0] is True
 
 
 @pytest.mark.asyncio

@@ -14,6 +14,7 @@ from tests.knowledge_factory_example import (
     EXAMPLE,
     EXPECTED,
     OVERLAYS,
+    STAGE_VOLATILE,
     VOLATILE,
     comparable,
     load_example,
@@ -110,6 +111,30 @@ def test_every_volatile_name_is_a_field_of_its_cases_expected_result(case: str) 
     assert expected["result"]["case"] == case
     for over in added:
         assert comparable(over, case) == over and "case" not in over
+
+
+def test_a_stages_volatile_names_are_replaced_inside_that_stages_entry_alone() -> None:
+    usage = [{"revision": 1, "subjects": 3, "last_at": "2020-01-01T00:00:00"}]
+    result = {
+        "run": {"subjects": {"reviewer": "kf-reviewer"}},
+        "stages": [{"stage": "run_1", "subjects": 3}, {"stage": "skill", "usage": usage}],
+    }
+    named = [{"revision": 1, "subjects": "<subjects>", "last_at": "<last_at>"}]
+    # The run's subjects and another stage's field of the same name are compared.
+    assert comparable(result) == {
+        "run": {"subjects": {"reviewer": "kf-reviewer"}},
+        "stages": [{"stage": "run_1", "subjects": 3}, {"stage": "skill", "usage": named}],
+    }
+    # Every stage that has volatile names of its own is an opt-in stage of the default
+    # loop, and each name is a field of that stage's expected entry.
+    fixture = EXAMPLE.parent / "knowledge_factory_fixture"
+    assert STAGE_VOLATILE
+    for stage, names in STAGE_VOLATILE.items():
+        over = json.loads((fixture / OVERLAYS["correction"][f"--stage {stage}"]).read_text())
+        (entry,) = [found for found in over["result"]["stages"] if found["stage"] == stage]
+        text = json.dumps(entry)
+        assert {name for name in names if f'"{name}": "<{name}>"' in text} == names
+        assert comparable(over["result"]) == over["result"]
 
 
 def test_an_overlay_adds_to_a_list_and_to_an_object_and_replaces_any_other_value() -> None:

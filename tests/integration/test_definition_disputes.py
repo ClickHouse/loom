@@ -372,6 +372,16 @@ async def test_a_period_declared_on_both_sides_turns_a_dispute_into_alternatives
         assert (second["applies_to"], second["applies_to_invalid"]) == ({}, True)
         assert first["applies_to_invalid"] is False
 
+        # A date that is no calendar day, and one not written as ten characters, are
+        # served as written and declare nothing: neither is read as another day.
+        for day in ("2025-02-30", "2025-1-1"):
+            no_day = {**NINETY, "applies_to": {"effective_from": day}}
+            await _define(a, other, no_day, if_match_sha256=second["content_sha256"])
+            assert (await a.memory.get(other, agent_id="-"))["value"] == no_day
+            state, first, second = await claims()
+            assert state == "suspected"
+            assert (second["applies_to"], second["applies_to_invalid"]) == ({}, True)
+
 
 @pytest.mark.asyncio
 async def test_the_locate_and_the_rule_agree_on_odd_name_values(

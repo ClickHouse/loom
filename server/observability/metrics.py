@@ -66,6 +66,7 @@ _extract_cost_per_row: Any = None
 _memory_drops: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
+_graph_support_rereads: Any = None
 _policy_decisions: Any = None
 _procedure_runs: Any = None
 _procedure_evolve: Any = None
@@ -217,7 +218,7 @@ def _init_search_instruments(meter: Any) -> None:
 def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
-    global _enumeration_shaped, _attribute_tagged
+    global _enumeration_shaped, _attribute_tagged, _graph_support_rereads
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -275,6 +276,17 @@ def _init_memory_instruments(meter: Any) -> None:
         description=(
             "Memory rows labelled attribute:<class> at write time — the value "
             "mentions a protected attribute or a proxy"
+        ),
+        unit="1",
+    )
+
+    # A walk or a path tests live support for the pairs a parent can keep; a parent
+    # whose strongest pairs lost their rows makes the read test every pair instead.
+    _graph_support_rereads = meter.create_counter(
+        name="loom.memory.graph.support_rereads",
+        description=(
+            "Hops of facts.traverse and frontiers of facts.path read a second time "
+            "with every pair tested for a live row, by operation"
         ),
         unit="1",
     )
@@ -953,6 +965,18 @@ def record_attribute_tagged(*, attribute: str) -> None:
         return
     try:
         _attribute_tagged.add(1, attributes={"attribute": str(attribute)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_graph_support_reread(*, op: str) -> None:
+    """Count one hop or path frontier of `op` read a second time with every pair tested
+    for a live row (`server.memory.app.facts._supported_rows`)."""
+    if _graph_support_rereads is None:
+        return
+    try:
+        _graph_support_rereads.add(1, attributes={"loom.operation": str(op)[:64]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

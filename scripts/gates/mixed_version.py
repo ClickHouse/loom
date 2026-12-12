@@ -1397,8 +1397,10 @@ class Scenario:
         """N-1 writes a row naming two entities, then makes it `high` naming one of
         them, which deletes the pair's row link with a lightweight `DELETE`. The link
         is in the `by_fact` projection N's migration added after the first write and
-        in none of its parts after the second. Both run beside the response and
-        fail open there, so the gate reads the projection and not the reply."""
+        in none of its parts after the second. The read names the link's row-key
+        columns, which a build that inserts without them leaves empty and the
+        projection still serves. Both run beside the response and fail open there, so
+        the gate reads the projection and not the reply."""
         body = {**self.ident, "memory_key": "links/by-fact", "value": "Ana pilots in Porto"}
         for write, held, what in (
             ({"entities": ["Ana", "Porto"]}, 1, "insert of a row link enters"),
@@ -1422,8 +1424,19 @@ class Scenario:
             held = sql(
                 self.ch_port,
                 "SELECT count() FROM mergeTreeProjection(loom, entity_edge_rows, by_fact) "
-                "WHERE org = {org:String} AND (entity_a, entity_b) = ({a:String}, {b:String})",
-                {"org": self.org, "a": pair[0], "b": pair[1]},
+                "WHERE org = {org:String} AND (entity_a, entity_b) = ({a:String}, {b:String}) "
+                # No key from a build that names its columns without the three, its
+                # row's from one that writes it.
+                "AND (agent, session_id, memory_key) IN "
+                "(('', '', ''), ({agent:String}, {session:String}, {key:String}))",
+                {
+                    "org": self.org,
+                    "a": pair[0],
+                    "b": pair[1],
+                    "agent": str(self.ident.get("agent") or ""),
+                    "session": str(self.ident.get("session_id") or "-"),
+                    "key": "links/by-fact",
+                },
             )
             if held == str(want) or time.monotonic() > deadline:
                 return held == str(want)

@@ -135,6 +135,41 @@ def test_the_memory_skill_names_only_receipt_fields_and_statuses() -> None:
                 assert value in RECEIPT_STATUSES, f"{where}: `{field.group(0)}`"
 
 
+def test_the_memory_skill_reads_a_review_required_receipt() -> None:
+    """Fails when the memory skill has no bullet of its own for a write the review rule
+    stored as a proposal, or names another advisory code than the one the server puts
+    in `advisories`: an agent then reads the write as saved, or writes it again under
+    another key. Fails too when the bullet names another op than the one the server's
+    refusal over an accepted fact names, an op `loom_op` does not reach, or when a copy
+    of the skill lacks the bullet."""
+    from server.memory.domain import review_policy
+    from server.transport import mcp_op
+
+    code = review_policy.SET_ADVISORY.split(":", 1)[0]
+    skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    found = re.search(r"^- `status: proposed`.*?(?=^- )", skill, re.DOTALL | re.MULTILINE)
+    assert found, "the memory skill has no bullet for a `status: proposed` receipt"
+    bullet = " ".join(found.group(0).split())
+    tokens = re.findall(r"`([^`]+)`", bullet)
+    assert "advisories" in tokens and "advisories" in MemorySetOutput.model_fields
+    # Every bare word in backticks is a receipt field, the tool, or the advisory's code.
+    words = {t for t in tokens if _WORD.fullmatch(t)}
+    codes = words - set(MemorySetOutput.model_fields) - {mcp_op.LOOM_OP_TOOL_NAME}
+    assert codes == {code}, f"the skill reads {sorted(codes)}; the server sends `{code}`"
+    ops = {t for t in tokens if _OP_NAME.fullmatch(t)}
+    assert len(ops) == 1, f"the bullet names one op, not {sorted(ops)}"
+    (op,) = ops
+    assert f"`{op}`" in review_policy.SET_OVER_FACT, f"the server's refusal does not name {op}"
+    assert mcp_op.reachable(OPERATIONS_BY_NAME[op], "coding"), f"loom_op does not route {op}"
+    copies = {
+        "the Codex plugin": ROOT / "integrations/codex-plugin/skills/loom-memory/SKILL.md",
+        "the standalone skill": ROOT / "skills" / "loom-memory" / "SKILL.md",
+        "the served skill": SERVED_SKILLS / "loom-memory" / "SKILL.md",
+    }
+    for where, path in copies.items():
+        assert bullet in " ".join(path.read_text(encoding="utf-8").split()), where
+
+
 def _conflict_clause(reference: str) -> str:
     """The clause of a `loom-memory` reference that says who settles a conflict
     between two rows, to the parenthesis that closes it."""

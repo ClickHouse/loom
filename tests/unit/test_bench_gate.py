@@ -1,12 +1,17 @@
 """bench/_gate.py — the accuracy gate every judged bench reads: majority
 labels, per-item flip rate, run health and the withheld verdict, the paired
 clustered bootstrap over majority labels, the pass|fail|unresolved verdict,
+the few-cluster sign-flip confirmation, the score gate for fractional items,
 the judge TPR/FPR correction, and the evaluation-read defaults."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import random
+import sys
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -14,8 +19,12 @@ from bench._gate import (
     ASK_MEASUREMENT_FIELDS,
     DEFAULT_BAND_PP,
     DEFAULT_FAILURE_LIMIT,
+    FEW_CLUSTERS,
     SEARCH_MEASUREMENT_FIELDS,
+    GateResult,
     JudgeCalibration,
+    ScoreGateResult,
+    WithheldResult,
     add_gate_arguments,
     agreement,
     band_from_null,
@@ -25,13 +34,16 @@ from bench._gate import (
     is_unstable,
     labels_by_key,
     majority_label,
+    mean_labels,
     measurement_fields,
     normalize_label,
     paired_gate,
+    paired_score_gate,
     parse_calibration,
     printed_lines,
     verdict_for,
 )
+from bench.bootstrap import paired_bootstrap, t_interval
 
 # ------------------------------------------------------------------ labels
 
@@ -571,3 +583,315 @@ def test_verdict_reads_the_unrounded_interval_and_records_the_resampling(monkeyp
     assert r.verdict == "fail" and r.ub_pp == -0.0
     assert r.resamples == 500 and r.seed == 11
     assert r.as_dict()["seed"] == 11
+
+
+# ------------------------------------------------------------------ few clusters
+
+
+Labels = dict[str, list[str]]
+Scores = dict[str, list[float | None]]
+
+
+def _clustered_gain(
+    clusters: int, wins_per_cluster: int, size: int = 20
+) -> tuple[Labels, Labels, dict[str, str]]:
+    """`clusters` clusters of `size` items, every other one WRONG in arm A; arm
+    B gets `wins_per_cluster` of those right in each cluster, so every cluster
+    gains the same."""
+    a: Labels = {}
+    b: Labels = {}
+    cl: dict[str, str] = {}
+    for c in range(clusters):
+        for i in range(size):
+            key = f"c{c}q{i}"
+            wrong = i % 2 == 0
+            a[key] = ["WRONG" if wrong else "CORRECT"]
+            b[key] = ["CORRECT"] if wrong and i < 2 * wins_per_cluster else a[key]
+            cl[key] = f"c{c}"
+    return a, b, cl
+
+
+def test_few_clusters_unconfirmed_pass_is_unresolved() -> None:
+    # Five clusters that each gain: every bootstrap resample gains, so the
+    # bootstrap passes, but the smallest exact sign-flip p over 5 is 1/32.
+    a, b, cl = _clustered_gain(5, 3)
+    assert paired_gate(a, b, clusters=cl).verdict == "pass"
+    g = paired_gate(a, b, clusters=cl, confirm_few_clusters=FEW_CLUSTERS)
+    assert g.verdict == "unresolved"
+    assert g.reason == "few clusters (G=5): sign-flip p=0.0312 does not confirm the pass"
+    assert g.small_sample is not None
+    assert (g.small_sample["side"], g.small_sample["p"], g.small_sample["confirms"]) == (
+        "greater",
+        1 / 32,
+        False,
+    )
+    # A fail is checked from the other side.
+    lost = paired_gate(b, a, clusters=cl, confirm_few_clusters=FEW_CLUSTERS)
+    assert lost.reason == "few clusters (G=5): sign-flip p=0.0312 does not confirm the fail"
+    assert lost.small_sample is not None and lost.small_sample["side"] == "less"
+    # An unresolved verdict has nothing to confirm; its t interval is still recorded.
+    same = paired_gate(a, dict(a), clusters=cl, confirm_few_clusters=FEW_CLUSTERS)
+    assert same.verdict == "unresolved" and same.small_sample is not None
+    assert same.small_sample["p"] is None and same.small_sample["t_lb"] == 0.0
+    assert "no pass or fail for a sign-flip test to confirm" in "\n".join(same.lines())
+
+
+def test_few_clusters_confirmed_pass_stays() -> None:
+    a, b, cl = _clustered_gain(8, 3)
+    plain = paired_gate(a, b, clusters=cl)
+    g = paired_gate(a, b, clusters=cl, confirm_few_clusters=FEW_CLUSTERS)
+    assert g.verdict == plain.verdict == "pass" and g.reason == plain.reason
+    assert g.small_sample is not None
+    assert (g.small_sample["p"], g.small_sample["confirms"]) == (1 / 256, True)
+    # From FEW_CLUSTERS up the bootstrap carries the verdict alone.
+    a, b, cl = _clustered_gain(FEW_CLUSTERS, 3, size=4)
+    many = paired_gate(a, b, clusters=cl, confirm_few_clusters=FEW_CLUSTERS)
+    assert many.clusters == FEW_CLUSTERS and many.small_sample is None
+    assert "small_sample" not in many.as_dict()
+
+
+def _chat_scores(means: list[float], questions: int = 4) -> tuple[Scores, Scores, dict[str, str]]:
+    """A score gate's input: per chat, `questions` items that arm B scores
+    higher than arm A by the chat's mean delta."""
+    a: Scores = {}
+    b: Scores = {}
+    chats: dict[str, str] = {}
+    for c, mean in enumerate(means):
+        for q in range(questions):
+            key = f"chat{c}:{q}"
+            a[key], b[key], chats[key] = [0.5], [0.5 + mean], f"chat{c}"
+    return a, b, chats
+
+
+def test_g35_pass_needs_sign_flip_confirmation() -> None:
+    # 35 chats (BEAM 500K) spread evenly from -13.5 to +20.5 pp around +3.5 pp:
+    # the percentile bootstrap's lower bound clears 0, and with 35 clusters it
+    # is too narrow to trust. The sign-flip test, sampled past 16 clusters,
+    # does not confirm, and the t(34) interval straddles 0 as well.
+    spread = [0.035 + 0.01 * (i - 17) for i in range(35)]
+    a, b, cl = _chat_scores(spread)
+    assert paired_score_gate(a, b, clusters=cl).verdict == "pass"
+    g = paired_score_gate(a, b, clusters=cl, confirm_few_clusters=FEW_CLUSTERS)
+    assert g.verdict == "unresolved" and g.reason.startswith("few clusters (G=35): sign-flip p=")
+    s = g.small_sample
+    assert s is not None and s["clusters"] == 35 and 0.025 <= s["p"] < 0.05
+    assert s["t_lb"] < 0 < g.lb_pp
+    assert "| t(34) 95% CI [" in "\n".join(g.lines())
+    # Every chat gains (+0.1 to +6.9 pp): confirmed, p at the sampling floor.
+    steady = [0.035 + 0.002 * (i - 17) for i in range(35)]
+    a, b, cl = _chat_scores(steady)
+    ok = paired_score_gate(a, b, clusters=cl, confirm_few_clusters=FEW_CLUSTERS)
+    assert ok.verdict == "pass" and ok.small_sample is not None
+    assert ok.small_sample["p"] == 1 / 20_001 and ok.small_sample["confirms"] is True
+
+
+def test_small_sample_t_interval() -> None:
+    a, b, cl = _chat_scores([0.01, 0.03, -0.02, 0.04, 0.02, 0.0])
+    g = paired_score_gate(a, b, clusters=cl, confirm_few_clusters=FEW_CLUSTERS)
+    lo, hi = t_interval([0.01, 0.03, -0.02, 0.04, 0.02, 0.0])
+    assert g.small_sample is not None
+    assert (g.small_sample["t_lb"], g.small_sample["t_ub"]) == (
+        round(100 * lo, 2),
+        round(100 * hi, 2),
+    )
+    line = next(x for x in g.lines() if x.startswith("  few clusters"))
+    assert line.endswith(f"| t(5) 95% CI [{100 * lo:+.2f}, {100 * hi:+.2f}]")
+    # One cluster has no spread to read a t interval from.
+    one = paired_score_gate(
+        {"q": [0.2]}, {"q": [0.9]}, clusters={"q": "only"}, confirm_few_clusters=2
+    )
+    assert one.small_sample is not None and one.small_sample["t_lb"] is None
+    assert "no t interval from one cluster" in one.lines()[-2]
+
+
+def test_confirm_default_off_keeps_verdict() -> None:
+    a, b, cl = _clustered_gain(5, 3)
+    score_a, score_b, chats = _chat_scores([0.05] * 5)
+    for g in (
+        paired_gate(a, b, clusters=cl),
+        gate_from_args(argparse.Namespace(), a, b, clusters=cl),
+        paired_score_gate(score_a, score_b, clusters=chats),
+    ):
+        assert g.verdict == "pass" and g.small_sample is None
+        assert "small_sample" not in g.as_dict()
+        assert not any("few clusters" in line for line in g.lines())
+    on = gate_from_args(argparse.Namespace(), a, b, clusters=cl, confirm_few_clusters=FEW_CLUSTERS)
+    assert on.verdict == "unresolved"
+
+
+def test_small_sample_in_as_dict() -> None:
+    a, b, cl = _clustered_gain(5, 3)
+    g = paired_gate(a, b, clusters=cl, confirm_few_clusters=FEW_CLUSTERS)
+    record = g.as_dict()
+    # Every cluster gains 3 of 20 items: +15 pp with no spread between clusters.
+    assert record["small_sample"] == {
+        "clusters": 5,
+        "side": "greater",
+        "p": 1 / 32,
+        "confirms": False,
+        "t_lb": 15.0,
+        "t_ub": 15.0,
+    }
+    # Appended after the fields every harness already parses; nothing renamed.
+    keys = list(record)
+    assert keys[keys.index("seed") + 1] == "small_sample"
+    assert g.lines()[-2] == (
+        "  few clusters (G=5): sign-flip p=0.0312 does not confirm the pass "
+        "| t(4) 95% CI [+15.00, +15.00]"
+    )
+
+
+def test_few_clusters_sign_flip_reads_the_calibrated_threshold() -> None:
+    # Each cluster gains 1.5 pp observed; a judge with J = 0.5 makes that 3 pp,
+    # which clears a +2 pp threshold. The observed means are tested against
+    # 2 pp × J = 1 pp, so the sign-flip confirms the calibrated pass.
+    a, b, cl = _clustered_gain(8, 3, size=200)
+    cal = JudgeCalibration(tpr=0.75, fpr=0.25, n_pos=10_000, n_neg=10_000)
+    g = paired_gate(
+        a, b, clusters=cl, min_delta_pp=2.0, calibration=cal, confirm_few_clusters=FEW_CLUSTERS
+    )
+    assert g.delta_pp == 1.5 and g.calibration is not None and g.calibration["lb_pp"] > 2.0
+    assert g.verdict == "pass" and g.small_sample is not None
+    assert g.small_sample["p"] == 1 / 256
+
+
+# ------------------------------------------------------------------ fractional scores
+
+
+def test_score_gate_mean_delta_and_interval() -> None:
+    a = {"q1": [0.5, 0.7], "q2": [0.2], "q3": [1.0, None], "q4": [0.0, 0.5]}
+    b = {"q1": [0.8, 0.6], "q2": [0.4], "q3": [0.75], "q4": [None, 0.5]}
+    cl = {"q1": "x", "q2": "x", "q3": "y", "q4": "y"}
+    g = paired_score_gate(a, b, clusters=cl, resamples=500)
+    assert isinstance(g, ScoreGateResult)
+    # Item values: A 0.6, 0.2, 1.0, 0.25; B 0.7, 0.4, 0.75, 0.5.
+    deltas = [0.1, 0.2, -0.25, 0.25]
+    boot = paired_bootstrap(deltas, ["x", "x", "y", "y"], resamples=500, seed=7)
+    assert (g.accuracy_a, g.accuracy_b) == (0.5125, 0.5875)
+    assert g.delta_pp == round(100 * boot.mean, 2) == 7.5
+    assert (g.lb_pp, g.ub_pp) == (round(100 * boot.lb, 2), round(100 * boot.ub, 2))
+    assert (g.wins, g.ties, g.losses) == (3, 0, 1) and g.clusters == 2
+    assert (g.repeats_a, g.repeats_b) == (2, 2) and g.keys == ("q1", "q2", "q3", "q4")
+    assert g.flip_rate_a is None and g.flip_rate_b is None and g.calibration is None
+    assert g.stable is None and g.n_unstable == 0 and g.discordance is None
+    assert "(mean scores)" in g.lines()[3] and "discordance -" in g.lines()[5]
+    assert g.as_dict()["verdict"] == g.verdict
+
+
+def test_score_gate_counts_none_as_broken() -> None:
+    a = {f"q{i}": [0.6] for i in range(20)}
+    b = {**a, "q0": [None, None], "q1": [None, 0.9]}
+    g = paired_score_gate(a, b)
+    # q0 has no judged score: a broken run of B, out of both arms. q1 keeps 0.9.
+    assert g.verdict != "withheld" and (g.n, g.excluded) == (19, 1)
+    assert g.health_b.broken == 1 and g.health_b.reasons == {"all_repeats_errored": 1}
+    assert g.accuracy_b == round((0.6 * 18 + 0.9) / 19, 4)
+    # A receipt marks an item broken whatever its scores.
+    receipted = paired_score_gate(a, a, broken_a={"q3": "request_error"})
+    assert receipted.health_a.reasons == {"request_error": 1} and receipted.n == 19
+
+
+def test_score_gate_withholds_on_failure_limit() -> None:
+    a = {f"q{i}": [0.6] for i in range(20)}
+    over = paired_score_gate(a, {**a, "q0": [None], "q1": [None]})
+    assert isinstance(over, WithheldResult)
+    assert over.reason == "an arm's broken-run share exceeds the failure limit"
+    assert paired_score_gate(a, {**a, "q0": [None], "q1": [None]}, failure_limit=0.1).n == 18
+    unfinished = paired_score_gate(a, {k: v for k, v in a.items() if k != "q0"})
+    assert unfinished.verdict == "withheld" and unfinished.reason == "an arm has unfinished items"
+    empty = paired_score_gate(a, {**a, "q0": []})
+    assert empty.verdict == "withheld" and empty.health_b.unfinished == 1
+    assert paired_score_gate({}, {}).verdict == "withheld"
+
+
+def test_mean_labels() -> None:
+    assert mean_labels(["CORRECT", "WRONG", "CORRECT"]) == pytest.approx(2 / 3)
+    assert mean_labels(["correct", "ERROR", "abstained"]) == 0.5
+    assert mean_labels([True, True]) == 1.0  # type: ignore[list-item]
+    assert mean_labels(["ERROR", ""]) is None
+    assert mean_labels([]) is None
+    # LongMemEval's mean over repeats: the score gate over each item's share.
+    a = {"q1": ["CORRECT", "WRONG", "CORRECT"], "q2": ["WRONG"] * 3}
+    b = {"q1": ["CORRECT"] * 3, "q2": ["CORRECT", "WRONG", "ERROR"]}
+    g = paired_score_gate(
+        {k: [mean_labels(v)] for k, v in a.items()}, {k: [mean_labels(v)] for k, v in b.items()}
+    )
+    assert (g.accuracy_a, g.accuracy_b) == (round(1 / 3, 4), 0.75)
+
+
+# ------------------------------------------------------------------ the record harnesses parse
+
+# `fixtures/gate_record_golden.json` holds `as_dict()` and `lines()` of the gates
+# below as the harnesses wrote them before the few-cluster rule and the score
+# gate existed. Regenerate with `python -m tests.unit.test_bench_gate --capture`
+# ONLY when a record field or a printed line changes on purpose.
+GOLDEN = Path(__file__).parent / "fixtures" / "gate_record_golden.json"
+
+
+def _golden_gates() -> list[tuple[str, GateResult | WithheldResult]]:
+    """One gate per shape a harness records: clustered (few clusters, the case
+    the new rule reads), repeats with unstable items and a judge calibration, a
+    broken item under a measured band, a withheld pair, and the CLI path."""
+    a = _labels(60, 0.6, seed=21)
+    b = {k: (["CORRECT"] if i % 2 == 0 else v) for i, (k, v) in enumerate(a.items())}
+    clusters = {k: f"c{i // 10}" for i, k in enumerate(a)}
+    rng = random.Random(22)
+    a3 = {k: [v[0], v[0], v[0] if rng.random() < 0.8 else "ERROR"] for k, v in a.items()}
+    b3 = {k: [v[0], "WRONG" if rng.random() < 0.2 else v[0], v[0]] for k, v in b.items()}
+    parser = argparse.ArgumentParser()
+    add_gate_arguments(parser)
+    args = parser.parse_args(["--gate", "--gate-band", "2.5", "--gate-min-delta", "-3"])
+    return [
+        ("clustered_pass", paired_gate(a, b, clusters=clusters, resamples=2000)),
+        (
+            "repeats_unstable_calibrated",
+            paired_gate(
+                a3,
+                b3,
+                clusters=clusters,
+                calibration=JudgeCalibration(0.9, 0.1, 50, 50, "judge"),
+                resamples=2000,
+                seed=3,
+            ),
+        ),
+        (
+            "broken_item_measured_band",
+            paired_gate(
+                a,
+                {**b, "q1": ["WRONG"]},
+                broken_b={"q1": "failed_ingest"},
+                band_pp=2.5,
+                min_delta_pp=-3.0,
+                failure_limit=0.1,
+                resamples=2000,
+            ),
+        ),
+        ("withheld_unfinished", paired_gate(a, {k: v for k, v in b.items() if k != "q0"})),
+        ("from_args", gate_from_args(args, a, b, clusters=clusters, expected=list(a))),
+    ]
+
+
+def _golden_rows() -> list[dict[str, Any]]:
+    return [{"name": n, "record": g.as_dict(), "lines": g.lines()} for n, g in _golden_gates()]
+
+
+def _capture() -> None:
+    rows = _golden_rows()
+    GOLDEN.write_text(json.dumps(rows, indent=1, ensure_ascii=False) + "\n")
+    print(f"wrote {len(rows)} gate records to {GOLDEN}")
+
+
+def test_existing_gate_records_and_lines_are_byte_identical() -> None:
+    golden = {r["name"]: r for r in json.loads(GOLDEN.read_text())}
+    rows = _golden_rows()
+    assert [r["name"] for r in rows] == list(golden)
+    for r in rows:
+        g = golden[r["name"]]
+        # Key order is part of the bytes a harness writes.
+        assert json.dumps(r["record"]) == json.dumps(g["record"]), f"{r['name']}: record changed"
+        assert r["lines"] == g["lines"], f"{r['name']}: printed lines changed"
+
+
+if __name__ == "__main__":
+    if "--capture" in sys.argv:
+        _capture()

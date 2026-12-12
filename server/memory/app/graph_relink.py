@@ -1,12 +1,20 @@
-"""The relink pass: every fact a row holds by its key's link alone gets a row link.
+"""The relink pass: every fact a row holds by its key's link alone gets a row link, and
+every row link names its row's sort key.
 
 A value written before rows were linked to facts (`loom.entity_triple_rows`,
 `loom.entity_edge_rows`) is tied to its facts by its memory key only, and the write path
 judges what such a row holds from its text or its age (`graph_holders.unlinked_holders`,
 `projections.pairs_held_by_key`). The pass turns each such judgement into a link, by
-inserts only. A sweep visits the namespaces that hold key links in order and runs five
-legs in each:
+inserts only. A link written before links carried their row's sort key, or by a build
+that writes none, names no row a read by key can find: the pass writes it again with
+the key. A sweep visits the namespaces that hold a key link or a row link in order and
+runs seven legs in each:
 
+- every triple link whose newest copy has no key: the same link with its row's key,
+  which replaces the stored one at the next merge. A link whose row is gone or is
+  stored under another user is left, and counted in a log line;
+- the same for every pair link; a 'high' row's link to a pair of entities the row does
+  not name is left too;
 - every triple a key names and no link of the key's row does, facet edges aside: a link
   at the row's current value when the row holds the triple now, at no value
   (`NO_VALUE`) otherwise;
@@ -51,7 +59,9 @@ from server.memory.domain.graph_relink import (
     KEPT,
     LEGS,
     PAIR_KEYS,
+    PAIR_LINK_KEYS,
     TRIPLE_KEYS,
+    TRIPLE_LINK_KEYS,
     Cursor,
 )
 from server.memory.store import graph_relink as store
@@ -60,6 +70,8 @@ from server.workers import pass_context
 
 # Key links, rows of their keys, or rows, one page reads.
 PAGE = 1000  # not a setting: the page size of one read
+# Stored row links one slice of a key leg reads; a page of `PAGE` is this many.
+KEY_ROWS = 20000  # not a setting: the size of one read, and of the insert that keys it
 # Namespaces one listing reads.
 _NAMESPACES = 200  # not a setting: the page size of one read
 # Pair links one insert carries, unless one row has more.
@@ -69,11 +81,14 @@ _INSERT = 5000  # not a setting: the size of one insert
 @dataclass
 class Progress:
     """What one pass did: where it stands, the facts it found with no link at their
-    row's current value, each of which it linked, whether it finished the namespace it
-    was asked for (`relink_namespace`) and whether it finished a sweep (`relink`)."""
+    row's current value, each of which it linked, the links it gave their row's key
+    (`keyed`) and those it left without one (`left`), whether it finished the namespace
+    it was asked for (`relink_namespace`) and whether it finished a sweep (`relink`)."""
 
     cursor: Cursor
     found: int = 0
+    keyed: int = 0
+    left: int = 0
     finished: bool = False
     swept: bool = False
 
@@ -128,7 +143,7 @@ async def relink(
                 return progress
         if len(names) <= _NAMESPACES:
             # The next sweep reads the rows written since this one began.
-            progress.cursor = Cursor(at.sweeps + 1, since=at.began)
+            progress.cursor = Cursor(at.sweeps + 1, since=at.began, keyed=at.keyed + 1)
             progress.swept = True
         else:
             progress.cursor = _at_namespace(at, *names[_NAMESPACES])
@@ -143,7 +158,7 @@ _Leg = Callable[[Any, Cursor, Progress, int], Awaitable["store.Page | store.Reti
 
 def _at_namespace(at: Cursor, org: str, namespace: str) -> Cursor:
     """The start of a namespace in the sweep `at` is in."""
-    return Cursor(at.sweeps, org, namespace, began=at.began, since=at.since)
+    return Cursor(at.sweeps, org, namespace, began=at.began, since=at.since, keyed=at.keyed)
 
 
 async def relink_namespace(
@@ -159,6 +174,8 @@ async def _relink_namespace(ch: Any, progress: Progress, budget: _Budget, page: 
     """Run the legs the cursor's namespace has left. False when the budget ran out: the
     cursor then names the page to read next."""
     legs: dict[str, _Leg] = {
+        TRIPLE_LINK_KEYS: _key_triple_links,
+        PAIR_LINK_KEYS: _key_pair_links,
         TRIPLE_KEYS: _link_key_triples,
         PAIR_KEYS: _link_key_pairs,
         CARRIED: _link_carried,
@@ -182,6 +199,38 @@ async def _relink_namespace(ch: Any, progress: Progress, budget: _Budget, page: 
 
 def _scope(cursor: Cursor) -> Any:
     return SimpleNamespace(org=cursor.org, namespace=cursor.namespace)
+
+
+async def _key_triple_links(ch: Any, at: Cursor, progress: Progress, page: int) -> store.Page:
+    return await _key_links(ch, store.TRIPLES, at, progress, page)
+
+
+async def _key_pair_links(ch: Any, at: Cursor, progress: Progress, page: int) -> store.Page:
+    return await _key_links(ch, store.PAIRS, at, progress, page)
+
+
+async def _key_links(
+    ch: Any, tables: store.LinkTables, at: Cursor, progress: Progress, page: int
+) -> store.Page:
+    """One slice of a key leg: the stored links after the cursor's row, `KEY_ROWS` of
+    them for a page of `PAGE`. A slice with no link to key costs its one read. The
+    others are keyed by one insert, and the read is made again over the same rows: the
+    difference is what the pass keyed, and what it reads then are the links it left."""
+    org, namespace, after = at.org, at.namespace, at.after[0] if at.after else ""
+    read = await store.key_slice(
+        ch, tables, org=org, namespace=namespace, after=after, limit=page * KEY_ROWS // PAGE
+    )
+    if not read.last:
+        return store.Page(False, (), [])
+    if read.unkeyed:
+        await store.key_links(ch, tables, org=org, namespace=namespace, after=after, last=read.last)
+        again = await store.key_slice(
+            ch, tables, org=org, namespace=namespace, after=after, last=read.last
+        )
+        left = again.unkeyed
+        progress.keyed += max(read.unkeyed - left, 0)
+        progress.left += left
+    return store.Page(True, (read.last,), [])
 
 
 async def _link_key_triples(ch: Any, at: Cursor, progress: Progress, page: int) -> store.Page:
@@ -250,10 +299,12 @@ async def _insert_pair_links(ch: Any, at: Cursor, links: list[plan.PairLink]) ->
             ch,
             [
                 projections.edge_row_link(
-                    SimpleNamespace(org=at.org, namespace=at.namespace, user_id=link.user_id),
+                    at.org,
+                    at.namespace,
                     link.memory_id,
                     link.content_sha256,
                     link.pair,
+                    key=link.key,
                 )
                 for link in batch
             ],

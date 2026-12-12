@@ -499,6 +499,10 @@ Harnesses post through `bench/_http.py` (`post` / `apost` return the response,
 | any other status ≥ 400, or the last 429 / 5xx | raises `httpx.HTTPStatusError` with the start of the body                                                      |
 | transport error                               | propagates; a harness that rides out a restart keeps its own loop                                              |
 
+`post`, `apost`, `post_json` and `apost_json` take `headers`, sent with the request. The
+bearer header comes from `token` alone: a key that is `authorization` in any letter case
+raises `ValueError`.
+
 ## Sources of bias
 
 | Source                   | Effect                                                                             | Mitigation in the code                                                                                                                  |
@@ -526,10 +530,13 @@ Harnesses post through `bench/_http.py` (`post` / `apost` return the response,
 - `bench/bench_namespaces.py`: `register_body`, `erase_on_exit`, `erase_on_exit_sync`.
 - `bench/failure_taxonomy.py`: `classify_answer_failure`.
 - `bench/answer_scoring.py`: `token_f1`, `bleu1`, `rouge_l`, `cohen_kappa`.
+- `bench/agent_command.py`: `build_request`, `parse_reply`, `child_environment`,
+  `run_command` ([run an agent as a command](./running.md#run-an-agent-as-a-command)).
 - Tests: `tests/unit/test_bench_gate.py`, `test_bench_run_health_harnesses.py`,
   `test_bench_bootstrap.py`, `test_bench_judge_calibration.py`,
   `test_bench_namespaces.py`, `test_bench_failure_taxonomy.py`,
-  `test_answer_scoring.py`, `test_bench_gate_help_renders.py`.
+  `test_answer_scoring.py`, `test_bench_gate_help_renders.py`,
+  `test_bench_agent_command.py`.
 
 ## Related
 

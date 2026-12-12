@@ -37,6 +37,7 @@ from server.memory.domain.graph_quality import (
 )
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, GRAPH_HOLDER_SQL
+from server.memory.domain.triples_follow_rows import SortKey
 
 log = logging.getLogger(__name__)
 
@@ -228,7 +229,14 @@ async def write_entity_edges(
                 )
                 if result.memory_id:
                     edge_rows.append(
-                        edge_row_link(input, result.memory_id, value_sha256(entry), (a, b))
+                        edge_row_link(
+                            input.org,
+                            input.namespace,
+                            result.memory_id,
+                            value_sha256(entry),
+                            (a, b),
+                            key=_row_key(input, result),
+                        )
                     )
 
     if not edges:
@@ -296,19 +304,37 @@ def entity_edge_row(
     }
 
 
+def _row_key(input: Any, result: Any) -> SortKey:
+    """The sort key of the row a write's entry was stored as: the write's identity and
+    the entry's memory key."""
+    return SortKey(
+        str(input.agent), str(input.user_id), str(input.session_id), str(result.memory_key)
+    )
+
+
 def edge_row_link(
-    input: Any, memory_id: str, content_sha256: str, pair: tuple[str, str]
+    org: str,
+    namespace: str,
+    memory_id: str,
+    content_sha256: str,
+    pair: tuple[str, str],
+    *,
+    key: SortKey,
 ) -> dict[str, Any]:
-    """The `entity_edge_rows` row saying the row `memory_id` of `input`'s writer,
-    holding the value `content_sha256` hashes, named both entities of `pair`."""
+    """The `entity_edge_rows` row saying the row `memory_id`, stored at the sort key
+    `key` and holding the value `content_sha256` hashes, named both entities of
+    `pair`. A read finds the row by `key`, so every link carries its row's."""
     return {
-        "org": input.org,
-        "namespace": input.namespace,
+        "org": org,
+        "namespace": namespace,
         "memory_id": memory_id,
-        "user_id": input.user_id,
+        "user_id": key.user_id,
         "content_sha256": content_sha256,
         "entity_a": pair[0],
         "entity_b": pair[1],
+        "agent": key.agent,
+        "session_id": key.session_id,
+        "memory_key": key.memory_key,
     }
 
 
@@ -367,23 +393,26 @@ def triple_row_link(
     content_sha256: str,
     triple: tuple[str, str, str],
     *,
-    user_id: str,
+    key: SortKey,
     inferred: bool = False,
 ) -> dict[str, Any]:
-    """The `entity_triple_rows` row saying the row `memory_id`, written by `user_id`
-    and holding the value `content_sha256` hashes, stated `triple` (or, `inferred`,
-    that the triple plane wrote it for that row)."""
+    """The `entity_triple_rows` row saying the row `memory_id`, stored at the sort key
+    `key` and holding the value `content_sha256` hashes, stated `triple` (or,
+    `inferred`, that the triple plane wrote it for that row)."""
     subject, relation, obj = triple
     return {
         "org": org,
         "namespace": namespace,
         "memory_id": memory_id,
-        "user_id": user_id,
+        "user_id": key.user_id,
         "content_sha256": content_sha256,
         "subject": subject,
         "relation": relation,
         "object": obj,
         "inferred": inferred,
+        "agent": key.agent,
+        "session_id": key.session_id,
+        "memory_key": key.memory_key,
     }
 
 
@@ -471,6 +500,7 @@ async def write_entity_triples(
         # an extractor relation is `extracted` (both endpoints in the text) or
         # `inferred`; loom-minted facet edges are `facet`.
         _carrier_norm = _tp.normalize(_tp.carrier_text(getattr(entry, "value", "")))
+        entry_row = _row_key(input, result)
 
         def _append_triple(
             s: str,
@@ -484,6 +514,7 @@ async def write_entity_triples(
             _vf: Any = _entry_valid_from,
             _vt: Any = _entry_valid_to,
             _mk: Any = result.memory_key,
+            _row: SortKey = entry_row,
             _mid: str = result.memory_id,
             _sha: str = value_sha256(entry) if result.memory_id else "",
         ) -> None:
@@ -528,9 +559,7 @@ async def write_entity_triples(
             # A facet edge is the agent's, shared by every row that names it: no row's.
             if _mid and provenance != _tp.FACET:
                 triple_rows.append(
-                    triple_row_link(
-                        input.org, input.namespace, _mid, _sha, (s, v, o), user_id=input.user_id
-                    )
+                    triple_row_link(input.org, input.namespace, _mid, _sha, (s, v, o), key=_row)
                 )
             kept += 1
 

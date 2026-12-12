@@ -9,8 +9,9 @@
 // listed with no search: `recallFollows` in lib/session-start.mjs), plus the
 // checkout's
 // line (its code namespace and memory tag), the task inbox line, the recording
-// line where the toolset lists the conversation tools, and
-// first-session notices. Each part is one plane's (`planeEnabled`): the code
+// line where the toolset lists the conversation tools, first-session notices,
+// and last the "needs attention" section with at most one notice for the
+// person (lib/attention.mjs). Each part is one plane's (`planeEnabled`): the code
 // namespace and the repo map are code, every other part memory, so an install
 // in one mode asks for and prints that plane's parts alone; the health probe
 // and the notices run in every mode. Where the code plane runs, a checkout
@@ -66,13 +67,23 @@ import {
   matchNoteLine,
   notIndexedLine,
   opensConversation,
+  ownsMcpEntry,
   recallFollows,
+  sessionStartOutput,
   staleMirrorLine,
   startPackBody,
 } from "../lib/session-start.mjs";
 import { awaitHeaderCarries, checkoutRemotes, lookupIndexedRepo, writeCache } from "../lib/repo-scope.mjs";
 import { promptsGetPointers, setupNotice } from "../lib/agent-instructions.mjs";
-import { readRecording, recordingFromNamespace, recordingPrimerLine, writeRecording } from "../lib/recording.mjs";
+import {
+  namespaceNotices,
+  namespaceStateFrom,
+  readNamespaceState,
+  readRecording,
+  recordingPrimerLine,
+  writeRecording,
+} from "../lib/recording.mjs";
+import { compose, conflictsAttention, resetShown, serverGaps } from "../lib/attention.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import {
   applyPluginOptions,
@@ -89,6 +100,12 @@ import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startFlags } from "../lib/command-flags.mjs";
 import { startReport } from "../lib/test-report.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+
+/** Where another plane adds items to the "needs attention" section: each
+ *  provider is `async ({ scope, token, serverUrl }) => AttentionItem[]`
+ *  (lib/attention.mjs), checks its own plane, reads through postBounded, and
+ *  runs beside the primer's other reads; a failure counts as no item. */
+const attentionProviders = [];
 
 async function main() {
   const payload = await readStdinJson();
@@ -153,14 +170,15 @@ async function main() {
   const tokenBudget = Math.round(envNumber("LOOM_CONTEXT_TOKEN_BUDGET", 1200, { min: 200, max: 12000 }));
 
   // One GET /v1/health beside the primer: its round trip sets later hooks' bound,
-  // its `version` feeds the minimum server version line.
+  // its `version` feeds the minimum server version line, and its body the
+  // operator gaps of the attention section.
   const serverUrl = resolveServerUrl();
   const health = probeHealth(serverUrl)
     .then(({ ms, body }) => {
       if (ms) recordRoundTrip(serverUrl, ms);
-      return serverVersionLine(body, { serverUrl });
+      return { versionLine: serverVersionLine(body, { serverUrl }), body };
     })
-    .catch(() => "");
+    .catch(() => ({ versionLine: "", body: null }));
 
   // The endpoint the hooks themselves use (`claudeEntryInUse`).
   const endpoint = claudeEntryInUse() ? claudeEndpoint() : null;
@@ -176,7 +194,17 @@ async function main() {
   // The primer's parts are independent bounded reads: run them side by side,
   // so a hung server costs the session one request bound, not one per part
   // (two where the pack is asked again: startPack).
-  const [versionLine, result, codeIndex, taskLine, briefsLine, recording, collectionsText] = await Promise.all([
+  const [
+    { versionLine, body: healthBody },
+    result,
+    codeIndex,
+    taskLine,
+    briefsLine,
+    nsState,
+    collectionsText,
+    conflictTotal,
+    providedItems,
+  ] = await Promise.all([
     health,
     memory ? startPack(scope, payload, { tokenBudget, token, serverUrl }) : null,
     // Code-plane orientation for an indexed checkout (LOOM_CODE_MAP=false
@@ -186,8 +214,14 @@ async function main() {
       : null,
     memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInboxLine(scope, token) : "",
     memory && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
-    conversationTools ? recordingState(scope, token) : null,
+    // Read whenever memory runs, not only where the recording line is
+    // printed: the notices read it too.
+    memory ? namespaceState(scope, token, serverUrl) : null,
     memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token, endpoint) : "",
+    memory ? conflictCount(scope, token, serverUrl) : null,
+    Promise.all(attentionProviders.map((provide) => provide({ scope, token, serverUrl }).catch(() => []))).then(
+      (lists) => lists.flat(),
+    ),
   ]);
 
   // A user-scope MCP entry duplicating this plugin's mount.
@@ -214,21 +248,50 @@ async function main() {
           shared: promptPointersSetting() === "auto",
         })
       : "";
-  process.stdout.write(
-    renderPrimer({
-      notices: [firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
-      project: scope.project,
-      // The tag is for a memory save: a session that lists no memory tool is not told
-      // it, nor one whose connection the header binds, where the server adds it.
-      repo: memory && !codeIndex?.bound ? scope.repo : null,
-      rendered: result && typeof result.rendered === "string" ? result.rendered : "",
-      codeBlock: codeIndex?.text || "",
-      lines: [taskLine, briefsLine, collectionsText],
-      recordingLine: conversationTools ? recordingPrimerLine(recording, scope.namespace) : "",
-      ownEntry: Boolean(endpoint),
-    }),
-  );
+  const attention = attentionFor(scope, serverUrl, {
+    memory,
+    healthBody,
+    nsState,
+    conflictTotal,
+    providedItems,
+  });
+  const primer = renderPrimer({
+    notices: [firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
+    project: scope.project,
+    // The tag is for a memory save: a session that lists no memory tool is not told
+    // it, nor one whose connection the header binds, where the server adds it.
+    repo: memory && !codeIndex?.bound ? scope.repo : null,
+    rendered: result && typeof result.rendered === "string" ? result.rendered : "",
+    codeBlock: codeIndex?.text || "",
+    lines: [taskLine, briefsLine, collectionsText],
+    // Without a namespace.get answer, the flusher's last append verdict.
+    recordingLine: conversationTools
+      ? recordingPrimerLine(nsState?.on ?? readRecording(serverUrl, scope.org, scope.namespace), scope.namespace)
+      : "",
+    ownEntry: Boolean(endpoint),
+    attention: attention.section,
+    tokenBudget,
+  });
+  process.stdout.write(sessionStartOutput(primer, attention.notice));
   scheduleExit(0);
+}
+
+/** The "needs attention" section and the person's notice (lib/attention.mjs):
+ *  the conflicts line and review notice, the server's operator gaps, the
+ *  namespace's notices and what the providers found. Only Claude Code's
+ *  plugin shows the person a systemMessage; under Codex or a hand-wired
+ *  client the notice is the section's first line. */
+function attentionFor(scope, serverUrl, { memory, healthBody, nsState, conflictTotal, providedItems }) {
+  const scopeKey = `${serverUrl}|${scope.org}|${scope.namespace}`;
+  const conflicts = conflictsAttention({ count: conflictTotal, serverUrl, namespace: scope.namespace });
+  // Conflicts that come back after the queue was cleared are told at once.
+  if (conflictTotal === 0) resetShown(scopeKey, "conflicts");
+  return compose({
+    items: [...conflicts.items, ...(memory ? serverGaps(healthBody) : []), ...providedItems],
+    notices: [...namespaceNotices(nsState, { namespace: scope.namespace }), ...conflicts.notices],
+    systemMessage: ownsMcpEntry(),
+    scopeKey,
+  });
 }
 
 /** The session-start pack. A new or cleared conversation in a checkout on
@@ -256,18 +319,36 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl }) {
   return here && here !== noted ? (await ask(false)) || result : result;
 }
 
-/** The Record conversations switch for this scope: the flusher's cached
- *  verdict when fresh, else one bounded `namespace.get` (cached the same
- *  way); null when neither answers. */
-async function recordingState(scope, token) {
+/** The Record conversations switch for this scope and whether the token
+ *  owns the namespace (`namespaceStateFrom`): a fresh cache entry that holds
+ *  the ownership, else one bounded `namespace.get`, cached the same way;
+ *  null when neither answers. */
+async function namespaceState(scope, token, serverUrl) {
   if (!scope || !scope.org || !scope.namespace) return null;
-  const serverUrl = resolveServerUrl();
-  const cached = readRecording(serverUrl, scope.org, scope.namespace);
-  if (cached !== null) return cached;
+  const cached = readNamespaceState(serverUrl, scope.org, scope.namespace);
+  if (cached) return cached;
   const body = await postBounded("namespace.get", { org: scope.org, namespace: scope.namespace }, { token, serverUrl });
-  const on = recordingFromNamespace(body);
-  writeRecording(serverUrl, scope.org, scope.namespace, on);
-  return on;
+  const state = namespaceStateFrom(body);
+  if (state) {
+    writeRecording(serverUrl, scope.org, scope.namespace, state.on, {
+      own: state.own,
+      ownKnown: state.ownKnown,
+      ownWithPersonalToken: state.ownWithPersonalToken,
+    });
+  }
+  return state;
+}
+
+/** How many conflicted memory rows the scope holds (`conflicts.list`, count
+ *  only); null when the server does not answer. */
+async function conflictCount(scope, token, serverUrl) {
+  if (!scope || !scope.org || !scope.namespace) return null;
+  const counts = await postBounded(
+    "conflicts.list",
+    { org: scope.org, namespace: scope.namespace, count_only: true },
+    { token, serverUrl },
+  );
+  return counts ? counts.total : null;
 }
 
 /** Where the task inbox line for a scope is cached: one file per (server, org, namespace). */

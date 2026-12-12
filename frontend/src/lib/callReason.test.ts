@@ -178,6 +178,13 @@ describe("PAGE_OP_MIN_ROLE", () => {
     }
   });
 
+  // Fails when the Served revisions section gates its listing or its Compare button on a
+  // role this table does not hold; the registry check below holds each to the server's.
+  it("carries the Served revisions section's two reads", () => {
+    expect(PAGE_OP_MIN_ROLE["run.revision_runs"]).toBe("viewer");
+    expect(PAGE_OP_MIN_ROLE["run.compare_revisions"]).toBe("viewer");
+  });
+
   // An op in both maps would have two roles to keep in step, and `callReason` reads this one.
   it("holds no op that canCall.ts's table holds", () => {
     expect(Object.keys(PAGE_OP_MIN_ROLE).filter((op) => op in OP_MIN_ROLE)).toEqual([]);

@@ -1136,6 +1136,15 @@ async def acquire_slot(slots: asyncio.Semaphore, what: str) -> None:
         ) from None
 
 
+# A JSON string stays a string. With these on (ClickHouse's default) text parsed into the
+# JSON type, by an insert into a JSON column or by a cast, keeps a string that reads as a
+# date or a time as Date or DateTime64, and renders it in another spelling.
+JSON_STRINGS_AS_WRITTEN = {
+    "input_format_try_infer_dates": 0,
+    "input_format_try_infer_datetimes": 0,
+}
+
+
 async def _make_driver(
     configuration: dict[str, Any], *, connector_limit: int, coordination: bool = False
 ) -> AsyncClient:
@@ -1149,6 +1158,7 @@ async def _make_driver(
         # Vector scans can otherwise bypass the filesystem cache in Cloud.
         "enable_filesystem_cache": 1,
         "session_timezone": "UTC",
+        **JSON_STRINGS_AS_WRITTEN,
         **({"use_query_cache": 0, "use_query_condition_cache": 0} if coordination else {}),
     }
     if settings.storage == "chdb":

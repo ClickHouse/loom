@@ -21,6 +21,7 @@ import pytest
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.store import Identity
+from server.memory.store.history import HistoryVersion
 
 _IDENT = Identity(org="o", namespace="n", agent="a", user_id="u", session_id="s")
 
@@ -184,6 +185,31 @@ async def test_history_reads_the_version_list_then_the_listed_values() -> None:
         and ch.params[1]["vs"] == [7, 5]
     )
     assert "FINAL" not in values
+
+
+@pytest.mark.asyncio
+async def test_history_reads_the_rejection_reason_with_the_version_list() -> None:
+    """Why a version was rejected is a column of the version list: the history sends
+    no statement of its own for it. Fails when the list does not select the column, when
+    a listed version drops what its row answers, or when a third statement is sent."""
+
+    class _Hist(_CH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list:
+            self.sqls.append(sql)
+            self.params.append(params)
+            if _selects_value(sql):
+                return [{"memory_id": "m", "version": 7, "value": "v7"}]
+            listed = {"memory_id": "m", "version": 7, "confidence": 1.0, "created_at": "t7"}
+            return [{**listed, "status": "rejected", "rejection_reason": "the audit withdrew it"}]
+
+    ch = _Hist([], [])
+    [row] = await memory_repo.list_history(_IDENT, "k", limit=8, ch=ch, scope=WHOLE_NAMESPACE)
+    assert (row.status, row.rejection_reason) == ("rejected", "the audit withdrew it")
+    listing, values = ch.sqls
+    assert re.search(r"\brejection_reason\b", _select_list(listing)), listing
+    assert "rejection_reason" not in values
+    # A row that answers no reason reads as none.
+    assert HistoryVersion.from_row({"memory_id": "m"}).rejection_reason == ""
 
 
 @pytest.mark.asyncio

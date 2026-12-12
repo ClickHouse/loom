@@ -51,6 +51,7 @@ from .mcp_client import (
     validate_source_config,
 )
 from .read_service import ReadLimits, ReadService
+from .watch import WatchRegistry
 
 _CONFIG = Path("/etc/loom-source-worker/config.json")
 _VERIFIER = Path("/etc/loom-source-worker/grant-verifier.pem")
@@ -242,7 +243,8 @@ def _application(settings: _Settings) -> Starlette:
         timeout_seconds=settings.vault.timeout_seconds,
         tls=_vault_tls(_VAULT_CA) if settings.vault.custom_ca else None,
     )
-    backend = DirectBackend(store, settings.profiles)
+    watches = WatchRegistry(settings.read_limits.watch_sessions)
+    backend = DirectBackend(store, settings.profiles, watches)
     service = ReadService(
         worker_id=settings.worker_id,
         issuer=settings.issuer,
@@ -273,6 +275,7 @@ def _application(settings: _Settings) -> Starlette:
             key_id=secrets.key_id,
             client_secrets=secrets.client_secrets,
             slot=enrollment.slot,
+            watches=watches,
         )
         if secrets is not None and enrollment is not None
         else None
@@ -286,6 +289,7 @@ def _application(settings: _Settings) -> Starlette:
         try:
             yield
         finally:
+            await watches.aclose()
             if authorization is not None:
                 await authorization.aclose()
             await store.aclose()

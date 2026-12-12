@@ -268,6 +268,11 @@ deleted
 The open section is in the address, so a reload and a copied link show it:
 `/library?namespace=<namespace>&sources=open`. A switch of namespace closes it.
 
+Where the server answers a member's own source worker accounts, the open section shows
+**Worker accounts**: the worker profiles the collection approves, with **Connect my
+account** and **Disconnect** for the member's account on each
+([document sources](knowledge.md#document-sources)).
+
 Above the rows the section says how many of the place's sources assigned to a worker
 subject were not verified for more than a day, and how many lost their copies to the age
 bound this week; the line is absent when both are zero. A silent source's row says for
@@ -288,11 +293,15 @@ the callers the server serves each for: a source worker's registration to its ow
 the writer role or a namespace admin, and a source assigned to a worker subject to the
 subject that assigned it, who pauses it with the writer role and resumes it with the
 admin role, with Sync now for any writer and Retire for a platform admin.
-Each asks first and then says what the server answered of the stored copies. A paused
-source carries a **Paused** badge for every reader, and its **Sync now** stays listed and
-cannot be chosen, with the reason "Paused" (for an assigned source, "Paused by" the
-subject that assigned it). A registration's row shows its owner and a namespace admin how
-its last turn ended and when. See
+Each asks first and then says what the server answered of the stored copies. The owner
+of a source worker's registration, with the writer role, also gets **Edit selection**: a
+dialog lists the source's resource ids, previews how many resources a change adds,
+removes and keeps and how many stored copies go, and saves only a previewed selection
+([changing a source worker's selection](knowledge.md#changing-a-source-workers-selection)).
+A paused source carries a **Paused** badge for every reader, and its **Sync now** stays
+listed and cannot be chosen, with the reason "Paused" (for an assigned source, "Paused
+by" the subject that assigned it). A registration's row shows its owner and a namespace
+admin how its last turn ended and when. See
 [a worker source's row menu](knowledge.md#document-sources).
 
 A source connected with another person's account, whose sync state is not shown to
@@ -379,6 +388,31 @@ hours, and each thing the curator still needs, with what it is needed for and wh
 change it. Saving is allowed while some are missing. The pass runs only where the
 deployment's operator has turned the curator on. On a person's own namespace the control
 is disabled and says why.
+
+On a memory namespace the dialog's **Independent review** turns the namespace's
+[review rule](memory/writing.md#the-review-rule) **On** or **Off**. Under it the dialog
+says who the rule covers: "Shared-memory writes by service accounts (tokens made for
+agents, scripts and CI) and by Loom's own pipelines wait for a person. An agent signed in
+as a person writes as that person and is not covered." A pick of **On** first lists what
+changes and saves from **Save**: new shared facts from service accounts and pipelines
+become proposals; they cannot revise a shared fact, settle a conflict between shared rows
+or save the namespace guide; a fact is changed through a correction that a person
+accepts, or by a person. A pick of **Off** saves at once. A stored rule the dashboard
+does not set is listed under its own name and reads as on. The server takes a change
+only from a signed-in person who administers the namespace
+([registering a namespace](namespaces-and-sharing.md#registering-a-namespace)), so for
+anyone else the control shows the stored rule read-only, with one reason: "Sign-in is off
+on this server, so independent review cannot be turned on.", "A service account cannot
+change this. Sign in as a person.", or the dialog's own reason for a caller who may not
+change its settings. A turn-on that the server refuses while a rollout is under way says
+"Not every replica enforces the policy yet. Try again when the rollout is done." under
+the control, and any other refusal shows the server's message there. After a refusal the
+control shows the rule the namespace holds. Under the rule a person edits the
+namespace's [guide](namespaces-and-sharing.md#a-namespaces-guide): to a service account
+that may otherwise edit it, **Edit** and **Restore** in the guide's dialog stay in view,
+unavailable, with "This namespace requires independent review: a person saves the
+guide." From a terminal, `loom proposals review-policy` reads and sets the rule
+([without the dashboard](../guides/without-the-dashboard.md)).
 
 For whoever can manage a memory namespace, the dialog's **Extraction rules** block shows,
 read-only, what extraction never stores there: the rules **For the org**, those **Added
@@ -1061,9 +1095,57 @@ server's counts, flags and sentences and adds none of its own.
   the report in the Review queue's Reports tab, and the reports the revision resolved.
 - **Harm labels are not in the table**: they are counted against the key, not a version.
 
+Two revisions that each have a recorded version can be compared. Each row has a checkbox,
+and with two ticked **Compare**, beside the window, opens a **Comparison** panel under the
+table. The panel reads `run.compare_revisions` for the window and the run namespaces of
+the listing and prints the server's figures and sentences, which
+[comparing two revisions](runs.md#comparing-two-revisions) defines; it computes none.
+
+- **The baseline is the older revision**: the one named by the lower version, whichever
+  was ticked first. The other is **Compared**. A revision is named by its lowest version
+  that no other listed revision holds: the record can hold one version under two
+  contents, and the operation refuses a version that two revisions hold. With two ticked,
+  the other checkboxes are unavailable until one is cleared. A revision with no recorded
+  version cannot be ticked, and neither can one whose every version another listed
+  revision also holds. A listing with fewer than two revisions that have a recorded
+  version has no checkbox and no button, and says what a comparison needs.
+- **The table** has a column for each side and a row for each figure: the runs, those
+  that passed, failed and are ungraded, the pass share with its interval, for a memory
+  the runs by reliance, the median and the 90th percentile duration, the runs with no
+  duration, the agent execution cost with its turns, and the runs with a known and with
+  an unknown cost.
+- **Missing data is said in words, never as zero**: a side with no graded run reads "no
+  graded run" and has no interval, a side with no known cost reads "unknown", and a side
+  with no duration reads "no duration recorded".
+- **Under the table** stand the server's statement, the runs that were served both
+  revisions, the runs the filters left out, and the work the cost does not include.
+- **Filters** are chips for the agents, environments, models and clients of the two
+  sides' runs, each with its runs on either side. Pressing a chip reads again for the
+  runs with that value, and **Clear filters** takes every chip off. The chips stay those
+  of the unfiltered comparison, so a filter can always be taken off again. A field whose
+  values differ between the sides shown carries the badge **Differs between the sides**.
+- **Regression suites** shows to an administrator of the namespace, for a memory: each
+  suite revision that holds a
+  [result set for either content](runs.md#suite-result-sets-of-the-two-contents), the
+  suite's name as a link to its page. At most 50 suite revisions are listed, and a line
+  says when more hold a set. A side the suite holds no set for reads "no set under this
+  revision's stored hash".
+- **The panel states an association, not a cause**: the server's note says so above the
+  figures. It names no winner, draws no difference between the columns and ranks neither
+  side.
+
+Another window closes the panel, since its answer was read for the earlier one, and
+keeps a ticked revision the new listing still names by the same version. A comparison
+the server refuses as too wide shows the refusal in the panel. The window stays, so a
+shorter one can be chosen; the filters stay when a comparison of the pair had already
+answered, and a first comparison that is refused has none.
+
 A read that has no record in the table may still have happened, and the section says so
 under it. A server that does not serve `run.revision_runs`, as a replica of the earlier
-build during a [rolling upgrade](../architecture/rolling-upgrades.md), shows no section.
+build during a [rolling upgrade](../architecture/rolling-upgrades.md), shows no section;
+one that does not serve `run.compare_revisions` answers the first press of **Compare**
+with a line saying that it cannot compare revisions, and the section then draws no
+checkbox and no button.
 
 ### Ask AI
 
@@ -1614,7 +1696,9 @@ admin, and for anyone else the reports they filed (under the heading **Reports y
 filed** where the dashboard knows the caller is below admin). It opens on the reports that are open, taken or waiting for evidence, and
 filters by state and by kind; an admin also filters to the reports assigned to them. A
 row opens the report in a dialog: the item and the revision it is about,
-whether that item changed or went away since, the reporter's words, the evidence, the
+whether that item changed or went away since, the reporter's words, the
+[search that found nothing usable](../architecture/knowledge-reports.md#the-search-a-report-names)
+as its caller reported it when the report names one, the evidence, the
 related reports and what a maintainer decided. `/admin/review_queue?tab=reports&report=<id>`
 opens one report, and `/admin/review_queue?tab=reports&key=<target key>`, the key
 percent-encoded, lists the reports about one memory or document. A report that does not
@@ -2147,6 +2231,8 @@ routes serve the dashboard; they are not an integration surface.
 - `run.revision_runs`: the [Served revisions](#served-revisions) section reads it when it
   is opened, with the viewer role on the item's namespace and on each other namespace
   whose runs it names.
+- `run.compare_revisions`: the section's **Compare** button reads it, with the same role
+  on the same namespaces.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

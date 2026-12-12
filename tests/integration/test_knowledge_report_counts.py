@@ -82,6 +82,7 @@ def _row(org: str, report_id: str, **kw: Any) -> dict[str, Any]:
         "resolution_kind": "",
         "resolution_key": "",
         "resolution_agent": "",
+        "search": "",
         "actor": "human:alice",
         "written_by": "alice",
         "source_class": "asserted",

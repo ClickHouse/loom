@@ -139,24 +139,29 @@ no read, rank, expiry, pin or authorization path reads it. The next review of th
 document clears it: the answer of `stewardship.review` is built from the head whose
 revision the review stored.
 
-| A write whose text has the reviewed hash                  | Effect                                           |
-| --------------------------------------------------------- | ------------------------------------------------ |
-| `knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add` | The flag is set.                                 |
-| An ingest's publish                                       | The flag is set.                                 |
-| A source worker's upload at another source revision       | The flag is set.                                 |
-| `knowledge.update_metadata` with `reindex: true`          | The flag is set: it stores the same text again.  |
-| An edit of the description or the tags without a reindex  | Neither: a new row version at the same revision. |
-| A refresh of the permission lists, a restore              | Neither: a new row version at the same revision. |
+| A write whose text has the reviewed hash                                                                 | Effect                                           |
+| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`                                                | The flag is set.                                 |
+| An ingest's publish                                                                                      | The flag is set.                                 |
+| A source worker's upload at another source revision whose title, text or tags are not exactly the copy's | The flag is set.                                 |
+| A source worker's upload at another source revision of the copy's exact title, text and tags             | Neither: a new row version at the same revision. |
+| `knowledge.update_metadata` with `reindex: true`                                                         | The flag is set: it stores the same text again.  |
+| An edit of the description or the tags without a reindex                                                 | Neither: a new row version at the same revision. |
+| A refresh of the permission lists, a restore                                                             | Neither: a new row version at the same revision. |
 
 An edit of the title, or of a word of the text, changes the hash: the item reads
 `out_of_date` and carries no flag. Two writes store nothing and set no flag, and each is
 answered `unchanged`: a source worker's upload at the source revision the stored copy
 names, with text that has the stored hash, and an entry of `knowledge.bulk_add` with
 `replace: true` whose live document already holds its title, description, text, tags
-and metadata and whose live chunks are that document version's alone. Every other
-byte-identical write of the text sets the flag: revisions are compared, not texts. Row
-versions and write times are not compared, because a tag edit, a refresh of the
-permission lists and a restore write a new row version with the text untouched.
+and metadata and whose live chunks are that document version's alone. A source worker's
+upload at another source revision of the copy's exact title, text and tags is answered
+`unchanged` too, writes the document row alone at the same revision and sets no flag.
+Both worker cases need a copy with live chunks: one whose chunks never landed is written
+again whole, which sets the flag. Every other byte-identical write of the text sets the
+flag: revisions are compared, not texts. Row versions and write times are not compared,
+because a tag edit, a refresh of the permission lists and a restore write a new row
+version with the text untouched.
 
 A review of a memory never carries the flag and stores no revision: a memory's hash is
 exact, and a confirming review itself writes the memory.

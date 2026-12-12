@@ -25,7 +25,11 @@ async def test_procedure_record_run_loads_the_selected_author_tuple(
             "saved-session",
         )
         return SimpleNamespace(
-            value={"steps": ["ship"], "revision": 7} if found else None, content_sha256="hash"
+            value={"steps": ["ship"], "revision": 7} if found else None,
+            content_sha256="hash",
+            agent=input.agent,
+            user_id=input.user_id,
+            session_id=input.session_id,
         )
 
     record = AsyncMock()

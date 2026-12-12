@@ -434,7 +434,9 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The relink pass's reads: the namespaces holding key links, a page of key links
+    """The relink pass's statements: the namespaces holding links, a slice of row links
+    with the count of those without their row's key (a leg's first slice, a later one,
+    and the same rows read again), the insert that keys a slice, a page of key links
     with the rows that lack a link (the first page, one after a key link and one inside
     a key link), the rest of what a page's rows lack, the rows linking a fact at another
     value (every row, and those written since a time), the rows retired behind another,
@@ -453,6 +455,11 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
         (store.TRIPLES, ("alice", "know", "bob", "k1")),
         (store.PAIRS, ("alice", "bob", "k1")),
     ):
+        await store.key_slice(ch, tables, **scope, after="", limit=10)
+        await store.key_slice(ch, tables, **scope, after=row, limit=10)
+        await store.key_slice(ch, tables, **scope, after=row, last=row)
+        await store.key_links(ch, tables, **scope, after="", last=row)
+        await store.key_links(ch, tables, **scope, after=row, last=row)
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10)
         await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10)
         await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10)

@@ -172,6 +172,7 @@ def test_enrollment_is_off_unless_configured(deployment: dict[str, Any]) -> None
         "/v1/check-access",
         "/v1/list",
         "/v1/capabilities",
+        "/v1/watch",
     }
 
 
@@ -188,6 +189,7 @@ def test_configured_enrollment_serves_the_route_with_its_own_key(
         "/v1/check-access",
         "/v1/list",
         "/v1/capabilities",
+        "/v1/watch",
         "/v1/enroll",
     }
 

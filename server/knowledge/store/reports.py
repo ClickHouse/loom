@@ -42,6 +42,7 @@ COLUMNS: tuple[str, ...] = (
     "resolution_kind",
     "resolution_key",
     "resolution_agent",
+    "search",
     "actor",
     "written_by",
     "source_class",
@@ -49,6 +50,9 @@ COLUMNS: tuple[str, ...] = (
     "updated_at",
 )
 _SELECT = ", ".join(f"`{c}`" for c in COLUMNS)
+# The queue serves no search reference, the widest column of a report: a page reads the
+# namespace's reports before its limit, so it leaves the column unread.
+_LIST_SELECT = ", ".join(f"`{c}`" for c in COLUMNS if c != "search")
 # A change reads the head another replica just wrote: a stale head would pass a version
 # check and write a second version with the same number.
 _SEQUENTIAL = " SETTINGS select_sequential_consistency = 1"
@@ -130,7 +134,7 @@ async def list_reports(
     filed first, read with sequential consistency so a page shows every acknowledged
     change. An empty filter matches every report; `reporter` and `assignee` compare
     exactly. With `copies`, a document report is listed only when its copy is one of
-    them, before the limit."""
+    them, before the limit. A row holds every column but `search`."""
     where = ["org = {org:String}", "namespace = {ns:String}"]
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     if states:
@@ -156,7 +160,7 @@ async def list_reports(
         params["copies"] = copies
     order = "created_at ASC, report_id" if oldest_first else "updated_at DESC, report_id"
     rows = await (ch or _default_client()).query_all(
-        f"SELECT {_SELECT} FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
+        f"SELECT {_LIST_SELECT} FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
         f" ORDER BY {order} LIMIT {{limit:UInt32}}" + _SEQUENTIAL,
         params=params,
     )

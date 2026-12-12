@@ -326,9 +326,16 @@ async def _legacy_stated(
 async def _link_inferred(ch: Any, org: str, row: dict[str, Any], triple: tuple) -> None:
     """Link `row` to `triple` as a follow links a successor to its winner."""
     from server.memory.app.projections import triple_row_link
+    from server.memory.domain.triples_follow_rows import SortKey
 
     link = triple_row_link(
-        org, NS, str(row["memory_id"]), row["content_sha256"], triple, user_id=USER, inferred=True
+        org,
+        NS,
+        str(row["memory_id"]),
+        row["content_sha256"],
+        triple,
+        key=SortKey.of(row),
+        inferred=True,
     )
     await ch.insert("loom.entity_triple_rows", [link])
 

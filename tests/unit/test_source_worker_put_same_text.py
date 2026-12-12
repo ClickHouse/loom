@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core.hashing import sha256_document_text
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerPutInput
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.domain import sources as domain
@@ -150,6 +151,37 @@ def test_a_changed_text_is_still_rewritten(world: ops._World, library: ops._Libr
     assert (third["title"], third["revision"]) == ("Tide tables of the quay", 3)
     assert library.embedder.calls == 3 and (uri, third["version"]) in library.chunked
     assert first["version"] < second["version"] < third["version"]
+
+
+def test_a_title_that_differs_only_in_spacing_is_rewritten(
+    world: ops._World, library: ops._Library
+) -> None:
+    """Fails when a new revision whose title differs from the copy's only in what the
+    content hash folds keeps the old title, or is answered `unchanged`."""
+    src = world.assign()
+    claim = ops._claim().claim
+    uri, first = _first(library, src, claim)
+    respaced = "Tide  tables"
+    assert sha256_document_text(f"{respaced}\n{ops.TEXT}") == first["content_sha256"]
+    assert ops._put(claim, ops._upload(revision="r2", title=respaced)).status == "stored"
+    row = library.docs[uri]
+    assert (row["title"], row["revision"]) == (respaced, 2)
+    assert library.embedder.calls == 2 and (uri, row["version"]) in library.chunked
+
+
+def test_a_title_stored_cleaned_still_keeps_the_chunks(
+    world: ops._World, library: ops._Library
+) -> None:
+    """Fails when a title the put stores in another form than it was sent makes a new
+    revision of the same document a whole rewrite."""
+    src = world.assign()
+    claim = ops._claim().claim
+    sent = "  Tide\ttables\x07 " + "x" * 600
+    uri, first = _first(library, src, claim, title=sent)
+    assert first["title"] != sent
+    assert ops._put(claim, ops._upload(revision="r2", title=sent)).status == "unchanged"
+    assert library.embedder.calls == 1 and library.writes == 3
+    assert _chunk_sets(library, uri) == [first["version"]]
 
 
 def test_changed_tags_alone_rewrite(world: ops._World, library: ops._Library) -> None:

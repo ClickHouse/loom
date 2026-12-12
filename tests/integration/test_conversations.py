@@ -1028,3 +1028,41 @@ async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_r
         parameters=params,
     ).result_rows
     assert expired_emb_rows[0][0] == 0
+
+
+@pytest.mark.asyncio
+async def test_import_reply_carries_indexed(agent, ch_client) -> None:
+    """Each import reply says whether its turn holds a search vector, and why not; a
+    re-sent import reports the vector it found."""
+    from datetime import UTC, timedelta
+
+    tid = f"idx-{uuid.uuid4().hex[:8]}"
+    ts = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    api_key = "sk-" + "proj-" + uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    turns = {
+        "plain": ("user", "the deploy moved to friday"),
+        "system": ("system", "compaction summary of the thread"),
+        "secret": ("user", f"for the nightly export use the key {api_key}"),
+    }
+
+    async def send(msg_id: str) -> dict:
+        role, content = turns[msg_id]
+        body = {"thread_id": tid, "msg_id": msg_id, "role": role, "content": content, "ts": ts}
+        return await agent.call("conversation.import", body, idempotency_key=uuid.uuid4().hex)
+
+    def vector_reply(r: dict) -> tuple:
+        return (r["stored"], r["reason"], r["indexed"], r["not_indexed"])
+
+    assert vector_reply(await send("plain")) == (True, "", True, "")
+    assert vector_reply(await send("system")) == (True, "", False, "role")
+    assert vector_reply(await send("secret")) == (True, "", False, "high_sensitivity")
+    assert vector_reply(await send("plain")) == (True, "duplicate", True, "")
+    assert vector_reply(await send("system")) == (True, "duplicate", False, "role")
+
+    rows = ch_client.query(
+        "SELECT msg_id FROM loom.conversation_embeddings FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
+        "AND tombstoned_at IS NULL AND embedding_dim > 0",
+        parameters={"org": agent.org, "ns": agent.namespace, "tid": tid},
+    ).result_rows
+    assert [r[0] for r in rows] == ["plain"]

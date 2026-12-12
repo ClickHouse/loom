@@ -109,10 +109,10 @@ agent's, user's and session's keys the token may read; `--agent`, `--user-id` an
 
 `loom history versions` lists the revisions of one key, newest first, with
 `memory.history`: one line a revision (its version, when it was recorded, who wrote it,
-its status, and the record-time period it stood for). `--since` and `--until` keep the
-revisions recorded in that period. `--diff A B` reads the two versions with
-`memory.get`, prints who wrote each and when, and a unified diff of the two texts, or
-says which side is redacted or withheld.
+its status, the record-time period it stood for and, for a rejected revision, the
+reason given). `--since` and `--until` keep the revisions recorded in that period.
+`--diff A B` reads the two versions with `memory.get`, prints who wrote each and when,
+and a unified diff of the two texts, or says which side is redacted or withheld.
 
 `loom history coverage` says what a read of the namespace at another time can answer
 for, with `namespace.history_coverage`, and reads no content: one line a kind of
@@ -1167,13 +1167,22 @@ def versions_request(args: argparse.Namespace) -> dict[str, Any]:
 
 def render_version(row: Mapping[str, Any]) -> str:
     """One revision on one line: its version, when it was recorded, who wrote it, its
-    status, and the record-time period it stood for."""
+    status, the record-time period it stood for and, where the server answers one, why
+    it was rejected."""
     held = row.get("held_for") or {}
     period = f"held {_line(held.get('start') or '')} to {_line(held.get('end') or 'now')}"
     status = "deleted" if row.get("tombstoned_at") else row.get("status") or ""
     parts = (row.get("version_text") or row.get("version"), row.get("written_at") or "")
+    reason = row.get("rejection_reason")
     return "  ".join(
-        (*(_line(p) for p in parts), _line(row.get("actor") or "-"), _line(status), period)
+        (
+            *(_line(p) for p in parts),
+            _line(row.get("actor") or "-"),
+            _line(status),
+            period,
+            # Named: a delete of a rejected key copies the reason onto its own line.
+            *([f"rejection reason: {_line(reason)}"] if reason else []),
+        )
     )
 
 

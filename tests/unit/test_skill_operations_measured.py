@@ -115,6 +115,7 @@ LABELS: dict[str, Text] = {
     "integrations/claude-code-plugin/skills/loom-memory": Text(
         operation=_names(
             "blacklist.add code.repos conflicts.resolve context.offload context.pack",
+            "knowledge.corrections.open",
             "knowledge.get knowledge.reports.submit knowledge.upsert memory.delete memory.get",
             "memory.history memory.move",
             "memory.record.write memory.set memory.set_from_messages memory.update",
@@ -133,7 +134,8 @@ LABELS: dict[str, Text] = {
             "code.test_gate code.trace conflicts.allowlist_remove conflicts.list conflicts.resolve",
             "connection.list",
             "context.fetch context.offload context.pack decision.outcome decision.precedents",
-            "decision.record facts.path facts.traverse knowledge.source.list",
+            "decision.record facts.path facts.traverse knowledge.corrections.checkpoint",
+            "knowledge.corrections.close knowledge.corrections.open knowledge.source.list",
             "knowledge.source.update knowledge.upsert memory.aggregate memory.brief",
             "memory.definitions.disputes memory.get memory.link memory.list memory.record.query",
             "memory.record.write memory.related memory.search memory.set memory_schema.register",
@@ -160,7 +162,8 @@ LABELS: dict[str, Text] = {
     # The served copy drops the plugin's passages, and `code.repos` with them.
     "server/transport/served_skills/loom-memory": Text(
         operation=_names(
-            "blacklist.add conflicts.resolve context.offload context.pack knowledge.get",
+            "blacklist.add conflicts.resolve context.offload context.pack",
+            "knowledge.corrections.open knowledge.get",
             "knowledge.reports.submit knowledge.upsert memory.delete",
             "memory.get memory.history memory.move memory.record.write memory.set",
             "memory.set_from_messages memory.update memory.update_by_id memory.verify",
@@ -180,7 +183,9 @@ LABELS: dict[str, Text] = {
             "conversation.threads decision.outcome decision.precedents decision.record",
             "erasure.request erasure.status facts.list facts.path facts.related facts.traverse",
             "grants.create grants.invite grants.list grants.pending_for_me knowledge.add",
-            "knowledge.bulk_add knowledge.get knowledge.list knowledge.outline knowledge.search",
+            "knowledge.bulk_add knowledge.corrections.checkpoint knowledge.corrections.close",
+            "knowledge.corrections.get knowledge.corrections.open",
+            "knowledge.get knowledge.list knowledge.outline knowledge.search",
             "knowledge.synthesize knowledge.upsert learnings.list memory.ask memory.brief",
             "memory.bulk_get memory.delete memory.get memory.history memory.lineage memory.link",
             "memory.list memory.move memory.pin memory.provenance memory.record.conflicts",
@@ -213,6 +218,7 @@ LABELS: dict[str, Text] = {
     "skills/loom-memory": Text(
         operation=_names(
             "blacklist.add code.repos conflicts.resolve context.offload context.pack",
+            "knowledge.corrections.open",
             "knowledge.get knowledge.reports.submit knowledge.upsert memory.delete memory.get",
             "memory.history memory.move",
             "memory.record.write memory.set memory.set_from_messages memory.update",

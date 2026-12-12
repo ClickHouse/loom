@@ -114,7 +114,8 @@ Field lists: [operations reference](../../reference/operations.md#profile).
 - **Folding facts into a profile.** The `profile_consolidation` worker (off by default,
   `LOOM_PROFILE_CONSOLIDATION_ENABLED`) folds a user's preference and decision memories
   into a versioned section (label `consolidated_profile`) with a model call. Rows tagged
-  with a protected attribute are left out. Its provenance is `derived`
+  with a protected attribute are left out, and so are decisions recorded as proposed
+  (tagged `decision:proposed`: put forward, not yet chosen). Its provenance is `derived`
   (`source_trace` `profile.fold:<label>:<memory ids>`, the facts it read).
 
 ```python
@@ -188,25 +189,27 @@ async with Agent(org="acme", namespace="support", agent="chat") as bot:
   pinned, locked or labelled `high`.
 - **Sources.** The user's current `semantic`, `preference` and `decision` facts, under the
   same filter as the free-text fold: never a `high` row, a duplicate (its canonical row
-  counts), a fact about someone else (`about:other`), a protected attribute or a stored
-  request to forget. Each fact is dated by when it became true (`valid_at`), else when it last
-  changed, and a build reads the most confident and most recently changed first, so an
-  edit is read as the newest statement.
+  counts), a fact about someone else (`about:other`), a protected attribute, a decision
+  recorded as proposed (`decision:proposed`) or a stored request to forget. Each fact is
+  dated by when it became true (`valid_at`), else when it last changed, and a build reads
+  the most confident and most recently changed first, so an edit is read as the newest
+  statement.
 - **Staleness.** Each profile carries the hash of its schema's properties (a `title` or
   the properties' order changes none), a digest of its sources (each one's id, content
   hash, confidence, and the date a build reads and orders by: `valid_at`, else the last
   change) and their count. A new or edited fact, a revert, a restore, a deleted fact, a
   changed confidence or date, and a change that moves a row into or out of the sources (it
-  turns `high`, changes type, gains or loses an `about:other`, `attribute:` or `forget`
-  tag, expires or passes its `valid_to`) changes the digest. A restatement or a
-  reinforcement does too, since it moves the fact to the newest place in what the model
-  reads: it costs one rebuild after the cooldown. So does a `memory.lock` or
-  `memory.unlock` of a source fact: it writes a new version with the same content, which
-  dates the fact at the lock and moves it to the newest place in what the model reads and
-  into the newest of the facts a build reads. Of two facts that disagree under different
-  keys, the one locked or unlocked last then reads as the most recent. A recall or a
-  backfill, which keeps the row's last change, does not. The digest covers every source,
-  while a build reads only the `LOOM_STRUCTURED_PROFILE_MEMORY_LIMIT` (100) most confident
+  turns `high`, changes type, gains or loses an `about:other`, `attribute:`,
+  `decision:proposed` or `forget` tag, expires or passes its `valid_to`) changes the
+  digest. A restatement or a reinforcement does too, since it moves the fact to the
+  newest place in what the model reads: it costs one rebuild after the cooldown.
+  So does a `memory.lock` or `memory.unlock` of a source fact: it writes a new
+  version with the same content, which dates the fact at the lock and moves it
+  to the newest place in what the model reads and into the newest of the facts
+  a build reads. Of two facts that disagree under different keys, the one locked
+  or unlocked last then reads as the most recent. A recall or a backfill, which
+  keeps the row's last change, does not. The digest covers every source, while a
+  build reads only the `LOOM_STRUCTURED_PROFILE_MEMORY_LIMIT` (100) most confident
   and newest: for a user with more facts than that, a change to one outside that set still
   costs a model call that cannot change the answer. A schema change is rebuilt from the
   next pass on, at most `LOOM_STRUCTURED_PROFILE_MAX_USERS_PER_PASS` profiles a pass. A

@@ -917,7 +917,7 @@ def test_hop_sql_rank_by_co_occur_is_the_plain_statement_and_specificity_joins_d
     return `degree` so the hub policy needs no second read."""
     from server.memory.store.fact_graph import _traverse_hop_sql
 
-    plain = {"relation_predicate": "", "validity_predicate": "", "windowed": False}
+    plain = {"relation_predicate": "", "validity_predicate": ""}
     base = _traverse_hop_sql(typed=False, **plain)
     same = _traverse_hop_sql(typed=False, **plain, rank_by="co_occur")
     assert base == same and "JOIN" not in base and "ORDER BY src, pair_co_occur DESC, dst" in base
@@ -1128,8 +1128,8 @@ async def test_a_walk_and_a_path_over_pairs_test_support_once_the_sweep_has_pass
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Fails when a walk or a path over pairs sends no support test in a namespace the
-    # relink worker's cursor says its first sweep has gone past, or sends one in a
-    # namespace the sweep has not reached.
+    # relink worker's cursor says a sweep that keys links has gone past, or sends one
+    # in a namespace the sweep has not reached.
     from server.memory.api.models_facts import FactsPathInput, FactsTraverseInput
     from server.memory.app import facts as facts_handlers
     from server.memory.domain.graph_relink import WORKER, Cursor
@@ -1137,15 +1137,11 @@ async def test_a_walk_and_a_path_over_pairs_test_support_once_the_sweep_has_pass
 
     cursor_reads: list[str] = []
 
-    async def cursor_row(worker: str, **_: Any) -> str:
+    async def cursor_rows(worker: str, **_: Any) -> list[str]:
         cursor_reads.append(worker)
-        return Cursor(0, "o", "p").text()  # the first sweep is in namespace p
+        return [Cursor(0, "o", "p").text()]  # the first sweep is in namespace p
 
-    async def no_window(org: str, namespace: str) -> dict[str, int]:
-        return {}
-
-    monkeypatch.setattr(status_store, "read_resume_cursor", cursor_row)
-    monkeypatch.setattr(facts_handlers, "_support_window", no_window)
+    monkeypatch.setattr(status_store, "read_resume_cursors", cursor_rows)
 
     async def graph_reads(namespace: str) -> list[str]:
         ch = StubCH()
@@ -1163,3 +1159,37 @@ async def test_a_walk_and_a_path_over_pairs_test_support_once_the_sweep_has_pass
     assert all("loom.entity_edge_rows" in sql for sql in await graph_reads("n"))
     assert not any("loom.entity_edge_rows" in sql for sql in await graph_reads("q"))
     assert cursor_reads and set(cursor_reads) == {WORKER}
+
+
+@pytest.mark.asyncio
+async def test_a_short_read_is_made_again_with_every_pair_tested_and_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a windowed hop or frontier that says a parent may have supported pairs
+    # past its window is served as read, when one that says nothing is read twice, or
+    # when the second read is not counted.
+    from server.memory.app import facts as facts_handlers
+    from server.observability import metrics
+
+    counted: list[str] = []
+    monkeypatch.setattr(metrics, "record_graph_support_reread", lambda *, op: counted.append(op))
+
+    class Reads(StubCH):
+        def __init__(self, windowed: list[dict[str, Any]]) -> None:
+            super().__init__()
+            self.answers = {"windowed": windowed, "whole": [{"src": "a", "dst": "c"}]}
+
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            await super().query_all(sql, params)
+            return self.answers[sql]
+
+    kept = [{"src": "a", "dst": "b", "short": 0}]
+    ch = Reads(kept)
+    rows = await facts_handlers._supported_rows(ch, "facts.traverse", "windowed", "whole", {"k": 1})
+    assert (rows, counted) == (kept, [])
+    assert ch.query_all_calls == [("windowed", {"k": 1})]
+
+    ch = Reads([*kept, {"src": "d", "dst": "e", "short": 1}])
+    rows = await facts_handlers._supported_rows(ch, "facts.path", "windowed", "whole", {"k": 1})
+    assert (rows, counted) == ([{"src": "a", "dst": "c"}], ["facts.path"])
+    assert ch.query_all_calls == [("windowed", {"k": 1}), ("whole", {"k": 1})]
